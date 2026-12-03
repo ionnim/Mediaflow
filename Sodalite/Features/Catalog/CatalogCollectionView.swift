@@ -68,12 +68,15 @@ struct CatalogCollectionView: View {
     var body: some View {
         ZStack {
             DetailBackdrop(
-                imageURL: SeerrImageURL.backdrop(path: detail?.backdropPath ?? collection.backdropPath),
-                posterFallbackURL: SeerrImageURL.poster(path: detail?.posterPath ?? collection.posterPath, size: .w780)
+                imageURL: dependencies.seerrImageURLs.backdrop(path: detail?.backdropPath ?? collection.backdropPath),
+                posterFallbackURL: dependencies.seerrImageURLs.poster(path: detail?.posterPath ?? collection.posterPath, size: .w780)
             )
             .ignoresSafeArea()
 
             content
+                #if os(iOS)
+                .mobileLoadingTransition(isLoading)
+                #endif
         }
         .ignoresSafeArea(when: !isPhonePortrait)
         .hidesToolbarBackground()
@@ -97,15 +100,22 @@ struct CatalogCollectionView: View {
     @ViewBuilder
     private var content: some View {
         if isLoading {
+            #if os(iOS)
+            MobileLoadingGrid()
+                .padding(.horizontal, metrics.rowInset)
+                .padding(.top, 40)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            #else
             ProgressView()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+            #endif
         } else if let errorMessage {
             errorState(message: errorMessage)
         } else {
             DetailContentOverlay(
-                heroImageURL: SeerrImageURL.backdrop(path: detail?.backdropPath ?? collection.backdropPath),
-                heroPosterURL: SeerrImageURL.poster(path: detail?.posterPath ?? collection.posterPath, size: .w780),
-                heroTallImageURL: SeerrImageURL.backdrop(path: detail?.backdropPath ?? collection.backdropPath, size: .original),
+                heroImageURL: dependencies.seerrImageURLs.backdrop(path: detail?.backdropPath ?? collection.backdropPath),
+                heroPosterURL: dependencies.seerrImageURLs.poster(path: detail?.posterPath ?? collection.posterPath, size: .w780),
+                heroTallImageURL: dependencies.seerrImageURLs.backdrop(path: detail?.backdropPath ?? collection.backdropPath, size: .original),
                 portraitHero: true,
                 primary: {
                 VStack(alignment: .leading, spacing: 24) {
@@ -383,6 +393,7 @@ struct CatalogCollectionView: View {
 
 /// Entry point on a Catalog movie detail: backdrop strip carrying the collection name.
 struct SeerrCollectionBanner: View {
+    @Environment(\.dependencies) private var dependencies
     let collection: SeerrCollectionRef
     let action: () -> Void
 
@@ -400,7 +411,7 @@ struct SeerrCollectionBanner: View {
 
             FocusableCard(action: action) { focused in
                 ZStack(alignment: .bottomLeading) {
-                    AsyncCachedImage(url: SeerrImageURL.backdrop(path: collection.backdropPath)) { image in
+                    AsyncCachedImage(url: dependencies.seerrImageURLs.backdrop(path: collection.backdropPath)) { image in
                         image
                             .resizable()
                             .aspectRatio(contentMode: .fill)

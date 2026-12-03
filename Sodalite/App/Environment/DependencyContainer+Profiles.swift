@@ -11,6 +11,27 @@ import Foundation
 /// removal always leaves the same state behind, tombstone included.
 extension DependencyContainer {
 
+    func activateRememberedProfile(_ user: RememberedUser, on server: JellyfinServer) throws {
+        try switchToUser(user, server: server)
+        let profile = ProfileRef(serverID: server.id, userID: user.id)
+        let jellyfinUser = JellyfinUser(id: user.id, name: user.name, serverID: server.id,
+                                       hasPassword: nil, primaryImageTag: user.imageTag, policy: nil)
+        appState?.setAuthenticated(server: activeServer ?? server, user: jellyfinUser)
+
+        Task { await applySeerrSession(forJellyfinUserID: user.id, jellyfinServerID: server.id) }
+        Task {
+            guard isActiveProfile(profile) else { return }
+            switch await refreshActiveUserDetails(expectedUserID: user.id, serverID: server.id) {
+            case .kept(let fresh):
+                if let fresh, isActiveProfile(profile) { appState?.activeUser = fresh }
+            case .rejected:
+                if appState?.profileKey == ProfileKey(serverID: server.id, userID: user.id) {
+                    requestSessionReroute()
+                }
+            }
+        }
+    }
+
     // MARK: - Is this session still real
 
     /// What the server said about the token the active session is holding.

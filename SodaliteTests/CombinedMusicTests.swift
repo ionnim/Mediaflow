@@ -75,7 +75,7 @@ struct CombinedMusicTests {
     }
 
     @Test func musicSitsWithTheOtherMediaTabs() {
-        #expect(AppTab.probedTabs(hasLiveTV: true, hasMusic: true)
+        #expect(AppTab.probedTabs(hasMusic: true)
             == [.home, .liveTV, .music, .catalog, .search, .settings])
     }
 }

@@ -10,7 +10,14 @@ final class LiveTimerStore {
 
     /// Favorited channel IDs. Seeded from each page's server-side IsFavorite, updated
     /// optimistically; EnableFavoriteSorting floats them to the top on the next fresh load.
-    private(set) var favoriteChannelIDs: Set<String> = []
+    var favoriteChannelIDs: Set<String> {
+        serverFavorites.union(library?.favoriteChannelIDs ?? [])
+    }
+
+    private var serverFavorites: Set<String> = []
+    @ObservationIgnored private var pendingFavoriteWrites: Set<String> = []
+    @ObservationIgnored private var lastFavoriteWrite: [String: Int] = [:]
+    @ObservationIgnored private(set) var favoriteRevision = 0
 
     /// programID -> (timerId, seriesTimerId). A nil member means no such timer.
     private(set) var timerState: [String: (timerId: String?, seriesTimerId: String?)] = [:]
@@ -32,17 +39,24 @@ final class LiveTimerStore {
 
     private let service: JellyfinLiveTvServiceProtocol
     private let userID: String
+    private let library: LibraryChannelStore?
 
-    init(service: JellyfinLiveTvServiceProtocol, userID: String) {
+    init(service: JellyfinLiveTvServiceProtocol, userID: String, library: LibraryChannelStore? = nil) {
         self.service = service
         self.userID = userID
+        self.library = library
     }
 
     // MARK: - Seeding
 
-    func seedFavorites(from channels: [JellyfinChannel]) {
-        for channel in channels where channel.isFavorite {
-            favoriteChannelIDs.insert(channel.id)
+    func seedFavorites(from channels: [JellyfinChannel], requestedAt revision: Int) {
+        // The channel grid and the guide can fetch independently while a favorite is being saved.
+        for channel in channels {
+            guard let isFavorite = channel.userData?.isFavorite,
+                  !pendingFavoriteWrites.contains(channel.id),
+                  lastFavoriteWrite[channel.id, default: 0] <= revision else { continue }
+            if isFavorite { serverFavorites.insert(channel.id) }
+            else { serverFavorites.remove(channel.id) }
         }
     }
 
@@ -57,7 +71,12 @@ final class LiveTimerStore {
 
     // MARK: - Accessors
 
-    func isFavorite(_ channelID: String) -> Bool { favoriteChannelIDs.contains(channelID) }
+    func isFavorite(_ channelID: String) -> Bool {
+        if LibraryChannel.id(fromGuideID: channelID) != nil {
+            return library?.favoriteChannelIDs.contains(channelID) == true
+        }
+        return serverFavorites.contains(channelID)
+    }
 
     func hasTimer(programID: String) -> Bool {
         let state = timerState[programID]
@@ -78,14 +97,24 @@ final class LiveTimerStore {
     /// Optimistically flip the local set, persist, roll back on failure. Re-sorting happens on the
     /// next fresh load via EnableFavoriteSorting, not live, so scroll and focus stay put.
     func toggleFavorite(channelID: String) {
-        let wasFavorite = favoriteChannelIDs.contains(channelID)
-        if wasFavorite { favoriteChannelIDs.remove(channelID) } else { favoriteChannelIDs.insert(channelID) }
+        if LibraryChannel.id(fromGuideID: channelID) != nil {
+            library?.toggleFavorite(guideID: channelID)
+            return
+        }
+        guard pendingFavoriteWrites.insert(channelID).inserted else { return }
+        let wasFavorite = serverFavorites.contains(channelID)
+        if wasFavorite { serverFavorites.remove(channelID) } else { serverFavorites.insert(channelID) }
         let target = !wasFavorite
         Task {
+            defer {
+                pendingFavoriteWrites.remove(channelID)
+                favoriteRevision += 1
+                lastFavoriteWrite[channelID] = favoriteRevision
+            }
             do {
                 try await service.setFavorite(userID: userID, channelID: channelID, isFavorite: target)
             } catch {
-                if target { favoriteChannelIDs.remove(channelID) } else { favoriteChannelIDs.insert(channelID) }
+                if target { serverFavorites.remove(channelID) } else { serverFavorites.insert(channelID) }
             }
         }
     }

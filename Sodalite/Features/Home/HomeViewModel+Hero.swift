@@ -21,16 +21,19 @@ extension HomeViewModel {
     struct HeroSelection: Equatable {
         let mode: HomeHeroMode
         let excludedLibraries: Set<String>
+        let mobile: Bool
 
         var cacheKey: String {
             FilterCacheKey.Home.hero(mode: mode.rawValue) + HomeHeroLibraries.signature(excludedLibraries)
+                + (mobile ? ".mobile" : "")
         }
     }
 
     var currentHeroSelection: HeroSelection {
         HeroSelection(
             mode: HomeHeroMode.stored(scope: homeScope),
-            excludedLibraries: HomeHeroLibraries.excluded(scope: homeScope)
+            excludedLibraries: HomeHeroLibraries.excluded(scope: homeScope),
+            mobile: surface == .mobileHome
         )
     }
 
@@ -73,7 +76,7 @@ extension HomeViewModel {
     /// with none left out keeps the single unscoped query (Sodalite#238).
     func loadHero(_ selection: HeroSelection) async {
         let mode = selection.mode
-        let query = Self.heroQuery(mode)
+        let query = Self.heroQuery(mode, mobile: selection.mobile)
         let excluded = selection.excludedLibraries
         // Secondaries are raced like every other fan-out, so a dead one cannot hold the banner for
         // the full request timeout (BRW-R202).
@@ -102,7 +105,8 @@ extension HomeViewModel {
             : Array(ordered.prefix(Self.heroLimit))
         // The same titles again leave the banner alone: a new array of the same pages would only
         // ask it to redraw what it already shows.
-        if fresh.map(\.originKey) != heroItems.map(\.originKey) || heroLoaded != selection {
+        if fresh.map(\.originKey) != heroItems.map(\.originKey) || heroLoaded != selection
+            || (selection.mobile && fresh.map(\.localTrailerCount) != heroItems.map(\.localTrailerCount)) {
             heroItems = fresh
         }
         heroLoaded = selection
@@ -146,12 +150,13 @@ extension HomeViewModel {
         }
     }
 
-    static func heroQuery(_ mode: HomeHeroMode) -> ItemQuery {
+    static func heroQuery(_ mode: HomeHeroMode, mobile: Bool = false) -> ItemQuery {
         var query = ItemQuery(
-            includeItemTypes: [.movie, .series],
+            includeItemTypes: mobile && mode == .recentlyAdded ? [.movie] : [.movie, .series],
             limit: heroLimit * 2,
             fields: JellyfinEndpoint.homeRowFields + ",Overview,Genres,OfficialRating,ProductionYear"
         )
+        if mobile { query.fields += ",LocalTrailerCount" }
         switch mode {
         case .recentlyAdded:
             query.sortBy = "DateCreated"

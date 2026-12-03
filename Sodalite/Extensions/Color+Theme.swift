@@ -17,6 +17,8 @@ extension Color {
         static let surface = Color(white: 0.1)
         /// Raised neutral surface (focused guide cells, elevated sheets).
         static let surfaceElevated = Color(white: 0.15)
+        /// Shared fill for episode cards, synopses, and scores on title detail pages.
+        static let titleDetailCardFill = Color.primary.opacity(0.08)
         /// Resume-progress track ON ARTWORK, shared with the Top Shelf renderer. Opaque, and that is
         /// the whole difference from ``trackOnScrim``: over a bright still a translucent track washes
         /// out. See ``NeutralLevel/resumeTrack``.

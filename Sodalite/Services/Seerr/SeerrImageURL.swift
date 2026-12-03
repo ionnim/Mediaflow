@@ -1,12 +1,38 @@
 import Foundation
 
-enum SeerrImageURL {
-    private static let base = URL(string: "https://image.tmdb.org/t/p")!
+nonisolated enum SeerrImageURL: Equatable, Sendable {
+    case direct
+    case proxy(URL)
+    case unavailable
 
-    /// Drops a non-empty TMDB path's leading slash so it can be appended as a single path component. Returns nil for nil/empty input.
-    private static func cleanedPath(_ path: String?) -> String? {
-        guard let path, !path.isEmpty else { return nil }
-        return path.hasPrefix("/") ? String(path.dropFirst()) : path
+    private static let directBase = URL(string: "https://image.tmdb.org/t/p")!
+    private static let proxyPath = "imageproxy/tmdb/t/p"
+
+    /// Image requests to this public route carry neither a Seerr cookie nor a Jellyfin token.
+    static func isProxyURL(_ url: URL) -> Bool {
+        let path = url.path
+        guard let route = path.range(of: "/\(proxyPath)/", options: .backwards) else { return false }
+        return path[route.upperBound...].split(separator: "/").count == 2
+    }
+
+    private func url(path: String?, size: String) -> URL? {
+        guard let path else { return nil }
+        let filename = path.hasPrefix("/") ? String(path.dropFirst()) : path
+        guard !filename.isEmpty, !filename.contains("/"), filename != ".", filename != ".." else { return nil }
+        let base: URL
+        switch self {
+        case .direct:
+            base = Self.directBase
+        case .proxy(let server):
+            guard var components = URLComponents(url: server, resolvingAgainstBaseURL: true) else { return nil }
+            components.query = nil
+            components.fragment = nil
+            guard let server = components.url else { return nil }
+            base = server.appendingPathComponent(Self.proxyPath)
+        case .unavailable:
+            return nil
+        }
+        return base.appendingPathComponent(size).appendingPathComponent(filename)
     }
 
     enum PosterSize: String {
@@ -33,20 +59,17 @@ enum SeerrImageURL {
         }
     }
 
-    static func poster(path: String?, size: PosterSize = .w500) -> URL? {
-        guard let cleaned = cleanedPath(path) else { return nil }
-        return base.appendingPathComponent(size.rawValue).appendingPathComponent(cleaned)
+    func poster(path: String?, size: PosterSize = .w500) -> URL? {
+        url(path: path, size: size.rawValue)
     }
 
-    static func backdrop(path: String?, size: BackdropSize = .w1280) -> URL? {
-        guard let cleaned = cleanedPath(path) else { return nil }
-        return base.appendingPathComponent(size.rawValue).appendingPathComponent(cleaned)
+    func backdrop(path: String?, size: BackdropSize = .w1280) -> URL? {
+        url(path: path, size: size.rawValue)
     }
 
     /// TMDB duotone treatment: collapses a colour logo to white-on-grey so network/studio tiles stay consistent on dark, matching Jellyseerr's CompanyCard.
-    static func duotoneLogo(path: String?) -> URL? {
-        guard let cleaned = cleanedPath(path) else { return nil }
-        return URL(string: "https://image.tmdb.org/t/p/w780_filter(duotone,ffffff,bababa)/\(cleaned)")
+    func duotoneLogo(path: String?) -> URL? {
+        url(path: path, size: "w780_filter(duotone,ffffff,bababa)")
     }
 
     enum ProfileSize: String {
@@ -59,13 +82,11 @@ enum SeerrImageURL {
         }
     }
 
-    static func profile(path: String?, size: ProfileSize = .w185) -> URL? {
-        guard let cleaned = cleanedPath(path) else { return nil }
-        return base.appendingPathComponent(size.rawValue).appendingPathComponent(cleaned)
+    func profile(path: String?, size: ProfileSize = .w185) -> URL? {
+        url(path: path, size: size.rawValue)
     }
 
-    static func logo(path: String?) -> URL? {
-        guard let cleaned = cleanedPath(path) else { return nil }
-        return base.appendingPathComponent("w92").appendingPathComponent(cleaned)
+    func logo(path: String?) -> URL? {
+        url(path: path, size: "w92")
     }
 }

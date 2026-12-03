@@ -45,6 +45,30 @@ struct CatalogFilteredGridView: View {
     }
 
     var body: some View {
+        content
+            .hidesShellTabBar()
+            .navigationDestination(item: $selectedMedia) { media in
+                CatalogDetailView(media: media)
+                    .detailCoverPush()
+            }
+            .task(id: filter) {
+                errorMessage = nil
+                await refreshFirstPage()
+            }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        #if os(iOS)
+        let isLoading = items.isEmpty && errorMessage == nil && (page == 0 || isRefreshing)
+        if items.isEmpty && !isLoading {
+            MobileBrowsePage(title: Text(verbatim: filter.displayName)) { status }
+        } else {
+            MobileHomeArtworkGrid(title: Text(verbatim: filter.displayName), style: .poster, isLoading: isLoading) { size in
+                ForEach(items, id: \.stableKey) { media in itemCard(media, width: size.width) }
+            }
+        }
+        #else
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 Text(filter.displayName)
@@ -53,26 +77,13 @@ struct CatalogFilteredGridView: View {
                     .padding(.horizontal, metrics.gridInset)
                     .padding(.top, 40)
 
-                if items.isEmpty && (isLoadingMore || isRefreshing) {
-                    loadingState
-                } else if let errorMessage, items.isEmpty {
-                    errorState(message: errorMessage)
-                } else if items.isEmpty {
-                    emptyState
+                if items.isEmpty {
+                    status
                 } else {
                     LazyVGrid(columns: columns, spacing: metrics.gridSpacing) {
                         // stableKey not id: TMDB ids collide across movie/tv and streaming-service grids concatenate both result sets.
                         ForEach(items, id: \.stableKey) { media in
-                            FocusableCard(
-                                action: { selectedMedia = media }
-                            ) { focused in
-                                SeerrMediaCard(media: media, isFocused: focused)
-                            }
-                            .onAppear {
-                                if shouldPaginate(after: media) {
-                                    Task { await loadMore() }
-                                }
-                            }
+                            itemCard(media)
                         }
                     }
                     .padding(.horizontal, metrics.gridInset)
@@ -90,15 +101,23 @@ struct CatalogFilteredGridView: View {
             }
         }
         .ignoresSafeArea(edges: .bottom)
-        .hidesShellTabBar()
-        .navigationDestination(item: $selectedMedia) { media in
-            CatalogDetailView(media: media)
-                .detailCoverPush()
+        #endif
+    }
+
+    @ViewBuilder
+    private var status: some View {
+        if isLoadingMore || isRefreshing { loadingState }
+        else if let errorMessage { errorState(message: errorMessage) }
+        else { emptyState }
+    }
+
+    private func itemCard(_ media: SeerrMedia, width: CGFloat? = nil) -> some View {
+        FocusableCard(action: { selectedMedia = media }, exposesButtonSemantics: width != nil) { focused in
+            SeerrMediaCard(media: media, isFocused: focused, presentation: width == nil ? .standard : .artworkOnly,
+                           artworkWidth: width)
         }
-        .task(id: filter) {
-            errorMessage = nil
-            // Grid already on screen (hydrated in init); just fire the background page-1 refresh.
-            await refreshFirstPage()
+        .onAppear {
+            if shouldPaginate(after: media) { Task { await loadMore() } }
         }
     }
 
@@ -177,6 +196,8 @@ struct CatalogFilteredGridView: View {
     /// Dispatches to the filter's discover endpoint(s). Streaming-service fans out movies + tv in parallel and merges; others are single-endpoint.
     private func fetchPage(_ page: Int) async throws -> SeerrDiscoverResult {
         switch filter {
+        case .browse(let section):
+            return try await dependencies.seerrDiscoverService.browse(section, page: page)
         case .movieGenre(let id, _):
             return try await dependencies.seerrDiscoverService
                 .moviesByGenre(genreID: id, page: page)

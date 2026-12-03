@@ -65,6 +65,7 @@ final class CatalogViewModel {
     var isLoadingDiscover = false
     var isLoadingRequests = false
     var errorMessage: String?
+    var myRequestsError: String?
     /// The admin queue's own load failure. It used to land in `errorMessage`, which this view never
     /// reads, so a failed load looked like an empty queue (CAT-206).
     var allRequestsError: String?
@@ -74,17 +75,36 @@ final class CatalogViewModel {
     private let mediaService: SeerrMediaServiceProtocol
     /// Scope for the cached discover pages. Seerr's data is TMDB-shaped, but its session is per Jellyfin identity, so the pages belong to one profile like the Home tiles do. nil leaves them uncached.
     private let cacheIdentity: CacheIdentity?
+    private let requiresRequesterMatch: Bool
+
+    #if os(iOS)
+    func mobileProviders(isStudio: Bool) -> [CatalogProvider] {
+        let providers = isStudio ? CatalogProviders.studios : CatalogProviders.networks
+        let hidden = isStudio ? hiddenStudioIDs : hiddenNetworkIDs
+        return providers.filter { !hidden.contains($0.id) }
+    }
+
+    var mobileSections: [CatalogBrowseSection: [SeerrMedia]] = [:]
+    var watchlist: [SeerrMedia] = []
+    var isLoadingWatchlist = false
+    var watchlistIsReady = false
+    var watchlistLoadError: String?
+    var watchlistChangeError: String?
+    private(set) var changingWatchlistKeys = Set<String>()
+    #endif
 
     init(
         discoverService: SeerrDiscoverServiceProtocol,
         requestService: SeerrRequestServiceProtocol,
         mediaService: SeerrMediaServiceProtocol,
-        cacheIdentity: CacheIdentity? = nil
+        cacheIdentity: CacheIdentity? = nil,
+        requiresRequesterMatch: Bool = false
     ) {
         self.discoverService = discoverService
         self.requestService = requestService
         self.mediaService = mediaService
         self.cacheIdentity = cacheIdentity
+        self.requiresRequesterMatch = requiresRequesterMatch
     }
 
     // MARK: - Request enrichment
@@ -107,7 +127,7 @@ final class CatalogViewModel {
         }
     }
 
-    func posterURL(for request: SeerrRequest) -> URL? {
+    func posterURL(for request: SeerrRequest, using imageURLs: SeerrImageURL) -> URL? {
         guard let tmdbID = request.media?.tmdbId else { return nil }
         let path: String?
         switch request.type {
@@ -115,8 +135,136 @@ final class CatalogViewModel {
         case .tv:     path = requestTVDetails[tmdbID]?.posterPath
         case .person, .unknown: path = nil
         }
-        return SeerrImageURL.poster(path: path, size: .w342)
+        return imageURLs.poster(path: path, size: .w342)
     }
+
+    #if os(iOS)
+    func loadMobileDiscover() async {
+        guard !isLoadingDiscover else { return }
+        isLoadingDiscover = true
+        errorMessage = nil
+        defer { isLoadingDiscover = false }
+
+        async let genres: Void = loadGenres()
+        let sections: [CatalogBrowseSection] = [
+            .trending, .hiddenGems, .upcomingMovies, .audienceFavoritesTV, .upcomingTV
+        ]
+        await withTaskGroup(of: (CatalogBrowseSection, Result<SeerrDiscoverResult, Error>).self) { group in
+            for section in sections {
+                group.addTask { [discoverService] in
+                    do {
+                        return (section, .success(try await discoverService.browse(section, page: 1)))
+                    } catch {
+                        return (section, .failure(error))
+                    }
+                }
+            }
+            for await (section, result) in group where !Task.isCancelled {
+                switch result {
+                case .success(let page):
+                    var seen = Set<String>()
+                    let items = page.results.filter {
+                        ($0.mediaType == .movie || $0.mediaType == .tv) && seen.insert($0.stableKey).inserted
+                    }
+                    mobileSections[section] = items
+                    if let cacheIdentity {
+                        FilterCache.shared.setCatalogPage(items, totalPages: page.totalPages,
+                            filterKey: CatalogFilter.browse(section).cacheKey, identity: cacheIdentity)
+                    }
+                case .failure(let error):
+                    if section == .trending { errorMessage = ErrorText.user(for: error) }
+                }
+            }
+        }
+        await genres
+        guard !Task.isCancelled else { return }
+        await loadProviderBackdrops(usesTVNetworks: true)
+    }
+
+    func loadWatchlist() async {
+        guard !isLoadingWatchlist, changingWatchlistKeys.isEmpty else { return }
+        isLoadingWatchlist = true
+        watchlistLoadError = nil
+        defer { isLoadingWatchlist = false }
+
+        do {
+            let first = try await discoverService.watchlist(page: 1)
+            var entries = first.results
+            if first.totalPages > 1 {
+                for page in 2...first.totalPages {
+                    try Task.checkCancellation()
+                    entries += try await discoverService.watchlist(page: page).results
+                }
+            }
+            try Task.checkCancellation()
+            var keys = Set<String>()
+            watchlist = entries.compactMap { entry in
+                guard let id = entry.tmdbId, id > 0, entry.mediaType == .movie || entry.mediaType == .tv else {
+                    return nil
+                }
+                let media = SeerrMedia.stub(tmdbID: id, mediaType: entry.mediaType, title: entry.title)
+                return keys.insert(media.stableKey).inserted ? media : nil
+            }
+            watchlistIsReady = true
+        } catch {
+            if !Task.isCancelled { watchlistLoadError = ErrorText.user(for: error) }
+        }
+    }
+
+    func toggleWatchlist(_ media: SeerrMedia) async {
+        let key = media.stableKey
+        guard watchlistIsReady, !isLoadingWatchlist, changingWatchlistKeys.insert(key).inserted else { return }
+        defer { changingWatchlistKeys.remove(key) }
+        let saved = watchlist.contains(media)
+        do {
+            try await discoverService.setWatchlisted(media, saved: !saved)
+            if saved {
+                watchlist.removeAll { $0 == media }
+            } else {
+                watchlist.insert(media, at: 0)
+            }
+        } catch {
+            if !Task.isCancelled { watchlistChangeError = ErrorText.user(for: error) }
+        }
+    }
+
+    func genrePosters(for filter: CatalogFilter) async -> [String] {
+        await Self.genrePosters(for: filter, discoverService: discoverService, cacheIdentity: cacheIdentity)
+    }
+
+    static func genrePosters(for filter: CatalogFilter, discoverService: SeerrDiscoverServiceProtocol,
+                             cacheIdentity: CacheIdentity?) async -> [String] {
+        if let cacheIdentity,
+           let cached = FilterCache.shared.catalogPage(filterKey: filter.cacheKey, identity: cacheIdentity) {
+            return Self.posterPaths(in: cached.items)
+        }
+        let result: SeerrDiscoverResult?
+        switch filter {
+        case .movieGenre(let id, _):
+            result = try? await discoverService.moviesByGenre(genreID: id, page: 1)
+        case .tvGenre(let id, _):
+            result = try? await discoverService.tvByGenre(genreID: id, page: 1)
+        default:
+            return []
+        }
+        guard let result, !Task.isCancelled else { return [] }
+        if let cacheIdentity {
+            FilterCache.shared.setCatalogPage(result.results, totalPages: result.totalPages,
+                                             filterKey: filter.cacheKey, identity: cacheIdentity)
+        }
+        return Self.posterPaths(in: result.results)
+    }
+
+    private static func posterPaths(in items: [SeerrMedia]) -> [String] {
+        var paths: [String] = []
+        for item in items {
+            guard let path = item.posterPath, !path.isEmpty, !paths.contains(path) else { continue }
+            paths.append(path)
+            if paths.count == 2 { break }
+        }
+        return paths
+    }
+    #endif
 
     func loadDiscover() async {
         // First-page bulk load of every row in parallel; later pages via loadMore(row:) on demand.
@@ -163,7 +311,7 @@ final class CatalogViewModel {
         if let tv { tvGenres = tv }
     }
 
-    private func loadProviderBackdrops() async {
+    private func loadProviderBackdrops(usesTVNetworks: Bool = false) async {
         // One fetch per provider/studio, doing two jobs: (1) pull a sample backdrop (page 1, default sort) for the tile hero image; (2) persist page 1 to FilterCache under the exact key CatalogDiscoverView's empty-tile-hide filter checks, so region-empty providers (Hulu/Peacock outside US, Hotstar outside India) drop on first render instead of after one tap.
         // Watch-provider streamers fetch movies + tv in parallel and merge (same shape as a tile tap, so the cache hit is exact); broadcast-only entries (ABC, NBC, CBS) fall back to the TV-network endpoint.
         let region = Locale.current.region?.identifier ?? "US"
@@ -172,7 +320,7 @@ final class CatalogViewModel {
         var hiddenNetworks: Set<Int> = []
         for provider in CatalogProviders.networks {
             let key: String
-            if let id = provider.tmdbWatchProviderID {
+            if !usesTVNetworks, let id = provider.tmdbWatchProviderID {
                 key = FilterCacheKey.Catalog.streamingService(watchProviderID: id, region: region)
             } else {
                 key = FilterCacheKey.Catalog.tvNetwork(id: provider.id)
@@ -201,7 +349,7 @@ final class CatalogViewModel {
         ) { group in
             for provider in CatalogProviders.networks {
                 group.addTask { [discoverService] in
-                    if let watchID = provider.tmdbWatchProviderID {
+                    if !usesTVNetworks, let watchID = provider.tmdbWatchProviderID {
                         async let moviesTask = try? discoverService.moviesByWatchProvider(
                             providerID: watchID, region: region, page: 1
                         )
@@ -358,8 +506,9 @@ final class CatalogViewModel {
     }
 
     func loadMyRequests(userID: Int) async {
+        guard !isLoadingRequests else { return }
         isLoadingRequests = true
-        errorMessage = nil
+        myRequestsError = nil
         myRequestsUserID = userID
         myRequestsSkip = 0
         myRequestsTotal = 0
@@ -372,13 +521,14 @@ final class CatalogViewModel {
                 skip: 0,
                 sort: .added
             )
-            myRequests = result.results
+            let requests = ownRequests(in: result.results, userID: userID)
+            myRequests = requests
             myRequestsTotal = result.pageInfo.results
             myRequestsSkip = result.results.count
             // Background enrichment; list renders immediately with placeholders, swaps to real metadata as fetches return.
-            Task { await enrichRequestMetadata(for: result.results) }
+            Task { await enrichRequestMetadata(for: requests) }
         } catch {
-            errorMessage = ErrorText.user(for: error)
+            myRequestsError = ErrorText.user(for: error)
         }
     }
 
@@ -386,7 +536,7 @@ final class CatalogViewModel {
     /// page, so the tab must paginate instead of capping at the first 50.
     func loadMoreMyRequests() async {
         guard let userID = myRequestsUserID,
-              myRequests.count < myRequestsTotal,
+              myRequestsSkip < myRequestsTotal,
               !isLoadingMoreRequests,
               !isLoadingRequests else { return }
         isLoadingMoreRequests = true
@@ -401,7 +551,8 @@ final class CatalogViewModel {
             )
             // Dedupe against the visible list: Seerr repeats records across adjacent pages when status counts shift between fetches.
             let existing = Set(myRequests.map(\.id))
-            let additions = result.results.filter { !existing.contains($0.id) }
+            let additions = ownRequests(in: result.results, userID: userID)
+                .filter { !existing.contains($0.id) }
             myRequests.append(contentsOf: additions)
             myRequestsTotal = result.pageInfo.results
             myRequestsSkip += result.results.count
@@ -409,6 +560,10 @@ final class CatalogViewModel {
         } catch {
             // Mid-scroll error stays silent; the visible page remains.
         }
+    }
+
+    private func ownRequests(in requests: [SeerrRequest], userID: Int) -> [SeerrRequest] {
+        requiresRequesterMatch ? requests.filter { $0.requestedBy?.id == userID } : requests
     }
 
     private func enrichRequestMetadata(for requests: [SeerrRequest]) async {

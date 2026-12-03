@@ -313,7 +313,7 @@ private struct BoolPillRow: View {
         }
         .padding(.horizontal, 24)
         .padding(.vertical, 16)
-        // Background + stroke read `.tint` from the environment (SodaliteApp's WindowGroup .tint(effectiveTint(...))). Never Color.accentColor: that reads the static AccentColor asset (hard-coded blue), not the per-session tint.
+        // The background and stroke follow the active profile's window tint.
         .background(
             RoundedRectangle(cornerRadius: 16)
                 .fill(focused ? AnyShapeStyle(TintShapeStyle.tint.opacity(0.18)) : AnyShapeStyle(Color.Theme.restFill))

@@ -63,6 +63,50 @@ struct PersonLibraryTests {
         #expect(PersonLibrary.matchPerson(in: candidates, name: "   ", tmdbID: nil) == nil)
     }
 
+    @Test func searchPresentsOneLocalizedCardAndKeepsTheNamesakeSeparate() throws {
+        let english = LibraryPerson(try person("en", "Robert Pattinson", tmdb: 11288))
+        let russian = LibraryPerson(try person("ru", "Роберт Паттинсон", tmdb: 11288))
+        let namesake = LibraryPerson(try person("other", "Роберт Паттинсон", tmdb: 12345))
+        let snapshot = PersonDirectory.Snapshot(fetchedAt: .now, people: [english, russian, namesake])
+        let directory = PersonDirectory(snapshot)
+        let catalog = [SeerrPersonSearchResult(id: 11288, name: "Robert Pattinson")]
+
+        let latin = PersonSearchHit.merge(local: [english], catalog: catalog, directory: directory, russian: true)
+        let cyrillic = PersonSearchHit.merge(local: [russian, namesake], catalog: catalog, directory: directory, russian: true)
+
+        #expect(latin.count == 1)
+        #expect(latin.first?.name == "Роберт Паттинсон")
+        #expect(latin.first?.person?.id == "ru")
+        #expect(latin.first?.catalog?.id == 11288)
+        #expect(Set(latin.first?.people.map(\.id) ?? []) == ["en", "ru"])
+        #expect(cyrillic.count == 2)
+        #expect(cyrillic.first?.id == latin.first?.id)
+    }
+
+    @Test func localAliasesWithDistinctIdentitiesAreNotJoinedByPublishedNames() throws {
+        let english = LibraryPerson(try person("en", "Tom Hanks", tmdb: 31))
+        let russian = LibraryPerson(try person("ru", "Том Хэнкс", tmdb: 999))
+        let matches = PersonLibrary.aliases(of: english, in: [russian], catalogID: english.identity,
+                                             names: ["Том Хэнкс"])
+        #expect(matches.map(\.id) == ["en"])
+    }
+
+    @Test func articlesComeFromBothPersonIDsWithEpisodesBeyondTheFirstPage() async throws {
+        let spy = ItemsSpy()
+        let englishFilm = try item("english", type: "Movie")
+        let russianFilm = try item("russian", type: "Movie")
+        let episodes = try (0...PersonLibrary.pageSize).map { try item("e\($0)", type: "Episode") }
+        spy.itemsByPerson = [
+            "en": [.movie: [englishFilm], .episode: Array(episodes.dropLast())],
+            "ru": [.movie: [russianFilm, englishFilm], .episode: Array(episodes.suffix(1))],
+        ]
+        let results = await PersonLibrary.load(itemService: spy, userID: "u", personIDs: ["ru", "en", "ru"])
+        #expect(results.movies.map(\.id) == ["english", "russian"])
+        #expect(results.episodes.map(\.id) == episodes.map(\.id))
+        #expect(spy.queries.filter { $0.ids == nil }.allSatisfy { $0.personIDs == ["en", "ru"] })
+        #expect(spy.queries.contains { $0.includeItemTypes == [.episode] && $0.startIndex == PersonLibrary.pageSize })
+    }
+
     // MARK: - resolvePersonID
 
     @Test func knownJellyfinIDSkipsTheNameSearch() async throws {
@@ -111,7 +155,24 @@ struct PersonLibraryTests {
         #expect(!results.isEmpty)
         #expect(spy.queries.count == 3)
         #expect(spy.queries.allSatisfy { $0.personIDs == ["p1"] })
-        #expect(spy.queries.allSatisfy { $0.limit == PersonLibrary.rowLimit })
+        #expect(spy.queries.allSatisfy { $0.limit == PersonLibrary.pageSize })
+    }
+
+    @Test func expandedShelvesIncludeLaterFilmsAndSeriesWithGuestAppearances() async throws {
+        let spy = ItemsSpy()
+        let films = try (0...PersonLibrary.pageSize).map { try item("m\($0)", type: "Movie") }
+        let guestEpisode = try JSONDecoder().decode(
+            JellyfinItem.self,
+            from: Data(#"{"Id":"e1","Name":"Guest episode","Type":"Episode","SeriesId":"guest-show"}"#.utf8)
+        )
+        spy.itemsByType = [.movie: films, .episode: [guestEpisode]]
+        spy.itemsByID = ["guest-show": try item("guest-show", type: "Series")]
+
+        let results = await PersonLibrary.load(itemService: spy, userID: "u", personID: "p1")
+
+        #expect(results.movies.map(\.id) == films.map(\.id))
+        #expect(results.series.map(\.id) == ["guest-show"])
+        #expect(spy.queries.contains { $0.includeItemTypes == [.movie] && $0.startIndex == PersonLibrary.pageSize })
     }
 
     /// One failing row must not take the other two with it.
@@ -190,9 +251,12 @@ struct PersonLibraryTests {
         var throwOnPersonSearch = false
         var personSearches: [String] = []
         var itemsByType: [ItemType: [JellyfinItem]] = [:]
+        var itemsByID: [String: JellyfinItem] = [:]
         var throwForTypes: Set<ItemType> = []
         var queries: [ItemQuery] = []
         var details: [String: JellyfinItem] = [:]
+        var itemsByPerson: [String: [ItemType: [JellyfinItem]]] = [:]
+        var directory: PersonDirectory?
 
         func getItemDetail(userID: String, itemID: String) async throws -> JellyfinItem {
             guard let item = details[itemID] else { throw Boom() }
@@ -212,8 +276,13 @@ struct PersonLibraryTests {
             queries.append(query)
             let type = query.includeItemTypes?.first
             if let type, throwForTypes.contains(type) { throw Boom() }
-            let items = type.flatMap { itemsByType[$0] } ?? []
-            return JellyfinItemsResponse(items: items, totalRecordCount: items.count)
+            let personItems = type.map { type in
+                (query.personIDs ?? []).flatMap { itemsByPerson[$0]?[type] ?? [] }
+            } ?? []
+            let items = query.ids.map { ids in ids.compactMap { itemsByID[$0] } }
+                ?? (!itemsByPerson.isEmpty ? personItems : type.flatMap { itemsByType[$0] } ?? [])
+            let page = items.dropFirst(query.startIndex ?? 0).prefix(query.limit ?? items.count)
+            return JellyfinItemsResponse(items: Array(page), totalRecordCount: items.count)
         }
         func findByTmdbID(userID: String, tmdbID: Int, searchTerm: String?) async throws -> JellyfinItem? { nil }
         func findByProviderIDs(userID: String, tmdbID: Int?, tvdbID: Int?, imdbID: String?, includeItemTypes: [ItemType], searchTerm: String?) async throws -> JellyfinItem? { nil }
@@ -222,6 +291,7 @@ struct PersonLibraryTests {
             if throwOnPersonSearch { throw Boom() }
             return persons
         }
+        func peopleDirectory(userID: String, serverID: String, refresh: Bool) async -> PersonDirectory? { directory }
         func deleteItem(itemID: String) async throws {}
 
         private struct Boom: Error {}

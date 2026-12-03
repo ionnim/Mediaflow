@@ -265,6 +265,15 @@ final class PlayerViewModel {
     }
     var activeSpeedIndex: Int = 2
 
+    var visibleSpeedIndex: Int? {
+        #if os(iOS)
+        if isHoldingDoubleSpeed { return nil }
+        #endif
+        guard Self.speedOptions.indices.contains(activeSpeedIndex),
+              Self.speedOptions[activeSpeedIndex] != 1 else { return nil }
+        return activeSpeedIndex
+    }
+
     // Tracks
     var subtitleCues: [SubtitleCue] = [] {
         didSet {
@@ -483,6 +492,19 @@ final class PlayerViewModel {
     var queueIndex: Int = 0
 
     var isQueuePlayback: Bool { !playQueue.isEmpty }
+
+    /// The guide and this session use the same immutable lineup until the viewer tunes again.
+    let libraryPlayback: LibraryChannelPlaybackContext?
+    var libraryChannel: LibraryChannelSchedule? { libraryPlayback?.schedule }
+    private(set) var libraryChannelProgram: LibraryChannelProgram?
+    @ObservationIgnored private var libraryChannelBoundary: Timer?
+    @ObservationIgnored private var libraryClockChanges: AnyCancellable?
+    @ObservationIgnored private var libraryChannelWasPaused = false
+
+    var isLibraryChannelPaused: Bool {
+        libraryChannel != nil && errorMessage == nil &&
+            (libraryChannelWasPaused || (hasStartedPlaying && player.state == .paused))
+    }
 
     var nextEpisode: JellyfinItem?
     var showNextEpisodeOverlay = false
@@ -905,8 +927,6 @@ final class PlayerViewModel {
         playedWhileReportsHeld = true
     }
     var hasReportedStart = false
-    /// The last play/pause state sent to Trakt, keyed by item so an auto-advance starts clean.
-    var traktScrobbleState: (itemID: String, playing: Bool)?
     var hasStartedPlaying = false
     /// Resume position, used as minimum for progress reports so Jellyfin doesn't reset progress on early stop.
     var resumePositionTicks: Int64 = 0
@@ -1127,6 +1147,7 @@ final class PlayerViewModel {
         preferredMediaSourceID: String? = nil,
         launchTrackPick: LaunchTrackPick? = nil,
         playQueue: [JellyfinItem] = [],
+        libraryPlayback: LibraryChannelPlaybackContext? = nil,
         isLiveSession: Bool = false,
         liveChannel: JellyfinChannel? = nil,
         liveProgram: JellyfinProgram? = nil,
@@ -1158,6 +1179,7 @@ final class PlayerViewModel {
         self.launchItemID = item.id
         self.launchTrackPick = launchTrackPick
         self.playQueue = playQueue
+        self.libraryPlayback = libraryPlayback
         self.queueIndex = 0
         self.isLiveSession = isLiveSession
         self.liveChannel = liveChannel
@@ -1186,6 +1208,61 @@ final class PlayerViewModel {
     func beginPlayback() {
         loadTask?.cancel()
         loadTask = Task { [weak self] in await self?.startPlayback() }
+    }
+
+    private func followLibraryChannelBoundary(at date: Date) {
+        libraryChannelBoundary?.invalidate()
+        let generation = sessionGeneration
+        let boundary = Timer(fire: date, interval: 0, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.sessionGeneration == generation, !self.isLibraryChannelPaused else { return }
+                self.retuneLibraryChannel()
+            }
+        }
+        libraryChannelBoundary = boundary
+        RunLoop.main.add(boundary, forMode: .common)
+        // A backward adjustment can put us in a previous slot before this timer is due.
+        // Time zone changes only reformat the guide and leave absolute dates intact.
+        if libraryClockChanges == nil {
+            libraryClockChanges = NotificationCenter.default.publisher(for: .NSSystemClockDidChange)
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] _ in
+                    guard let self, !self.isLibraryChannelPaused else { return }
+                    self.retuneLibraryChannel()
+                }
+        }
+    }
+
+    /// Also used on retry and foreground return. Finish cancelling the preceding load before
+    /// reusing the engine, including a PlaybackInfo request that straddled the slot boundary.
+    func retuneLibraryChannel() {
+        guard libraryChannel != nil, !isTearingDown else { return }
+        libraryChannelBoundary?.invalidate()
+        let previousLoad = loadTask
+        previousLoad?.cancel()
+        loadTask = Task { @MainActor [weak self] in
+            await previousLoad?.value
+            guard let self, !Task.isCancelled, !self.isTearingDown else { return }
+            self.cancellables.removeAll()
+            self.stopProgressReporting()
+            self.player.pause()
+            self.makeServerSessionClose(positionTicks: self.currentPositionTicks, reportsPosition: false)()
+            self.playSessionID = nil
+            self.cachedPlaybackInfo = nil
+            self.resetSessionState(.sameItemReload)
+            await self.startPlayback()
+        }
+    }
+
+    private func showFollowingLibraryProgram() {
+        guard let program = libraryChannelProgram,
+              let next = libraryChannel?.programs(at: program.end, count: 1).first,
+              let message = errorMessage else { return }
+        let time = next.start.formatted(date: .omitted, time: .shortened)
+        let following = String(localized: "livetv.channelList.next \(next.title) \(time)")
+        errorMessage = message + "\n" + following
+        canRetryAfterOutage = true
+        errorFocus = .initial(hasRetry: true)
     }
 
     /// Chapters sorted by start position, each entry paired with its index in the server's original
@@ -1321,6 +1398,9 @@ final class PlayerViewModel {
     func startPlayback() async {
         // A launch cancelled before it ran (stop, remove or zap in the same turn) must not undo that stop.
         guard !Task.isCancelled else { return }
+        #if os(iOS)
+        endDoubleSpeedHold()
+        #endif
         sessionGeneration += 1
         isTearingDown = false
         didStopPlayback = false
@@ -1349,6 +1429,34 @@ final class PlayerViewModel {
         }
         hostLoadActive = true
         clearError()
+        if let libraryChannel {
+            let now = Date()
+            guard let program = libraryChannel.programs(at: now, count: 1).first else {
+                setError(from: PlayerEngineError.noSource)
+                hostLoadActive = false
+                return
+            }
+            if program.start > now {
+                libraryChannelProgram = nil
+                hasStartedPlaying = false
+                libraryChannelWasPaused = false
+                followLibraryChannelBoundary(at: program.start)
+                errorIcon = "clock"
+                errorTitle = "Пауза в эфире"
+                errorMessage = "Эфир продолжится в \(program.start.formatted(date: .omitted, time: .shortened))."
+                hostLoadActive = false
+                return
+            }
+            if item.id != program.item.id || (libraryChannelProgram != nil && libraryChannelProgram?.start != program.start) {
+                resetSessionState(.itemSwitch(to: program.item))
+            }
+            libraryChannelProgram = program
+            // Replacing a stream can briefly publish .paused before its first .playing event.
+            // A previous stream's start flag would turn that into a viewer pause and retune again.
+            hasStartedPlaying = false
+            libraryChannelWasPaused = false
+            followLibraryChannelBoundary(at: program.end)
+        }
         lastIngestError = nil
         lastTunerOpenError = nil
         tileRefusal = nil
@@ -1464,26 +1572,6 @@ final class PlayerViewModel {
             }
             configureScrubPreview(source: source)
 
-            let startPos: Double?
-            // A retry after a source outage resumes where the outage hit: the item's server-side progress
-            // is up to a reporting interval stale, and the report that would have fixed that is exactly the
-            // one the dead server never received.
-            if let override = resumeOverrideSeconds, override > 0 {
-                startPos = override
-                resumePositionTicks = Int64(override * 10_000_000)
-                resumeOverrideSeconds = nil
-            } else if isLocalSession {
-                startPos = localStartTicks?.ticksToSeconds
-                resumePositionTicks = localStartTicks ?? 0
-            } else if !startFromBeginning,
-               let ticks = item.userData?.playbackPositionTicks, ticks > 0 {
-                startPos = ticks.ticksToSeconds
-                resumePositionTicks = ticks
-            } else {
-                startPos = nil
-                resumePositionTicks = 0
-            }
-
             // Stage title/description as externalMetadata BEFORE engine.load (applied pre-replaceCurrentItem);
             // cover follows async post-load via refreshExternalMetadataWithArtwork(); AVKit re-reads it.
             stageInitialNowPlayingMetadata()
@@ -1552,6 +1640,31 @@ final class PlayerViewModel {
                 hostLoadActive = false
                 return
             }
+            let startPos: Double?
+            // A retry after a source outage resumes where the outage hit: the item's server-side progress
+            // is up to a reporting interval stale, and the report that would have fixed that is exactly the
+            // one the dead server never received.
+            if let program = libraryChannelProgram {
+                let elapsed = max(0, Date().timeIntervalSince(program.start))
+                startPos = elapsed
+                resumePositionTicks = Int64(elapsed * 10_000_000)
+                resumeOverrideSeconds = nil
+            } else if let override = resumeOverrideSeconds, override > 0 {
+                startPos = override
+                resumePositionTicks = Int64(override * 10_000_000)
+                resumeOverrideSeconds = nil
+            } else if isLocalSession {
+                startPos = localStartTicks?.ticksToSeconds
+                resumePositionTicks = localStartTicks ?? 0
+            } else if !startFromBeginning,
+               let ticks = item.userData?.playbackPositionTicks, ticks > 0 {
+                startPos = ticks.ticksToSeconds
+                resumePositionTicks = ticks
+            } else {
+                startPos = nil
+                resumePositionTicks = 0
+            }
+
             try await player.load(
                 url: url,
                 startPosition: startPos,
@@ -1631,10 +1744,11 @@ final class PlayerViewModel {
             // Cover fetch is async post-load; engine writes externalMetadata to the live item and the session republishes.
             Task { [weak self] in await self?.refreshExternalMetadataWithArtwork() }
             await reportStart()
+            guard !Task.isCancelled, !isTearingDown else { return }
             startProgressReporting()
 
             // Background fetch, doesn't block start; the next tick resolves the skip pill once the markers land.
-            if !isLocalSession || serverReachability() == .reachable {
+            if libraryChannel == nil, !isLocalSession || serverReachability() == .reachable {
                 Task { [weak self] in await self?.loadEpisodeSegments() }
             }
             // Sodalite#87: learn once per server which codec it transcodes in, so the quality picker's
@@ -1670,6 +1784,9 @@ final class PlayerViewModel {
             } else if isLiveSession && !(error is APIError) {
                 // Engine-level live open failure (probe fail-fast): friendly message, APIErrors keep their trio.
                 setLiveChannelUnavailableError(info: engineInfo)
+            } else if libraryChannel != nil {
+                setStartError(error, engineInfo: engineInfo)
+                showFollowingLibraryProgram()
             } else if !isLocalSession,
                       ReplacedItemRecoveryTrigger.serverAnswered(hostError: error, engineError: engineInfo),
                       beginReplacedItemRecovery(
@@ -1759,8 +1876,11 @@ final class PlayerViewModel {
 
         // The same resolution the successor warm uses, so the URL this opens and the URL that
         // was warmed for it are the same string (AetherEngine#551 adopts by exact URL).
+        let prefersChannelTranscode = libraryChannel != nil &&
+            effectiveStreamingQuality.bites(sourceBitrate: source.bitrate)
         guard let resolved = PlaybackStreamSelection.resolve(
-            itemID: item.id, source: source, using: playbackService
+            itemID: item.id, source: source, using: playbackService,
+            prefersTranscode: prefersChannelTranscode
         ) else {
             throw PlayerEngineError.noURL
         }
@@ -1812,6 +1932,9 @@ final class PlayerViewModel {
     /// opt into a 90s timeout so the position write survives a slow origin.
     func stopPlayback() {
         guard !didStopPlayback else { return }
+        #if os(iOS)
+        endDoubleSpeedHold()
+        #endif
         didStopPlayback = true
         sessionGeneration += 1
         // Latch teardown + cancel the in-flight launch (re-checked after every await in startPlayback;
@@ -1820,6 +1943,9 @@ final class PlayerViewModel {
         isTearingDown = true
         loadTask?.cancel()
         loadTask = nil
+        libraryChannelBoundary?.invalidate()
+        libraryChannelBoundary = nil
+        libraryClockChanges = nil
         finishPrerollWait(.tornDown)
         stopProgressReporting()
         progressReportOnDemandTask?.cancel()
@@ -1865,7 +1991,7 @@ final class PlayerViewModel {
         // Capture position BEFORE stopping: player.stop() resets currentTime to 0. Completion-aware,
         // so leaving by hand during the credits files the episode as watched instead of parking it on
         // the Continue Watching shelf with a nearly full bar.
-        let finalTicks = completionAwarePositionTicks
+        let finalTicks = libraryChannel == nil ? completionAwarePositionTicks : currentPositionTicks
         let closeServerSession = makeServerSessionClose(positionTicks: finalTicks,
                                                         reportsPosition: !stopReportVetoed && SuspendedSessionReturn.stopMayReport(
                                                             held: progressReportsHeldForSuspension,
@@ -1884,7 +2010,9 @@ final class PlayerViewModel {
     /// `player.stop()` and the tuner release in between clear what the report needs.
     func makeServerSessionClose(positionTicks finalTicks: Int64, reportsPosition: Bool = true,
                                 refreshesShelf: Bool = true) -> () -> Void {
-        if hasStartedPlaying, reportsPosition {
+        let isLibraryChannel = libraryChannel != nil
+        let writesProgress = reportsPosition && !isLibraryChannel
+        if hasStartedPlaying, writesProgress {
             recordLocalProgress(positionTicks: finalTicks, played: hasReachedEndOfContent)
         }
         // Snapshot the payload + service and detach with a STRONG capture: a [weak self] task could be
@@ -1894,7 +2022,7 @@ final class PlayerViewModel {
         // profile changes in between (audit LTM-R201).
         let svc = DependencyContainer.shared.sessionBoundReportService(for: playbackService)
         let stopReport = PlaybackStopReport(
-            itemId: item.id,
+            itemId: isLibraryChannel ? nil : item.id,
             mediaSourceId: mediaSourceID,
             playSessionId: playSessionID,
             positionTicks: finalTicks,
@@ -1907,10 +2035,10 @@ final class PlayerViewModel {
         let sessionToKill = playSessionID
         // No start went out (Back before PlaybackInfo answered, or a load that failed), so the server
         // has no session to close, and a stop here would write position 0 over the resume point.
-        let sendsStopReport = hasReportedStart && reportsPosition
-        if sendsStopReport { traktScrobble(.stop, positionTicks: finalTicks) }
+        let sendsStopReport = hasReportedStart && (writesProgress || isLibraryChannel)
         let seriesID = item.seriesId
         let serverID = item.serverID
+        let reportUserID = userID
         let reportWork: @Sendable () async -> Void = {
             if sendsStopReport {
                 await Self.deliverStop(stopReport, seriesID: seriesID, serverID: serverID, service: svc,
@@ -1923,7 +2051,9 @@ final class PlayerViewModel {
             }
         }
         return {
-            if stopReport.liveStreamId != nil {
+            if isLibraryChannel {
+                Self.enqueueLibraryChannelReport(service: svc, userID: reportUserID, reportWork)
+            } else if stopReport.liveStreamId != nil {
                 LiveTunerGate.shared.close(reportWork)
             } else {
                 Task.detached { await reportWork() }
@@ -1990,6 +2120,13 @@ final class PlayerViewModel {
                 guard let self else { return }
                 switch state {
                 case .playing:
+                    // The system can resume playback from PiP or Control Center. Like the
+                    // in-app Play button, it rejoins the current slot after a viewer pause.
+                    if self.libraryChannelWasPaused {
+                        self.libraryChannelWasPaused = false
+                        self.retuneLibraryChannel()
+                        return
+                    }
                     self.noteEngineStateWhileHeld(state)
                     let firstPlay = !self.hasStartedPlaying
                     self.hasStartedPlaying = true
@@ -2003,7 +2140,7 @@ final class PlayerViewModel {
                     #if os(iOS)
                     // Take over the native volume overlay only now that playback is up; during load the
                     // native overlay stays visible so hardware volume presses always show an indicator.
-                    PlayerSystemVolume.activate()
+                    if MobilePlayerCoordinator.shared.coversApp { PlayerSystemVolume.activate() }
                     #endif
                     if self.isLiveSession, firstPlay {
                         // Marks the cold-transcode window; recomputeLoadingIndicator() debounces the spinner
@@ -2017,7 +2154,9 @@ final class PlayerViewModel {
                         self.scheduleControlsHide(after: TransportAutoHide.delay(afterResumePress: afterResumePress))
                     }
                 case .paused:
+                    if self.libraryChannel != nil, self.hasStartedPlaying { self.libraryChannelWasPaused = true }
                     self.isPlaying = false
+                    if self.libraryChannel != nil, self.hasReportedStart { self.reportProgressIfNeeded() }
                     self.resumePressPending = false
                     // Sodalite#93: this sink is the ONLY place that learns about every pause, including
                     // the ones raised from outside the app. See `TransportAutoHide` for why the two
@@ -2031,6 +2170,9 @@ final class PlayerViewModel {
                     // alike (AetherEngine#63), so this fires uniformly without watching the AVPlayer directly.
                     self.isPlaying = false
                     self.noteEngineStateWhileHeld(state)
+                    // Duration from the container can differ slightly from Jellyfin's.
+                    // The guide owns the changeover even if playback ends early or stalls.
+                    if self.libraryChannel != nil { break }
                     // PiP: with a next episode the auto-advance path swaps the item in place (native
                     // backend, 5.12.0); real end-of-content, a cancelled advance, or a SW-backend
                     // session (Phase A, no layer-stable reload yet) closes the window and ends the
@@ -2124,6 +2266,7 @@ final class PlayerViewModel {
                         // keeps trying is a session that never says anything. A dead source mid-playback
                         // gets the error screen; picking the title again is what recovers it.
                         self.setEnginePlaybackError(message: msg, info: info)
+                        self.showFollowingLibraryProgram()
                     }
                 }
             }
@@ -2419,6 +2562,10 @@ final class PlayerViewModel {
     }
 
     func togglePlayPause() {
+        if isLibraryChannelPaused {
+            retuneLibraryChannel()
+            return
+        }
         if isAwaitingBackgroundReload { userToggledDuringBackgroundReload = true }
         let stateBeforePress = player.state
         player.togglePlayPause()
@@ -2451,9 +2598,10 @@ final class PlayerViewModel {
         return max(0, min(ceiling, base + Float(seconds / duration)))
     }
 
-    func seekJump(seconds: Double) {
+    @discardableResult
+    func seekJump(seconds: Double, showsTransport: Bool = true) -> Double? {
         let dur = scrubReferenceDuration
-        guard dur > 0 else { return }
+        guard dur > 0 else { return nil }
 
         let base = isScrubbing ? scrubProgress : progress
         let target = Self.jumpTarget(from: base, seconds: seconds, duration: dur,
@@ -2461,8 +2609,8 @@ final class PlayerViewModel {
         guard target != base else {
             // The press was made even though the playhead cannot answer it, so the bar stays up:
             // what it is saying is that the end is the end.
-            showControlsTemporarily()
-            return
+            if showsTransport { showControlsTemporarily() }
+            return 0
         }
 
         // Sodalite#63: remember where a backward jump started so the commit can open the subtitle
@@ -2501,7 +2649,7 @@ final class PlayerViewModel {
             seekReadout = .press(seconds: abs(Int(seconds.rounded())), count: 1, direction: direction)
         }
 
-        showControls = true
+        if showsTransport { showControls = true }
         controlsTimer?.cancel()
 
         scrubProgress = target
@@ -2524,6 +2672,8 @@ final class PlayerViewModel {
             guard !Task.isCancelled else { return }
             commitScrub()
         }
+        let availableFrom: Float = !showsTransport && isLiveSession ? liveRail.availableFrom : 0
+        return (Double(max(availableFrom, target)) - Double(max(availableFrom, base))) * dur
     }
 
     /// Idle window a left/right press waits before it seeks, so a burst of presses coalesces into a
@@ -2783,6 +2933,10 @@ final class PlayerViewModel {
     /// that play session.
     func retryAfterOutage() {
         guard canRetryAfterOutage else { return }
+        if libraryChannel != nil {
+            retuneLibraryChannel()
+            return
+        }
         LogTap.shared.note("[Outage] retry requested at \(String(format: "%.1f", outageResumeSeconds ?? 0))s")
         canRetryAfterOutage = false
         serverConfirmedUnreachable = false
@@ -2854,7 +3008,10 @@ final class PlayerViewModel {
     /// actually transcode it. A rung the file fits under plays the original, so choosing it changes
     /// nothing (Sodalite#87).
     var pickerQualities: [StreamingQuality] {
-        Self.pickerQualities(sourceBitrate: activePlaybackSource?.bitrate, canTranscodeVideo: canTranscodeVideo)
+        // A channel's cap applies to upcoming programmes too, so choices stay available even when
+        // the current video already fits every rung.
+        let sourceBitrate = libraryChannel == nil ? activePlaybackSource?.bitrate : nil
+        return Self.pickerQualities(sourceBitrate: sourceBitrate, canTranscodeVideo: canTranscodeVideo)
     }
 
     static func pickerQualities(sourceBitrate: Int?, canTranscodeVideo: Bool = true) -> [StreamingQuality] {
@@ -2865,7 +3022,8 @@ final class PlayerViewModel {
 
     /// The row the picker marks: a rung that does not bite plays the original, so Original is what runs.
     var displayedStreamingQuality: StreamingQuality {
-        Self.displayedQuality(effective: effectiveStreamingQuality, sourceBitrate: activePlaybackSource?.bitrate)
+        guard libraryChannel == nil else { return effectiveStreamingQuality }
+        return Self.displayedQuality(effective: effectiveStreamingQuality, sourceBitrate: activePlaybackSource?.bitrate)
     }
 
     static func displayedQuality(effective: StreamingQuality, sourceBitrate: Int?) -> StreamingQuality {
@@ -2877,6 +3035,12 @@ final class PlayerViewModel {
     /// `retryAfterOutage`; the prefetch is dropped because it was fetched at the old rung.
     func selectStreamingQuality(_ quality: StreamingQuality) {
         guard supportsQualityChoice, quality != effectiveStreamingQuality else { return }
+        if libraryChannel != nil {
+            streamingQuality = quality
+            // Tuning back in after a pause already performs a fresh load with the selected cap.
+            if !isLibraryChannelPaused { retuneLibraryChannel() }
+            return
+        }
         // Neither rung transcodes this file: both play the original, so there is nothing to reopen.
         if activePlayMethod != .transcode, let bitrate = activePlaybackSource?.bitrate,
            !effectiveStreamingQuality.bites(sourceBitrate: bitrate), !quality.bites(sourceBitrate: bitrate) {
@@ -2941,9 +3105,10 @@ final class PlayerViewModel {
             fetch: TranscodeCodecProbe.fetchPlaylist)
     }
 
-    func qualityPickerHint(_ quality: StreamingQuality) -> String? {
+    func qualityPickerHint(_ quality: StreamingQuality, showsTranscodeLabel: Bool = true) -> String? {
         quality.pickerHint(source: transcodeSourceFacts,
-                           serverEncodesHEVC: transcodeCodecMemory.encodesHEVC(server: playbackService.baseURL?.host()))
+                           serverEncodesHEVC: transcodeCodecMemory.encodesHEVC(server: playbackService.baseURL?.host()),
+                           showsTranscodeLabel: showsTranscodeLabel)
     }
 
     /// The language being heard: the engine's, and under a transcode, where Jellyfin drops the stream
@@ -3616,6 +3781,9 @@ final class PlayerViewModel {
     func selectSpeed(index: Int) {
         let clamped = max(0, min(Self.speedOptions.count - 1, index))
         activeSpeedIndex = clamped
+        #if os(iOS)
+        if isHoldingDoubleSpeed { return }
+        #endif
         player.setRate(Self.speedOptions[clamped])
     }
 
@@ -4168,22 +4336,36 @@ final class PlayerViewModel {
             .store(in: &cancellables)
     }
 
-    /// The two skip cases carry their length, because the glyph is the length (Sodalite#144):
-    /// once the two directions can differ, a fixed `goforward.10` would be telling the viewer
-    /// about a jump that did not happen.
-    enum PlayerHUDKind: Equatable {
-        case brightness, volume
-        case skipForward(seconds: Int)
-        case skipBackward(seconds: Int)
+    private(set) var isHoldingDoubleSpeed = false
+
+    func beginDoubleSpeedHold() {
+        guard !isHoldingDoubleSpeed, !isTearingDown, !isInputLocked, !isPlayingPreroll,
+              player.state == .playing || player.state == .paused else { return }
+        isHoldingDoubleSpeed = true
+        // AetherEngine stores a nonzero resume rate when paused and leaves the frame parked.
+        player.setRate(2)
     }
 
-    /// Transient touch HUD (brightness/volume swipe, skip ripple); the overlay observes hudKind.
+    func endDoubleSpeedHold() {
+        guard isHoldingDoubleSpeed else { return }
+        isHoldingDoubleSpeed = false
+        player.setRate(Self.speedOptions[activeSpeedIndex])
+    }
+
+    enum PlayerHUDKind: Equatable {
+        case brightness
+        case skipForward(seconds: Int)
+        case skipBackward(seconds: Int)
+        case doubleTapSkip(direction: Int, seconds: Double)
+    }
+
+    /// Transient touch HUD for brightness and seek feedback.
     var hudKind: PlayerHUDKind?
     var hudLevel: Double = 0
     /// The last shown kind, kept while the HUD is hidden. The overlay is permanently mounted and falls
     /// back to this when hudKind is nil, so it fades out on the same glyph it showed and never reveals
     /// an unrelated icon (the skip symbol) on the way in or out.
-    var lastHudKind: PlayerHUDKind = .volume
+    var lastHudKind: PlayerHUDKind = .brightness
     @ObservationIgnored private var hudHideTask: Task<Void, Never>?
 
     func flashHUD(_ kind: PlayerHUDKind, level: Double = 0) {
@@ -4198,19 +4380,19 @@ final class PlayerViewModel {
         }
     }
 
-    /// Touch skip (double-tap sides). seekJump sets the scrub target and arms a short coalescing idle;
-    /// on touch we commit right there, since a tap has no burst to wait for.
-    func skip(by seconds: Double) {
-        seekJump(seconds: seconds)
-        commitScrub()
-        let magnitude = Int(abs(seconds).rounded())
-        flashHUD(seconds >= 0 ? .skipForward(seconds: magnitude) : .skipBackward(seconds: magnitude))
+    func skipFromDoubleTap(direction: Int) {
+        let seconds = (direction < 0 ? -1.0 : 1.0) * Double(preferences.skipSeconds(direction: direction))
+        guard let movement = seekJump(seconds: seconds, showsTransport: false) else { return }
+        if isScrubbing { commitScrub() }
+        flashHUD(.doubleTapSkip(direction: direction, seconds: abs(movement)))
     }
 
-    /// Same commit-immediately rule for the iPad keyboard's arrow tap, at the configured interval.
-    /// The HUD it flashes is also the only feedback there is, since the AVKit chrome is hidden.
+    /// Immediate seek for the iPad keyboard and the accessible timeline.
     func skipByConfiguredInterval(direction: Int) {
-        skip(by: Double((direction < 0 ? -1 : 1) * preferences.skipSeconds(direction: direction)))
+        let interval = preferences.skipSeconds(direction: direction)
+        seekJump(seconds: Double(direction < 0 ? -interval : interval))
+        commitScrub()
+        flashHUD(direction < 0 ? .skipBackward(seconds: interval) : .skipForward(seconds: interval))
     }
 
     func setBrightness(_ value: CGFloat) {
@@ -4220,31 +4402,50 @@ final class PlayerViewModel {
         flashHUD(.brightness, level: Double(clamped))
     }
 
+    private(set) var systemVolume = PlayerSystemVolume.current
+    private(set) var showsVolumeFeedback = false
+    @ObservationIgnored private var volumeObservation: NSKeyValueObservation?
+    @ObservationIgnored private var volumeFeedbackTask: Task<Void, Never>?
+
     func setVolume(_ value: Float) {
         let clamped = min(max(value, 0), 1)
+        guard systemVolume != clamped else { return }
         PlayerSystemVolume.set(clamped)
-        flashHUD(.volume, level: Double(clamped))
+        systemVolume = clamped
+        flashVolumeControl()
     }
 
-    @ObservationIgnored private var volumeObservation: NSKeyValueObservation?
+    private func flashVolumeControl() {
+        showsVolumeFeedback = true
+        volumeFeedbackTask?.cancel()
+        volumeFeedbackTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(1250))
+            guard !Task.isCancelled else { return }
+            self?.showsVolumeFeedback = false
+        }
+    }
 
-    /// Mirror the system volume overlay with our own HUD on hardware volume-button presses, but only once
-    /// we have taken over the native overlay (PlayerSystemVolume.isActive, i.e. the hidden MPVolumeView is
-    /// parked, which happens at first `.playing` or on a volume swipe). While the video is still loading,
-    /// or anywhere outside the player, the host is not parked, so the native iOS overlay shows and this
-    /// stays silent. Gating on isActive also swallows the activation-time settle callback without a timer.
+    func clearVolumeFeedback() {
+        volumeFeedbackTask?.cancel()
+        volumeFeedbackTask = nil
+        showsVolumeFeedback = false
+    }
+
+    /// Follow hardware buttons and output route changes in the inline volume control.
     func startVolumeObservation() {
         volumeObservation?.invalidate()
-        // @Sendable so the KVO callback is nonisolated (KVO fires off the main actor); it hops back via Task.
+        systemVolume = PlayerSystemVolume.current
         let handler: @Sendable (AVAudioSession, NSKeyValueObservedChange<Float>) -> Void = { [weak self] _, change in
-            guard let newValue = change.newValue else { return }
+            guard change.newValue != nil else { return }
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, self.volumeObservation != nil else { return }
+                let newValue = PlayerSystemVolume.current
                 // Sodalite#65: the volume coming back up is what ends muted-playback subtitles, and
-                // it must not depend on whether our own volume HUD has taken over yet.
+                // is also observed while the player is in the mini-player.
                 self.closeSystemCaptionWindowIfAudible(volume: newValue)
-                guard PlayerSystemVolume.isActive else { return }
-                self.flashHUD(.volume, level: Double(newValue))
+                guard newValue != self.systemVolume else { return }
+                self.systemVolume = newValue
+                if PlayerSystemVolume.isActive { self.flashVolumeControl() }
             }
         }
         volumeObservation = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.new], changeHandler: handler)
@@ -4253,6 +4454,7 @@ final class PlayerViewModel {
     func stopVolumeObservation() {
         volumeObservation?.invalidate()
         volumeObservation = nil
+        clearVolumeFeedback()
         // Restore the native volume overlay for the rest of the app now that the player is gone.
         PlayerSystemVolume.deactivate()
     }
@@ -4266,6 +4468,9 @@ final class PlayerViewModel {
 
     /// Engage the iOS child lock: disable input, tear down any open chrome, cancel the auto-hide.
     func lockInput() {
+        #if os(iOS)
+        endDoubleSpeedHold()
+        #endif
         isInputLocked = true
         cancelControlsHide()
         showControls = false

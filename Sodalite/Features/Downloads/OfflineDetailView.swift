@@ -40,6 +40,10 @@ struct OfflineDetailView: View {
         }
         .navigationTitle(displayName)
         .inlineNavigationTitle()
+        #if os(iOS)
+        .toolbarVisibility(.visible, for: .navigationBar)
+        .restoresEdgeSwipeBack(withHiddenToolbar: false)
+        #endif
         .overlay {
             // A download from another server of a combined Home reports to that server (Sodalite#202).
             let home = item.manifest.originServerID.flatMap { dependencies.sessionRegistry.secondary(serverID: $0) }

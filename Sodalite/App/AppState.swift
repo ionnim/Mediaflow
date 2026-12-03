@@ -14,6 +14,8 @@ final class AppState {
 
     var activeSeerrServer: SeerrServer?
     var activeSeerrUser: SeerrUser?
+    /// Nil until a successful public-settings response has determined how to load artwork.
+    private(set) var seerrImageCachingEnabled: Bool?
     /// The Jellyfin profile the Seerr session was connected for. A profile switch moves the active
     /// profile at once and the Seerr user only after its own sync, so anything asking whose requests
     /// these are compares the two.
@@ -149,18 +151,23 @@ final class AppState {
         activeServer = nil
         activeUser = nil
         isAuthenticated = false
-        activeSeerrServer = nil
-        activeSeerrUser = nil
-        activeSeerrProfile = nil
+        disconnectSeerr()
     }
 
-    func setSeerrConnected(server: SeerrServer, user: SeerrUser, for profile: ProfileRef?) {
+    func setSeerrConnected(
+        server: SeerrServer,
+        user: SeerrUser,
+        imageCachingEnabled: Bool?,
+        for profile: ProfileRef?
+    ) {
+        seerrImageCachingEnabled = imageCachingEnabled
         activeSeerrServer = server
         activeSeerrUser = user
         activeSeerrProfile = profile
     }
 
     func disconnectSeerr() {
+        seerrImageCachingEnabled = nil
         activeSeerrServer = nil
         activeSeerrUser = nil
         activeSeerrProfile = nil

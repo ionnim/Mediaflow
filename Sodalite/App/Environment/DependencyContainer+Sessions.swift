@@ -234,6 +234,11 @@ extension DependencyContainer {
     /// (audit final review FR-NET-1).
     func boundPlaybackService() -> JellyfinPlaybackServiceProtocol {
         if let snapshot = snapshotPlaybackService() { return snapshot }
+        return JellyfinPlaybackService(client: boundJellyfinClient())
+    }
+
+    /// Keep a multi-request operation on the profile it started with, including during route admission.
+    func boundJellyfinClient() -> JellyfinClient {
         let live = jellyfinClient
         let profile = activeProfileRef()
         let client = JellyfinClient(httpClient: httpClient)
@@ -242,7 +247,7 @@ extension DependencyContainer {
         client.routeGate = live.routeGate
         client.baseURLSource = { [weak live] in live?.baseURL }
         client.sessionIsStillCurrent = { [weak self] in self?.isActiveProfile(profile) ?? false }
-        return JellyfinPlaybackService(client: client)
+        return client
     }
 
     /// The resolver for the session a long-lived piece of work starts under. Every call builds a

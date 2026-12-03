@@ -177,33 +177,33 @@ struct CloudSyncLocalStoreTests {
     @Test("settings payloads round-trip through the stores")
     func settingsRoundTrip() {
         let source = makeContainer()
-        source.appearancePreferences.accentChoice = .ocean
-        source.appearancePreferences.backgroundStyle = .accentAurora
+        source.appearancePreferences.accentChoice = .violet
+        source.appearancePreferences.backgroundStyle = .oledBlack
         source.appearancePreferences.largeCards = true
         let payload = source.collectSettingsPayload(.appearance, stamp: Date(timeIntervalSince1970: 3))
         guard case .appearance(let inner) = payload else { Issue.record("wrong case"); return }
-        #expect(inner.accentChoice == "ocean")
-        #expect(inner.backgroundStyle == BackgroundStyle.accentAurora.rawValue)
+        #expect(inner.accentChoice == "violet")
+        #expect(inner.backgroundStyle == "oledBlack")
         #expect(inner.largeCards == true)
 
         let target = makeContainer()
         target.applySettingsPayload(payload)
-        #expect(target.appearancePreferences.accentChoice == .ocean)
-        #expect(target.appearancePreferences.backgroundStyle == .accentAurora)
+        #expect(target.appearancePreferences.accentChoice == .violet)
+        #expect(target.appearancePreferences.backgroundStyle == .oledBlack)
         #expect(target.appearancePreferences.largeCards == true)
     }
 
     @Test("unknown enum raw value keeps the current store value")
     func enumFallback() {
         let container = makeContainer()
-        container.appearancePreferences.accentChoice = .gold
+        container.appearancePreferences.accentChoice = .violet
         container.appearancePreferences.backgroundStyle = .oledBlack
         let payload = SettingsSyncPayload.appearance(AppearanceSettingsPayload(
             updatedAt: Date(), accentChoice: "fromTheFuture", backgroundStyle: "fromTheFuture",
             showContentLogos: true,
             continueWatchingImage: "still", largeCards: false, nowPlayingUsesSeriesPoster: false))
         container.applySettingsPayload(payload)
-        #expect(container.appearancePreferences.accentChoice == .gold)
+        #expect(container.appearancePreferences.accentChoice == .violet)
         #expect(container.appearancePreferences.backgroundStyle == .oledBlack)
     }
 
@@ -216,7 +216,7 @@ struct CloudSyncLocalStoreTests {
             let appearance = container.appearancePreferences
             #expect(appearance.accentChoice == .systemBlue)
             #expect(appearance.backgroundStyle == .graphiteGlass)
-            #expect(appearance.resolvedTheme(isSupporter: true) == .default)
+            #expect(appearance.resolvedTheme == .default)
 
             appearance.largeCards.toggle()
             let payload = container.collectSettingsPayload(

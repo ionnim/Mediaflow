@@ -28,6 +28,17 @@ final class DownloadStore {
         return item
     }
 
+    func completedMovie(tmdbID: Int, jellyfinItemID: String?) -> DownloadedItem? {
+        if let jellyfinItemID, let item = completedItem(jellyfinItemID), item.snapshot.item.type == .movie,
+           item.snapshot.item.tmdbID == nil || item.snapshot.item.tmdbID == tmdbID {
+            return item
+        }
+        return items.values
+            .filter { $0.snapshot.item.type == .movie && $0.snapshot.item.tmdbID == tmdbID }
+            .compactMap { completedItem($0.id) }
+            .max { $0.manifest.createdAt < $1.manifest.createdAt }
+    }
+
     @discardableResult
     func create(_ manifest: DownloadManifest, snapshot: DownloadSnapshot) throws -> DownloadedItem {
         guard let profile = activeProfile else { throw CocoaError(.fileWriteNoPermission) }

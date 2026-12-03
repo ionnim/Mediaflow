@@ -759,9 +759,18 @@ final class PlaybackPreferences {
         self.rememberTrackSelections = store.object(forKey: Keys.rememberTrackSelections) as? Bool ?? true
         self.subtitlesOnSkipBack = store.object(forKey: Keys.subtitlesOnSkipBack) as? Bool ?? true
         self.touchpadScrubbing = store.object(forKey: Keys.touchpadScrubbing) as? Bool ?? true
-        self.playerControls = store.string(forKey: Keys.playerControls)
-            .map { PlayerControlsLayout.decoded($0, showsStats: device.showStatsForNerds) }
-            ?? .defaults(showsStats: device.showStatsForNerds)
+        if let savedLayout = store.string(forKey: Keys.playerControls) {
+            self.playerControls = PlayerControlsLayout.decoded(savedLayout, showsStats: device.showStatsForNerds)
+        } else {
+            #if os(iOS)
+            var layout = PlayerControlsLayout.defaults(showsStats: device.showStatsForNerds)
+            // The in-player rotation toggle could have been used without saving a controls layout.
+            if device.playerRotationLocked { layout.setVisible(true, .rotationLock, in: .topBar) }
+            self.playerControls = layout
+            #else
+            self.playerControls = .defaults(showsStats: device.showStatsForNerds)
+            #endif
+        }
     }
 
     /// `scope` nil is the unprefixed legacy space. Without a `device`, one is built over the same

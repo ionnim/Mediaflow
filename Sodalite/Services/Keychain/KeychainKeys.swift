@@ -1,7 +1,7 @@
 import Foundation
 
 nonisolated enum KeychainKeys {
-    static let service = "de.superuser404.Sodalite"
+    static let service = Bundle.main.bundleIdentifier ?? "de.superuser404.Sodalite"
 
     static func accessToken(serverID: String) -> String {
         "accessToken_\(serverID)"
@@ -76,12 +76,6 @@ nonisolated enum KeychainKeys {
     /// cannot lock the household out of the Guardian PIN.
     static func profilePINThrottle(serverID: String, userID: String) -> String {
         "profilePINThrottle_\(serverID)_\(userID)"
-    }
-
-    /// JSON `TraktSession` for one profile on this device. Never synced: Trakt refresh tokens are
-    /// single use, so a pair shared between devices dies at the first refresh on either.
-    static func traktSession(serverID: String, userID: String) -> String {
-        "traktSession_\(serverID)_\(userID)"
     }
 
     static func seerrSession(serverID: String) -> String {

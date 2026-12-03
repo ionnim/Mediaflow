@@ -279,6 +279,11 @@ final class HTTPClient: HTTPClientProtocol, @unchecked Sendable {
             request.setValue(value, forHTTPHeaderField: key)
         }
 
+        if endpoint.bypassesResponseCache {
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            request.setValue("no-cache, no-store", forHTTPHeaderField: "Cache-Control")
+        }
+
         if let body = endpoint.body {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try encoder.encode(AnyEncodable(body))

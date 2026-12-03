@@ -28,4 +28,12 @@ extension EnvironmentValues {
         get { self[AppearanceThemeKey.self] }
         set { self[AppearanceThemeKey.self] = newValue }
     }
+
+    var pageBackground: Color {
+        #if os(iOS)
+        appearanceTheme.background.mobileSurface
+        #else
+        .black
+        #endif
+    }
 }

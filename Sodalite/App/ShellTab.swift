@@ -9,6 +9,7 @@ enum ShellTab: Hashable, Sendable {
 
     // So the shells and their policies keep writing `.home` and `.settings`.
     static let home = ShellTab.app(.home)
+    static let mediaLibrary = ShellTab.app(.mediaLibrary)
     static let liveTV = ShellTab.app(.liveTV)
     static let music = ShellTab.app(.music)
     static let catalog = ShellTab.app(.catalog)

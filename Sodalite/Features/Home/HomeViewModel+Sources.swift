@@ -16,15 +16,15 @@ extension HomeViewModel {
 
     /// One row from every source, in source order, leaving out the ones that failed or missed the
     /// deadline. The active source has no deadline: its row is the one Home waited for before.
-    func fetchAcrossSources(_ config: HomeRowConfig) async -> [HomeRowData] {
+    func fetchAcrossSources(_ config: HomeRowConfig, limit: Int? = nil) async -> [HomeRowData] {
         let candidates = config.type == .libraryLatest ? await owningSources(for: config) : sources
         if candidates.count == 1, let only = candidates.first, only.isActive {
-            return (try? await loadRow(config: config, source: only)).flatMap { $0 }.map { [$0] } ?? []
+            return (try? await loadRow(config: config, source: only, limit: limit)).flatMap { $0 }.map { [$0] } ?? []
         }
         let generation = loadGeneration
         let outcomes = await SourceFanOut.collect(candidates, deadline: secondaryDeadline) { @MainActor [weak self] source in
             guard let self else { throw CancellationError() }
-            return try await self.loadRow(config: config, source: source)
+            return try await self.loadRow(config: config, source: source, limit: limit)
         }
         // A superseded load's timeouts belong to nobody (BRW-205).
         let current = !Task.isCancelled && loadGeneration == generation

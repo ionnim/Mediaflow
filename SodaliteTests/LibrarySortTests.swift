@@ -87,6 +87,82 @@ struct LibrarySortTests {
         #expect(LibrarySortKey.title.localizedDirection(descending: false)
                 != LibrarySortKey.rating.localizedDirection(descending: false))
     }
+
+    @Test("the mobile alphabet follows displayed Russian titles, including Ё and Й")
+    func mobileRussianOrder() throws {
+        let expected = ["2 фильма", "Акт 2", "Акт 10", "Ель", "«Ёж»", "Жук", "Зенит", "Ива", "Йод", "Яма", "Alien"]
+        let items = try expected.reversed().enumerated().map { index, name in
+            let data = try JSONSerialization.data(withJSONObject: [
+                "Id": "\(index)", "Type": "Movie", "Name": name, "SortName": "English \(index)"
+            ])
+            return try JSONDecoder().decode(JellyfinItem.self, from: data)
+        }
+        #expect(RussianLibraryTitles.sorted(items, descending: false).map(\.name) == expected)
+        #expect(RussianLibraryTitles.sorted(items, descending: true).map(\.name) == Array(expected.reversed()))
+        #expect(RussianLibraryTitles.letter(for: "«Ёж»") == "Ё")
+    }
+}
+
+@MainActor
+struct LibraryTitleResultsCacheTests {
+    private let scope = FilterCacheScope(key: "films", identity: CacheIdentity(serverID: "server", userID: "profile"))
+
+    private func key(_ query: ItemQuery, userID: String = "profile") -> LibraryTitleResultsCache.Key {
+        LibraryTitleResultsCache.Key(
+            scope: scope,
+            sources: [.init(identity: CacheIdentity(serverID: scope.identity.serverID, userID: userID),
+                            queryItems: query.toQueryItems())],
+            hidesAudioPlaylists: false
+        )
+    }
+
+    @Test func aPreviousResultOnlySeedsTheSameQueryAndSourceProfile() throws {
+        let data = Data(#"{"Id":"1","Name":"One","Type":"Movie"}"#.utf8)
+        let item = try JSONDecoder().decode(JellyfinItem.self, from: data)
+        var query = ItemQuery(parentID: "films", sortBy: "SortName", sortOrder: "Ascending", filters: ["IsUnplayed"], fields: "")
+        let original = key(query)
+        var cache = LibraryTitleResultsCache()
+        cache.store([item], for: original, limit: 200)
+
+        #expect(cache[key(query)]?.items.map(\.id) == ["1"])
+        #expect(cache[key(query, userID: "other-profile")] == nil)
+        query.parentID = "other-library"
+        #expect(cache[key(query)] == nil)
+        query.parentID = "films"
+        query.sortOrder = "Descending"
+        #expect(cache[key(query)] == nil)
+        query.sortOrder = "Ascending"
+        query.filters = ["IsPlayed"]
+        #expect(cache[key(query)] == nil)
+    }
+
+    @Test func snapshotsKeepOnePageAndCanRepresentAnEmptyResult() throws {
+        let items = try ["1", "2"].map { id in
+            let data = Data(#"{"Id":"\#(id)","Name":"Title","Type":"Movie"}"#.utf8)
+            return try JSONDecoder().decode(JellyfinItem.self, from: data)
+        }
+        let original = key(ItemQuery(fields: ""))
+        var cache = LibraryTitleResultsCache()
+        cache.store(items, for: original, limit: 1)
+        #expect(cache[original]?.items.map(\.id) == ["1"])
+        #expect(cache[original]?.isComplete == false)
+
+        cache.store([], for: original, limit: 1)
+        #expect(cache[original]?.items.isEmpty == true)
+        #expect(cache[original]?.isComplete == true)
+
+        for year in 2020..<2024 {
+            cache.store([], for: key(ItemQuery(fields: "", years: [year])), limit: 1)
+        }
+        #expect(cache[original] == nil)
+
+        let newest = key(ItemQuery(fields: "", years: [2023]))
+        #expect(cache[newest]?.isComplete == true)
+        let revision = cache.revision
+        cache.invalidate()
+        #expect(cache[newest] == nil)
+        #expect(cache.revision != revision)
+    }
 }
 
 /// The per-server store behind the picker, including the shape `collectServerPayload` publishes.

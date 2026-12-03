@@ -1,14 +1,39 @@
 import SwiftUI
 
+enum LiveTVSection: CaseIterable, Hashable {
+    case personal
+    #if os(iOS)
+    case channels
+    #endif
+    case guide, overview, recordings
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .personal: "livetv.segment.personal"
+        #if os(iOS)
+        case .channels: "livetv.segment.channels"
+        #endif
+        case .guide: "livetv.segment.guide"
+        case .overview: "livetv.segment.overview"
+        case .recordings: "livetv.segment.recordings"
+        }
+    }
+}
+
 struct LiveTVTabView: View {
     /// Whether this tab is the selected one. See TabRootView's call site.
     let isTabSelected: Bool
     /// Participants with Live TV, active first (Sodalite#85).
     let capableServerIDs: [String]
+    #if os(iOS)
+    @State private var allChannelsModel: ChannelListViewModel?
+    @State private var isEditingGuideSearch = false
+    #endif
 
     @Environment(\.appState) private var appState
     @Environment(\.dependencies) private var dependencies
     @Environment(\.horizontalSizeClass) private var hSizeClass
+    @Environment(\.scenePhase) private var scenePhase
     // Late-bound once the active user is known, then stable across re-renders (matches MusicHomeView);
     // an inline expression would hand State a fresh throwaway vm each render.
     @State private var guideModel: GuideViewModel?
@@ -16,9 +41,14 @@ struct LiveTVTabView: View {
     @State private var timers: LiveTimerStore?
     @State private var recordingsModel: RecordingsViewModel?
     @State private var programsModel: LiveProgramsViewModel?
+    @State private var library: LibraryChannelStore?
+    @State private var checkedLibraryGuide = false
+    @State private var libraryReloadRevision = 0
+    @State private var libraryLaunch: LibraryLaunch?
+    @State private var isLibraryPlayerPresented = false
     @State private var liveContext: LivePlaybackContext?
     @State private var isPlayerPresented = false
-    @State private var section: LiveTVSection = .overview
+    @State private var section: LiveTVSection = .personal
     /// Bumped when the player closes. The guide grid uses it to pull focus back off the segment
     /// picker and onto the channel that was being watched.
     @State private var guideFocusRequest = 0
@@ -50,7 +80,14 @@ struct LiveTVTabView: View {
     @State private var sessionUser: JellyfinUser?
     @State private var isServerPickerPresented = false
 
-    private enum LiveTVSection { case overview, guide, recordings }
+    private struct LibraryLaunch {
+        let item: JellyfinItem
+        let playback: LibraryChannelPlaybackContext
+        let userID: String
+        let service: any JellyfinPlaybackServiceProtocol
+    }
+
+    private var isWatching: Bool { isPlayerPresented || isLibraryPlayerPresented }
 
     /// Hand the chrome back as soon as the grid has focus, so the picker is only ever disabled for
     /// the handful of frames the restore needs.
@@ -61,8 +98,7 @@ struct LiveTVTabView: View {
     }
 
     private var tint: Color {
-        dependencies.appearancePreferences.effectiveTint(
-            isSupporter: dependencies.storeKitService.isSupporter)
+        dependencies.appearancePreferences.effectiveTint
     }
 
     private var sources: [LiveTVSource] {
@@ -81,128 +117,123 @@ struct LiveTVTabView: View {
         return all.first { $0.serverID == chosenServerID } ?? all.first { $0.isActive }
     }
 
+    private var modelKey: String? {
+        guard let source, let profile = appState.profileKey,
+              library?.profile == profile, rememberedLoadedFor == profile else { return nil }
+        return "\(source.serverID)|\(source.userID)|\(chosenServerID != nil)"
+    }
+
     private var policy: LiveTVPolicy {
         LiveTVPolicy(isActiveSource: source?.isActive ?? true, activeUser: appState.activeUser, sessionUser: sessionUser)
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            headerRow
-                .padding(.top, 20)
-            ZStack {
-                Group {
-                    #if os(iOS)
-                    // Compact gets the channel list: a 2D grid behind a channel column does not fit
-                    // a phone, and shrinking it further does not fix that.
-                    if hSizeClass == .compact, let channelListModel {
-                        ChannelListView(model: channelListModel, tint: tint,
-                                        onWatchLive: { context in
-                                            liveContext = context
-                                            isPlayerPresented = true
-                                        },
-                                        isActive: section == .guide)
-                    } else if let guideModel {
-                        GuideView(
-                            model: guideModel,
-                            tint: tint,
-                            onWatchLive: { context in
-                                liveContext = context
-                                // Launcher polls for the info sheet to finish dismissing before
-                                // presenting the player, so flipping this immediately is safe.
-                                isPlayerPresented = true
-                            },
-                            isActive: section == .guide,
-                            focusRequest: guideFocusRequest,
-                            chromeFocusSuppressed: chromeFocusSuppressed,
-                            onGridFocused: releaseChromeFocus
-                        )
-                    } else {
-                        ProgressView()
-                    }
-                    #elseif os(macOS)
-                    // Same list the phone gets, for the same kind of reason: the guide canvas is a
-                    // UICollectionView, so there is no grid to draw here.
-                    if let channelListModel {
-                        ChannelListView(model: channelListModel, tint: tint,
-                                        onWatchLive: { context in
-                                            liveContext = context
-                                            isPlayerPresented = true
-                                        },
-                                        isActive: section == .guide)
-                    } else {
-                        ProgressView()
-                    }
-                    #else
-                    if let guideModel {
-                        GuideView(
-                            model: guideModel,
-                            tint: tint,
-                            onWatchLive: { context in
-                                liveContext = context
-                                isPlayerPresented = true
-                            },
-                            isActive: section == .guide,
-                            focusRequest: guideFocusRequest,
-                            chromeFocusSuppressed: chromeFocusSuppressed,
-                            onGridFocused: releaseChromeFocus
-                        )
-                    } else {
-                        ProgressView()
-                    }
-                    #endif
-                }
-                // Keep the UIKit grid alive across the toggle (scroll + focus state survive); just hide it.
-                .opacity(section == .guide ? 1 : 0)
-                .allowsHitTesting(section == .guide)
-
-                if section == .overview, let programsModel, let guideModel, let timers {
-                    LiveProgramsView(
-                        model: programsModel,
-                        timers: timers,
-                        guideChannels: guideModel.channels,
-                        tint: tint,
-                        isPlayerPresented: isPlayerPresented,
-                        isTabSelected: isTabSelected,
-                        onWatchLive: { context in
-                            liveContext = context
-                            isPlayerPresented = true
-                        })
-                }
-
-                if section == .recordings, let recordingsModel {
-                    RecordingsView(model: recordingsModel, tint: tint)
-                        .environment(\.serverSession, builtForServerID.flatMap {
-                            dependencies.sessionRegistry.session(forServerID: $0)
-                        })
-                }
+            #if os(iOS)
+            if appState.profileKey != nil {
+                mobileHeader
             }
-            // Every view below holds its model in @State, so a new server or user needs new views,
-            // not just new models; the guide's scroll and focus belong to other channels too.
-            .id(builtForKey)
-            .environment(\.liveTVPolicy, policy)
+            #else
+            if appState.profileKey != nil {
+                headerRow
+                    .padding(.top, 20)
+            }
+            #endif
+            if section == .personal, let library {
+                PersonalChannelsView(store: library, tint: tint, onWatch: watch, onRetry: {
+                    checkedLibraryGuide = false
+                    libraryReloadRevision += 1
+                })
+            } else if section != .personal {
+                scheduleContent
+            } else {
+                #if os(iOS)
+                if appState.profileKey != nil {
+                    mobilePlaceholder()
+                }
+                #endif
+            }
+        }
+        #if os(iOS)
+        .onChange(of: isTabSelected) { _, selected in
+            if !selected { isEditingGuideSearch = false }
+        }
+        #else
+        .onChange(of: chosenServerID) { _, id in
+            if id == nil, section == .recordings { section = .overview }
+        }
+        #endif
+        .menuPresentation(isPresented: $isServerPickerPresented) {
+            CatalogPickerSheet(
+                title: String(localized: "multiServer.picker.header.label"),
+                options: LiveTVSwitcher.options(capable: capableServerIDs, sources: sources),
+                selectedID: chosenServerID,
+                onSelect: { serverID in
+                    dependencies.rememberLiveTVServer(serverID)
+                    rememberedServerID = serverID
+                    isServerPickerPresented = false
+                },
+                onCancel: { isServerPickerPresented = false })
         }
         .task(id: appState.profileKey) {
+            guard let profile = appState.profileKey else { return }
+            if library?.profile != profile {
+                let store = LibraryChannelStore(profile: profile, scheduleCache: .shared)
+                await store.restoreSavedSchedule()
+                guard !Task.isCancelled, appState.profileKey == profile else { return }
+                library = store
+            }
             rememberedServerID = dependencies.rememberedLiveTVServerID()
-            rememberedLoadedFor = appState.profileKey
+            rememberedLoadedFor = profile
         }
-        .task(id: source.map { "\($0.serverID)|\($0.userID)|\(rememberedLoadedFor?.storageScope ?? "")" }) {
-            guard rememberedLoadedFor == appState.profileKey, let source else { return }
-            let key = "\(source.serverID)|\(source.userID)"
-            guard key != builtForKey else { return }
+        .task(id: [isTabSelected && scenePhase == .active ? 1 : 0,
+                   library == nil ? 0 : 1, libraryReloadRevision, appState.requestContentReload]) {
+            guard let library, isTabSelected, scenePhase == .active else { return }
+            while !Task.isCancelled, appState.profileKey == library.profile {
+                await library.reload(using: dependencies.jellyfinLibraryService)
+                do { try await Task.sleep(for: .seconds(30 * 60)) }
+                catch { return }
+            }
+        }
+        .task(id: [library?.hasLoadedCatalog == true && isTabSelected
+                   && capableServerIDs.contains(appState.profileKey?.serverID ?? ""), checkedLibraryGuide]) {
+            guard let library, library.hasLoadedCatalog, isTabSelected, !checkedLibraryGuide,
+                  capableServerIDs.contains(library.profile.serverID) else { return }
+            await importLibraryGuide(library)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .homeFavoritesDidChange)) { _ in
+            libraryReloadRevision += 1
+        }
+        .task(id: modelKey) {
+            guard let key = modelKey, key != builtForKey, let source, let library else { return }
+            let hasExternalChannels = chosenServerID != nil
             builtForKey = key
             builtForServerID = source.serverID
-            let store = LiveTimerStore(service: source.liveTvService, userID: source.userID)
+            let store = LiveTimerStore(service: source.liveTvService, userID: source.userID, library: library)
             timers = store
-            guideModel = GuideViewModel(service: source.liveTvService, userID: source.userID, timers: store)
+            guideModel = GuideViewModel(service: source.liveTvService, userID: source.userID, timers: store,
+                                        library: library, hasExternalChannels: hasExternalChannels)
             channelListModel = ChannelListViewModel(
-                service: source.liveTvService, userID: source.userID, timers: store)
-            recordingsModel = RecordingsViewModel(
-                liveTvService: source.liveTvService, itemService: source.itemService, userID: source.userID)
-            programsModel = LiveProgramsViewModel(service: source.liveTvService, userID: source.userID)
+                service: source.liveTvService, userID: source.userID, timers: store,
+                library: library, hasExternalChannels: hasExternalChannels)
+            #if os(iOS)
+            allChannelsModel = ChannelListViewModel(
+                service: source.liveTvService, userID: source.userID, timers: store,
+                library: library, hasExternalChannels: hasExternalChannels, initialFilter: .any)
+            #endif
+            if hasExternalChannels {
+                recordingsModel = RecordingsViewModel(
+                    liveTvService: source.liveTvService, itemService: source.itemService, userID: source.userID)
+                programsModel = LiveProgramsViewModel(service: source.liveTvService, userID: source.userID)
+            } else {
+                recordingsModel = nil
+                programsModel = nil
+            }
             sessionUser = nil
             if !source.isActive {
                 let client = dependencies.sessionRegistry.session(forServerID: source.serverID).client
-                sessionUser = try? await JellyfinAuthService(client: client).getCurrentUser()
+                let user = try? await JellyfinAuthService(client: client).getCurrentUser()
+                if !Task.isCancelled, builtForKey == key { sessionUser = user }
             }
         }
         // The server is back within a running session (Sodalite#122): a guide whose load failed while it
@@ -214,8 +245,11 @@ struct LiveTVTabView: View {
             await guideModel?.recover()
             await channelListModel?.recover()
             await programsModel?.refresh()
+            #if os(iOS)
+            if section == .channels { await allChannelsModel?.recover() }
+            #endif
         }
-        .onChange(of: isPlayerPresented) { wasPresented, isPresented in
+        .onChange(of: isWatching) { wasPresented, isPresented in
             chromeFocusRelease?.cancel()
             if isPresented {
                 chromeFocusSuppressed = true
@@ -237,17 +271,20 @@ struct LiveTVTabView: View {
             }
         }
         .onChange(of: section) { _, newValue in
+            #if os(iOS)
+            if newValue != .guide { isEditingGuideSearch = false }
+            #endif
             // Recordings can cancel timers/rules the overlay doesn't know; resync on the way back so
             // dots/actions match the server. Übersicht shares the model (and is the default landing), so resync it too.
             // The Overview rows carry snapshots of their own, often for channels the guide never loaded.
-            guard newValue == .guide || newValue == .overview,
+            guard newValue == .guide || newValue == .overview, chosenServerID != nil,
                   let guideModel, let timers else { return }
             let overviewPrograms = programsModel?.rows.values.flatMap { $0 } ?? []
-            Task { await timers.syncWithServer(knownPrograms: guideModel.allLoadedPrograms + overviewPrograms) }
+            Task { await timers.syncWithServer(knownPrograms: guideModel.allLoadedServerPrograms + overviewPrograms) }
         }
         .overlay {
             // Guard userID at the call site (mirrors MovieDetailView) so the live player never launches blank.
-            if let source {
+            if let source, chosenServerID != nil {
                 LivePlayerLauncher(
                     isPresented: $isPlayerPresented,
                     context: isPlayerPresented ? liveContext : nil,
@@ -262,17 +299,210 @@ struct LiveTVTabView: View {
                 .allowsHitTesting(false)
             }
         }
+        .overlay {
+            if let libraryLaunch {
+                PlayerLauncher(isPresented: $isLibraryPlayerPresented, item: libraryLaunch.item,
+                               startFromBeginning: true, playbackService: libraryLaunch.service,
+                               userID: libraryLaunch.userID, preferences: dependencies.playbackPreferences,
+                               libraryPlayback: libraryLaunch.playback)
+                    .allowsHitTesting(false)
+            }
+        }
     }
 
+    private func importLibraryGuide(_ library: LibraryChannelStore) async {
+        do {
+            try await OwnerChannelImport.load(store: library, service: dependencies.jellyfinLiveTvService)
+            guard !Task.isCancelled else { return }
+            await OwnerChannelImport.preserveLogos(store: library, images: dependencies.jellyfinImageService)
+            guard !Task.isCancelled else { return }
+            checkedLibraryGuide = true
+        } catch {
+            // External logos and channels are optional. The library lineup is already playable.
+        }
+    }
+
+    private func watch(_ channel: LibraryChannel) {
+        guard let library, appState.profileKey == library.profile,
+              let current = library.channel(forGuideID: channel.guideID) else { return }
+        let schedule = library.schedule(for: current)
+        guard let item = schedule.programs(at: .now, count: 1).first?.item else { return }
+        let logoURL = PersonalChannelLogo.imageURL(for: current, using: dependencies.jellyfinImageService,
+                                                   serverID: library.profile.serverID)
+        let playback = LibraryChannelPlaybackContext(channel: current, schedule: schedule, logoURL: logoURL)
+        libraryLaunch = LibraryLaunch(item: item, playback: playback, userID: library.profile.userID,
+                                      service: dependencies.boundPlaybackService())
+        isLibraryPlayerPresented = true
+    }
+
+    private func watch(_ context: LivePlaybackContext) {
+        if context.channel.isLibraryChannel {
+            if let channel = library?.channel(forGuideID: context.channel.id) { watch(channel) }
+            return
+        }
+        liveContext = context
+        isPlayerPresented = true
+    }
+
+    private var scheduleContent: some View {
+        ZStack {
+            Group {
+                #if os(iOS)
+                // Compact gets the channel list: a 2D grid behind a channel column does not fit
+                // a phone, and shrinking it further does not fix that.
+                if hSizeClass == .compact, let channelListModel {
+                    ChannelListView(model: channelListModel, tint: tint,
+                                    onWatchLive: watch,
+                                    isActive: section == .guide)
+                } else if let guideModel {
+                    GuideView(
+                        model: guideModel,
+                        tint: tint,
+                        onWatchLive: watch,
+                        isActive: section == .guide,
+                        focusRequest: guideFocusRequest,
+                        chromeFocusSuppressed: chromeFocusSuppressed,
+                        onGridFocused: releaseChromeFocus
+                    )
+                } else {
+                    mobilePlaceholder()
+                }
+                #elseif os(macOS)
+                // Same list the phone gets, for the same kind of reason: the guide canvas is a
+                // UICollectionView, so there is no grid to draw here.
+                if let channelListModel {
+                    ChannelListView(model: channelListModel, tint: tint,
+                                    onWatchLive: watch,
+                                    isActive: section == .guide)
+                } else {
+                    ProgressView()
+                }
+                #else
+                if let guideModel {
+                    GuideView(
+                        model: guideModel,
+                        tint: tint,
+                        onWatchLive: watch,
+                        isActive: section == .guide,
+                        focusRequest: guideFocusRequest,
+                        chromeFocusSuppressed: chromeFocusSuppressed,
+                        onGridFocused: releaseChromeFocus
+                    )
+                } else {
+                    ProgressView()
+                }
+                #endif
+            }
+            #if os(iOS)
+            .mobileLoadingTransition(channelListModel == nil && guideModel == nil)
+            #endif
+            // Keep the UIKit grid alive across the toggle (scroll + focus state survive); just hide it.
+            .opacity(section == .guide ? 1 : 0)
+            .allowsHitTesting(section == .guide)
+            .accessibilityHidden(section != .guide)
+
+            #if os(iOS)
+            if section == .channels {
+                if let allChannelsModel {
+                    MobileLiveTVChannels(model: allChannelsModel, onWatchLive: watch)
+                } else {
+                    mobilePlaceholder()
+                }
+            }
+            #endif
+
+            if section == .overview, let library, let guideModel, let timers {
+                LiveProgramsView(
+                    model: programsModel,
+                    timers: timers,
+                    guideChannels: guideModel.channels,
+                    library: library,
+                    tint: tint,
+                    isPlayerPresented: isWatching,
+                    isTabSelected: isTabSelected,
+                    onWatchLive: watch)
+            }
+            #if os(iOS)
+            if section == .overview, guideModel == nil { mobilePlaceholder() }
+            #endif
+
+            if section == .recordings, let recordingsModel {
+                RecordingsView(model: recordingsModel, tint: tint)
+                    .environment(\.serverSession, builtForServerID.flatMap {
+                        dependencies.sessionRegistry.session(forServerID: $0)
+                    })
+            }
+            #if os(iOS)
+            if section == .recordings, recordingsModel == nil {
+                mobilePlaceholder(recordingsUnavailable: chosenServerID == nil)
+            }
+            #endif
+        }
+        // Every view below holds its model in @State, so a new server or user needs new views,
+        // not just new models; the guide's scroll and focus belong to other channels too.
+        .id(builtForKey)
+        .environment(\.liveTVPolicy, policy)
+    }
+
+    #if os(iOS)
+    private var mobileHeader: some View {
+        let guideGenres = hSizeClass == .compact ? channelListModel?.genres : guideModel?.genres
+        let serverName = section != .personal && LiveTVSwitcher.isVisible(capable: capableServerIDs)
+            ? source?.serverName : nil
+        return VStack(alignment: .leading, spacing: 0) {
+            MobileLiveTVHeader(section: $section, serverName: serverName,
+                               onSelectServer: { isServerPickerPresented = true }) {
+                if section == .guide, let guideGenres {
+                    MobileGuideGenreMenu(genres: guideGenres)
+                }
+            }
+            if section == .guide, let searchText = mobileGuideSearchText {
+                MobileGlassSearchField(text: searchText, isEditing: $isEditingGuideSearch,
+                                       placeholder: String(localized: "livetv.guide.search.placeholder"),
+                                       accessibilityID: "liveTV.guide.search")
+                    .padding(.vertical, 6)
+            }
+        }
+        .padding(.horizontal, LayoutMetrics.current(hSizeClass).gridInset)
+        .disabled(isWatching)
+    }
+
+    private var mobileGuideSearchText: Binding<String>? {
+        if hSizeClass == .compact, let channelListModel {
+            return Binding(get: { channelListModel.searchText }, set: { channelListModel.apply(searchText: $0) })
+        }
+        if let guideModel {
+            return Binding(get: { guideModel.searchText }, set: { guideModel.apply(searchText: $0) })
+        }
+        return nil
+    }
+
+    private func mobilePlaceholder(recordingsUnavailable: Bool = false) -> some View {
+        ScrollView {
+            VStack(spacing: 12) {
+                if recordingsUnavailable {
+                    ContentUnavailableView("livetv.recordings.unavailable", systemImage: "record.circle")
+                } else {
+                    MobileLoadingRows()
+                }
+            }
+            .padding(.horizontal, LayoutMetrics.current(hSizeClass).gridInset)
+        }
+        .scrollEdgeEffectHidden(true, for: .top)
+    }
+    #else
     /// Native segmented control, matching the Catalog tab's bar for consistency. It replaced custom
     /// pills that existed because a segmented control was suspected of fighting the EPG's custom focus
     /// handling; if focus between this picker and the UIKit grid misbehaves, revert this commit
     /// (pill implementation lives in its parent) instead of patching around it.
     private var sectionPicker: some View {
         Picker("", selection: $section) {
-            Text("livetv.segment.overview").tag(LiveTVSection.overview)
-            Text("livetv.segment.guide").tag(LiveTVSection.guide)
-            Text("livetv.segment.recordings").tag(LiveTVSection.recordings)
+            Text(LiveTVSection.personal.title).tag(LiveTVSection.personal)
+            Text(LiveTVSection.overview.title).tag(LiveTVSection.overview)
+            Text(LiveTVSection.guide.title).tag(LiveTVSection.guide)
+            if chosenServerID != nil {
+                Text(LiveTVSection.recordings.title).tag(LiveTVSection.recordings)
+            }
         }
         .pickerStyle(.segmented)
         // Disabled, not .focusable(false): the latter makes SwiftUI treat the segmented control as a
@@ -285,27 +515,200 @@ struct LiveTVTabView: View {
     private var headerRow: some View {
         HStack(spacing: hSizeClass == .compact ? 12 : 24) {
             sectionPicker
-            if LiveTVSwitcher.isVisible(capable: capableServerIDs), let source {
+            if section != .personal, LiveTVSwitcher.isVisible(capable: capableServerIDs), let source {
                 ServerChip(name: source.serverName, tint: tint,
                                isFocusable: !chromeFocusSuppressed) {
-                    guard !isPlayerPresented else { return }
+                    guard !isWatching else { return }
                     isServerPickerPresented = true
                 }
             }
         }
         // tvOS/iPad keep the wide inset; compact uses a phone-scale margin so the control fits ~393pt.
         .padding(.horizontal, hSizeClass == .compact ? 16 : 80)
-        .menuPresentation(isPresented: $isServerPickerPresented) {
-            CatalogPickerSheet(
-                title: String(localized: "multiServer.picker.header.label"),
-                options: LiveTVSwitcher.options(capable: capableServerIDs, sources: sources),
-                selectedID: chosenServerID,
-                onSelect: { serverID in
-                    dependencies.rememberLiveTVServer(serverID)
-                    rememberedServerID = serverID
-                    isServerPickerPresented = false
-                },
-                onCancel: { isServerPickerPresented = false })
+    }
+    #endif
+}
+
+#if os(iOS)
+private struct MobileLiveTVHeader<Accessory: View>: View {
+    @Binding var section: LiveTVSection
+    let serverName: String?
+    let onSelectServer: () -> Void
+    @ViewBuilder let accessory: Accessory
+
+    var body: some View {
+        HStack(spacing: 8) {
+            sectionPicker
+            Spacer(minLength: 0)
+            accessory
+            if let serverName {
+                Button(action: onSelectServer) {
+                    Image(systemName: "server.rack")
+                        .modifier(LibraryGlassPill())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text("multiServer.picker.header.label"))
+                .accessibilityValue(Text(verbatim: serverName))
+            }
+        }
+        .padding(.top, 8)
+        .padding(.bottom, 6)
+    }
+
+    private var sectionPicker: some View {
+        Menu {
+            ForEach(LiveTVSection.allCases, id: \.self) { option in
+                Button {
+                    section = option
+                } label: {
+                    if option == section {
+                        Label(option.title, systemImage: "checkmark")
+                    } else {
+                        Text(option.title)
+                    }
+                }
+            }
+        } label: {
+            MobileLibraryPickerLabel(title: Text(section.title))
+        }
+        .menuOrder(.fixed)
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("liveTV.sectionPicker")
+    }
+}
+
+extension View {
+    func mobileLiveTVChannelBackground(focusedTint: Color? = nil) -> some View {
+        background(focusedTint ?? Color.primary.opacity(0.08), in: .rect(cornerRadius: 16))
+    }
+}
+
+private struct MobileLiveTVChannels: View {
+    let model: ChannelListViewModel
+    let onWatchLive: (LivePlaybackContext) -> Void
+
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dependencies) private var dependencies
+
+    private var columns: [GridItem] {
+        Array(repeating: GridItem(.flexible(minimum: 0), spacing: 10, alignment: .top),
+              count: sizeClass == .compact ? 3 : 5)
+    }
+
+    var body: some View {
+        let metrics = LayoutMetrics.current(sizeClass)
+        let groups = model.channelGroups
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                if !groups.isEmpty {
+                    LazyVGrid(columns: columns, spacing: 20) {
+                        ForEach(groups) { group in
+                            Section {
+                                ForEach(group.channels) { channel in channelTile(channel) }
+                            } header: {
+                                Text(verbatim: group.title)
+                                    .font(.headline)
+                                    .accessibilityAddTraits(.isHeader)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                    }
+                }
+                if let error = model.loadError {
+                    ContentUnavailableView {
+                        Label("livetv.loadFailed.title", systemImage: "tv.slash")
+                    } description: {
+                        Text(error)
+                    } actions: {
+                        Button("home.retry") { Task { await model.refresh() } }
+                    }
+                } else if groups.isEmpty {
+                    if model.isLoading || !model.channelsComplete {
+                        MobileLoadingGrid(style: .square)
+                    } else {
+                        ContentUnavailableView("livetv.channels.empty", systemImage: "tv.slash")
+                    }
+                }
+            }
+            .padding(.horizontal, metrics.gridInset)
+            .padding(.vertical, 12)
+        }
+        .scrollEdgeEffectHidden(true, for: .top)
+        .drivesShellBar()
+        .task {
+            if !model.channelsComplete { await model.refresh() }
+            await model.loadChannelGenres()
+        }
+        .refreshable {
+            await model.refresh()
+            await model.loadChannelGenres()
+        }
+    }
+
+    private func channelTile(_ channel: JellyfinChannel) -> some View {
+        let isFavorite = model.timers.isFavorite(channel.id)
+        let libraryChannel = model.libraryChannel(for: channel.id)
+        let shape = RoundedRectangle(cornerRadius: 12)
+        return Button {
+            let program = libraryChannel == nil ? model.currentProgram(for: channel) : nil
+            onWatchLive(LivePlaybackContext(channel: channel, program: program, zapFilter: .any))
+        } label: {
+            VStack(alignment: .leading, spacing: 7) {
+                shape.fill(Color.primary.opacity(0.1))
+                    .aspectRatio(1, contentMode: .fit)
+                    .overlay {
+                        GeometryReader { tile in
+                            channelLogo(channel, libraryChannel: libraryChannel, width: tile.size.width)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
+                    }
+                    .overlay { shape.strokeBorder(Color.primary.opacity(0.14)) }
+                    .overlay(alignment: .topTrailing) {
+                        if isFavorite {
+                            Image(systemName: "star.fill")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.yellow)
+                                .padding(8)
+                        }
+                    }
+                    .accessibilityHidden(true)
+                Text(verbatim: channel.name.epgDisplayText)
+                    .font(.subheadline)
+                    .lineLimit(2, reservesSpace: true)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.primary)
+        .accessibilityIdentifier("liveTV.channels.\(channel.id)")
+        .contextMenu {
+            Button {
+                model.timers.toggleFavorite(channelID: channel.id)
+            } label: {
+                Label(isFavorite ? "livetv.unfavorite" : "livetv.favorite",
+                      systemImage: isFavorite ? "star.slash" : "star")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func channelLogo(_ channel: JellyfinChannel, libraryChannel: LibraryChannel?, width: CGFloat) -> some View {
+        if let libraryChannel {
+            PersonalChannelLogo(channel: libraryChannel, size: width * 0.68, showsBackdrop: false)
+        } else {
+            let url = dependencies.jellyfinImageService.imageURL(
+                itemID: channel.id, serverID: channel.serverID, tag: channel.primaryImageTag,
+                maxHeight: ImageWidth.card)
+            AsyncCachedImage(url: url) { image in
+                image.resizable().scaledToFit()
+            } placeholder: {
+                Image(systemName: channel.kind == .radio ? "antenna.radiowaves.left.and.right" : "tv")
+                    .font(.title2)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(width: width * 0.84, height: width * 0.68)
         }
     }
 }
+#endif

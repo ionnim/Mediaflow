@@ -3,6 +3,8 @@ import AetherEngine
 
 /// Playback preferences UI; each row is a focusable left/right value cycler (no click), like native tvOS Settings.
 struct PlaybackSettingsView: View {
+    var subtitlesOnly = false
+
     @Environment(\.dependencies) private var dependencies
 
     /// Read once per appearance, not per body pass: the DV row is inert on a display that has Dolby
@@ -12,15 +14,16 @@ struct PlaybackSettingsView: View {
     private var prefs: PlaybackPreferences { dependencies.playbackPreferences }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
-                header
-                SettingsScopeCaption()
-                    .frame(maxWidth: .infinity)
-                    .padding(.bottom, 24)
+        if subtitlesOnly {
+            subtitlePage
+        } else {
+            playbackPage
+        }
+    }
 
-                sectionHeader("settings.playback.section.languages")
-
+    private var playbackPage: some View {
+        settingsPage {
+            settingsSection("settings.playback.section.languages") {
                 languageRow(
                     icon: "speaker.wave.2",
                     title: "settings.playback.preferredAudio",
@@ -32,36 +35,7 @@ struct PlaybackSettingsView: View {
                     )
                 )
 
-                languageRow(
-                    icon: "captions.bubble",
-                    title: "settings.playback.preferredSubtitle",
-                    subtitle: "settings.playback.preferredSubtitle.subtitle",
-                    choices: PlaybackPreferences.subtitleLanguageChoices,
-                    selection: Binding(
-                        get: { prefs.preferredSubtitleLanguage },
-                        set: { prefs.preferredSubtitleLanguage = $0 }
-                    )
-                )
-
-                boolRow(
-                    icon: "captions.bubble.fill",
-                    title: "settings.playback.autoSubtitleForeign",
-                    subtitle: "settings.playback.autoSubtitleForeign.subtitle",
-                    value: Binding(
-                        get: { prefs.autoSubtitleForForeignAudio },
-                        set: { prefs.autoSubtitleForForeignAudio = $0 }
-                    )
-                )
-
-                boolRow(
-                    icon: "text.bubble.fill",
-                    title: "settings.playback.autoForcedSubtitles",
-                    subtitle: "settings.playback.autoForcedSubtitles.subtitle",
-                    value: Binding(
-                        get: { prefs.autoForcedSubtitles },
-                        set: { prefs.autoForcedSubtitles = $0 }
-                    )
-                )
+                subtitleLanguageRows
 
                 boolRow(
                     icon: "bookmark",
@@ -72,9 +46,9 @@ struct PlaybackSettingsView: View {
                         set: { prefs.rememberTrackSelections = $0 }
                     )
                 )
+            }
 
-                sectionHeader("settings.playback.section.episodes")
-
+            settingsSection("settings.playback.section.episodes") {
                 boolRow(
                     icon: "play.square.stack",
                     title: "settings.playback.autoplayNextEp",
@@ -194,9 +168,9 @@ struct PlaybackSettingsView: View {
                         set: { prefs.autoSkipCommercials = $0 }
                     )
                 )
+            }
 
-                sectionHeader("settings.playback.section.movies")
-
+            settingsSection("settings.playback.section.movies") {
                 boolRow(
                     icon: "star",
                     title: "settings.playback.askForRating",
@@ -206,9 +180,9 @@ struct PlaybackSettingsView: View {
                         set: { prefs.askForRatingAfterMovie = $0 }
                     )
                 )
+            }
 
-                sectionHeader("settings.playback.section.controls")
-
+            settingsSection("settings.playback.section.controls") {
                 ValuePickerRow(
                     icon: "goforward",
                     title: "settings.playback.skipForward",
@@ -243,6 +217,7 @@ struct PlaybackSettingsView: View {
                     )
                 )
 
+                #if !os(iOS)
                 boolRow(
                     icon: "clock",
                     title: "settings.playback.showPlayerClock",
@@ -252,6 +227,7 @@ struct PlaybackSettingsView: View {
                         set: { prefs.showPlayerClock = $0 }
                     )
                 )
+                #endif
 
                 #if os(tvOS)
                 boolRow(
@@ -286,124 +262,11 @@ struct PlaybackSettingsView: View {
                         )
                     )
                 }
+            }
 
-                sectionHeader("settings.playback.section.subtitleStyle")
+            subtitleStyleSection
 
-                ValuePickerRow(
-                    icon: "textformat",
-                    title: "settings.playback.subtitle.font",
-                    subtitle: "settings.playback.subtitle.font.subtitle",
-                    options: PlaybackPreferences.SubtitleFont.allCases,
-                    selection: Binding(
-                        get: { prefs.subtitleFont },
-                        set: { prefs.subtitleFont = $0 }
-                    ),
-                    label: { String(localized: String.LocalizationValue($0.titleKey)) }
-                )
-
-                ValuePickerRow(
-                    icon: "bold",
-                    title: "settings.playback.subtitle.weight",
-                    subtitle: "settings.playback.subtitle.weight.subtitle",
-                    options: PlaybackPreferences.SubtitleWeight.allCases,
-                    selection: Binding(
-                        get: { prefs.subtitleWeight },
-                        set: { prefs.subtitleWeight = $0 }
-                    ),
-                    label: { String(localized: String.LocalizationValue($0.titleKey)) }
-                )
-
-                ValuePickerRow(
-                    icon: "textformat.size",
-                    title: "settings.playback.subtitle.size",
-                    subtitle: "settings.playback.subtitle.size.subtitle",
-                    options: PlaybackPreferences.SubtitleFontSize.allCases,
-                    selection: Binding(
-                        get: { prefs.subtitleFontSize },
-                        set: { prefs.subtitleFontSize = $0 }
-                    ),
-                    label: { String(localized: String.LocalizationValue($0.titleKey)) }
-                )
-
-                ValuePickerRow(
-                    icon: "paintpalette",
-                    title: "settings.playback.subtitle.color",
-                    subtitle: "settings.playback.subtitle.color.subtitle",
-                    options: PlaybackPreferences.SubtitleColor.allCases,
-                    selection: Binding(
-                        get: { prefs.subtitleColor },
-                        set: { prefs.subtitleColor = $0 }
-                    ),
-                    label: { String(localized: String.LocalizationValue($0.titleKey)) }
-                )
-
-                ValuePickerRow(
-                    icon: "rectangle.fill",
-                    title: "settings.playback.subtitle.background",
-                    subtitle: "settings.playback.subtitle.background.subtitle",
-                    options: PlaybackPreferences.SubtitleBackground.allCases,
-                    selection: Binding(
-                        get: { prefs.subtitleBackground },
-                        set: { prefs.subtitleBackground = $0 }
-                    ),
-                    label: { String(localized: String.LocalizationValue($0.titleKey)) }
-                )
-
-                ValuePickerRow(
-                    icon: "arrow.up.and.down",
-                    title: "settings.playback.subtitle.position",
-                    subtitle: "settings.playback.subtitle.position.subtitle",
-                    options: PlaybackPreferences.SubtitleVerticalPosition.allCases,
-                    selection: Binding(
-                        get: { prefs.subtitleVerticalPosition },
-                        set: { prefs.subtitleVerticalPosition = $0 }
-                    ),
-                    label: { $0.label }
-                )
-
-                ValuePickerRow(
-                    icon: "metronome",
-                    title: "settings.playback.subtitle.delay",
-                    subtitle: "settings.playback.subtitle.delay.subtitle",
-                    options: PlaybackPreferences.subtitleDelayChoices,
-                    selection: Binding(
-                        get: {
-                            // Snap persisted value to nearest option so a stale value doesn't render as a no-op picker.
-                            let stored = prefs.subtitleDelaySeconds
-                            return PlaybackPreferences.subtitleDelayChoices
-                                .min(by: { abs($0 - stored) < abs($1 - stored) })
-                                ?? 0
-                        },
-                        set: { prefs.subtitleDelaySeconds = $0 }
-                    ),
-                    label: PlaybackSettingsView.formatSubtitleDelay
-                )
-
-                boolRow(
-                    icon: "wand.and.stars",
-                    title: "settings.playback.subtitle.styledASS",
-                    subtitle: "settings.playback.subtitle.styledASS.subtitle",
-                    value: Binding(
-                        get: { prefs.styledASSSubtitles },
-                        set: { prefs.styledASSSubtitles = $0 }
-                    )
-                )
-
-                ValuePickerRow(
-                    icon: "number.square",
-                    title: "settings.playback.teletext.title",
-                    subtitle: "settings.playback.teletext.subtitle",
-                    options: PlaybackPreferences.LiveTeletextPage.allCases,
-                    selection: Binding(
-                        get: { prefs.liveTeletextPage },
-                        set: { prefs.liveTeletextPage = $0 }
-                    ),
-                    label: { String(localized: String.LocalizationValue($0.titleKey)) }
-                )
-                .settingsValueScope(.device)
-
-                sectionHeader("settings.playback.section.streaming")
-
+            settingsSection("settings.playback.section.streaming") {
                 #if os(tvOS)
                 ValuePickerRow(
                     icon: "dial.medium",
@@ -495,9 +358,9 @@ struct PlaybackSettingsView: View {
                     label: { String(localized: String.LocalizationValue($0.titleKey)) }
                 )
                 .settingsValueScope(.device)
+            }
 
-                sectionHeader("settings.playback.section.picture")
-
+            settingsSection("settings.playback.section.picture") {
                 ValuePickerRow(
                     icon: "rectangle.expand.vertical",
                     title: "settings.playback.picture",
@@ -554,9 +417,9 @@ struct PlaybackSettingsView: View {
                     )
                 )
                 .settingsValueScope(.device)
+            }
 
-                sectionHeader("settings.playback.section.audio")
-
+            settingsSection("settings.playback.section.audio") {
                 boolRow(
                     icon: "hifispeaker",
                     title: "settings.playback.preferLossless",
@@ -675,9 +538,9 @@ struct PlaybackSettingsView: View {
                     label: AudioDelay.label
                 )
                 .settingsValueScope(.device)
+            }
 
-                sectionHeader("settings.playback.section.music")
-
+            settingsSection("settings.playback.section.music") {
                 // Sodalite#242: a track already playing follows the change at once.
                 ValuePickerRow(
                     icon: "waveform.path",
@@ -694,27 +557,224 @@ struct PlaybackSettingsView: View {
                     label: { String(localized: String.LocalizationValue($0.titleKey)) }
                 )
             }
-            .screenContentInset()
-            .task { displayHasDolbyVision = AetherEngine.displayCapabilities.supportsDolbyVision }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .task { displayHasDolbyVision = AetherEngine.displayCapabilities.supportsDolbyVision }
         .frame(maxWidth: .infinity)
         .hidesShellTabBar()
-        // Suppress floating tvOS nav-title; we show our own inline header (default sits behind scrolling content).
         .hidesNavigationBarChrome()
+    }
+
+    private var subtitlePage: some View {
+        settingsPage {
+            settingsSection("settings.playback.section.languages") {
+                subtitleLanguageRows
+            }
+            subtitleStyleSection
+        }
+    }
+
+    @ViewBuilder
+    private func settingsPage<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        #if os(iOS)
+        Form {
+            SettingsScopeCaption()
+                .listRowBackground(Color.clear)
+            content()
+        }
+        .mobileSettingsForm()
+        .navigationTitle(subtitlesOnly ? "settings.mobile.subtitles" : "settings.playback.title")
+        .navigationBarTitleDisplayMode(.inline)
+        #else
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                header
+                SettingsScopeCaption()
+                    .frame(maxWidth: .infinity)
+                    .padding(.bottom, 24)
+                content()
+            }
+            .screenContentInset()
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        #endif
+    }
+
+    @ViewBuilder
+    private func settingsSection<Content: View>(_ key: LocalizedStringKey,
+                                                @ViewBuilder content: () -> Content) -> some View {
+        #if os(iOS)
+        Section {
+            content()
+        } header: {
+            Text(key).textCase(nil)
+        }
+        #else
+        SettingsSectionHeader(key)
+        content()
+        #endif
+    }
+
+    @ViewBuilder
+    private var subtitleLanguageRows: some View {
+        languageRow(
+            icon: "captions.bubble",
+            title: "settings.playback.preferredSubtitle",
+            subtitle: "settings.playback.preferredSubtitle.subtitle",
+            choices: PlaybackPreferences.subtitleLanguageChoices,
+            selection: Binding(
+                get: { prefs.preferredSubtitleLanguage },
+                set: { prefs.preferredSubtitleLanguage = $0 }
+            )
+        )
+
+        boolRow(
+            icon: "captions.bubble.fill",
+            title: "settings.playback.autoSubtitleForeign",
+            subtitle: "settings.playback.autoSubtitleForeign.subtitle",
+            value: Binding(
+                get: { prefs.autoSubtitleForForeignAudio },
+                set: { prefs.autoSubtitleForForeignAudio = $0 }
+            )
+        )
+
+        boolRow(
+            icon: "text.bubble.fill",
+            title: "settings.playback.autoForcedSubtitles",
+            subtitle: "settings.playback.autoForcedSubtitles.subtitle",
+            value: Binding(
+                get: { prefs.autoForcedSubtitles },
+                set: { prefs.autoForcedSubtitles = $0 }
+            )
+        )
+    }
+
+    private var subtitleStyleSection: some View {
+        settingsSection("settings.playback.section.subtitleStyle") { subtitleStyleRows }
+    }
+
+    @ViewBuilder
+    private var subtitleStyleRows: some View {
+        ValuePickerRow(
+            icon: "textformat",
+            title: "settings.playback.subtitle.font",
+            subtitle: "settings.playback.subtitle.font.subtitle",
+            options: PlaybackPreferences.SubtitleFont.allCases,
+            selection: Binding(
+                get: { prefs.subtitleFont },
+                set: { prefs.subtitleFont = $0 }
+            ),
+            label: { String(localized: String.LocalizationValue($0.titleKey)) }
+        )
+
+        ValuePickerRow(
+            icon: "bold",
+            title: "settings.playback.subtitle.weight",
+            subtitle: "settings.playback.subtitle.weight.subtitle",
+            options: PlaybackPreferences.SubtitleWeight.allCases,
+            selection: Binding(
+                get: { prefs.subtitleWeight },
+                set: { prefs.subtitleWeight = $0 }
+            ),
+            label: { String(localized: String.LocalizationValue($0.titleKey)) }
+        )
+
+        ValuePickerRow(
+            icon: "textformat.size",
+            title: "settings.playback.subtitle.size",
+            subtitle: "settings.playback.subtitle.size.subtitle",
+            options: PlaybackPreferences.SubtitleFontSize.allCases,
+            selection: Binding(
+                get: { prefs.subtitleFontSize },
+                set: { prefs.subtitleFontSize = $0 }
+            ),
+            label: { String(localized: String.LocalizationValue($0.titleKey)) }
+        )
+
+        ValuePickerRow(
+            icon: "paintpalette",
+            title: "settings.playback.subtitle.color",
+            subtitle: "settings.playback.subtitle.color.subtitle",
+            options: PlaybackPreferences.SubtitleColor.allCases,
+            selection: Binding(
+                get: { prefs.subtitleColor },
+                set: { prefs.subtitleColor = $0 }
+            ),
+            label: { String(localized: String.LocalizationValue($0.titleKey)) }
+        )
+
+        ValuePickerRow(
+            icon: "rectangle.fill",
+            title: "settings.playback.subtitle.background",
+            subtitle: "settings.playback.subtitle.background.subtitle",
+            options: PlaybackPreferences.SubtitleBackground.allCases,
+            selection: Binding(
+                get: { prefs.subtitleBackground },
+                set: { prefs.subtitleBackground = $0 }
+            ),
+            label: { String(localized: String.LocalizationValue($0.titleKey)) }
+        )
+
+        ValuePickerRow(
+            icon: "arrow.up.and.down",
+            title: "settings.playback.subtitle.position",
+            subtitle: "settings.playback.subtitle.position.subtitle",
+            options: PlaybackPreferences.SubtitleVerticalPosition.allCases,
+            selection: Binding(
+                get: { prefs.subtitleVerticalPosition },
+                set: { prefs.subtitleVerticalPosition = $0 }
+            ),
+            label: { $0.label }
+        )
+
+        ValuePickerRow(
+            icon: "metronome",
+            title: "settings.playback.subtitle.delay",
+            subtitle: "settings.playback.subtitle.delay.subtitle",
+            options: PlaybackPreferences.subtitleDelayChoices,
+            selection: Binding(
+                get: {
+                    // Snap persisted value to nearest option so a stale value doesn't render as a no-op picker.
+                    let stored = prefs.subtitleDelaySeconds
+                    return PlaybackPreferences.subtitleDelayChoices
+                        .min(by: { abs($0 - stored) < abs($1 - stored) })
+                        ?? 0
+                },
+                set: { prefs.subtitleDelaySeconds = $0 }
+            ),
+            label: PlaybackSettingsView.formatSubtitleDelay
+        )
+
+        boolRow(
+            icon: "wand.and.stars",
+            title: "settings.playback.subtitle.styledASS",
+            subtitle: "settings.playback.subtitle.styledASS.subtitle",
+            value: Binding(
+                get: { prefs.styledASSSubtitles },
+                set: { prefs.styledASSSubtitles = $0 }
+            )
+        )
+
+        ValuePickerRow(
+            icon: "number.square",
+            title: "settings.playback.teletext.title",
+            subtitle: "settings.playback.teletext.subtitle",
+            options: PlaybackPreferences.LiveTeletextPage.allCases,
+            selection: Binding(
+                get: { prefs.liveTeletextPage },
+                set: { prefs.liveTeletextPage = $0 }
+            ),
+            label: { String(localized: String.LocalizationValue($0.titleKey)) }
+        )
+        .settingsValueScope(.device)
     }
 
     // MARK: - Header
 
     private var header: some View {
-        Text("settings.playback.title")
+        Text(subtitlesOnly ? "settings.mobile.subtitles" : "settings.playback.title")
             .font(.largeTitle)
             .fontWeight(.bold)
             .frame(maxWidth: .infinity)
-    }
-
-    private func sectionHeader(_ key: LocalizedStringKey) -> some View {
-        SettingsSectionHeader(key)
     }
 
     // MARK: - Rows
@@ -723,12 +783,21 @@ struct PlaybackSettingsView: View {
         prefs.autoplayNextEpisode && prefs.showNextEpisodeCard
     }
 
+    @ViewBuilder
     private func boolRow(
         icon: String,
         title: LocalizedStringKey,
         subtitle: LocalizedStringKey,
         value: Binding<Bool>
     ) -> some View {
+        #if os(iOS)
+        MobileSettingsControl(subtitle: subtitle) {
+            Toggle(isOn: value) {
+                Text(title).fixedSize(horizontal: false, vertical: true)
+            }
+            .tint(.green)
+        }
+        #else
         ValuePickerRow(
             icon: icon,
             title: title,
@@ -741,6 +810,7 @@ struct PlaybackSettingsView: View {
                     : String(localized: "settings.playback.off", defaultValue: "Off")
             }
         )
+        #endif
     }
 
     /// Uses U+2212 minus (not hyphen) for parity with "+", and trims trailing zeroes.

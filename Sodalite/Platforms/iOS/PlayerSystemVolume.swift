@@ -3,8 +3,8 @@ import MediaPlayer
 import AVFoundation
 
 /// Sets the system output volume through a hidden MPVolumeView slider (there is no public direct
-/// setter) and reads it back from the audio session. Used by the player's vertical-swipe volume
-/// gesture. The hidden view is parked off-screen in the key window the first time it is needed.
+/// setter) and reads it back from the audio session. The inline volume control and the edge swipe
+/// use the same hidden view in the key window.
 enum PlayerSystemVolume {
     @MainActor private static let host: MPVolumeView = {
         let view = MPVolumeView(frame: .zero)
@@ -14,8 +14,7 @@ enum PlayerSystemVolume {
     }()
 
     /// Parks the hidden view in the key window. Its mere presence suppresses the native iOS volume
-    /// overlay, so this is only called once our own player HUD is ready to take over (first `.playing`,
-    /// or an active volume swipe), never during load or elsewhere in the app. Idempotent.
+    /// overlay while the fullscreen player can show its own volume control. Idempotent.
     @MainActor static func activate() {
         guard host.superview == nil else { return }
         UIApplication.shared.connectedScenes
@@ -30,8 +29,7 @@ enum PlayerSystemVolume {
         host.removeFromSuperview()
     }
 
-    /// True while we own the overlay (host parked). The hardware volume-button HUD is gated on this so it
-    /// only fires when the native overlay is actually suppressed, never producing a phantom or double HUD.
+    /// True while hardware buttons should use the player's volume feedback.
     @MainActor static var isActive: Bool { host.superview != nil }
 
     @MainActor static func set(_ value: Float) {

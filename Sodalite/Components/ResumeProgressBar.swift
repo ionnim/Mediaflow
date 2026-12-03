@@ -167,7 +167,7 @@ struct ResumeProgressBar: View {
             .overlay(alignment: .leading) {
                 GeometryReader { geo in
                     Capsule()
-                        // .tint reads the WindowGroup tint and follows supporter state. Never
+                        // .tint reads the active profile's WindowGroup tint. Never
                         // Color.accentColor, which is the static asset (hard-coded blue).
                         .fill(.tint)
                         .frame(width: geo.size.width * min(max(fraction, 0), 1))

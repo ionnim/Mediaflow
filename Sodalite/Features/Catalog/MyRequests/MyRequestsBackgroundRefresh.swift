@@ -5,7 +5,9 @@ import Foundation
 
 /// Best-effort background poll of the user's own requests (badge on tvOS, banners on iOS).
 nonisolated enum MyRequestsBackgroundRefresh {
-    private static let task = BackgroundRefreshTask(identifier: "de.superuser404.Sodalite.myRequestsRefresh")
+    private static let task = BackgroundRefreshTask(
+        identifier: "\(Bundle.main.bundleIdentifier ?? "de.superuser404.Sodalite").myRequestsRefresh"
+    )
     static var identifier: String { task.identifier }
 
     static func register(handle: @escaping @MainActor @Sendable () async -> Bool) {

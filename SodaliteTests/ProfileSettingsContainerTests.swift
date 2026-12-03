@@ -201,12 +201,12 @@ struct ProfileSettingsContainerTests {
         var edits = 0
         container.profileSettings.onLocalEdit = { _, _ in edits += 1 }
         let source = AppearancePreferences(store: scratch("profileApplySource"))
-        source.accentChoice = .gold
+        source.accentChoice = .violet
 
         container.applyProfilePayload(.appearance(ProfileAppearancePayload(collecting: source, stamp: .now)), key: bob)
 
         #expect(edits == 0)
-        #expect(container.profileSettings.settings(for: bob).appearance.accentChoice == .gold)
+        #expect(container.profileSettings.settings(for: bob).appearance.accentChoice == .violet)
         #expect(!container.profileSettings.isProvisional(bob, .appearance))
         #expect(container.profileSettings.isProvisional(bob, .playback))
     }

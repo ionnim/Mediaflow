@@ -68,6 +68,132 @@ struct FilterCacheScopingTests {
         #expect(cache.homeFilterItems(filterKey: key, identity: Self.a2)?.map(\.id) == ["two"])
     }
 
+    @Test func searchDiscoveryShelvesRestoreIndependentlyAndOnlyForTheirProfile() throws {
+        let (cache, directory) = makeCache()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fetchedAt = Date(timeIntervalSince1970: 1_000_000)
+        cache.setSearchShelf(.init(fetchedAt: fetchedAt, items: [item("suggestion")]), shelf: .watchNext, identity: Self.a1)
+        cache.setSearchShelf(.init(fetchedAt: fetchedAt, items: [item("ranked")]), shelf: .monthlyPopular, identity: Self.a1)
+
+        let restarted = FilterCache(directory: directory)
+        let watchNext = try #require(restarted.searchShelf(.watchNext, identity: Self.a1))
+        let popular = try #require(restarted.searchShelf(.monthlyPopular, identity: Self.a1))
+        #expect(watchNext.items.map(\.id) == ["suggestion"])
+        #expect(popular.items.map(\.id) == ["ranked"])
+        #expect(restarted.searchShelf(.watchNext, identity: Self.a2) == nil)
+        #expect(restarted.searchShelf(.monthlyPopular, identity: Self.b1) == nil)
+
+        let later = fetchedAt.addingTimeInterval(30 * 60)
+        #expect(!watchNext.isFresh(for: .watchNext, at: later))
+        #expect(watchNext.canDisplay(at: later))
+        #expect(popular.isFresh(for: .monthlyPopular, at: later))
+        #expect(!popular.canDisplay(at: fetchedAt.addingTimeInterval(7 * 86_400)))
+
+        restarted.removeSearchShelf(.monthlyPopular, identity: Self.a1)
+        #expect(restarted.searchShelf(.monthlyPopular, identity: Self.a1) == nil)
+        #expect(restarted.searchShelf(.watchNext, identity: Self.a1)?.items.map(\.id) == ["suggestion"])
+    }
+
+    @Test func preparedGenreCatalogPersistsAndRefreshesInItsOwnScope() {
+        let (cache, directory) = makeCache()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let scope = FacetScope(parentID: "movies", includeItemTypes: [.movie])
+        let action = NamedItem(id: "a", name: "Action")
+        let alias = NamedItem(id: "b", name: "боевик")
+        let initial = cache.prepareGenreCatalog(.init(originals: [action, alias]), identity: Self.a1, scope: scope, russian: true)
+        let restarted = FilterCache(directory: directory)
+        #expect(restarted.genreCatalog(identity: Self.a1, scope: scope, russian: true) == initial)
+        #expect(restarted.prepareGenreCatalog(.init(originals: [alias, action]), identity: Self.a1, scope: scope, russian: true) == initial)
+        #expect(restarted.genreCatalog(identity: Self.a2, scope: scope, russian: true) == nil)
+        #expect(restarted.genreCatalog(identity: Self.a1, russian: true) == nil)
+        #expect(restarted.genreCatalog(identity: Self.a1, scope: scope, russian: false) == nil)
+
+        let refreshed = restarted.prepareGenreCatalog(.init(originals: [action, NamedItem(id: "c", name: "TV Movie")]),
+                                                      identity: Self.a1, scope: scope, russian: true)
+        #expect(refreshed.map(\.name) == ["Боевик", "Телефильм"])
+        #expect(refreshed.first?.sources == [action])
+        #expect(restarted.genreCatalog(identity: Self.a1, scope: scope, russian: true) == refreshed)
+        restarted.evict(identity: Self.a1)
+        #expect(restarted.genreCatalog(identity: Self.a1, scope: scope, russian: true) == nil)
+    }
+
+    @Test func supplementalGenresSurviveAnUnavailableReplyUntilConfirmedAbsent() {
+        let (cache, directory) = makeCache()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let originals = [NamedItem(id: "a", name: "Action")]
+        let supplemental = GenreCatalogSource(originals: originals, legacyNames: ["вестерн"], taggedGenres: [.anime, .musical])
+        let initial = cache.prepareGenreCatalog(supplemental, identity: Self.a1, russian: true)
+        #expect(initial.map(\.name) == ["Аниме", "Боевик", "Вестерн", "Мюзикл"])
+
+        let restarted = FilterCache(directory: directory)
+        #expect(restarted.prepareGenreCatalog(.init(originals: originals), identity: Self.a1, russian: true) == initial)
+        let empty = GenreCatalogSource(originals: originals, legacyNames: [], taggedGenres: [])
+        let refreshed = restarted.prepareGenreCatalog(empty, identity: Self.a1, russian: true)
+        #expect(refreshed.map(\.name) == ["Боевик"])
+    }
+
+    @Test func oldGenreCatalogHidesSuspenseOnItsFirstOfflineRead() throws {
+        let (cache, directory) = makeCache()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let oldPayload = Data(#"""
+        {"originals":[{"Id":"s","Name":"Suspense"}],"hasTaggedAnime":true,
+         "catalog":[{"name":"Суспенсе","sources":[{"Id":"s","Name":"Suspense"}]}]}
+        """#.utf8)
+        try oldPayload.write(to: directory.appendingPathComponent("v2.genres.serverA.user1.ru1%2Fall.json"))
+        #expect(cache.genreCatalog(identity: Self.a1, russian: true)?.map(\.name) == ["Аниме"])
+    }
+
+    @Test func searchGenreArtworkSurvivesRestartAndChecksItsSourcesAndProfile() throws {
+        let (cache, directory) = makeCache()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let sources = [NamedItem(id: "a", name: "Action"), NamedItem(id: "b", name: "Боевик")]
+        let genre = JellyfinGenre(name: "Боевик", sources: sources)
+        let posters = [GenreTilePick.Artwork(itemID: "movie", imageType: .primary, tag: "image-version", fallbackBackdropTag: "background")]
+        let writtenAt = Date(timeIntervalSince1970: 1_000_000)
+        cache.setSearchGenreArtwork(posters, for: genre, identity: Self.a1, fetchedAt: writtenAt)
+
+        let reopened = FilterCache(directory: directory)
+        let reordered = JellyfinGenre(name: genre.name, sources: Array(sources.reversed()))
+        let stored = try #require(reopened.searchGenreArtwork(for: reordered, identity: Self.a1))
+        #expect(stored.posters == posters)
+        #expect(stored.isFresh(at: writtenAt.addingTimeInterval(86_400)))
+        #expect(!stored.isFresh(at: writtenAt.addingTimeInterval(8 * 86_400)))
+        #expect(reopened.searchGenreArtwork(for: genre, identity: Self.a2) == nil)
+        let changed = JellyfinGenre(name: genre.name, sources: [sources[0]])
+        #expect(reopened.searchGenreArtwork(for: changed, identity: Self.a1) == nil)
+        reopened.evict(identity: Self.a1)
+        #expect(reopened.searchGenreArtwork(for: genre, identity: Self.a1) == nil)
+    }
+
+    @Test func oldIncompleteSearchCoverIsKeptVisibleWhileASecondImageIsChecked() throws {
+        let (cache, directory) = makeCache()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let sources = [NamedItem(id: "", name: "Western")]
+        let genre = JellyfinGenre(name: "Western", sources: sources)
+        let oldPayload = Data(#"""
+        {"sources":[{"Id":"","Name":"Western"}],"fetchedAt":100,"selectionVersion":2,
+         "posters":[{"itemID":"first","imageType":"Primary","tag":"1"}]}
+        """#.utf8)
+        try oldPayload.write(to: directory.appendingPathComponent("v2.searchGenreArtwork1.serverA.user1.western.json"))
+        let cached = try #require(cache.searchGenreArtwork(for: genre, identity: Self.a1))
+        #expect(cached.posters.map(\.itemID) == ["first"])
+        #expect(!cached.isFresh(at: Date(timeIntervalSinceReferenceDate: 101)))
+    }
+
+    @Test func previousPreparedCatalogAddsMissingAliasesOnItsFirstRead() throws {
+        let (cache, directory) = makeCache()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let oldPayload = Data(#"""
+        {"source":{"originals":[{"Id":"w","Name":"Western"}]},
+         "catalog":[{"name":"Вестерн","sources":[{"Id":"w","Name":"Western"}]}]}
+        """#.utf8)
+        try oldPayload.write(to: directory.appendingPathComponent("v2.genres.serverA.user1.ru1%2Fall.json"))
+        let western = try #require(cache.genreCatalog(identity: Self.a1, russian: true)?.first)
+        #expect(western.name == "Вестерн")
+        #expect(western.sourceNames.contains("вестерн"))
+        #expect(JellyfinGenre.ids(in: western.sources) == nil)
+    }
+
     /// The two slices share the key space by construction (a genre name and a catalog id could
     /// collide), so the slice stays in the filename ahead of the identity.
     @Test func theTwoSlicesDoNotShareAFile() {
@@ -87,7 +213,7 @@ struct FilterCacheScopingTests {
         let (cache, directory) = makeCache()
         defer { try? FileManager.default.removeItem(at: directory) }
 
-        cache.setHomeFilterItems([item("a")], filterKey: FilterCacheKey.Home.genre(name: "Action"), identity: Self.a1)
+        cache.setHomeFilterItems([item("a")], filterKey: FilterCacheKey.Home.genre(name: "Action", russian: false), identity: Self.a1)
 
         #expect(fileNames(in: directory) == ["v2.homeItems.serverA.user1.home-genre-Action.json"])
     }

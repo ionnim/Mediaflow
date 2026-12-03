@@ -14,7 +14,7 @@ enum PrivacyShield {
 
     static var isRaised: Bool { window != nil }
 
-    static func raise(isSupporter: Bool) {
+    static func raise() {
         generation &+= 1
         if let window {
             window.layer.removeAllAnimations()
@@ -25,7 +25,7 @@ enum PrivacyShield {
             .compactMap({ $0 as? UIWindowScene })
             .first
         else { return }
-        let host = UIHostingController(rootView: PrivacyShieldView(isSupporter: isSupporter))
+        let host = UIHostingController(rootView: PrivacyShieldView())
         host.view.backgroundColor = .clear
         let shield = UIWindow(windowScene: scene)
         shield.windowLevel = .alert + 1
@@ -55,17 +55,24 @@ enum PrivacyShield {
 }
 
 private struct PrivacyShieldView: View {
-    let isSupporter: Bool
-
     var body: some View {
         ZStack {
             Rectangle()
                 .fill(.ultraThickMaterial)
             Color.Theme.scrim
-            Image(isSupporter ? "PremiumLogo_Hero" : "Logo")
-                .resizable()
-                .aspectRatio(contentMode: .fit)
-                .frame(width: 280, height: 280)
+            Group {
+                #if os(iOS)
+                Image(AppBrand.logoName)
+                    .resizable()
+                    .renderingMode(.template)
+                    .foregroundStyle(.white)
+                #else
+                Image(AppBrand.logoName)
+                    .resizable()
+                #endif
+            }
+            .aspectRatio(contentMode: .fit)
+            .frame(width: 280, height: 280)
         }
         .ignoresSafeArea()
         .environment(\.colorScheme, .dark)

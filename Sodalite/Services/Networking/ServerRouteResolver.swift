@@ -143,10 +143,8 @@ enum ServerProbe {
         case noAnswer
     }
 
-    /// The identity half has more patience than the route half: a LAN server that is slow to
-    /// answer (busy with a scan, Wi-Fi still associating) must not lose its requests to the cap
-    /// that is there to pick between two slots quickly.
-    static let identityPatience: TimeInterval = 8
+    /// Once the quick route choice has finished, give a plausible address more time to answer.
+    static let confirmationTimeout: TimeInterval = 8
 
     /// Readiness plus identity, for a probe whose winner becomes the session's address.
     ///
@@ -159,12 +157,14 @@ enum ServerProbe {
         await jellyfinAnswer(base, expectedServerID: expectedServerID).isReady
     }
 
-    static func jellyfinAnswer(_ base: URL, expectedServerID: String) async -> Answer {
-        async let ready = outcome(at: base.appending(path: jellyfinReadinessPath))
+    static func jellyfinAnswer(
+        _ base: URL, expectedServerID: String, timeout: TimeInterval = timeout
+    ) async -> Answer {
+        async let ready = outcome(at: base.appending(path: jellyfinReadinessPath), timeout: timeout)
         var identity = Identity.matches
         var failure: String?
         if !expectedServerID.isEmpty {
-            let judged = judge(await outcome(at: base.appending(path: "System/Info/Public")),
+            let judged = judge(await outcome(at: base.appending(path: "System/Info/Public"), timeout: timeout),
                                expectedServerID: expectedServerID)
             identity = judged.0
             failure = judged.1
@@ -177,12 +177,12 @@ enum ServerProbe {
             case .answered: break
             }
         }
-        noteProbeFailure(failure, host: base.host() ?? "?")
+        if !Task.isCancelled { noteProbeFailure(failure, host: base.host() ?? "?") }
         return Answer(identity: identity, isReady: identity == .matches && failure == nil)
     }
 
     /// The identity half alone, with `timeout` instead of the route probe's two second cap.
-    static func identity(_ base: URL, expectedServerID: String, timeout: TimeInterval = identityPatience) async -> Identity {
+    static func identity(_ base: URL, expectedServerID: String, timeout: TimeInterval = confirmationTimeout) async -> Identity {
         guard !expectedServerID.isEmpty else { return .matches }
         let judged = judge(
             await outcome(at: base.appending(path: "System/Info/Public"), timeout: timeout),

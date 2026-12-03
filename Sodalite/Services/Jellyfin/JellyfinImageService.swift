@@ -1,6 +1,6 @@
 import Foundation
 
-enum ImageType: String, Sendable {
+nonisolated enum ImageType: String, Codable, Sendable {
     case primary = "Primary"
     case backdrop = "Backdrop"
     case thumb = "Thumb"

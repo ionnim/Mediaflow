@@ -332,10 +332,11 @@ struct CredentialsWaitForVerifiedRouteTests {
         let container = try container(http: http, internalURL: internalURL, externalURL: nil) { _, _ in false }
         container.currentPathReading = { NetworkPathSnapshot.Reading(isSatisfied: true, usesLocalInterface: false, hasLocalInterface: false) }
         let askedPatiently = RouteTestFlag()
-        container.jellyfinIdentity = { _, _ in
-            await MainActor.run { askedPatiently.value = true }
-            try? await Task.sleep(for: .seconds(30))
-            return .noAnswer
+        let shortTimeout = ServerProbe.timeout
+        let silent = ServerProbe.Answer.silent
+        container.jellyfinAnswer = { _, _, timeout in
+            if timeout > shortTimeout { await MainActor.run { askedPatiently.value = true } }
+            return silent
         }
         let started = ContinuousClock.now
 
@@ -359,7 +360,10 @@ struct CredentialsWaitForVerifiedRouteTests {
             _ = try await container.jellyfinAuthService.getCurrentUser()
         }
 
-        container.jellyfinIdentity = { _, _ in .matches }
+        let shortTimeout = ServerProbe.timeout
+        let ready = ServerProbe.Answer.ready
+        let silent = ServerProbe.Answer.silent
+        container.jellyfinAnswer = { _, _, timeout in timeout > shortTimeout ? ready : silent }
         await container.scheduleRouteResolve().value
 
         _ = try await container.jellyfinAuthService.getCurrentUser()
@@ -391,14 +395,53 @@ struct CredentialsWaitForVerifiedRouteTests {
         let http = RecordingHTTPClient()
         http.responses["/Users/Me"] = meJSON
         let container = try container(http: http, internalURL: internalURL, externalURL: nil) { _, _ in false }
-        container.jellyfinIdentity = { _, _ in
-            try? await Task.sleep(for: .milliseconds(50))
-            return .matches
+        let shortTimeout = ServerProbe.timeout
+        let silent = ServerProbe.Answer.silent
+        container.jellyfinAnswer = { _, _, timeout in
+            guard timeout > shortTimeout else { return silent }
+            return ServerProbe.Answer(identity: .matches, isReady: false)
         }
 
         _ = try await container.jellyfinAuthService.getCurrentUser()
 
         #expect(http.sent.map(\.baseURL) == [internalURL])
+    }
+
+    @Test(arguments: [true, false])
+    func aSlowServerDoesNotShowAnOutageWhileConfirmationIsPending(onLAN: Bool) async throws {
+        let http = RecordingHTTPClient()
+        let container = try container(http: http, internalURL: onLAN ? internalURL : nil,
+                                      externalURL: onLAN ? nil : externalURL) { _, _ in false }
+        let appState = AppState()
+        container.appState = appState
+        defer { container.reachabilityWatchTask?.cancel() }
+        let confirmation = ProbeLatch()
+        let shortTimeout = ServerProbe.timeout
+        let ready = ServerProbe.Answer.ready
+        let silent = ServerProbe.Answer.silent
+        container.jellyfinAnswer = { _, _, timeout in
+            guard timeout > shortTimeout else { return silent }
+            await confirmation.pass()
+            return ready
+        }
+        let pass = try #require(container.routeResolveTask)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while await confirmation.entered == 0, ContinuousClock.now < deadline { await Task.yield() }
+
+        #expect(await confirmation.entered == 1)
+        #expect(container.isCheckingJellyfinRoute)
+        #expect(appState.serverReachability == .unknown)
+        #expect(container.reachabilityWatchTask == nil)
+        container.noteServerDidNotServe(baseURL: onLAN ? internalURL : externalURL)
+        #expect(container.lastTransportRecheck == nil)
+
+        await confirmation.open()
+        await pass.value
+
+        #expect(!container.isCheckingJellyfinRoute)
+        #expect(appState.serverReachability == .reachable)
+        #expect(appState.requestContentReload == 1)
+        #expect(container.reachabilityWatchTask == nil)
     }
 
     /// A server whose readiness endpoint answers 5xx (booting, a proxy in front) is still this
@@ -407,12 +450,18 @@ struct CredentialsWaitForVerifiedRouteTests {
         let http = RecordingHTTPClient()
         http.responses["/Users/Me"] = meJSON
         let container = try container(http: http, internalURL: internalURL, externalURL: nil) { _, _ in true }
-        container.jellyfinAnswer = { _, _ in ServerProbe.Answer(identity: .matches, isReady: false) }
-        container.jellyfinIdentity = { _, _ in .noAnswer }
+        let appState = AppState()
+        container.appState = appState
+        defer { container.reachabilityWatchTask?.cancel() }
+        container.jellyfinAnswer = { _, _, _ in ServerProbe.Answer(identity: .matches, isReady: false) }
 
         _ = try await container.jellyfinAuthService.getCurrentUser()
+        await container.routeResolveTask?.value
 
         #expect(http.sent.map(\.baseURL) == [internalURL])
+        #expect(appState.serverReachability == .unreachable)
+        #expect(container.reachabilityWatchTask != nil)
+        #expect(!container.isCheckingJellyfinRoute)
     }
 
     /// A path change takes the old network's proof back at once, before the debounced resolve.

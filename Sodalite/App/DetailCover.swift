@@ -157,13 +157,11 @@ private struct DetailCoverHost<Content: View>: View {
         NavigationStack {
             content()
                 #if os(iOS)
-                .themedStaticBackground(pausesMotion: false)
+                .themedStaticBackground()
                 #endif
         }
         .environment(\.detailCoverStack, stack)
-        #if os(iOS)
-        .pausesAppBackgroundMotion()
-        #else
+        #if !os(iOS)
         .themedStaticBackground()
         #endif
         #if !os(tvOS)

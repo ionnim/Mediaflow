@@ -24,8 +24,10 @@ struct ItemMetadataRow: View {
     var externalRatings: ExternalRatings? = nil
     /// A Jellyseerr ratings fetch is still out, so the star waits for it.
     var awaitingExternalRatings: Bool = false
+    var compact = false
 
     @Environment(\.dependencies) private var dependencies
+    @Environment(\.titleDetailLocalScore) private var localScore
 
     /// A segment and whether it carries its own border, which is all the row needs to know to place
     /// the dots.
@@ -45,13 +47,13 @@ struct ItemMetadataRow: View {
     var body: some View {
         let all = segments
         let bordered = all.map(\.isBordered)
-        HStack(spacing: 12) {
+        HStack(spacing: compact ? 6 : 12) {
             ForEach(Array(all.enumerated()), id: \.offset) { index, segment in
                 if Self.needsSeparator(before: index, bordered: bordered) { separator }
                 segment.view
             }
         }
-        .font(.subheadline)
+        .font(compact ? .caption : .subheadline)
         .foregroundStyle(.primary)
     }
 
@@ -68,7 +70,7 @@ struct ItemMetadataRow: View {
             out.append(Segment(view: AnyView(Text(runtime.ticksToDurationDisplay))))
         }
 
-        if let rating = item.officialRating {
+        if let rating = item.officialRating?.trimmingCharacters(in: .whitespacesAndNewlines), !rating.isEmpty {
             out.append(Segment(
                 view: AnyView(
                     Text(rating)
@@ -78,12 +80,8 @@ struct ItemMetadataRow: View {
             ))
         }
 
-        let ratings = RatingDisplay.resolve(
-            communityRating: item.communityRating,
-            criticRating: item.criticRating,
-            external: externalRatings,
-            awaitingExternal: awaitingExternalRatings
-        )
+        let ratings = RatingDisplay.resolve(item: item, external: externalRatings,
+                                            awaitingExternal: awaitingExternalRatings)
         if dependencies.appearancePreferences.showCommunityRating {
             if let tmdb = ratings.tmdb {
                 out.append(Segment(view: AnyView(NamedScoreLabel(source: "TMDB", score: tmdb))))
@@ -98,6 +96,9 @@ struct ItemMetadataRow: View {
         if let critic = ratings.rottenTomatoes,
            dependencies.appearancePreferences.showCriticRating {
             out.append(Segment(view: AnyView(RottenTomatoesLabel(score: critic))))
+        }
+        if dependencies.appearancePreferences.showCommunityRating, let localScore {
+            out.append(Segment(view: AnyView(TitleLocalScoreLabel(score: localScore))))
         }
 
         out.append(contentsOf: extras.map { Segment(view: $0) })

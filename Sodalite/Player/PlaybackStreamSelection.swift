@@ -27,7 +27,17 @@ enum PlaybackStreamSelection {
     /// server's transcode path. nil means the source offers no route this app can open.
     static func resolve(itemID: String,
                         source: PlaybackMediaSource,
-                        using service: JellyfinPlaybackServiceProtocol) -> Resolved? {
+                        using service: JellyfinPlaybackServiceProtocol,
+                        prefersTranscode: Bool = false) -> Resolved? {
+        let transcode = source.transcodingUrl.flatMap { path -> Resolved? in
+            guard !path.isEmpty, let url = service.buildTranscodeURL(relativePath: path) else { return nil }
+            return Resolved(url: url, method: .transcode)
+        }
+        // A capped channel may get a response that still advertises a direct route. Use the
+        // server's HLS transcode in that case so direct play cannot silently outvote the cap.
+        if prefersTranscode, let transcode, TranscodeCodecProbe.isPlaylist(transcodingPath: transcode.url.absoluteString) {
+            return transcode
+        }
         if source.supportsDirectPlay == true || source.supportsDirectStream == true {
             let isDirectPlay = source.supportsDirectPlay == true
             guard let url = service.buildStreamURL(
@@ -38,11 +48,7 @@ enum PlaybackStreamSelection {
             ) else { return nil }
             return Resolved(url: url, method: isDirectPlay ? .directPlay : .directStream)
         }
-        if let transcodePath = source.transcodingUrl, !transcodePath.isEmpty,
-           let url = service.buildTranscodeURL(relativePath: transcodePath) {
-            return Resolved(url: url, method: .transcode)
-        }
-        return nil
+        return transcode
     }
 
     /// The source the app would play out of a PlaybackInfo response, with no preference expressed.

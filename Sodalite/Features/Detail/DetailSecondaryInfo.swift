@@ -31,28 +31,80 @@ struct PersonRoute: Identifiable, Hashable {
     }
 }
 
-/// Map Jellyfin cast people to CastMember (Jellyfin person id stored, TMDB personID nil until tap-resolved). Capped at 15.
+/// Map Jellyfin credits to one card per confirmed person. Give the same route to all of their credits.
 /// `imageWidth` comes from the caller's LayoutMetrics tier so the requested pixels track the rendered circle.
 func jellyfinCastMembers(
     from people: [PersonInfo],
     imageService: JellyfinImageService,
     imageWidth: Int,
-    serverID: String? = nil
+    serverID: String? = nil,
+    directory: PersonDirectory? = nil
 ) -> [CastMember] {
-    people.prefix(15).map { person in
-        CastMember(
-            id: person.id,
-            name: person.name,
+    let cards = people.prefix(30).map { person in
+        let aliases: [LibraryPerson]
+        if let directory, let seed = directory.byID[person.id] {
+            let candidates = directory.candidates(ids: seed.identity, names: seed.names)
+            aliases = PersonLibrary.aliases(of: seed, in: candidates, catalogID: seed.identity,
+                                            names: seed.originalName.map { [$0] } ?? [])
+        } else {
+            aliases = []
+        }
+        let preferred = PersonLibrary.preferred(aliases)
+        let photo = aliases.first { $0.imageTag != nil }
+        let names = (preferred?.names ?? []) + aliases.flatMap(\.names) + [person.name]
+        return CastMember(
+            id: preferred?.id ?? person.id,
+            name: PersonName.display(names),
             role: person.role,
             imageURL: imageService.personImageURL(
-                personID: person.id,
-                tag: person.primaryImageTag,
+                personID: person.primaryImageTag == nil ? (photo?.id ?? person.id) : person.id,
+                tag: person.primaryImageTag ?? photo?.imageTag,
                 maxWidth: imageWidth,
                 serverID: serverID
             ),
-            personID: nil,
-            jellyfinPersonID: person.id
+            personID: aliases.lazy.compactMap { $0.identity.tmdbID }.first,
+            jellyfinPersonID: preferred?.id ?? person.id
         )
+    }
+    return Array(cards.mergingDuplicatePeople().prefix(15))
+}
+
+extension View {
+    func readsPersonDirectory(session: ServerSession, userID: String?,
+                              update: @escaping (PersonDirectory?) -> Void) -> some View {
+        modifier(PersonDirectoryReader(session: session, userID: userID, update: update))
+    }
+}
+
+private struct PersonDirectoryReader: ViewModifier {
+    let session: ServerSession
+    let userID: String?
+    let update: (PersonDirectory?) -> Void
+    @State private var inViewport = false
+
+    func body(content: Content) -> some View {
+        let scope = session.server.flatMap { server in userID.map { CacheIdentity(serverID: server.id, userID: $0) } }
+        #if os(iOS)
+        content.onScrollVisibilityChange(threshold: 0.1) { inViewport = $0 }
+            .task(id: inViewport ? scope : nil) {
+                if inViewport { await load(scope) }
+            }
+        #else
+        content.task(id: scope) { await load(scope) }
+        #endif
+    }
+
+    private func load(_ scope: CacheIdentity?) async {
+        guard let scope else { return }
+        let service = session.itemService
+        let cached = await service.peopleDirectory(userID: scope.userID, serverID: scope.serverID, refresh: false)
+        guard !Task.isCancelled else { return }
+        update(cached)
+        if cached?.isFresh != true,
+           let directory = await service.peopleDirectory(userID: scope.userID, serverID: scope.serverID, refresh: true),
+           !Task.isCancelled {
+            update(directory)
+        }
     }
 }
 
@@ -164,27 +216,5 @@ struct DetailInfoRows<LeftPrimary: View>: View {
             .font(.callout)
             .italic()
             .lineLimit(1)
-    }
-}
-
-/// The one-line close of a detail page, after Infuse: filename, size, video codec, audio codec and
-/// layout, bitrate (Sodalite#146). Not focusable, and never more than a line.
-///
-/// Where it is DRAWN depends on what else the page has. Normally it closes the content below the
-/// fold. On a page that has nothing else down there it moves up into the first viewport instead, and
-/// that is not cosmetic: see `DetailContentOverlay.hasBelowFoldContent`.
-struct DetailFileCaption: View {
-    let caption: String
-
-    @Environment(\.horizontalSizeClass) private var hSizeClass
-    private var metrics: LayoutMetrics { LayoutMetrics.current(hSizeClass) }
-
-    var body: some View {
-        Text(caption)
-            .font(.caption)
-            .foregroundStyle(.tertiary)
-            .lineLimit(1)
-            .truncationMode(.middle)
-            .padding(.horizontal, metrics.rowInset)
     }
 }

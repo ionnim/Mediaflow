@@ -34,12 +34,18 @@ struct TrailersAndExtrasRow: View {
     }
 
     private var hasTrailers: Bool { !localTrailers.isEmpty || !youTubeTrailers.isEmpty }
+    private var heading: LocalizedStringKey { title ?? Self.title(hasTrailers: hasTrailers, hasExtras: !extras.isEmpty) }
+    private var subtitle: LocalizedStringKey {
+        if hasTrailers && !extras.isEmpty { return "detail.title.trailersAndExtras.subtitle" }
+        return hasTrailers ? "detail.title.trailers.subtitle" : "detail.title.extras.subtitle"
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(title ?? Self.title(hasTrailers: hasTrailers, hasExtras: !extras.isEmpty))
-                .font(.title3)
-                .fontWeight(.semibold)
+        #if os(iOS)
+        mobileRow
+        #else
+        VStack(alignment: .leading, spacing: 10) {
+            MediaRowHeading(title: Text(heading), subtitle: subtitle)
                 .padding(.leading, leadingInset)
                 .padding(.trailing, metrics.rowInset)
 
@@ -66,7 +72,102 @@ struct TrailersAndExtrasRow: View {
             }
             .focusSectionCompat()
         }
+        #endif
     }
+
+    #if os(iOS)
+    private enum Clip: Identifiable {
+        case local(JellyfinItem), remote(YouTubeTrailer)
+
+        var id: String {
+            switch self {
+            case .local(let item): "local-\(item.originKey)"
+            case .remote(let trailer): "remote-\(trailer.id)"
+            }
+        }
+    }
+
+    private var mobileRow: some View {
+        let all = localTrailers.map(Clip.local) + youTubeTrailers.map(Clip.remote) + extras.map(Clip.local)
+        let width = metrics.landscapeSize.width * (hSizeClass == .compact ? 1.36 : 1.18)
+        return VStack(alignment: .leading, spacing: 9) {
+            Group {
+                if all.count > MobileBrowse.widePreviewLimit {
+                    NavigationLink {
+                        MobileBrowsePage(title: Text(heading)) {
+                            LazyVStack(spacing: 14) {
+                                ForEach(all) { clip in mobileCard(clip, width: width) }
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                        .detailCoverPush(hidesTabBar: false)
+                    } label: {
+                        MediaRowHeading(title: Text(heading), subtitle: subtitle, showsChevron: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    MediaRowHeading(title: Text(heading), subtitle: subtitle)
+                }
+            }
+            .padding(.horizontal, metrics.rowInset)
+
+            RowScrollView(leading: leadingInset, trailing: metrics.rowInset, vertical: 2) {
+                LazyHStack(spacing: metrics.itemSpacing) {
+                    ForEach(all.prefix(MobileBrowse.widePreviewLimit)) { clip in mobileCard(clip, width: width) }
+                }
+            }
+        }
+    }
+
+    private func mobileCard(_ clip: Clip, width: CGFloat) -> some View {
+        let label: String
+        let image: URL?
+        let fallback: URL?
+        let action: () -> Void
+        switch clip {
+        case .local(let item):
+            label = item.name
+            image = imageURLProvider(item)
+            fallback = fallbackURLProvider(item)
+            action = { onItemSelected(item) }
+        case .remote(let trailer):
+            label = trailer.title ?? String(localized: "detail.trailer")
+            image = trailer.thumbnailURL
+            fallback = trailer.fallbackThumbnailURL
+            action = { onYouTubeSelected(trailer) }
+        }
+        return Button(action: action) {
+            Color.Theme.surface
+                .frame(width: width, height: width * 9 / 16)
+                .overlay {
+                    AsyncCachedImage(url: image, fallbackURL: fallback) { artwork in
+                        artwork.resizable().scaledToFill()
+                    } placeholder: {
+                        Image(systemName: "play.rectangle").font(.title2).foregroundStyle(.secondary)
+                    }
+                }
+                .overlay(alignment: .bottomLeading) {
+                    Text(verbatim: label).font(.subheadline.weight(.semibold)).lineLimit(2)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12).padding(.bottom, 11).padding(.top, 25)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(.linearGradient(colors: [.clear, .black.opacity(0.9)],
+                                                    startPoint: .top, endPoint: .bottom))
+                }
+                .clipShape(.rect(cornerRadius: 13))
+                .contentShape(.rect(cornerRadius: 13))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: label))
+        .contextMenu {
+            if case .remote(let trailer) = clip {
+                Button("detail.trailer.openInYouTube", systemImage: "arrow.up.forward.app") { openURL(trailer.watchURL) }
+            }
+        }
+    }
+    #endif
 
     private func itemCard(_ item: JellyfinItem) -> some View {
         FocusableCard(opensMenuOnHold: true) {

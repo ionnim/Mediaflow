@@ -12,12 +12,15 @@ struct SeerrLocalAuthBody: Encodable, Sendable {
     let password: String
 }
 
-/// The slice of `GET /api/v1/settings/public` that says which sign-in routes the server accepts.
+/// Server preferences used by sign-in and the Seerr artwork loader.
 /// Optional throughout: older Overseerr/Jellyseerr builds omit some of these.
 nonisolated struct SeerrPublicSettings: Decodable, Sendable {
     let localLogin: Bool?
     let mediaServerLogin: Bool?
     let mediaServerType: Int?
+    let cacheImages: Bool?
+
+    var imageCachingEnabled: Bool { cacheImages == true }
 
     /// `/auth/jellyfin` answers HTTP 500 "Jellyfin login is disabled" unless the server is Jellyfin (2),
     /// Emby (3) or not configured (4), and media-server sign-in is on (Sodalite#214: a Plex-backed Seerr).

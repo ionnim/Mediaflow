@@ -21,6 +21,19 @@ struct GuideFilter: Equatable, Sendable {
             case .movies: "IsMovie"
             }
         }
+
+        func matches(_ program: JellyfinProgram?) -> Bool {
+            switch self {
+            case .sports: program?.isSports == true
+            case .kids: program?.isKids == true
+            case .news: program?.isNews == true
+            case .movies: program?.isMovie == true
+            }
+        }
+
+        static func available(hasExternalChannels: Bool) -> [Self] {
+            hasExternalChannels ? allCases : [.kids, .movies]
+        }
     }
 
     /// Jellyfin's `ChannelType`.

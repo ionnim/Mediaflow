@@ -16,13 +16,11 @@ enum DetailAction: Hashable {
     case play
     case version
     case tracks
-    case shuffle
     case replay
     case trailer
     case favorite
     case watched
     case rating
-    case traktWatchlist
     case spoiler
     case goToShow
     case request

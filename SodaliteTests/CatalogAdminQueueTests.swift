@@ -21,6 +21,9 @@ struct CatalogAdminQueueTests {
         func tvByWatchProvider(providerID: Int, region: String, page: Int) async throws -> SeerrDiscoverResult { throw Boom() }
         func movieGenres() async throws -> [SeerrGenreSlide] { throw Boom() }
         func tvGenres() async throws -> [SeerrGenreSlide] { throw Boom() }
+        func browse(_ section: CatalogBrowseSection, page: Int) async throws -> SeerrDiscoverResult { throw Boom() }
+        func watchlist(page: Int) async throws -> SeerrWatchlistPage { throw Boom() }
+        func setWatchlisted(_ media: SeerrMedia, saved: Bool) async throws { throw Boom() }
     }
 
     private final class Media: SeerrMediaServiceProtocol, @unchecked Sendable {

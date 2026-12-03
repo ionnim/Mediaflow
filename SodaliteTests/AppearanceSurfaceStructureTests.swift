@@ -8,9 +8,7 @@ struct AppearanceSurfaceStructureTests {
     func backgroundsAreSelfOpaque() throws {
         // A translucent ground takes its tone from whatever the surface leaves behind it: an
         // isolation plate on a cover, the bare system backdrop on the tab shell. That is how one
-        // theme came out near-black on a library grid and grey on Home (Sodalite#131). Driven off
-        // allCases so a fifth background has to declare its ground here rather than inherit the
-        // guarantee silently.
+        // theme came out near-black on a library grid and grey on Home (Sodalite#131).
         let grounds: [BackgroundStyle: (file: String, ground: String)] = [
             .graphiteGlass: (
                 "Sodalite/Extensions/GlassBackground.swift",
@@ -19,14 +17,6 @@ struct AppearanceSurfaceStructureTests {
             .oledBlack: (
                 "Sodalite/Features/Support/AppBackgroundView.swift",
                 "Color.black.ignoresSafeArea()"
-            ),
-            .accentAurora: (
-                "Sodalite/Features/Support/AccentAuroraBackground.swift",
-                "Color.black"
-            ),
-            .cinemaNoir: (
-                "Sodalite/Features/Support/CinemaNoirBackground.swift",
-                "Color(white: 0.24)"
             )
         ]
 
@@ -38,11 +28,9 @@ struct AppearanceSurfaceStructureTests {
             #expect(try sourceFile(entry.file).contains(entry.ground))
         }
 
-        // Graphite is composed per platform, and the grounds above are the tvOS branch. iOS lifts
-        // the same material with a white wash instead, which is what keeps it one tone there
-        // (verified on the iPhone), so deleting the wash has to fail here too.
+        // iOS uses the same opaque system color on its browsing pages and themed surfaces.
         let graphite = try sourceFile("Sodalite/Extensions/GlassBackground.swift")
-        #expect(graphite.contains(".white.opacity(0.12), .white.opacity(0.04)"))
+        #expect(graphite.contains("BackgroundStyle.graphiteGlass.mobileSurface.ignoresSafeArea()"))
     }
 
     @Test("every themed surface floors its background on an opaque plate")
@@ -68,13 +56,12 @@ struct AppearanceSurfaceStructureTests {
         }
     }
 
-    @Test("presentation surface isolates content and increments depth")
+    @Test("presentation surface isolates content over the selected background")
     func presentationSurfacePrimitive() throws {
         let source = try sourceFile("Sodalite/Extensions/GlassBackground.swift")
         #expect(source.contains("func themedPresentationBackground()"))
         #expect(source.contains("Color.black.ignoresSafeArea()"))
-        #expect(source.contains("parentDepth + 1"))
-        #expect(source.contains("AppBackgroundView(theme: theme, mode: .automatic)"))
+        #expect(source.contains("AppBackgroundView(style: theme.background)"))
         #expect(source.contains(".presentationBackground(.clear)"))
     }
 
@@ -94,8 +81,6 @@ struct AppearanceSurfaceStructureTests {
             "Sodalite/Features/Support/AppearanceSettingsView.swift": 2,
             "Sodalite/Features/Settings/ProfileSettingsView.swift": 1,
             "Sodalite/Features/Settings/Licenses/LicensesView.swift": 1,
-            "Sodalite/Features/Support/AccentColorPickerView.swift": 1,
-            "Sodalite/Features/Support/BackgroundPickerView.swift": 1,
             // Catalog's "Set up Seerr" pushes the same backdrop-less Seerr page as Settings does,
             // and without this it rendered as a black page over the app background.
             "Sodalite/Features/Catalog/CatalogView.swift": 1
@@ -144,8 +129,10 @@ struct AppearanceSurfaceStructureTests {
         let changelog = try sourceFile("Sodalite/Features/Changelog/ChangelogListView.swift")
 
         #expect(tabRoot.contains(
-            "SettingsView(onClose: { showSettings = false })\n"
-                + "                .themedPresentationBackground()"
+            "SettingsView(onClose: { profileDestination = nil }, initialMobilePage: settingsPage(for: destination))\n"
+                + "                    .id(settingsEpoch)\n"
+                + "                    .parentalGateHost(Self.settingsGateHost)\n"
+                + "                    .themedPresentationBackground()"
         ))
         #expect(settings.contains("ThemeNavigationStack {"))
         #expect(!seerr.contains(".themedStaticBackground()"))
@@ -223,7 +210,6 @@ struct AppearanceSurfaceStructureTests {
 
         #expect(coverBody.contains("WhatsNewView(entry: entry)"))
         #expect(coverBody.contains(".themedPresentationBackground()"))
-        #expect(!coverBody.contains(".pausesAppBackgroundMotion()"))
         #expect(!whatsNew.contains("Color.black.opacity(0.96)"))
     }
 

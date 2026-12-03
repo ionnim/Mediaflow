@@ -41,7 +41,7 @@ struct HomePrecomputeCancellationTests {
     }
 
     private func tag(_ name: String) -> TagCardData {
-        TagCardData(id: name, name: name, backdropURL: nil)
+        TagCardData(genre: JellyfinGenre(name: name, sources: [NamedItem(id: name, name: name)]), backdropURL: nil)
     }
 
     @Test("cancelling the genre precompute stops its detached resolve instead of letting it run to completion")

@@ -517,6 +517,7 @@ struct RememberedProfileCard: View {
     /// removal would leave a half-torn-down session behind gets (Sodalite#90). Before that it drew a
     /// "Remove profile" item whose action the callers dropped on the floor.
     enum Removal { case forget, signOut, unavailable }
+    enum Presentation { case tile, settingsRow }
 
     let user: RememberedUser
     let server: JellyfinServer
@@ -527,6 +528,7 @@ struct RememberedProfileCard: View {
     let onLongPress: () -> Void
     /// Adds "Sign out on all devices" below the removal item; nil leaves the menu as it was.
     var onSignOutEverywhere: (() -> Void)? = nil
+    var presentation = Presentation.tile
 
     @Environment(\.dependencies) private var dependencies
     @Environment(\.horizontalSizeClass) private var hSizeClass
@@ -571,7 +573,51 @@ struct RememberedProfileCard: View {
         }
     }
 
+    @ViewBuilder
     private var card: some View {
+        #if os(iOS)
+        if presentation == .settingsRow {
+            settingsRow
+        } else {
+            tile
+        }
+        #else
+        tile
+        #endif
+    }
+
+    #if os(iOS)
+    private var settingsRow: some View {
+        Button(action: onSelect) {
+            HStack(spacing: 12) {
+                ProfileAvatar(name: user.name, url: profileImageURL, diameter: 44, font: .headline,
+                              fill: AnyShapeStyle(.primary.opacity(0.10)))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: user.name)
+                    if isCurrent {
+                        Text("settings.mobile.profile.active")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer(minLength: 8)
+                Image(systemName: isCurrent ? "checkmark" : "chevron.forward")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(isCurrent ? .primary : .tertiary)
+                    .accessibilityHidden(true)
+            }
+            .padding(.vertical, 7)
+            .foregroundStyle(.primary)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isCurrent ? .isSelected : [])
+        .accessibilityIdentifier("settings.profiles.\(user.id)")
+    }
+    #endif
+
+    private var tile: some View {
         Button(action: onSelect) {
             VStack(spacing: 16) {
                 avatar

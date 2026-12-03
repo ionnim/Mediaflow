@@ -30,7 +30,6 @@ struct ParentalControlsSettingsView: View {
                 setupTarget = nil
                 reload()
             }
-            .pausesAppBackgroundMotion()
         }
     }
 

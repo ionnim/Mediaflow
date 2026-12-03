@@ -29,6 +29,7 @@ struct MacPlayerScreen: View {
         ZStack {
             Color.black
             AetherPlayerSurface(engine: viewModel.player)
+            LibraryChannelWatermark(viewModel: viewModel)
             // The title bar is hidden, so the picture is the handle. A layer of its own, under the
             // chrome, so dragging never steals a press meant for the transport (Apple's Destination
             // Video sample layers it the same way).

@@ -39,6 +39,9 @@ struct SodaliteApp: App {
     @State private var dependencies = DependencyContainer.shared
 
     init() {
+        let appState = AppState.shared
+        let dependencies = DependencyContainer.shared
+
         // Back-wire so switchServer/removeServer can bump serverDidSwitch; must run before any switch fires.
         dependencies.appState = appState
 
@@ -94,6 +97,7 @@ struct SodaliteApp: App {
 
         // Cloud sync: attach after the container is fully built, then register
         // for the silent CloudKit pushes that drive near-real-time propagation.
+        #if !MEDIAFLOW_IOS_LOCAL
         dependencies.attachCloudSync()
         Task { @MainActor in
             #if canImport(UIKit)
@@ -102,6 +106,7 @@ struct SodaliteApp: App {
             NSApplication.shared.registerForRemoteNotifications()
             #endif
         }
+        #endif
 
         // Wire AetherEngine diagnostics into LogTap on EVERY build, App Store included: a playback bug
         // reported after 1.0 is only cheap to fix if the reporter can read the engine's own lines out of
@@ -158,20 +163,20 @@ struct SodaliteApp: App {
     }
 
     var body: some Scene {
-        let theme = dependencies.appearancePreferences.resolvedTheme(
-            isSupporter: dependencies.storeKitService.isSupporter
-        )
+        let theme = dependencies.appearancePreferences.resolvedTheme
         WindowGroup {
             AppRouter()
                 .phoneLandscapeKeepsPhoneLayout()
                 .environment(\.appState, appState)
                 .environment(\.dependencies, dependencies)
                 .environment(\.appearanceTheme, theme)
+                #if os(iOS)
+                .preferredColorScheme(theme.background == .oledBlack ? .dark : nil)
+                #else
                 .preferredColorScheme(.dark)
+                #endif
                 .tint(theme.palette.control.color)
-                // The extension draws the Top Shelf resume bar in this colour. Keyed on the
-                // resolved value, not the stored preset, so losing supporter status moves the
-                // shelf back to a free accent along with the rest of the app.
+                // The extension draws the Top Shelf resume bar in the active profile's color.
                 .task(id: theme.palette.control.hex) {
                     TopShelfAccent.write(theme.palette.control.hex)
                     // The accent is part of every rendered cell's file name, so a change leaves the

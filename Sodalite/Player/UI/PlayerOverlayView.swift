@@ -14,13 +14,29 @@ struct PlayerOverlayView: View {
     /// Literal player tint (the host's `.tint(...)` value) passed explicitly because the subtitle-search overlay needs a concrete `Color` for focused-row fills, not just the environment tint.
     let tintColor: Color
 
+    #if os(iOS)
+    var mobileChrome: MobilePlayerChrome? = nil
+    var onMinimize: (() -> Void)? = nil
+    var onExpand: (() -> Void)? = nil
+    #endif
+
+    @ViewBuilder
     var body: some View {
+        #if os(iOS)
+        if mobileChrome?.isMini == true {
+            MobileMiniPlayerControls(viewModel: viewModel, onExpand: { onExpand?() }, onClose: onDismiss)
+        } else {
+            fullscreenOverlay
+        }
+        #else
+        fullscreenOverlay
+        #endif
+    }
+
+    private var fullscreenOverlay: some View {
         ZStack {
             #if os(iOS)
-            // Bottom gesture layer: catches taps / swipes on the empty video area; the controls and
-            // buttons render above it and win their own hits. Explicit fill: a plain UIView has no
-            // intrinsic size and would otherwise collapse to 0x0 and receive no touches.
-            // Removed entirely while the child lock is engaged so no swipe/tap reaches playback.
+            // The controls and timeline sit above the gesture surface and receive their own touches.
             if !viewModel.isInputLocked {
                 if let fold {
                     FoldRegion(rect: fold.videoArea) {
@@ -33,6 +49,8 @@ struct PlayerOverlayView: View {
                 }
             }
             #endif
+
+            channelWatermark
 
             // Subtitle rendering (incl. the ~10 Hz subtitleTime clock) is observed inside SubtitleLayer,
             // not here, so this top-level overlay body does not re-evaluate its whole ZStack every tick
@@ -188,7 +206,7 @@ struct PlayerOverlayView: View {
                 if viewModel.errorMessage == nil, !viewModel.isInputLocked {
                     foldedControlsPanel(fold)
                 }
-            } else if controlsOverlayVisible {
+            } else if canShowControls && (viewModel.showControls || viewModel.showsVolumeFeedback || viewModel.visibleSpeedIndex != nil) {
                 // iOS swipe hints live INSIDE controlsOverlay's absolute-geometry wrapper (Sodalite#15 portrait clip).
                 controlsOverlay
             }
@@ -212,9 +230,8 @@ struct PlayerOverlayView: View {
                 )
             }
 
-            topRightInfoColumn
-
             #if os(tvOS)
+            topRightInfoColumn
             liveZapBannerLayer
             #endif
 
@@ -226,9 +243,7 @@ struct PlayerOverlayView: View {
                 segmentSkipOverlay(label: skipSegment.kind.buttonLabel)
             }
 
-            // Floating next-episode prompt. On tvOS it follows the skip pill exactly: hidden once the
-            // transport opens, where the same action is a focusable TransportBar button instead
-            // (Sodalite#103). Touch has no focus handover, so it stays and lifts clear of the controls.
+            // With fullscreen controls open, the next-episode action lives in the transport.
             if viewModel.showNextEpisodeOverlay,
                let next = viewModel.nextEpisode,
                showsFloatingNextEpisodePrompt {
@@ -236,13 +251,16 @@ struct PlayerOverlayView: View {
             }
 
             #if os(iOS)
-            // Transient brightness/volume/skip HUD, centered above the controls (kept mounted so the
-            // opacity fade animates cleanly).
-            PlayerHUD(kind: viewModel.hudKind ?? viewModel.lastHudKind, level: viewModel.hudLevel)
-                .opacity(viewModel.hudKind == nil ? 0 : 1)
-                .animation(.easeInOut(duration: 0.2), value: viewModel.hudKind)
-                .allowsHitTesting(false)
-                .zIndex(60)
+            Group {
+                if let fold {
+                    FoldRegion(rect: fold.videoArea) { mobileHUD }
+                } else {
+                    mobileHUD.ignoresSafeArea()
+                }
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .zIndex(60)
             #endif
 
             // Subtitle search overlay (Feature #4); uses literal player tint so focused rows fill with the server accent, not white.
@@ -325,6 +343,23 @@ struct PlayerOverlayView: View {
         #endif
     }
 
+    @ViewBuilder
+    private var channelWatermark: some View {
+        if viewModel.libraryPlayback != nil {
+            GeometryReader { geo in
+                let allotted = geo.frame(in: .global)
+                let (screen, insets) = Self.windowGeometry(fallback: geo.size)
+                let area = fold?.videoArea ?? screen
+                LibraryChannelWatermark(viewModel: viewModel,
+                                        topInset: max(0, screen.minY + insets.top - area.minY),
+                                        trailingInset: max(0, area.maxX - screen.maxX + insets.right))
+                    .frame(width: area.width, height: area.height)
+                    .position(x: area.midX - allotted.minX, y: area.midY - allotted.minY)
+            }
+            .allowsHitTesting(false)
+        }
+    }
+
     #if os(iOS)
     private var subtitleDeleteErrorText: String {
         if case .error(let message) = viewModel.subtitleDeleteState { return message }
@@ -333,6 +368,26 @@ struct PlayerOverlayView: View {
     #endif
 
     #if os(iOS)
+    private var mobileHUD: some View {
+        ZStack {
+            PlayerHUD(kind: viewModel.hudKind ?? viewModel.lastHudKind, level: viewModel.hudLevel)
+                .opacity(viewModel.hudKind == nil ? 0 : 1)
+                .animation(.easeInOut(duration: 0.18), value: viewModel.hudKind == nil)
+            if viewModel.isHoldingDoubleSpeed {
+                GeometryReader { geo in
+                    Text(verbatim: "2×")
+                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(.black.opacity(0.68), in: Capsule())
+                        .position(x: geo.size.width / 2, y: geo.size.height * 0.26)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
     private var swipeHintsOverlay: some View {
         swipeHintsRow
             // FIXED width instead of horizontal padding, same rationale as PlayerTouchControls'
@@ -434,14 +489,11 @@ struct PlayerOverlayView: View {
         #endif
     }
 
-    /// Whether the floating prompt draws at all. tvOS hands it to TransportBar while the transport
-    /// is open, because that is where Select goes: with controls up, `PlayerHostController` routes
-    /// the press to the focused control, so a floating pill there would promise a press it cannot take.
     private var showsFloatingNextEpisodePrompt: Bool {
         #if os(tvOS)
         return !viewModel.showControls
         #else
-        return true
+        return !controlsOverlayVisible || fold != nil
         #endif
     }
 
@@ -453,13 +505,11 @@ struct PlayerOverlayView: View {
         let metrics = PlayerPillMetrics.current
         let marginX = metrics.marginX
         #if os(iOS)
-        // The skip pill's anchor, except that the prompt stays put with the touch controls up, so it
-        // lifts clear of them instead of hiding the way the skip pill does. Folded, the controls are
-        // below the fold for good and the prompt sits at the bottom of the picture instead.
+        // When folded, the controls stay below the fold and the prompt is over the picture.
         let marginY: CGFloat = if let fold {
             screen.height - fold.videoArea.maxY + 16
         } else {
-            viewModel.showControls ? 150 : metrics.marginY
+            metrics.marginY
         }
         #else
         // On tvOS this only renders with the transport hidden, so there is no open-transport margin
@@ -485,7 +535,7 @@ struct PlayerOverlayView: View {
     @ViewBuilder
     private func nextEpisodePillButton(for episode: JellyfinItem, width: CGFloat, screen: CGSize, marginX: CGFloat, metrics: PlayerPillMetrics) -> some View {
         let pill = NextEpisodePill(
-            title: nextEpisodeLabel(for: episode),
+            title: NextEpisodePill.label(for: episode),
             metadata: nextEpisodeMetadata(for: episode),
             countdownProgress: NextEpisodeCountdown.ringTarget(
                 remaining: viewModel.isCountdownActive ? viewModel.nextEpisodeCountdown : 0,
@@ -504,13 +554,6 @@ struct PlayerOverlayView: View {
         #endif
     }
 
-    /// Episodes show "Next Episode"; a movie reached via a shuffle queue shows "Up Next".
-    private func nextEpisodeLabel(for episode: JellyfinItem) -> String {
-        episode.type == .episode
-            ? String(localized: "player.nextEpisode", defaultValue: "Next Episode")
-            : String(localized: "player.upNext", defaultValue: "Up Next")
-    }
-
     /// The line above the pill. Kept out of the pill so the pill stays one width per tier: in the
     /// label this would be the only part that varies per episode, and a long title runs to twice the
     /// width of the card this replaces. Naturally just the title for a movie, which has no S/E token.
@@ -523,8 +566,8 @@ struct PlayerOverlayView: View {
     }
 
     /// Build episode thumbnail URL directly from item data
-    /// (avoids needing JellyfinImageService in the player). These land in the episode dropdown,
-    /// 120x68pt on tvOS and 64x38 on a phone, so they are thumbnails and not cards.
+    /// (avoids needing JellyfinImageService in the player). The episode pickers and the mobile
+    /// information panel display these at thumbnail size.
     private func episodeThumbnailURL(for item: JellyfinItem) -> URL? {
         guard let baseURL = viewModel.playbackService.baseURL else { return nil }
         let width = ImageWidth.thumbnail
@@ -614,7 +657,9 @@ struct PlayerOverlayView: View {
                     PlayerTouchControls(
                         viewModel: viewModel,
                         onDismiss: onDismiss,
+                        onMinimize: onMinimize,
                         tintColor: tintColor,
+                        showsNextEpisodeInFooter: false,
                         episodeImageURL: { episodeThumbnailURL(for: $0) },
                         chapterThumbnail: { await viewModel.chapterThumbnail(forIndex: $0) },
                         // Live TV: the lineup to tap through, where the remote would zap.
@@ -658,32 +703,39 @@ struct PlayerOverlayView: View {
                 // it can full-bleed without .ignoresSafeArea. Decorative only: in landscape it covers
                 // the vertical center where the brightness/volume swipe happens, so it must not
                 // capture touches (they fall through to the gesture catcher below).
-                VStack {
-                    Spacer()
-                    LinearGradient(stops: Self.controlScrimStops,
-                                   startPoint: .top, endPoint: .bottom)
-                        .frame(height: Self.controlScrimHeight(playerHeight: screen.height))
-                }
-                .allowsHitTesting(false)
+                if controlsOverlayVisible {
+                    VStack {
+                        Spacer()
+                        LinearGradient(stops: Self.controlScrimStops,
+                                       startPoint: .top, endPoint: .bottom)
+                            .frame(height: Self.controlScrimHeight(playerHeight: screen.height))
+                    }
+                    .allowsHitTesting(false)
 
-                VStack(spacing: 0) {
-                    Spacer()
-                    PlayerNoticeBanner(text: viewModel.transientNotice)
-                        .padding(.bottom, 8)
+                    VStack {
+                        LinearGradient(stops: Self.titleScrimStops, startPoint: .top, endPoint: .bottom)
+                            .frame(height: Self.titleScrimHeight(playerHeight: screen.height))
+                        Spacer()
+                    }
+                    .allowsHitTesting(false)
                 }
-                .allowsHitTesting(false)
 
                 PlayerTouchControls(
                     viewModel: viewModel,
                     onDismiss: onDismiss,
+                    onMinimize: onMinimize,
                     tintColor: tintColor,
+                    isLandscape: screen.width > screen.height,
+                    showsControls: controlsOverlayVisible,
+                    chromeInsets: insetPadding,
+                    centerOffset: CGSize(width: (insets.right - insets.left) / 2,
+                                         height: (insets.bottom - insets.top) / 2),
                     episodeImageURL: { episodeThumbnailURL(for: $0) },
                     chapterThumbnail: { await viewModel.chapterThumbnail(forIndex: $0) }
                 )
-                .padding(insetPadding)
 
                 // Subtle edge affordances: a vertical swipe on the left adjusts brightness, on the right volume.
-                if !viewModel.isScrubbing {
+                if controlsOverlayVisible && !viewModel.isScrubbing {
                     swipeHintsOverlay
                         .padding(insetPadding)
                 }
@@ -696,7 +748,6 @@ struct PlayerOverlayView: View {
         #endif
     }
 
-    #if os(iOS)
     /// The window's UIKit-truth geometry; the hosting pipeline's safe area is untrustworthy here.
     /// Tolerates scene/key churn during the modal transition (scene order is undefined and keyWindow
     /// can be transiently nil). Shared with the stats panel, which mounts the same absolute wrapper.
@@ -711,7 +762,6 @@ struct PlayerOverlayView: View {
         guard let window else { return (CGRect(origin: .zero, size: fallback), .zero) }
         return (window.bounds, window.safeAreaInsets)
     }
-    #endif
 
     /// Sodalite#104: the ground the transport is read against.
     ///
@@ -741,7 +791,11 @@ struct PlayerOverlayView: View {
     static func titleScrimHeight(playerHeight: CGFloat) -> CGFloat { playerHeight * 0.22 }
 
     private var controlsOverlayVisible: Bool {
-        viewModel.showControls && !viewModel.isLoading && viewModel.errorMessage == nil && !viewModel.isInputLocked
+        viewModel.showControls && canShowControls
+    }
+
+    private var canShowControls: Bool {
+        !viewModel.isLoading && viewModel.errorMessage == nil && !viewModel.isInputLocked
     }
 
     #if os(tvOS)
@@ -806,7 +860,7 @@ struct PlayerOverlayView: View {
                     trackDropdown: viewModel.trackDropdown,
                     skipSegmentLabel: viewModel.activeSkipSegment?.kind.buttonLabel,
                     nextEpisodeLabel: viewModel.showNextEpisodeOverlay
-                        ? viewModel.nextEpisode.map { nextEpisodeLabel(for: $0) } : nil,
+                        ? viewModel.nextEpisode.map { NextEpisodePill.label(for: $0) } : nil,
                     nextEpisodeCountdownProgress: NextEpisodeCountdown.ringTarget(
                         remaining: viewModel.isCountdownActive ? viewModel.nextEpisodeCountdown : 0,
                         total: viewModel.nextEpisodeCountdownTotal),
@@ -836,6 +890,7 @@ struct PlayerOverlayView: View {
 
 // MARK: - Top-Right Info Column
 
+#if os(tvOS)
 private extension PlayerOverlayView {
     /// Top-right informational badges. The format badge runs on its own window (`VideoFormatAnnouncement`,
     /// Sodalite#152) and asks the transport nothing; it used to follow `showControls`, which bounded it at
@@ -848,7 +903,6 @@ private extension PlayerOverlayView {
             HStack(alignment: .top) {
                 Spacer()
                 VStack(alignment: .trailing, spacing: 10) {
-                    #if os(tvOS)
                     // Sodalite#251. Its slot stays while the controls are hidden, so the badges under it
                     // do not jump each time the transport opens. Fades on the scrim's clock (Sodalite#168).
                     if showsClockSlot {
@@ -865,10 +919,8 @@ private extension PlayerOverlayView {
                     if let announced = viewModel.announcedVideoFormat {
                         VideoFormatBadge(format: announced)
                     }
-                    #endif
-                    if PlayerViewModel.speedOptions.indices.contains(viewModel.activeSpeedIndex),
-                       PlayerViewModel.speedOptions[viewModel.activeSpeedIndex] != 1.0 {
-                        SpeedBadge(index: viewModel.activeSpeedIndex)
+                    if let speedIndex = viewModel.visibleSpeedIndex {
+                        SpeedBadge(index: speedIndex)
                     }
                 }
                 .padding(.horizontal, 80)
@@ -883,15 +935,10 @@ private extension PlayerOverlayView {
     }
 
     var showsClockSlot: Bool {
-        #if os(tvOS)
         viewModel.preferences.showPlayerClock
-        #else
-        false
-        #endif
     }
 }
 
-#if os(tvOS)
 private extension PlayerOverlayView {
     /// Sodalite#173: top left, where the transport title sits. A zap hides the controls, so the two do not meet.
     var liveZapBannerLayer: some View {
@@ -915,7 +962,7 @@ private extension PlayerOverlayView {
 
 // MARK: - Speed Badge
 
-private struct SpeedBadge: View {
+struct SpeedBadge: View {
     let index: Int
 
     var body: some View {

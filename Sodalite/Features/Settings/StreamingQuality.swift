@@ -165,18 +165,20 @@ enum StreamingQuality: String, CaseIterable, Codable, Sendable, Identifiable {
     /// resolution where it fits under the cap, the width Jellyfin will pick where it does not
     /// (`TranscodeResolutionEstimate`). A rung is a bitrate cap and never forces a resolution, so a fixed
     /// "(1080p)" in the name promised something it did not hold for a 4K file under the cap.
-    func pickerHint(source: TranscodeSourceFacts, serverEncodesHEVC: Bool) -> String? {
+    func pickerHint(source: TranscodeSourceFacts, serverEncodesHEVC: Bool, showsTranscodeLabel: Bool = true) -> String? {
         let fileLabel = source.width.map(TranscodeResolutionEstimate.label(width:))
         guard let cap = maxStreamingBitrate else { return fileLabel }
         guard bites(sourceBitrate: source.bitrate) else {
             let original = String(localized: "player.quality.short.original", defaultValue: "Original")
             return fileLabel.map { "\($0) · \(original)" } ?? original
         }
-        let transcode = String(localized: "player.quality.reencodes", defaultValue: "Transcode")
         let width = TranscodeResolutionEstimate.width(
             cap: cap, outputCodec: serverEncodesHEVC ? "hevc" : "h264",
             frameRate: source.frameRate, sourceWidth: source.width)
-        return width.map { "\(TranscodeResolutionEstimate.label(width: $0)) · \(transcode)" } ?? transcode
+        let resolution = width.map(TranscodeResolutionEstimate.label(width:))
+        guard showsTranscodeLabel else { return resolution }
+        let transcode = String(localized: "player.quality.reencodes", defaultValue: "Transcode")
+        return resolution.map { "\($0) · \(transcode)" } ?? transcode
     }
 
     /// The rung a new session starts on. An unknown path counts as Wi-Fi, so a missing first

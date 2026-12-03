@@ -1,7 +1,40 @@
 import SwiftUI
 
+enum ArtworkGlassStyle: Equatable {
+    case labeled, play, icon
+}
+
+#if !os(tvOS)
+extension View {
+    func catalogArtworkGlass(_ shape: ButtonBorderShape = .capsule, size: ControlSize = .regular) -> some View {
+        buttonStyle(.glass)
+            .buttonBorderShape(shape)
+            .controlSize(size)
+            .environment(\.colorScheme, .dark)
+    }
+}
+#endif
+
+#if os(iOS)
+extension View {
+    func detailArtworkGlass() -> some View {
+        buttonStyle(DetailArtworkGlassButtonStyle())
+            .environment(\.colorScheme, .dark)
+    }
+}
+
+private struct DetailArtworkGlassButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .glassEffect(.regular.interactive(), in: .capsule)
+            .contentShape(.capsule)
+    }
+}
+#endif
+
 struct GlassActionButton: View {
     @Environment(\.appearanceTheme) private var appearanceTheme
+    @Environment(\.titleDetailActionSelection) private var finishDetailAction
 
     let title: LocalizedStringKey
     let systemImage: String
@@ -19,6 +52,9 @@ struct GlassActionButton: View {
     /// Keeps the label out of the row's icon-only collapse, for an action whose label IS its
     /// information where no focus exists to reveal it (the version button on a touch screen).
     var alwaysShowsLabel: Bool = false
+    var usesNeutralFill: Bool = false
+    var artworkGlass: ArtworkGlassStyle? = nil
+    var symbolColor: Color? = nil
     let action: () -> Void
 
     /// When set via `.collapsesActionButtonLabel(true)`, secondary buttons collapse to an icon-only pill revealing the title on focus, so a crowded row (Bluey: 8 actions) fits.
@@ -28,10 +64,148 @@ struct GlassActionButton: View {
     /// is only legible on a dark accent, and ten of the twenty-three presets are not dark. The
     /// destructive fill is red and the secondary fill is a dim white, so both stay white-labelled.
     private var contentColor: Color {
-        isProminent && !isDestructive ? appearanceTheme.palette.foreground.color : .white
+        if usesNeutralFill { return .black }
+        return isProminent && !isDestructive ? appearanceTheme.palette.foreground.color : .white
     }
 
     var body: some View {
+        if let finishDetailAction {
+            Button(role: isDestructive ? .destructive : nil) {
+                finishDetailAction()
+                action()
+            } label: {
+                HStack(spacing: 10) {
+                    Group {
+                        if isLoading { ProgressView().controlSize(.small) }
+                        else { Image(systemName: systemImage).foregroundStyle(symbolColor ?? .primary) }
+                    }
+                    .frame(width: 24)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title).font(.subheadline)
+                        if let subtitle, !subtitle.isEmpty {
+                            Text(verbatim: subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .frame(minHeight: 44)
+                .contentShape(.rect(cornerRadius: 12))
+            }
+            .buttonStyle(.plain)
+            .disabled(isLoading && disablesWhileLoading)
+            .accessibilityLabel(Text(title))
+        } else {
+            actionPill
+        }
+    }
+
+    @ViewBuilder
+    private var actionPill: some View {
+        #if !os(tvOS)
+        if let artworkGlass {
+            let button = Button(role: isDestructive ? .destructive : nil, action: action) {
+                artworkLabel(for: artworkGlass)
+            }
+                .foregroundStyle(.white)
+                .disabled(isLoading && disablesWhileLoading)
+                .accessibilityLabel(Text(title))
+            #if os(iOS)
+            if artworkGlass == .labeled {
+                button.catalogArtworkGlass()
+            } else {
+                button.detailArtworkGlass()
+            }
+            #else
+            button.catalogArtworkGlass(artworkGlass == .icon ? .circle : .capsule)
+            #endif
+        } else {
+            glassPill
+        }
+        #else
+        glassPill
+        #endif
+    }
+
+    #if !os(tvOS)
+    @ViewBuilder
+    private func artworkLabel(for style: ArtworkGlassStyle) -> some View {
+        if style == .icon {
+            #if os(iOS)
+            let diameter = TitleDetailCircle.actionDiameter
+            #else
+            let diameter: CGFloat = 24
+            #endif
+            if isLoading {
+                ProgressView().frame(width: diameter, height: diameter)
+            } else {
+                TitleDetailCircle(symbol: systemImage, diameter: diameter, symbolColor: symbolColor)
+            }
+        } else {
+            #if os(iOS)
+            if style == .play {
+                detailArtworkLabel
+            } else {
+                catalogArtworkLabel
+            }
+            #else
+            catalogArtworkLabel
+            #endif
+        }
+    }
+
+    private var catalogArtworkLabel: some View {
+        VStack(spacing: 3) {
+            HStack(spacing: 8) {
+                if isLoading { ProgressView().controlSize(.small) }
+                else { Image(systemName: systemImage).foregroundStyle(symbolColor ?? .white) }
+                Text(title).lineLimit(1).minimumScaleFactor(0.75)
+                if let subtitle, !subtitle.isEmpty {
+                    Text(verbatim: subtitle).font(.caption).lineLimit(1)
+                        .foregroundStyle(.white.opacity(0.75))
+                }
+            }
+            if let progressFraction {
+                ProgressView(value: progressFraction)
+                    .tint(.white).controlSize(.mini)
+            }
+        }
+        .font(.headline)
+        .padding(.horizontal, 6)
+    }
+    #endif
+
+    #if os(iOS)
+    private var detailArtworkLabel: some View {
+        HStack(spacing: 10) {
+            if isLoading { ProgressView().controlSize(.small) }
+            else { Image(systemName: systemImage).font(.body).foregroundStyle(symbolColor ?? .white) }
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(title).font(.callout.weight(.medium)).lineLimit(1).minimumScaleFactor(0.75)
+                if let subtitle, !subtitle.isEmpty {
+                    Text(verbatim: subtitle).font(.caption).monospacedDigit().lineLimit(1)
+                        .foregroundStyle(.white.opacity(0.75))
+                }
+            }
+        }
+        .padding(.horizontal, 24)
+        .padding(.vertical, 12)
+        .frame(minHeight: 44)
+        .overlay(alignment: .bottom) {
+            if let progressFraction {
+                ProgressView(value: progressFraction)
+                    .tint(.white).controlSize(.mini)
+                    .padding(.horizontal, 18)
+                    .padding(.bottom, 5)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+    #endif
+
+    private var glassPill: some View {
         Button(role: isDestructive ? .destructive : nil) {
             action()
         } label: {
@@ -42,14 +216,16 @@ struct GlassActionButton: View {
                 isProminent: isProminent,
                 isLoading: isLoading,
                 collapsesLabel: collapsesLabel && !alwaysShowsLabel,
-                contentColor: contentColor
+                contentColor: contentColor,
+                symbolColor: symbolColor
             )
         }
         .buttonStyle(GlassButtonStyle(
             isProminent: isProminent,
             isDestructive: isDestructive,
             progressFraction: progressFraction,
-            contentColor: contentColor
+            contentColor: contentColor,
+            fillColor: usesNeutralFill ? .white : nil
         ))
         .disabled(isLoading && disablesWhileLoading)
         // Keep the title for VoiceOver even when the visible label collapses to an icon-only pill.
@@ -66,6 +242,7 @@ private struct GlassActionButtonLabel: View {
     let isLoading: Bool
     let collapsesLabel: Bool
     let contentColor: Color
+    let symbolColor: Color?
 
     @Environment(\.isFocused) private var isFocused
     /// Measured intrinsic width of the trailing title/subtitle (leading gap baked in); the visible copy animates its frame 0→this so text fades in step with the growing width.
@@ -129,6 +306,7 @@ private struct GlassActionButtonLabel: View {
             } else {
                 Image(systemName: systemImage)
                     .font(.body)
+                    .foregroundStyle(symbolColor ?? contentColor)
             }
 
             labelInner
@@ -244,6 +422,7 @@ struct GlassButtonStyle: ButtonStyle {
     /// What the label, the glyph and the progress bar are painted in. Derived by the button from
     /// the accent, so this style never has to know which accent is in play.
     var contentColor: Color = .white
+    var fillColor: Color? = nil
     @Environment(\.isFocused) private var isFocused
 
     /// The fill the label's contrast was measured against (Sodalite#113). Named so the test can
@@ -324,7 +503,7 @@ struct GlassButtonStyle: ButtonStyle {
             Rectangle()
                 .fill(isDestructive
                       ? AnyShapeStyle(Color.Theme.destructive.opacity(Self.watchedFillOpacity))
-                      : AnyShapeStyle(TintShapeStyle.tint.opacity(Self.watchedFillOpacity)))
+                      : accentFill(opacity: Self.watchedFillOpacity))
                 .frame(width: geo.size.width * CGFloat(min(1, max(0, fraction))))
                 .frame(maxHeight: .infinity, alignment: .leading)
         }
@@ -340,12 +519,17 @@ struct GlassButtonStyle: ButtonStyle {
             if isDestructive {
                 return AnyShapeStyle(Color.Theme.destructive.opacity(alpha))
             }
-            return AnyShapeStyle(TintShapeStyle.tint.opacity(alpha))
+            return accentFill(opacity: alpha)
         }
         // The tint arrives on focus as the ring, so this pair is the token set for a control whose
         // lift comes from the COLOUR: a brighter resting ground, a small step under focus. It used
         // to be a bare 0.1/0.2 white, which is both a wider step than the system asks for and the
         // literal the theme tokens exist to replace.
         return AnyShapeStyle(isFocused ? Color.Theme.focusFill : Color.Theme.restFillStrong)
+    }
+
+    private func accentFill(opacity: Double) -> AnyShapeStyle {
+        if let fillColor { return AnyShapeStyle(fillColor.opacity(opacity)) }
+        return AnyShapeStyle(TintShapeStyle.tint.opacity(opacity))
     }
 }

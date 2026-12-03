@@ -12,7 +12,9 @@ nonisolated struct FilterCacheScope: Hashable, Sendable {
     let identity: CacheIdentity
 }
 
-/// Persistent stale-while-revalidate cache for home + catalog filter-tile result sets plus Home's own row set (three slices: homeFilterItems, catalogPage, homeFeed), scoped per `CacheIdentity`. Backed by per-key JSON in `Library/Caches/FilterCache/`, NOT UserDefaults: tvOS caps CFPreferences at 1MB/domain and a populated provider tile (50+ JellyfinItem blobs) overflows it, SIGABRT inside `defaults.set` on first write. `nonisolated` + `@unchecked Sendable` (whole-file atomic IO, only the directory pointer is shared) so the trim can run off the main actor and precompute fan-outs can write without a hop; reads are synchronous so views can hydrate `@State` from `init()` in one render pass, while the shared instance queues its writes (see `writesAsynchronously`).
+/// Persistent cache for Home, Search, Catalog and the library channel guide, scoped per `CacheIdentity`.
+/// Per-key JSON in `Library/Caches/FilterCache/` keeps large lists out of tvOS's 1 MB preferences limit.
+/// Reads are synchronous for initial view state, and the shared instance queues atomic writes.
 nonisolated final class FilterCache: @unchecked Sendable {
     static let shared = FilterCache()
 
@@ -36,6 +38,13 @@ nonisolated final class FilterCache: @unchecked Sendable {
     private static let homeItemsSlice = "homeItems"
     private static let catalogSlice = "catalog"
     private static let homeFeedSlice = "homeFeed"
+    private static let genresSlice = "genres"
+    private static let searchDiscoverySlice = "searchDiscovery1"
+    private static let searchGenreArtworkSlice = "searchGenreArtwork1"
+    private static let peopleSlice = "people1"
+    private static let reviewRatingsSlice = "reviewRatings"
+    private static let libraryScheduleSlice = "librarySchedule1"
+    private static let libraryScheduleKey = "current"
     /// The feed is one entry per identity rather than one per tile, so its key segment is a constant. It still travels through the same filename layout, which is what puts it under the identity trim and both evictions without a line of its own.
     private static let homeFeedKey = "rows"
 
@@ -58,6 +67,20 @@ nonisolated final class FilterCache: @unchecked Sendable {
     struct CatalogEntry: Codable, Sendable {
         let items: [SeerrMedia]
         let totalPages: Int
+    }
+
+    private struct GenreEntry: Codable, Sendable {
+        static let currentVersion = 3
+        let catalog: [JellyfinGenre]
+        var source: GenreCatalogSource?
+        var catalogVersion: Int?
+        /// Older entries can still supply an offline catalog under the current selection rules.
+        var originals: [NamedItem]?
+        var hasTaggedAnime: Bool?
+
+        var resolvedSource: GenreCatalogSource {
+            source ?? GenreCatalogSource(originals: originals ?? [], taggedGenres: hasTaggedAnime.map { $0 ? [.anime] : [] })
+        }
     }
 
     convenience init() {
@@ -180,18 +203,168 @@ nonisolated final class FilterCache: @unchecked Sendable {
     /// shelf instead of a spinner (Sodalite#117). Sized by the row set, roughly 8 rows of 16 items,
     /// which is an order of magnitude under one populated provider tile; the library list adds a
     /// few hundred bytes.
-    func homeFeed(identity: CacheIdentity) -> HomeFeed? {
+    func homeFeed(identity: CacheIdentity, key: String? = nil) -> HomeFeed? {
         guard let entry = read(
-            HomeFeedEntry.self, slice: Self.homeFeedSlice, key: Self.homeFeedKey, identity: identity
+            HomeFeedEntry.self, slice: Self.homeFeedSlice, key: key ?? Self.homeFeedKey, identity: identity
         ) else { return nil }
         return HomeFeed(rows: entry.rows, libraries: entry.libraries ?? [])
     }
 
-    func setHomeFeed(_ rows: [HomeRowData], libraries: [JellyfinLibrary], identity: CacheIdentity) {
+    func setHomeFeed(_ rows: [HomeRowData], libraries: [JellyfinLibrary], identity: CacheIdentity, key: String? = nil) {
         write(
             HomeFeedEntry(rows: rows, libraries: libraries),
-            slice: Self.homeFeedSlice, key: Self.homeFeedKey, identity: identity
+            slice: Self.homeFeedSlice, key: key ?? Self.homeFeedKey, identity: identity
         )
+    }
+
+    // MARK: - Library Channel Schedule
+
+    func librarySchedule(identity: CacheIdentity) -> LibraryChannelScheduleSnapshot? {
+        read(LibraryChannelScheduleSnapshot.self, slice: Self.libraryScheduleSlice,
+             key: Self.libraryScheduleKey, identity: identity)
+    }
+
+    func setLibrarySchedule(_ snapshot: LibraryChannelScheduleSnapshot, identity: CacheIdentity) {
+        write(snapshot, slice: Self.libraryScheduleSlice, key: Self.libraryScheduleKey, identity: identity)
+    }
+
+    func removeLibrarySchedule(identity: CacheIdentity) {
+        let url = fileURL(slice: Self.libraryScheduleSlice, key: Self.libraryScheduleKey, identity: identity)
+        afterQueuedWrites(dropping: { $0 == url }) {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    struct ReviewRatingsEntry: Codable, Sendable {
+        let fetchedAt: Date
+        var ratings: [JellyfinEnhancedPersonalRating]?
+
+        var isFresh: Bool { Date.now.timeIntervalSince(fetchedAt) < 600 }
+        var canDisplay: Bool { Date.now.timeIntervalSince(fetchedAt) < 7 * 86_400 }
+    }
+
+    func reviewRatings(identity: CacheIdentity) -> ReviewRatingsEntry? {
+        read(ReviewRatingsEntry.self, slice: Self.reviewRatingsSlice, key: "recent", identity: identity)
+    }
+
+    func setReviewRatings(_ entry: ReviewRatingsEntry, identity: CacheIdentity) {
+        write(entry, slice: Self.reviewRatingsSlice, key: "recent", identity: identity)
+    }
+
+    // MARK: - Jellyfin People
+
+    func peopleSnapshot(identity: CacheIdentity) -> PersonDirectory.Snapshot? {
+        read(PersonDirectory.Snapshot.self, slice: Self.peopleSlice, key: "directory", identity: identity)
+    }
+
+    func setPeopleSnapshot(_ snapshot: PersonDirectory.Snapshot, identity: CacheIdentity) {
+        write(snapshot, slice: Self.peopleSlice, key: "directory", identity: identity)
+    }
+
+    // MARK: - Search Discovery
+
+    enum SearchShelf: String, Sendable {
+        case watchNext, monthlyPopular
+
+        var refreshInterval: TimeInterval { self == .watchNext ? 15 * 60 : 60 * 60 }
+    }
+
+    struct SearchShelfEntry: Codable, Sendable {
+        let fetchedAt: Date
+        let items: [JellyfinItem]
+
+        func isFresh(for shelf: SearchShelf, at now: Date = .now) -> Bool {
+            now.timeIntervalSince(fetchedAt) < shelf.refreshInterval
+        }
+
+        func canDisplay(at now: Date = .now) -> Bool {
+            now.timeIntervalSince(fetchedAt) < 7 * 86_400
+        }
+    }
+
+    func searchShelf(_ shelf: SearchShelf, identity: CacheIdentity) -> SearchShelfEntry? {
+        read(SearchShelfEntry.self, slice: Self.searchDiscoverySlice, key: shelf.rawValue, identity: identity)
+    }
+
+    func setSearchShelf(_ entry: SearchShelfEntry, shelf: SearchShelf, identity: CacheIdentity) {
+        write(entry, slice: Self.searchDiscoverySlice, key: shelf.rawValue, identity: identity)
+    }
+
+    func removeSearchShelf(_ shelf: SearchShelf, identity: CacheIdentity) {
+        let url = fileURL(slice: Self.searchDiscoverySlice, key: shelf.rawValue, identity: identity)
+        afterQueuedWrites(dropping: { $0 == url }) {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    // MARK: - Jellyfin Genre Catalogs
+
+    func genreCatalog(identity: CacheIdentity, scope: FacetScope? = nil,
+                      russian: Bool = GenreFilter.usesRussian) -> [JellyfinGenre]? {
+        guard let entry = read(GenreEntry.self, slice: Self.genresSlice, key: Self.genreKey(scope, russian: russian),
+                               identity: identity) else { return nil }
+        return entry.catalogVersion == GenreEntry.currentVersion ? entry.catalog : entry.resolvedSource.catalog(russian: russian)
+    }
+
+    /// Rechecking Jellyfin still finds additions and deletions. The prepared groups are reused
+    /// even if the server returned the same Russian catalog in a different order.
+    func prepareGenreCatalog(_ input: GenreCatalogSource, identity: CacheIdentity, scope: FacetScope? = nil,
+                             russian: Bool = GenreFilter.usesRussian) -> [JellyfinGenre] {
+        guard !identity.serverID.isEmpty, !identity.userID.isEmpty else {
+            return input.catalog(russian: russian)
+        }
+        let key = Self.genreKey(scope, russian: russian)
+        let previous = read(GenreEntry.self, slice: Self.genresSlice, key: key, identity: identity)
+        var source = input
+        if russian {
+            source.originals = Set(input.originals).sorted { ($0.name, $0.id) < ($1.name, $1.id) }
+            source.legacyNames = input.legacyNames.map { Array(Set($0)).sorted() }
+        }
+        source.legacyNames = source.legacyNames ?? previous?.resolvedSource.legacyNames
+        source.taggedGenres = source.taggedGenres ?? previous?.resolvedSource.taggedGenres
+        if let previous, previous.catalogVersion == GenreEntry.currentVersion, previous.source == source { return previous.catalog }
+        let catalog = source.catalog(russian: russian)
+        write(GenreEntry(catalog: catalog, source: source, catalogVersion: GenreEntry.currentVersion),
+              slice: Self.genresSlice, key: key, identity: identity)
+        return catalog
+    }
+
+    private static func genreKey(_ scope: FacetScope?, russian: Bool) -> String {
+        // A mapping change can bump ru1 without invalidating the rest of the cache.
+        let language = russian ? "ru1" : "original"
+        guard let scope else { return "\(language)/all" }
+        let types = scope.includeItemTypes?.map(\.rawValue).sorted().joined(separator: ",") ?? ""
+        return "\(language)/\(scope.parentID ?? "")/\(types)/\(scope.recursive)"
+    }
+
+    struct SearchGenreArtwork: Codable, Sendable {
+        fileprivate static let currentSelectionVersion = 3
+        fileprivate let sources: Set<NamedItem>
+        fileprivate let fetchedAt: Date
+        fileprivate let selectionVersion: Int?
+        let posters: [GenreTilePick.Artwork]
+
+        func isFresh(at now: Date = .now) -> Bool {
+            // Retry incomplete selections when the rules for choosing a second image change.
+            guard selectionVersion == Self.currentSelectionVersion || posters.count == 2 else { return false }
+            let lifetime: TimeInterval = posters.isEmpty ? 3_600 : 7 * 86_400
+            return now.timeIntervalSince(fetchedAt) < lifetime
+        }
+    }
+
+    func searchGenreArtwork(for genre: JellyfinGenre, identity: CacheIdentity) -> SearchGenreArtwork? {
+        guard let entry = read(SearchGenreArtwork.self, slice: Self.searchGenreArtworkSlice,
+                               key: genre.id, identity: identity), entry.sources == Set(genre.sources) else { return nil }
+        return entry
+    }
+
+    @discardableResult
+    func setSearchGenreArtwork(_ posters: [GenreTilePick.Artwork], for genre: JellyfinGenre,
+                               identity: CacheIdentity, fetchedAt: Date = .now) -> SearchGenreArtwork {
+        let entry = SearchGenreArtwork(sources: Set(genre.sources), fetchedAt: fetchedAt,
+                                       selectionVersion: SearchGenreArtwork.currentSelectionVersion, posters: posters)
+        write(entry, slice: Self.searchGenreArtworkSlice, key: genre.id, identity: identity)
+        return entry
     }
 
     // MARK: - Catalog Filter Page 1

@@ -14,7 +14,6 @@ struct OptionalTabPolicyTests {
         onScreen: [AppTab],
         probedServerID: String?,
         activeServerID: String?,
-        hasLiveTV: Bool,
         hasMusic: Bool
     ) -> [[AppTab]] {
         var current = onScreen
@@ -29,7 +28,6 @@ struct OptionalTabPolicyTests {
         }
         if let probed = OptionalTabPolicy.setToPublishAfterProbe(
             onScreen: current,
-            hasLiveTV: hasLiveTV,
             hasMusic: hasMusic
         ) {
             current = probed
@@ -44,27 +42,24 @@ struct OptionalTabPolicyTests {
 
     @Test("the base set is every tab that does not depend on a server probe")
     func baseSet() {
-        #expect(AppTab.baseTabs == [.home, .catalog, .search, .settings])
+        #expect(AppTab.baseTabs == [.home, .liveTV, .catalog, .search, .settings])
     }
 
     @Test("Live TV sits after Home, Music after Live TV and before Catalog")
     func probedOrder() {
-        #expect(AppTab.probedTabs(hasLiveTV: false, hasMusic: false) == [.home, .catalog, .search, .settings])
-        #expect(AppTab.probedTabs(hasLiveTV: true, hasMusic: false) == [.home, .liveTV, .catalog, .search, .settings])
-        #expect(AppTab.probedTabs(hasLiveTV: false, hasMusic: true) == [.home, .music, .catalog, .search, .settings])
-        #expect(AppTab.probedTabs(hasLiveTV: true, hasMusic: true) == full)
+        #expect(AppTab.probedTabs(hasMusic: false) == [.home, .liveTV, .catalog, .search, .settings])
+        #expect(AppTab.probedTabs(hasMusic: true) == full)
     }
 
     // MARK: - Sodalite#141
 
     @Test("adding a profile on the server already probed rebuilds the bar zero times")
     func addProfileOnSameServerPublishesNothing() {
-        // The reporter's server offers both optional libraries, so both tabs are on screen.
+        // The current server includes a music library.
         let published = loginPublications(
             onScreen: full,
             probedServerID: "server-a",
             activeServerID: "server-a",
-            hasLiveTV: true,
             hasMusic: true
         )
         #expect(published.isEmpty)
@@ -78,7 +73,6 @@ struct OptionalTabPolicyTests {
             onScreen: full,
             probedServerID: "server-a",
             activeServerID: "server-a",
-            hasLiveTV: true,
             hasMusic: false
         )
         #expect(published == [[.home, .liveTV, .catalog, .search, .settings]])
@@ -90,18 +84,16 @@ struct OptionalTabPolicyTests {
             onScreen: full,
             probedServerID: "server-a",
             activeServerID: "server-b",
-            hasLiveTV: true,
             hasMusic: true
         )
-        // The Live TV tab on screen points at a backend that is gone and crashes the EPG stack when
-        // tapped, so it goes at once and comes back a round trip later.
+        // Optional libraries from the previous server must be probed again.
         #expect(published == [AppTab.baseTabs, full])
     }
 
     @Test("nothing probed yet counts as another server")
     func firstLoginDropsFirst() {
         #expect(OptionalTabPolicy.setToPublishBeforeLoginProbe(
-            onScreen: [.home, .liveTV, .catalog, .search, .settings],
+            onScreen: full,
             probedServerID: nil,
             activeServerID: "server-a"
         ) == AppTab.baseTabs)
@@ -122,12 +114,10 @@ struct OptionalTabPolicyTests {
     func unchangedProbeIsNoRebuild() {
         #expect(OptionalTabPolicy.setToPublishAfterProbe(
             onScreen: full,
-            hasLiveTV: true,
             hasMusic: true
         ) == nil)
         #expect(OptionalTabPolicy.setToPublishAfterProbe(
             onScreen: AppTab.baseTabs,
-            hasLiveTV: false,
             hasMusic: false
         ) == nil)
     }
@@ -136,7 +126,6 @@ struct OptionalTabPolicyTests {
     func changedProbePublishesOnce() {
         #expect(OptionalTabPolicy.setToPublishAfterProbe(
             onScreen: AppTab.baseTabs,
-            hasLiveTV: true,
             hasMusic: true
         ) == full)
     }

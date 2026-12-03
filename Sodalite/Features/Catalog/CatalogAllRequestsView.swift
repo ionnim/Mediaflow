@@ -2,6 +2,7 @@ import SwiftUI
 
 struct CatalogAllRequestsView: View {
     @Environment(\.appState) private var appState
+    @Environment(\.dependencies) private var dependencies
     @Bindable var viewModel: CatalogViewModel
     @State private var requestPendingDecline: SeerrRequest?
     @State private var requestPendingDelete: SeerrRequest?
@@ -128,7 +129,13 @@ struct CatalogAllRequestsView: View {
     @ViewBuilder
     private var content: some View {
         if viewModel.isLoadingAllRequests && viewModel.allRequests.isEmpty {
+            #if os(iOS)
+            MobileLoadingRows()
+                .padding(.horizontal, 16)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            #else
             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            #endif
         } else if viewModel.allRequests.isEmpty, let error = viewModel.allRequestsError {
             errorState(message: error)
         } else if viewModel.allRequests.isEmpty {
@@ -141,7 +148,7 @@ struct CatalogAllRequestsView: View {
                             request: request,
                             title: viewModel.title(for: request),
                             year: viewModel.year(for: request),
-                            posterURL: viewModel.posterURL(for: request),
+                            posterURL: viewModel.posterURL(for: request, using: dependencies.seerrImageURLs),
                             onApprove: { Task { await viewModel.approveRequest(request) } },
                             onEdit:    { requestBeingEdited = request },
                             onDecline: { requestPendingDecline = request },
@@ -155,7 +162,11 @@ struct CatalogAllRequestsView: View {
                     }
 
                     if viewModel.isLoadingMoreAllRequests {
+                        #if os(iOS)
+                        MobileLoadingRows(rows: 2).padding(.vertical, 12)
+                        #else
                         ProgressView().padding(.vertical, 20)
+                        #endif
                     }
                 }
                 .padding(.leading, leadingInset)

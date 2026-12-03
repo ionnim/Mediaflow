@@ -29,7 +29,7 @@ struct FocusableCard<Content: View>: View {
         content(isHighlighted)
             .focusableSurface()
             .focused($isFocused)
-            .stableTap(isFocused: isFocused, longPressOpensMenu: opensMenuOnHold, onHold: opensMenuOnHold ? cardMenuWillOpen : nil) { action() }
+            .stableTap(isFocused: isFocused, longPressOpensMenu: opensMenuOnHold, onHold: opensMenuOnHold ? cardMenuWillOpen?.perform : nil) { action() }
             .focusResponse(.card, isFocused: isHighlighted)
     }
 

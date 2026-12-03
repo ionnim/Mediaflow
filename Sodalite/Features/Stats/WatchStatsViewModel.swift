@@ -120,9 +120,7 @@ final class WatchStatsViewModel {
                 if let ticks = item.runTimeTicks {
                     seconds += (ticks / 10_000_000) * plays
                 }
-                if let genres = item.genres {
-                    for g in genres { genreCounts[g, default: 0] += 1 }
-                }
+                for genre in item.displayGenres { genreCounts[genre, default: 0] += 1 }
                 if item.type == .episode, let sid = item.seriesId {
                     seriesIDs.insert(sid)
                 }

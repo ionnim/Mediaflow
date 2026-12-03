@@ -8,7 +8,9 @@ final class LogTap: ObservableObject {
 
     nonisolated static let shared = LogTap()
 
-    /// Mirror every line to the console as well? On for DEBUG + sandbox (TestFlight), off for App Store. Engine lines reach the buffer on EVERY build (see SodaliteApp), so this no longer gates what Settings > Diagnostic Log can show. Sandbox detection mirrors `StoreKitService.isSupporter`: authoritative answer is async `AppTransaction` (receipt-URL deprecated tvOS 18) but this flag is read synchronously in `SodaliteApp.init`, so read a UserDefaults cache and let `refreshDiagnosticBuildFlag()` overwrite per launch (first TestFlight launch = off, every later launch = on).
+    /// Debug and TestFlight builds also mirror diagnostic lines to the console. AppTransaction
+    /// updates the cached installation environment for the next launch. Settings can read the
+    /// diagnostic buffer on every build.
     nonisolated static let isDiagnosticBuild: Bool = {
         #if DEBUG
         return true
@@ -37,7 +39,7 @@ final class LogTap: ObservableObject {
         let info = Bundle.main.infoDictionary
         let version = info?["CFBundleShortVersionString"] as? String ?? "?"
         let build = info?["CFBundleVersion"] as? String ?? "?"
-        return "Sodalite \(version) (\(build)) | AetherEngine \(AetherEngine.version)"
+        return "\(AppBrand.displayName) \(version) (\(build)) | AetherEngine \(AetherEngine.version)"
             + " | \(ProcessInfo.processInfo.operatingSystemVersionString)"
     }
 

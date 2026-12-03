@@ -32,6 +32,9 @@ struct SearchView: View {
         case play(JellyfinItem, fromBeginning: Bool)
         case catalog(SeerrMedia)
         case person(PersonRoute)
+        #if os(iOS)
+        case librarySection(MobileSearchLibrarySection)
+        #endif
 
         var id: String {
             switch self {
@@ -39,6 +42,9 @@ struct SearchView: View {
             case .play(let item, let fromBeginning): "play-\(item.id)-\(fromBeginning)"
             case .catalog(let media): "catalog-\(media.stableKey)"
             case .person(let route): "person-\(route.id)"
+            #if os(iOS)
+            case .librarySection(let section): section.id
+            #endif
             }
         }
     }
@@ -68,6 +74,17 @@ struct SearchView: View {
                 } else {
                     ProgressView()
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                #elseif os(iOS)
+                if let vm = viewModel {
+                    MobileSearchPage(viewModel: vm, isEditing: $isSearchFieldEditing,
+                                     onSelectLibrary: { destination = .library($0) },
+                                     onSelectCatalog: { destination = .catalog($0) },
+                                     onSelectPerson: { destination = .person($0) },
+                                     onOpenLibrarySection: { destination = .librarySection($0) })
+                        .id(appState.profileKey)
+                } else {
+                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 #else
                 searchBar
@@ -100,6 +117,10 @@ struct SearchView: View {
                         jellyfinPersonID: route.jellyfinPersonID,
                         personName: route.name
                     )
+                #if os(iOS)
+                case .librarySection(let section):
+                    section.destination(profile: appState.profileKey)
+                #endif
                 }
             }
         }
@@ -139,6 +160,9 @@ struct SearchView: View {
         .onChange(of: searchPosterKey) { _, _ in
             prefetchSearchPosters()
         }
+        .onChange(of: dependencies.seerrImageURLs) { _, _ in
+            prefetchSearchPosters()
+        }
     }
 
     private var searchPosterKey: [String] {
@@ -149,6 +173,7 @@ struct SearchView: View {
     /// Hand current result poster URLs to `ImageCache.prefetch`; cached URLs are skipped, so only new posters pay network on each results-change.
     private func prefetchSearchPosters() {
         guard let vm = viewModel else { return }
+        let seerrImageURLs = dependencies.seerrImageURLs
         var urls: [URL] = []
         for item in vm.jellyfinResults {
             if let url = dependencies.jellyfinImageService.posterURL(for: item) {
@@ -156,35 +181,30 @@ struct SearchView: View {
             }
         }
         for media in vm.seerrResults {
-            if let url = SeerrImageURL.poster(
+            if let url = seerrImageURLs.poster(
                 path: media.posterPath, size: .covering(ImageWidth.card)
             ) {
                 urls.append(url)
             }
         }
         for person in vm.peopleResults {
-            if let url = SeerrImageURL.profile(
-                path: person.profilePath,
-                size: .covering(metrics.castImageWidth)
-            ) {
+            if let url = personPortrait(person) {
                 urls.append(url)
             }
         }
-        guard !urls.isEmpty else { return }
-        let auth = ImageAuth.snapshot(dependencies.sessionRegistry)
         // The cancelled run releases its URL claims as it drains; waiting for it keeps the
         // replacement from skipping them (audit review R-BROWSE-1).
         let previous = prefetchTask
         previous?.cancel()
+        guard !urls.isEmpty else { return }
+        let auth = ImageAuth.snapshot(dependencies.sessionRegistry)
         prefetchTask = Task.detached(priority: .utility) {
             await previous?.value
             await ImageCache.prefetch(urls, auth: auth)
         }
     }
 
-    #if !os(tvOS)
-    /// Inline UIKit UITextField bar for iOS. tvOS uses `.searchable`, whose keyboard sits on the
-    /// page, so its results stay visible while typing.
+    #if os(macOS)
     @ViewBuilder
     private var searchBar: some View {
         if let vm = viewModel {
@@ -212,17 +232,7 @@ struct SearchView: View {
                         .fill(Color.Theme.restFill)
                 )
 
-                #if os(iOS)
-                if isSearchFieldEditing {
-                    // Only drops the keyboard: the field's own clear button already empties the query.
-                    Button("common.cancel") {
-                        isSearchFieldEditing = false
-                    }
-                    .transition(.move(edge: .trailing).combined(with: .opacity))
-                }
-                #endif
             }
-            .animation(.snappy, value: isSearchFieldEditing)
             .padding(.leading, metrics.screenLeading(shellPaysLeading: shellPaysLeading))
             .padding(.trailing, metrics.screenHInset)
             .padding(.top, 38)
@@ -233,11 +243,7 @@ struct SearchView: View {
     @ViewBuilder
     private func searchField(vm: SearchViewModel) -> some View {
         let placeholder = String(localized: "search.placeholder", defaultValue: "Search")
-        #if os(iOS)
-        SearchTextField(text: Bindable(vm).query, isEditing: $isSearchFieldEditing, placeholder: placeholder)
-        #else
         SearchTextField(text: Bindable(vm).query, placeholder: placeholder)
-        #endif
     }
     #endif
 
@@ -343,18 +349,15 @@ struct SearchView: View {
 
     /// Reuses the cast strip, so the portraits, focus ring and tier sizing are the ones the detail
     /// pages already ship; only the heading is drawn here to match the neighbouring sections.
-    private func peopleSection(people: [SeerrPersonSearchResult]) -> some View {
+    private func peopleSection(people: [PersonSearchHit]) -> some View {
         let members = people.map { person in
             CastMember(
-                id: "person-\(person.id)",
+                id: person.id,
                 name: person.name,
-                role: person.knownForSummary,
-                imageURL: SeerrImageURL.profile(
-                    path: person.profilePath,
-                    size: .covering(metrics.castImageWidth)
-                ),
-                personID: person.id,
-                jellyfinPersonID: nil
+                role: person.catalog?.knownForSummary,
+                imageURL: personPortrait(person),
+                personID: person.tmdbID,
+                jellyfinPersonID: person.person?.id
             )
         }
 
@@ -364,11 +367,20 @@ struct SearchView: View {
                 .padding(.trailing, 50)
 
             MediaCastRow(title: nil, members: members, inset: leadingInset) { member in
-                guard let tmdbID = member.personID else { return }
-                destination = .person(PersonRoute(tmdbID: tmdbID, name: member.name))
+                destination = .person(PersonRoute(member: member))
             }
         }
         .focusSectionCompat()
+    }
+
+    private func personPortrait(_ person: PersonSearchHit) -> URL? {
+        if let photo = person.photo,
+           let url = dependencies.jellyfinImageService.personImageURL(personID: photo.id, tag: photo.imageTag,
+                                                                      maxWidth: metrics.castImageWidth) {
+            return url
+        }
+        return dependencies.seerrImageURLs.profile(path: person.catalog?.profilePath,
+                                                   size: .covering(metrics.castImageWidth))
     }
 
     private func catalogSection(items: [SeerrMedia]) -> some View {

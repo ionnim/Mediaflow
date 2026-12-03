@@ -45,7 +45,7 @@ struct CombinedTagRowTests {
         let b = GenreLibrary(); b.genres = [try named("g2", "Horror"), try named("g3", "drama")]; b.sample = try movie("b1", server: "b")
         b.genreItems = [try movie("b9", server: "b")]
         let vm = model(a, b)
-        let row = await vm.loadTagRow(type: .genres)
+        let row = await vm.loadTagRow(type: .genres, russian: false)
         #expect(Set(row?.tags.map { $0.name.lowercased() } ?? []) == ["drama", "horror"])
 
         if let row { vm.tagRows = [row] }
@@ -59,7 +59,19 @@ struct CombinedTagRowTests {
         let vm = HomeViewModel(libraryService: a,
                                imageService: JellyfinImageService(baseURLProvider: { URL(string: "http://a.lan") }),
                                userID: "u-a", serverID: "a-\(UUID().uuidString)")
-        let row = await vm.loadTagRow(type: .genres)
+        let row = await vm.loadTagRow(type: .genres, russian: false)
         #expect(row?.tags.map(\.name) == ["Drama"])
+    }
+
+    @Test func russianShelfCombinesRawNamesAcrossServers() async throws {
+        let a = GenreLibrary(); a.genres = [try named("en-id", "Drama")]; a.sample = try movie("a1", server: "a")
+        let b = GenreLibrary(); b.genres = [try named("ru-id", "драма")]; b.sample = try movie("b1", server: "b")
+        let vm = model(a, b)
+        let row = await vm.loadTagRow(type: .genres, russian: true)
+        let tag = try #require(row?.tags.first)
+        #expect(row?.tags.map(\.name) == ["Драма"])
+        #expect(tag.backdropURL != nil)
+        #expect(tag.genre.browseQuery(limit: 50).genres == ["Drama", "драма"])
+        #expect(tag.genre.browseQuery(limit: 50).genreIDs == nil)
     }
 }

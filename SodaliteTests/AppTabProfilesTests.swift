@@ -4,7 +4,7 @@ import Testing
 
 struct AppTabProfilesTests {
     @Test func theTabFollowsSettingsOnlyWithProfilesToSwitchTo() {
-        let tabs = AppTab.probedTabs(hasLiveTV: true, hasMusic: true)
+        let tabs = AppTab.probedTabs(hasMusic: true)
         #if os(tvOS)
         #expect(AppTab.withProfiles(tabs, hasProfiles: true) == tabs + [.profiles])
         #else
@@ -15,7 +15,7 @@ struct AppTabProfilesTests {
 
     @Test func theProbesAndTheHideListNeverCarryIt() {
         #expect(!AppTab.baseTabs.contains(.profiles))
-        #expect(!AppTab.probedTabs(hasLiveTV: true, hasMusic: true, hasDownloads: true).contains(.profiles))
+        #expect(!AppTab.probedTabs(hasMusic: true, hasDownloads: true).contains(.profiles))
         #expect(!AppTab.hideableCases.contains(.profiles))
     }
 }

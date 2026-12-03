@@ -5,6 +5,9 @@ struct SettingsView: View {
     /// Non-nil only when presented as the iPhone gear sheet; drives the top-trailing close button.
     /// On iPad/tvOS Settings is a tab/sidebar item, so it stays nil and no close button shows.
     var onClose: (() -> Void)? = nil
+    #if os(iOS)
+    var initialMobilePage: MobileSettingsPage? = nil
+    #endif
 
     @Environment(\.appState) private var appState
     @Environment(\.dependencies) private var dependencies
@@ -19,6 +22,11 @@ struct SettingsView: View {
 
     var body: some View {
         ThemeNavigationStack {
+            #if os(iOS)
+            MobileSettingsRoot(onClose: onClose, onLogout: { showLogoutConfirm = true },
+                               onReset: { showResetConfirm = true }, isResetting: isResetting,
+                               isAtRoot: $isAtRoot, initialPage: initialMobilePage)
+            #else
             ScrollView {
                 VStack(spacing: 48) {
                     profileHeader
@@ -31,20 +39,12 @@ struct SettingsView: View {
                 .screenContentInset()
             }
             .drivesShellBar()
-            #if os(iOS)
-            // The sheet has a swipe-down grabber, but an explicit close matches the gear that
-            // opened it (and the detail cover). Pinned outside the ScrollView so it never scrolls;
-            // hidden behind any pushed sub-settings screen, which carry their own back button.
-            .overlay(alignment: .topTrailing) {
-                if let onClose {
-                    closeButton(onClose)
-                }
-            }
-            .onAppear { isAtRoot = true }
-            .onDisappear { isAtRoot = false }
             #endif
         }
         #if os(iOS)
+        .tint(.primary)
+        .environment(\.usesMobileSettingsAppearance, true)
+        .background(MobileSettingsAppearance.background.ignoresSafeArea())
         .interactiveDismissDisabled(onClose != nil && !isAtRoot)
         #endif
         // Both session actions ask first. Log Out reads far milder than it is: it does not just end
@@ -88,14 +88,6 @@ struct SettingsView: View {
         }
     }
 
-    #if os(iOS)
-    private func closeButton(_ action: @escaping () -> Void) -> some View {
-        GlassCloseButton(action: action)
-        .padding(.trailing, 16)
-        .padding(.top, 8)
-    }
-    #endif
-
     // MARK: - Profile Header
 
     private var profileHeader: some View {
@@ -103,39 +95,16 @@ struct SettingsView: View {
             avatar
                 .frame(width: 120, height: 120)
 
-            HStack(spacing: 10) {
-                // Mirror the badge's width on the leading side so the name stays optically centered
-                // while the visible badge sits just to its right, never shifting the name off-center.
-                if dependencies.storeKitService.isSupporter {
-                    premiumBadge.hidden()
-                }
-
-                Text(appState.activeUser?.name ?? "")
-                    .font(.title3)
-                    .fontWeight(.semibold)
-                    .multilineTextAlignment(.center)
-
-                if dependencies.storeKitService.isSupporter {
-                    premiumBadge
-                }
-            }
+            Text(appState.activeUser?.name ?? "")
+                .font(.title3)
+                .fontWeight(.semibold)
+                .multilineTextAlignment(.center)
 
             Text(appState.activeServer?.name ?? "")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity)
-    }
-
-    private var premiumBadge: some View {
-        Image("PremiumBadge")
-            .resizable()
-            .aspectRatio(contentMode: .fit)
-            .frame(width: 64, height: 64)
-            .accessibilityLabel(Text(String(
-                localized: "support.pack.unlocked",
-                defaultValue: "Unlocked"
-            )))
     }
 
     /// Loads from the server when `primaryImageTag` is set, else initials.
@@ -149,6 +118,16 @@ struct SettingsView: View {
     }
 
     // MARK: - Settings List
+
+    #if os(iOS)
+    private static let shelfSettingsTitle: LocalizedStringKey = "settings.mobile.library.customize"
+    private static let shelfSettingsSubtitle: LocalizedStringKey = "settings.mobile.library.customizeSubtitle"
+    private static let tabVisibilitySubtitle: LocalizedStringKey = "settings.mobile.tabs.subtitle"
+    #else
+    private static let shelfSettingsTitle: LocalizedStringKey = "settings.home.customize"
+    private static let shelfSettingsSubtitle: LocalizedStringKey = "settings.home.customizeSubtitle"
+    private static let tabVisibilitySubtitle: LocalizedStringKey = "settings.tabs.subtitle.order"
+    #endif
 
     private var settingsList: some View {
         // Grouped by what a tile is about rather than by how often it is opened: the account and its
@@ -199,18 +178,6 @@ struct SettingsView: View {
                 requiresPIN: { dependencies.parentalGateRequiredForSessionAction() }
             ) {
                 SeerrSettingsView()
-            }
-
-            if dependencies.trakt.isAvailable {
-                GatedSettingsTile(
-                    icon: "arrow.triangle.2.circlepath",
-                    title: "settings.trakt.title",
-                    subtitle: traktSubtitle,
-                    reason: .openParentalSettings,
-                    requiresPIN: { dependencies.parentalGateRequiredForSessionAction() }
-                ) {
-                    TraktSettingsView()
-                }
             }
 
             GatedSettingsTile(
@@ -266,8 +233,8 @@ struct SettingsView: View {
 
             SettingsTile(
                 icon: "square.grid.2x2",
-                title: "settings.home.customize",
-                subtitle: "settings.home.customizeSubtitle"
+                title: Self.shelfSettingsTitle,
+                subtitle: Self.shelfSettingsSubtitle
             ) {
                 HomeCustomizeView()
             }
@@ -277,14 +244,14 @@ struct SettingsView: View {
             GatedSettingsTile(
                 icon: "rectangle.3.group",
                 title: "settings.tabs.title",
-                subtitle: "settings.tabs.subtitle.order",
+                subtitle: Self.tabVisibilitySubtitle,
                 reason: .openParentalSettings,
                 requiresPIN: { dependencies.parentalGateRequiredForSessionAction() }
             ) {
                 TabVisibilitySettingsView()
             }
 
-            SettingsSectionHeader(verbatim: "Sodalite")
+            SettingsSectionHeader(verbatim: AppBrand.displayName)
 
             SettingsTile(
                 icon: "chart.bar.xaxis",
@@ -300,17 +267,6 @@ struct SettingsView: View {
                 subtitle: "settings.changelog.subtitle"
             ) {
                 ChangelogListView()
-            }
-
-            // Gated: Support hosts the IAP purchase flow, off-limits to a kid on a protected profile.
-            GatedSettingsTile(
-                icon: "heart",
-                title: "settings.support.title",
-                subtitle: "settings.support.subtitle",
-                reason: .openParentalSettings,
-                requiresPIN: { dependencies.parentalGateRequiredForSessionAction() }
-            ) {
-                SupportDevelopmentView()
             }
 
             SettingsTile(
@@ -339,10 +295,6 @@ struct SettingsView: View {
                 CachedDataView()
             }
         }
-    }
-
-    private var traktSubtitle: LocalizedStringKey {
-        dependencies.trakt.isConnected ? "settings.trakt.subtitle.connected" : "settings.trakt.subtitle.notConnected"
     }
 
     private var seerrSubtitle: LocalizedStringKey {
@@ -393,7 +345,7 @@ struct SettingsView: View {
             footerLogo
                 .aspectRatio(contentMode: .fit)
                 .frame(width: 96, height: 96)
-            Text("Sodalite \(version) (\(build))")
+            Text(verbatim: "\(AppBrand.displayName) \(version) (\(build))")
                 .font(.caption)
                 .foregroundStyle(.tertiary)
                 .monospacedDigit()
@@ -416,17 +368,18 @@ struct SettingsView: View {
         .padding(.top, 32)
     }
 
-    @ViewBuilder
     private var footerLogo: some View {
-        if dependencies.storeKitService.isSupporter {
-            Image("PremiumLogo_Small")
-                .resizable()
-                .opacity(0.85)
-        } else {
-            Image("Logo")
-                .resizable()
-                .opacity(0.85)
-        }
+        #if os(iOS)
+        Image(AppBrand.logoName)
+            .resizable()
+            .renderingMode(.template)
+            .foregroundStyle(.white)
+            .opacity(0.85)
+        #else
+        Image(AppBrand.logoName)
+            .resizable()
+            .opacity(0.85)
+        #endif
     }
 
     // MARK: - Logout
@@ -642,6 +595,10 @@ struct SettingsTileButtonStyle: ButtonStyle {
     #if os(tvOS)
     @Environment(\.isFocused) private var isFocused
     #endif
+    #if os(iOS)
+    @Environment(\.usesMobileSettingsAppearance) private var usesMobileSettingsAppearance
+    @Environment(\.colorScheme) private var colorScheme
+    #endif
     /// A custom ButtonStyle must self-dim when disabled; the default bordered style auto-dims, this one doesn't.
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.appearanceTheme) private var appearanceTheme
@@ -656,9 +613,7 @@ struct SettingsTileButtonStyle: ButtonStyle {
             // Same fill as GlassButtonStyle's prominent variant, so the same rule about what goes
             // on top of it applies (Sodalite#111). Only the prominent tile: a resting tile is a dim
             // white on a dark ground, and its label is the call site's to colour.
-            .foregroundStyle(isProminent
-                ? AnyShapeStyle(appearanceTheme.palette.foreground.color)
-                : AnyShapeStyle(.foreground))
+            .foregroundStyle(labelStyle)
             .background(
                 RoundedRectangle(cornerRadius: 16)
                     .fill(fill(active: active))
@@ -669,10 +624,26 @@ struct SettingsTileButtonStyle: ButtonStyle {
     }
 
     private func fill(active: Bool) -> AnyShapeStyle {
+        #if os(iOS)
+        if usesMobileSettingsAppearance {
+            let opacity = isProminent ? (active ? 0.9 : 0.7) : (active ? 0.15 : 0.05)
+            return AnyShapeStyle(Color.primary.opacity(opacity))
+        }
+        #endif
         if isProminent {
             return AnyShapeStyle(TintShapeStyle.tint.opacity(active ? 0.9 : 0.7))
         }
         return AnyShapeStyle(Color.white.opacity(active ? 0.15 : 0.05))
+    }
+
+    private var labelStyle: AnyShapeStyle {
+        guard isProminent else { return AnyShapeStyle(.foreground) }
+        #if os(iOS)
+        if usesMobileSettingsAppearance {
+            return AnyShapeStyle(colorScheme == .dark ? Color.black : Color.white)
+        }
+        #endif
+        return AnyShapeStyle(appearanceTheme.palette.foreground.color)
     }
 }
 

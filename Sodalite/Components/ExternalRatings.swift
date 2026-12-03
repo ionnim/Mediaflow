@@ -17,6 +17,11 @@ struct RatingDisplay: Equatable {
     var community: Double?
     var rottenTomatoes: Int?
 
+    static func resolve(item: JellyfinItem, external: ExternalRatings?, awaitingExternal: Bool) -> Self {
+        resolve(communityRating: item.communityRating, criticRating: item.criticRating,
+                external: external, awaitingExternal: awaitingExternal)
+    }
+
     /// `awaitingExternal`: a Seerr fetch is still out. The star holds back meanwhile, because when the
     /// named scores land it would vanish again, and swapping a segment out reads worse than one appearing.
     /// `Int($0)` traps on a huge or non-finite server double (audit CMP-204); anything unusable is nil.

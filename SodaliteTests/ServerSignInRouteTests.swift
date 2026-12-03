@@ -100,6 +100,14 @@ struct ServerSignInRouteTests {
         #expect(!JellyfinEndpoint.quickConnectAuthenticate(secret: "s").requiresAuth)
     }
 
+    @Test func quickConnectAuthorizationUsesTheSignedInSession() {
+        let endpoint = JellyfinEndpoint.quickConnectAuthorize(code: "123456")
+        #expect(endpoint.requiresAuth)
+        #expect(endpoint.method == .post)
+        #expect(endpoint.path == "/QuickConnect/Authorize")
+        #expect(endpoint.queryItems == [URLQueryItem(name: "code", value: "123456")])
+    }
+
     /// Audit 2026-09-25 NETWORK-2: the probe is asked for THIS server, so a host at the LAN address
     /// on another network that is some other server loses the route to the external slot.
     @Test func theProbeIsAskedForThisServersIdentity() async throws {

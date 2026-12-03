@@ -1,16 +1,17 @@
 import CoreGraphics
 
-/// Pure gesture-to-intent mappers for the iOS touch player, shared by the SwiftUI gesture catcher
-/// and unit tests. The actual gestures live in SwiftUI (PlayerGestureCatcher) so they sit in the
-/// overlay's z-order below the controls and above the video, avoiding a UIKit/SwiftUI hit-test fight.
+/// Maps touches in the video area to playback and level adjustments.
 enum PlayerTouchInput {
-    /// Left third -> -1, right third -> +1, middle -> nil (handled as play/pause). Sodalite#144 took
-    /// the length back out of here: the tap says which way, the preferences say how far, and since the
-    /// two directions can differ a single `interval` argument could only have been wrong one way.
+    /// Preferences specify the interval independently for each half.
     static func skipDirection(forTapX x: CGFloat, width: CGFloat) -> Int? {
         guard width > 0 else { return nil }
-        if x < width / 3 { return -1 }
-        if x > width * 2 / 3 { return 1 }
+        return x < width / 2 ? -1 : 1
+    }
+
+    static func pictureMode(forPinchScale scale: CGFloat) -> PlaybackPreferences.PictureMode? {
+        guard scale.isFinite, scale > 0 else { return nil }
+        if scale >= 1.08 { return .fill }
+        if scale <= 1 / 1.08 { return .original }
         return nil
     }
 

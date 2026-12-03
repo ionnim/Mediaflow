@@ -24,9 +24,15 @@ struct ChannelListView: View {
     var isActive: Bool = true
 
     @Environment(\.shellPageIsShown) private var pageIsShown
-    @State private var searchText = ""
     @State private var channelSelection: ChannelSelection?
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    private var pageInset: CGFloat { LayoutMetrics.current(sizeClass).gridInset }
+    #else
+    @State private var searchText = ""
     @State private var isPickingGenre = false
+    private let pageInset: CGFloat = 16
+    #endif
 
     init(model: ChannelListViewModel,
          tint: Color,
@@ -40,7 +46,15 @@ struct ChannelListView: View {
 
     var body: some View {
         content
+            #if os(iOS)
+            .mobileLoadingTransition(model.channels.isEmpty && model.loadError == nil
+                && ((model.isLoading && model.searchText.isEmpty) || model.genres.isResolving || model.categories.isResolving))
+            #else
             .onChange(of: searchText) { _, newValue in model.apply(searchText: newValue) }
+            .menuPresentation(isPresented: $isPickingGenre) {
+                GuideGenrePicker(genres: model.genres, tint: tint)
+            }
+            #endif
             .task { await model.load() }
             // LTM-206: the schedule window follows the clock, but only while someone can see the list.
             .task(id: pageIsShown && isActive) {
@@ -49,9 +63,6 @@ struct ChannelListView: View {
                     model.refreshWindow()
                     try? await Task.sleep(for: .seconds(60))
                 }
-            }
-            .menuPresentation(isPresented: $isPickingGenre) {
-                GuideGenrePicker(genres: model.genres, tint: tint)
             }
             .sheet(item: $channelSelection) { selected in
                 ChannelScheduleSheet(model: model, channel: selected.channel, tint: tint,
@@ -69,8 +80,14 @@ struct ChannelListView: View {
 
     @ViewBuilder
     private var content: some View {
-        if model.channels.isEmpty, model.isLoading, model.loadError == nil, searchText.isEmpty {
+        if model.channels.isEmpty, model.isLoading, model.loadError == nil, model.searchText.isEmpty {
+            #if os(iOS)
+            MobileLoadingRows()
+                .padding(pageInset)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            #else
             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            #endif
         } else if model.channels.isEmpty, let error = model.loadError {
             ContentUnavailableView {
                 Label("livetv.loadFailed.title", systemImage: "tv.slash")
@@ -82,20 +99,30 @@ struct ChannelListView: View {
         } else {
             List {
                 Section {
+                    #if !os(iOS)
                     // Inline field, not .searchable: the Live TV tab is not inside a
                     // NavigationStack, and .searchable silently renders nothing without one.
                     searchField
-                        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 4, trailing: 16))
+                        .listRowInsets(EdgeInsets(top: 8, leading: pageInset, bottom: 4, trailing: pageInset))
                         .listRowBackground(Color.clear)
+                    #endif
                     filterChips
-                        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
+                        .listRowInsets(EdgeInsets(top: 4, leading: pageInset, bottom: 8, trailing: pageInset))
                         .listRowBackground(Color.clear)
+                        #if os(iOS)
+                        .listRowSeparator(.hidden)
+                        #endif
                 }
                 if model.channels.isEmpty {
                     if model.genres.isResolving || model.categories.isResolving {
+                        #if os(iOS)
+                        MobileLoadingRows(rows: 3)
+                            .listRowBackground(Color.clear)
+                        #else
                         ProgressView()
                             .frame(maxWidth: .infinity)
                             .listRowBackground(Color.clear)
+                        #endif
                     } else {
                         ContentUnavailableView("livetv.guide.empty.filtered",
                                                systemImage: "line.3.horizontal.decrease.circle")
@@ -107,6 +134,7 @@ struct ChannelListView: View {
                                schedule: model.schedule(for: channel),
                                isFavorite: model.timers.isFavorite(channel.id),
                                tint: tint,
+                               libraryChannel: model.libraryChannel(for: channel.id),
                                onPlay: {
                                    // LivePlaybackContext.program is optional, so a channel without
                                    // EPG data launches without program metadata rather than with a
@@ -118,13 +146,24 @@ struct ChannelListView: View {
                         .contentShape(Rectangle())
                         .onTapGesture { channelSelection = ChannelSelection(channel: channel) }
                         .task(id: model.requestEpoch) { await model.ensurePrograms(for: [channel.id]) }
+                        #if os(iOS)
+                        .listRowInsets(EdgeInsets(top: 6, leading: pageInset, bottom: 6, trailing: pageInset))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                        #endif
                 }
             }
             .listStyle(.plain)
+            #if os(iOS)
+            .scrollContentBackground(.hidden)
+            .scrollEdgeEffectHidden(true, for: .top)
+            .scrollDismissesKeyboard(.interactively)
+            #endif
             .refreshable { await model.refresh() }
         }
     }
 
+    #if !os(iOS)
     private var searchField: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
@@ -139,31 +178,36 @@ struct ChannelListView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color.Theme.surfaceElevated))
+        .background(Color.primary.opacity(0.08), in: .rect(cornerRadius: 10))
     }
+    #endif
 
     private var filterChips: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                phoneChip(Text("livetv.guide.filter.favorites"),
-                          isOn: model.filter.favoritesOnly) {
-                    var next = model.filter
-                    next.favoritesOnly.toggle()
-                    Task { await model.apply(filter: next) }
+                if model.hasExternalChannels {
+                    phoneChip(Text("livetv.guide.filter.favorites"),
+                              isOn: model.filter.favoritesOnly) {
+                        var next = model.filter
+                        next.favoritesOnly.toggle()
+                        Task { await model.apply(filter: next) }
+                    }
                 }
-                ForEach(GuideFilter.Category.allCases) { category in
+                ForEach(GuideFilter.Category.available(hasExternalChannels: model.hasExternalChannels)) { category in
                     phoneChip(Text(category.titleKey), isOn: model.filter.category == category) {
                         var next = model.filter
                         next.category = next.category == category ? nil : category
                         Task { await model.apply(filter: next) }
                     }
                 }
+                #if !os(iOS)
                 // Verbatim: an EPG genre is server data, not a catalog key (#182).
                 phoneChip(model.genres.filter.chipLabel.map { Text(verbatim: $0) }
                             ?? Text("livetv.guide.filter.genre"),
                           isOn: model.genres.filter.isActive) {
                     isPickingGenre = true
                 }
+                #endif
                 if model.hasRadioChannels {
                     phoneChip(Text("livetv.guide.filter.radio"), isOn: model.filter.kind == .radio) {
                         var next = model.filter
@@ -199,24 +243,34 @@ private struct ChannelRow: View {
     let schedule: [JellyfinProgram]
     let isFavorite: Bool
     let tint: Color
+    let libraryChannel: LibraryChannel?
     let onPlay: () -> Void
 
     @Environment(\.dependencies) private var dependencies
 
     var body: some View {
         HStack(spacing: 12) {
-            AsyncCachedImage(url: logoURL) { image in
-                image.resizable().aspectRatio(contentMode: .fit)
-            } placeholder: {
-                Image(systemName: "tv").foregroundStyle(.tertiary)
+            if let libraryChannel {
+                PersonalChannelLogo(channel: libraryChannel, size: 40)
+            } else {
+                AsyncCachedImage(url: logoURL) { image in
+                    image.resizable().aspectRatio(contentMode: .fit)
+                } placeholder: {
+                    Image(systemName: "tv").foregroundStyle(.tertiary)
+                }
+                .frame(width: 40, height: 40)
             }
-            .frame(width: 40, height: 40)
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(channel.name).font(.headline).lineLimit(1)
                     if let number = channel.channelNumber {
                         Text(number).font(.caption).foregroundStyle(.secondary)
+                    }
+                    if channel.isLibraryChannel {
+                        Image(systemName: "rectangle.stack")
+                            .font(.caption2).foregroundStyle(.secondary)
+                            .accessibilityLabel("Медиатека")
                     }
                     if isFavorite {
                         Image(systemName: "star.fill").font(.caption2).foregroundStyle(.yellow)
@@ -228,13 +282,13 @@ private struct ChannelRow: View {
                     let next = ChannelListViewModel.nextProgram(after: context.date, in: schedule)
                     VStack(alignment: .leading, spacing: 3) {
                         if let current {
-                            Text("livetv.channelList.now \(current.name)")
+                            Text("livetv.channelList.now \(current.guideTitle)")
                                 .font(.subheadline)
                                 .lineLimit(1)
                             ChannelRowProgress(program: current, now: context.date, tint: tint)
                         }
                         if let next, let start = next.startDate {
-                            Text("livetv.channelList.next \(next.name) \(DateFormatter.guideShortTime.string(from: start))")
+                            Text("livetv.channelList.next \(next.guideTitle) \(DateFormatter.guideShortTime.string(from: start))")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
@@ -251,8 +305,15 @@ private struct ChannelRow: View {
                     .foregroundStyle(tint)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Смотреть \(channel.name)")
+            .accessibilityIdentifier("liveTV.guide.play." + channel.id)
         }
+        #if os(iOS)
+        .padding(12)
+        .mobileLiveTVChannelBackground()
+        #else
         .padding(.vertical, 6)
+        #endif
     }
 
     private var logoURL: URL? {
@@ -328,7 +389,7 @@ private struct ChannelScheduleSheet: View {
                                 .foregroundStyle(.secondary)
                                 .frame(width: 56, alignment: .leading)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(program.name).font(.body)
+                                Text(program.guideTitle).font(.body)
                                 if program.isAiring(at: Date()) {
                                     Text("livetv.channelList.airing")
                                         .font(.caption)

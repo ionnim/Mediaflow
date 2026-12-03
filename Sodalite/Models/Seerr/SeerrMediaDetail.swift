@@ -18,6 +18,14 @@ struct SeerrMovieDetail: Codable, Sendable {
     let externalIds: SeerrExternalIds?
     /// TMDB's `belongs_to_collection`, present only for movies that are part of one; drives the collection entry point.
     let collection: SeerrCollectionRef?
+    var originalLanguage: String? = nil
+    var relatedVideos: [SeerrRelatedVideo]? = nil
+    var productionCompanies: [SeerrNamedMetadata]? = nil
+    var productionCountries: [SeerrNamedMetadata]? = nil
+    var keywords: [SeerrNamedMetadata]? = nil
+    var budget: Double? = nil
+    var revenue: Double? = nil
+    var onUserWatchlist: Bool? = nil
 
     var displayYear: String? {
         guard let releaseDate, releaseDate.count >= 4 else { return nil }
@@ -49,6 +57,14 @@ struct SeerrTVDetail: Codable, Sendable {
     /// TMDB's next scheduled episode, nil once a show has nothing announced. Feeds the Upcoming row
     /// for series whose Jellyfin library lists no future episode (Sodalite#198).
     let nextEpisodeToAir: SeerrEpisode?
+    var originalLanguage: String? = nil
+    var relatedVideos: [SeerrRelatedVideo]? = nil
+    var productionCompanies: [SeerrNamedMetadata]? = nil
+    var productionCountries: [SeerrNamedMetadata]? = nil
+    var keywords: [SeerrNamedMetadata]? = nil
+    var networks: [SeerrNamedMetadata]? = nil
+    var episodeRunTime: [Int]? = nil
+    var onUserWatchlist: Bool? = nil
 
     var displayYear: String? {
         guard let firstAirDate, firstAirDate.count >= 4 else { return nil }
@@ -57,6 +73,30 @@ struct SeerrTVDetail: Codable, Sendable {
 
     func certification(region: String) -> String? {
         seerrCertification(tvRatings: contentRatings, region: region)
+    }
+}
+
+struct SeerrNamedMetadata: Codable, Sendable {
+    let name: String?
+}
+
+struct SeerrRelatedVideo: Codable, Sendable {
+    let name: String?
+    let site: String?
+    let key: String?
+    let url: String?
+    let type: String?
+
+    static func trailers(_ videos: [Self]) -> [YouTubeTrailer] {
+        var seen = Set<String>()
+        return videos.compactMap { video in
+            guard video.site?.caseInsensitiveCompare("YouTube") == .orderedSame,
+                  video.type == "Trailer" || video.type == "Teaser" else { return nil }
+            let url = video.url ?? video.key.map { "https://www.youtube.com/watch?v=\($0)" }
+            let remote = RemoteTrailer(url: url, name: video.name)
+            guard let id = remote.youTubeVideoID, seen.insert(id).inserted else { return nil }
+            return YouTubeTrailer(videoID: id, title: remote.name)
+        }
     }
 }
 
@@ -141,6 +181,8 @@ struct SeerrReleases: Codable, Sendable, Equatable {
     }
     struct ReleaseDate: Codable, Sendable, Equatable {
         let certification: String?
+        var releaseDate: String? = nil
+        var type: Int? = nil
     }
     let results: [RegionReleases]?
 }

@@ -2,6 +2,7 @@ import SwiftUI
 
 enum AppTab: String, CaseIterable, Sendable {
     case home
+    case mediaLibrary
     case liveTV
     case music
     case catalog
@@ -17,7 +18,7 @@ enum AppTab: String, CaseIterable, Sendable {
     /// so hiding either would strand the user. Everything else is the user's choice (Sodalite#62).
     var isHideable: Bool {
         switch self {
-        case .home, .settings, .profiles: false
+        case .home, .mediaLibrary, .settings, .profiles: false
         case .liveTV, .catalog, .search, .music, .downloads: true
         }
     }
@@ -34,6 +35,7 @@ enum AppTab: String, CaseIterable, Sendable {
     var labelKey: LocalizedStringKey {
         switch self {
         case .home: "tab.home"
+        case .mediaLibrary: "tab.mediaLibrary"
         case .liveTV: "tab.liveTV"
         case .catalog: "tab.catalog"
         case .search: "tab.search"
@@ -47,6 +49,7 @@ enum AppTab: String, CaseIterable, Sendable {
     var systemImage: String {
         switch self {
         case .home: "house"
+        case .mediaLibrary: "rectangle.stack"
         case .liveTV: "tv"
         case .catalog: "film.stack"
         case .search: "magnifyingglass"
@@ -60,23 +63,17 @@ enum AppTab: String, CaseIterable, Sendable {
 
 // MARK: - Optional tabs
 
-/// Live TV and Music exist only on servers that offer them, so the tab set is probed per server
-/// and assembled here. One function, because the three probe sites (server switch, login
-/// completion, outage recovery) each carried their own copy of the same assembly and drifted
-/// apart (Sodalite#141).
+/// Personal channels are available on every server. Music still depends on the library probe.
 extension AppTab {
     /// The tabs every server has. The probed set is built by inserting into this.
     static var baseTabs: [AppTab] {
-        allCases.filter { $0 != .music && $0 != .liveTV && $0 != .downloads && $0 != .profiles }
+        allCases.filter { $0 != .mediaLibrary && $0 != .music && $0 != .downloads && $0 != .profiles }
     }
 
-    /// Order: Home, [Live TV,] [Music,] Catalog, Search, [Downloads,] Settings. The media tabs sit
+    /// Order: Home, Live TV, [Music,] Catalog, Search, [Downloads,] Settings. The media tabs sit
     /// together after Home, so the bar keeps its order whichever server offers them (Sodalite#85).
-    static func probedTabs(hasLiveTV: Bool, hasMusic: Bool, hasDownloads: Bool = false) -> [AppTab] {
+    static func probedTabs(hasMusic: Bool, hasDownloads: Bool = false) -> [AppTab] {
         var tabs = baseTabs
-        if hasLiveTV, let homeIndex = tabs.firstIndex(of: .home) {
-            tabs.insert(.liveTV, at: homeIndex + 1)
-        }
         if hasMusic, let catalogIndex = tabs.firstIndex(of: .catalog) {
             tabs.insert(.music, at: catalogIndex)
         }

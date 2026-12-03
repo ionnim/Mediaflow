@@ -8,10 +8,7 @@ struct AppearanceSettingsView: View {
 
     private var appearance: AppearancePreferences { dependencies.appearancePreferences }
     private var playback: PlaybackPreferences { dependencies.playbackPreferences }
-    private var isSupporter: Bool { dependencies.storeKitService.isSupporter }
-    private var effectiveTheme: ResolvedAppearanceTheme {
-        appearance.resolvedTheme(isSupporter: isSupporter)
-    }
+    private var effectiveTheme: ResolvedAppearanceTheme { appearance.resolvedTheme }
 
     var body: some View {
         ScrollView {
@@ -131,6 +128,7 @@ struct AppearanceSettingsView: View {
                                set: { appearance.showPosterBadges = $0 })
             )
 
+            #if !os(iOS)
             // Sodalite#48. Off by default, see AppearancePreferences.showPosterRating.
             boolRow(
                 icon: "star.circle",
@@ -139,6 +137,7 @@ struct AppearanceSettingsView: View {
                 value: Binding(get: { appearance.showPosterRating },
                                set: { appearance.showPosterRating = $0 })
             )
+            #endif
 
             // Sodalite#84. Off by default: most library images have the library's name burnt in,
             // and ours on top makes two captions. On for viewers whose images carry no text.
@@ -360,14 +359,14 @@ struct AppearanceSettingsView: View {
     private var personalizationSection: some View {
         VStack(spacing: 4) {
             NavigationLink {
-                AccentColorPickerView(initialCategory: appearance.accentChoice.category)
+                AccentColorPickerView()
                     .themedNavigationDestination()
             } label: {
                 AppearanceNavigationRow(
                     icon: "paintpalette.fill",
                     title: String(localized: "appearance.accentPicker.title",
                                   defaultValue: "Accent Color"),
-                    value: accentSummary
+                    value: effectiveTheme.accent.title
                 ) {
                     Circle()
                         .fill(effectiveTheme.palette.control.color)
@@ -385,12 +384,9 @@ struct AppearanceSettingsView: View {
                     icon: "rectangle.inset.filled",
                     title: String(localized: "appearance.backgroundPicker.title",
                                   defaultValue: "Background"),
-                    value: backgroundSummary
+                    value: effectiveTheme.background.title
                 ) {
-                    AppBackgroundView(
-                        theme: effectiveTheme,
-                        mode: .static
-                    )
+                    AppBackgroundView(style: effectiveTheme.background)
                     .frame(width: 52, height: 32)
                     .clipShape(RoundedRectangle(cornerRadius: 7))
                     .overlay {
@@ -401,27 +397,6 @@ struct AppearanceSettingsView: View {
             }
             .buttonStyle(SettingsTileButtonStyle())
         }
-    }
-
-    private var accentSummary: String {
-        "\(effectiveTheme.accent.category.title) · \(effectiveTheme.accent.title)"
-    }
-
-    private var backgroundSummary: String {
-        let motionState: String
-        switch effectiveTheme.background {
-        case .graphiteGlass, .oledBlack:
-            motionState = String(
-                localized: "appearance.motion.static",
-                defaultValue: "Static"
-            )
-        case .accentAurora, .cinemaNoir:
-            motionState = String(
-                localized: "appearance.motion.animated",
-                defaultValue: "Animated"
-            )
-        }
-        return "\(motionState) · \(effectiveTheme.background.title)"
     }
 }
 

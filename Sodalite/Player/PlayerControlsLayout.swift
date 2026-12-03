@@ -41,10 +41,15 @@ struct PlayerControlsLayout: Equatable, Sendable {
     /// Stats was a switch of its own before it joined the list, off by default; `showsStats` carries
     /// that switch over so nobody loses or gains the chip on update.
     static func defaults(showsStats: Bool = false) -> PlayerControlsLayout {
+        #if os(iOS)
+        let hidden: Set<PlayerControl> = [.picture, .rotationLock, .childLock, .brightnessSwipe, .volumeSwipe]
+        #else
+        let hidden: Set<PlayerControl> = []
+        #endif
         var groups: [PlayerControlGroup: [Entry]] = [:]
         for group in PlayerControlGroup.allCases {
             groups[group] = group.defaultControls.map {
-                Entry(control: $0, isVisible: $0 == .stats ? showsStats : true)
+                Entry(control: $0, isVisible: $0 == .stats ? showsStats : !hidden.contains($0))
             }
         }
         return PlayerControlsLayout(groups: groups)

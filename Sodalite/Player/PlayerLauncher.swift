@@ -34,6 +34,7 @@ struct PlayerLauncher: UIViewControllerRepresentable {
     var launchTrackPick: LaunchTrackPick?
     /// Shuffle / play queue; empty = single-item playback.
     var playQueue: [JellyfinItem] = []
+    var libraryPlayback: LibraryChannelPlaybackContext?
     /// Sodalite#81: the downloaded file to play instead of the server's; nil streams.
     var localDownload: DownloadedItem?
     /// Where a local session writes its progress, and where the next downloaded episode is looked up.
@@ -70,6 +71,11 @@ struct PlayerLauncher: UIViewControllerRepresentable {
             // re-requests PlaybackInfo) -- the churn that crashed #31.
             host.isLaunching = true
             let isPresentedBinding = _isPresented
+            #if os(iOS)
+            // A launch is a request, not ownership by this navigation page. Consume it once
+            // accepted so rebuilding the source view cannot restart the retained session.
+            host.onMobileLaunchAccepted = { isPresentedBinding.wrappedValue = false }
+            #endif
             host.presentWhenContextIsFree { [weak host] in
                 let vm = PlayerViewModel(
                     item: item,
@@ -85,6 +91,7 @@ struct PlayerLauncher: UIViewControllerRepresentable {
                     preferredMediaSourceID: preferredMediaSourceID,
                     launchTrackPick: launchTrackPick,
                     playQueue: playQueue,
+                    libraryPlayback: libraryPlayback,
                     serverName: serverName,
                     serverReachability: reachability,
                     localDownload: localDownload,
@@ -116,9 +123,11 @@ struct PlayerLauncher: UIViewControllerRepresentable {
             // User backed out / programmatic dismissal. Cancel a queued present and
             // tear down a live player if one is up.
             host.cancelPendingLaunch()
+            #if !os(iOS)
             if host.presentedPlayer != nil {
                 host.tearDownPlayer(nil)
             }
+            #endif
         }
     }
 }
@@ -137,6 +146,9 @@ final class PlayerLauncherHostVC: UIViewController {
     /// `updateUIViewController` from starting a second one, which would
     /// re-request PlaybackInfo (#31).
     var isLaunching = false
+    #if os(iOS)
+    var onMobileLaunchAccepted: (() -> Void)?
+    #endif
     /// The currently presented player, presented from the scene top-most VC (not
     /// from `self`). Held so teardown can dismiss it regardless of where `self`
     /// sits in the hierarchy.
@@ -167,6 +179,9 @@ final class PlayerLauncherHostVC: UIViewController {
     func cancelPendingLaunch() {
         launchGeneration &+= 1
         isLaunching = false
+        #if os(iOS)
+        onMobileLaunchAccepted = nil
+        #endif
     }
 
     /// Dismisses the presented player (from whatever VC presented it) and clears
@@ -178,6 +193,14 @@ final class PlayerLauncherHostVC: UIViewController {
             return
         }
         presentedPlayer = nil
+        #if os(iOS)
+        if let mobilePlayer = player as? PlayerHostController,
+           MobilePlayerCoordinator.shared.owns(mobilePlayer) {
+            MobilePlayerCoordinator.shared.close()
+            completion?()
+            return
+        }
+        #endif
         let presenter = player.presentingViewController ?? player
         presenter.dismiss(animated: false, completion: completion)
     }
@@ -215,8 +238,24 @@ final class PlayerLauncherHostVC: UIViewController {
         PiPSessionCoordinator.shared.endActiveSession()
         #endif
 
+        #if os(iOS)
+        // Finish the former owner before building another model on the shared engine.
+        MobilePlayerCoordinator.shared.close()
+        #endif
         let playerVC = build()
         presentedPlayer = playerVC
+        #if os(iOS)
+        if let player = playerVC as? PlayerHostController,
+           let scene = presenter.view.window?.windowScene ?? activeWindowScene() {
+            MobilePlayerCoordinator.shared.present(player, in: scene)
+            presentedPlayer = nil
+            // Keep the latch until the consumed binding reaches the next update.
+            let accepted = onMobileLaunchAccepted
+            onMobileLaunchAccepted = nil
+            DispatchQueue.main.async { accepted?() }
+            return
+        }
+        #endif
         presenter.present(playerVC, animated: false)
     }
 

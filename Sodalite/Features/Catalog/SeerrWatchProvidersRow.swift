@@ -2,6 +2,7 @@ import SwiftUI
 
 /// "Where to watch" strip of flatrate provider logos; caller passes the already-region-resolved list and guards emptiness, this view only renders.
 struct SeerrWatchProvidersRow: View {
+    @Environment(\.dependencies) private var dependencies
     var title: LocalizedStringKey = "catalog.watchProviders"
     let providers: [SeerrWatchProvider]
 
@@ -22,7 +23,7 @@ struct SeerrWatchProvidersRow: View {
                 LazyHStack(spacing: 16) {
                     ForEach(providers) { provider in
                         VStack(spacing: 6) {
-                            AsyncCachedImage(url: SeerrImageURL.logo(path: provider.logoPath)) { image in
+                            AsyncCachedImage(url: dependencies.seerrImageURLs.logo(path: provider.logoPath)) { image in
                                 image
                                     .resizable()
                                     .aspectRatio(contentMode: .fit)

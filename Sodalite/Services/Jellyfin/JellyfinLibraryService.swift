@@ -6,13 +6,43 @@ protocol JellyfinLibraryServiceProtocol: Sendable {
     func getResumeItems(userID: String, mediaType: String, limit: Int) async throws -> JellyfinItemsResponse
     func getNextUp(userID: String, seriesID: String?, limit: Int, rewatching: Bool) async throws -> JellyfinItemsResponse
     func getLatestMedia(userID: String, parentID: String?, includeItemTypes: [ItemType]?, limit: Int) async throws -> [JellyfinItem]
+    func getMovieRecommendations(userID: String, limit: Int) async throws -> [[JellyfinItem]]
     func getGenres(userID: String) async throws -> [NamedItem]
+    func getGenreCatalogSource(userID: String) async throws -> GenreCatalogSource
     func getUpcoming(userID: String, limit: Int) async throws -> [JellyfinItem]
     /// What a library grid's filter menu lists for that grid's own library (Sodalite#252).
     func getFilterFacets(userID: String, scope: FacetScope) async throws -> ServerFacets
 }
 
 extension JellyfinLibraryServiceProtocol {
+    func getMovieRecommendations(userID: String, limit: Int) async throws -> [[JellyfinItem]] { [] }
+
+    func getGenreCatalogSource(userID: String) async throws -> GenreCatalogSource {
+        async let originals = getGenres(userID: userID)
+        async let taggedGenres = probeGenreTags(userID: userID)
+        let (names, tags) = try await (originals, taggedGenres)
+        return GenreCatalogSource(originals: names, taggedGenres: tags)
+    }
+
+    fileprivate func probeGenreTags(userID: String) async -> Set<GenreFilter.TaggedGenre>? {
+        await withTaskGroup(of: (GenreFilter.TaggedGenre, Bool?).self) { group in
+            for genre in GenreFilter.TaggedGenre.allCases {
+                group.addTask {
+                    let query = ItemQuery(includeItemTypes: [.movie, .series], limit: 1, enableTotalRecordCount: false,
+                                          fields: "Tags", tags: genre.tagNames)
+                    let items = try? await getItems(userID: userID, query: query).items
+                    return (genre, items.map { $0.contains { genre.hasTag(in: $0.tags) } })
+                }
+            }
+            var genres: Set<GenreFilter.TaggedGenre> = []
+            for await (genre, present) in group {
+                guard let present else { return nil }
+                if present { genres.insert(genre) }
+            }
+            return genres
+        }
+    }
+
     /// Test doubles that never exercise the Upcoming row answer with nothing.
     func getUpcoming(userID: String, limit: Int) async throws -> [JellyfinItem] { [] }
 
@@ -48,23 +78,76 @@ final class JellyfinLibraryService: JellyfinLibraryServiceProtocol {
     }
 
     func getItems(userID: String, query: ItemQuery) async throws -> JellyfinItemsResponse {
+        if let filter = query.genreTagFilter {
+            return try await getGenreTagItems(userID: userID, query: query, filter: filter)
+        }
+        return try await requestItems(userID: userID, query: query)
+    }
+
+    private func requestItems(userID: String, query: ItemQuery,
+                              sessionIsCurrent: (() -> Bool)? = nil) async throws -> JellyfinItemsResponse {
         guard let studioNames = query.studioNames, !studioNames.isEmpty else {
             return try await client.request(
                 endpoint: JellyfinEndpoint.items(userID: userID, query: query),
-                responseType: JellyfinItemsResponse.self
+                responseType: JellyfinItemsResponse.self, sessionIsCurrent: sessionIsCurrent
             )
         }
         var checked = query
         checked.fields = StudioFilterCheck.fields(query.fields)
         let response = try await client.request(
             endpoint: JellyfinEndpoint.items(userID: userID, query: checked),
-            responseType: JellyfinItemsResponse.self
+            responseType: JellyfinItemsResponse.self, sessionIsCurrent: sessionIsCurrent
         )
         let result = StudioFilterCheck.filter(response, studioNames: studioNames)
         if result.dropped > 0 {
             LogTap.shared.note("[jellyfin] Studios filter not applied by the server, dropped \(result.dropped) of \(response.items.count) items")
         }
         return result.response
+    }
+
+    /// Fetch genre and tag matches separately. Sending both in one request gives an intersection.
+    private func getGenreTagItems(userID: String, query: ItemQuery, filter: GenreTagFilter) async throws -> JellyfinItemsResponse {
+        let token = client.accessToken
+        let start = max(0, query.startIndex ?? 0)
+        let maximum = query.enableTotalRecordCount == false ? query.limit.map { start + max(0, $0) } : nil
+        let branches = filter.branches(for: query)
+        async let genres = collectGenreBranch(branches.genres, userID: userID, token: token, maximum: maximum)
+        async let tags = collectGenreBranch(branches.tags, userID: userID, token: token, maximum: maximum)
+        let (genreItems, tagItems) = try await (genres, tags)
+        guard !Task.isCancelled, client.accessToken == token else { throw CancellationError() }
+
+        var seen = Set<String>()
+        var items = (genreItems + tagItems).filter { seen.insert($0.id).inserted }
+        if query.sortBy == "Random" {
+            items.shuffle()
+        } else if let order = query.sortBy?.split(separator: ",").first,
+                  let key = LibrarySortKey.allCases.first(where: { $0.jellyfinValue == String(order) }) {
+            let sort = LibrarySort(key: key, descending: query.sortOrder == "Descending")
+            items.sort { lhs, rhs in sort.orders(lhs, before: rhs) ?? (lhs.id < rhs.id) }
+        }
+        let page = items.dropFirst(start).prefix(max(0, query.limit ?? items.count))
+        return JellyfinItemsResponse(items: Array(page), totalRecordCount: items.count)
+    }
+
+    private func collectGenreBranch(_ branch: GenreTagFilter.Branch, userID: String, token: String?,
+                                    maximum: Int?) async throws -> [JellyfinItem] {
+        var page = branch.query
+        page.limit = min(200, max(1, maximum ?? 200))
+        page.startIndex = 0
+        page.enableTotalRecordCount = false
+        var items: [JellyfinItem] = []
+        var seen = Set<String>()
+        while maximum.map({ items.count < $0 }) ?? true {
+            try Task.checkCancellation()
+            let response = try await requestItems(userID: userID, query: page,
+                                                  sessionIsCurrent: { [client] in client.accessToken == token })
+            guard !Task.isCancelled, client.accessToken == token else { throw CancellationError() }
+            let unique = response.items.filter { seen.insert($0.id).inserted }
+            guard !unique.isEmpty else { break }
+            items += unique.filter(branch.includes)
+            page.startIndex = (page.startIndex ?? 0) + response.items.count
+        }
+        return items
     }
 
     func getResumeItems(userID: String, mediaType: String, limit: Int) async throws -> JellyfinItemsResponse {
@@ -94,6 +177,13 @@ final class JellyfinLibraryService: JellyfinLibraryServiceProtocol {
         return response.elements
     }
 
+    func getMovieRecommendations(userID: String, limit: Int) async throws -> [[JellyfinItem]] {
+        try await client.request(
+            endpoint: JellyfinEndpoint.movieRecommendations(userID: userID, limit: limit),
+            responseType: [MovieRecommendationGroup].self
+        ).map(\.items)
+    }
+
     func getUpcoming(userID: String, limit: Int) async throws -> [JellyfinItem] {
         try await client.request(
             endpoint: JellyfinEndpoint.upcoming(userID: userID, limit: limit),
@@ -106,25 +196,29 @@ final class JellyfinLibraryService: JellyfinLibraryServiceProtocol {
     /// `/Studios`. Only the first one has to answer; without `Filters2` the language groups stay
     /// hidden and genres go out by name.
     func getFilterFacets(userID: String, scope: FacetScope) async throws -> ServerFacets {
-        async let legacy = client.request(
+        let token = client.accessToken
+        async let legacy = requestGenreMetadata(
             endpoint: JellyfinEndpoint.itemFilters(userID: userID, scope: scope),
-            responseType: LegacyFiltersResponse.self
+            responseType: LegacyFiltersResponse.self, token: token
         )
-        async let modern = try? client.request(
+        async let modern = try? requestGenreMetadata(
             endpoint: JellyfinEndpoint.itemFilters2(userID: userID, scope: scope),
-            responseType: QueryFilters2Response.self
+            responseType: QueryFilters2Response.self, token: token
         )
-        async let studios = try? client.request(
+        async let studios = try? requestGenreMetadata(
             endpoint: JellyfinEndpoint.studios(userID: userID, scope: scope),
-            responseType: NamedItemsResponse.self
+            responseType: NamedItemsResponse.self, token: token
         )
         let base = try await legacy
         let extra = await modern
         let studioItems = await studios?.items ?? []
+        guard client.accessToken == token, !Task.isCancelled else { throw CancellationError() }
+        // The name-only list can include aliases missing from Filters2. Its recursive results
+        // can only supplement a recursive grid, unless it is the only endpoint available.
+        let genreSources = GenreCatalogSource(originals: extra?.genres ?? [],
+                                              legacyNames: scope.recursive || extra?.genres == nil ? base.genres : nil)
         return ServerFacets(
-            // Filters2 takes `Recursive` and the legacy call does not, so on a folder grid its list
-            // is the true one, and every genre on it has an id to send.
-            genres: extra?.genres.map { $0.map(\.name) } ?? base.genres ?? [],
+            genres: genreSources.mergedItems.map(\.name),
             genreIDs: Dictionary((extra?.genres ?? []).map { ($0.name.lowercased(), $0.id) }, uniquingKeysWith: { first, _ in first }),
             officialRatings: base.officialRatings ?? [],
             tags: base.tags ?? [],
@@ -137,11 +231,192 @@ final class JellyfinLibraryService: JellyfinLibraryServiceProtocol {
     }
 
     func getGenres(userID: String) async throws -> [NamedItem] {
-        let response: NamedItemsResponse = try await client.request(
+        try await requestGenreMetadata(
             endpoint: JellyfinEndpoint.genres(userID: userID),
-            responseType: NamedItemsResponse.self
-        )
-        return response.items
+            responseType: NamedItemsResponse.self, token: client.accessToken
+        ).items
+    }
+
+    func getGenreCatalogSource(userID: String) async throws -> GenreCatalogSource {
+        let token = client.accessToken
+        let scope = FacetScope(parentID: nil, includeItemTypes: [.movie, .series])
+        async let registered = getGenres(userID: userID)
+        async let legacy = try? requestGenreMetadata(endpoint: JellyfinEndpoint.itemFilters(userID: userID, scope: scope),
+                                                      responseType: LegacyFiltersResponse.self, token: token)
+        let (originals, filters) = try await (registered, legacy)
+        let taggedGenres: Set<GenreFilter.TaggedGenre>?
+        if let tags = filters?.tags {
+            taggedGenres = GenreFilter.taggedGenres(in: tags)
+        } else {
+            taggedGenres = await probeGenreTags(userID: userID)
+        }
+        guard client.accessToken == token, !Task.isCancelled else { throw CancellationError() }
+        return GenreCatalogSource(originals: originals, legacyNames: filters?.genres, taggedGenres: taggedGenres)
+    }
+
+    /// Persistent genre metadata must belong to the profile that started the request.
+    private func requestGenreMetadata<T: Decodable & Sendable>(
+        endpoint: JellyfinEndpoint, responseType: T.Type, token: String?
+    ) async throws -> T {
+        let response = try await client.request(endpoint: endpoint, responseType: responseType,
+                                                sessionIsCurrent: { [client] in client.accessToken == token })
+        guard client.accessToken == token, !Task.isCancelled else { throw CancellationError() }
+        return response
+    }
+}
+
+extension GenreTagFilter {
+    struct Branch: Sendable {
+        var query: ItemQuery
+        var genreMatches: Set<GenreFilter.TaggedGenre> = []
+        var tagMatches: Set<GenreFilter.TaggedGenre> = []
+        var selectedTags: Set<String> = []
+        var narrowing: Narrowing?
+
+        func includes(_ item: JellyfinItem) -> Bool {
+            if !genreMatches.isEmpty || !tagMatches.isEmpty, item.type != .movie, item.type != .series { return false }
+            if !genreMatches.isEmpty, item.genres?.contains(where: { name in genreMatches.contains { $0.matches(name) } }) != true {
+                return false
+            }
+            if !tagMatches.isEmpty, !tagMatches.contains(where: { $0.hasTag(in: item.tags) }) { return false }
+            if let narrowing, !narrowing.includes(item) { return false }
+            return selectedTags.isEmpty || item.tags?.contains { selectedTags.contains($0.lowercased()) } == true
+        }
+
+        mutating func requestField(_ field: String) {
+            guard !query.fields.split(separator: ",").contains(where: { $0.lowercased() == field.lowercased() }) else { return }
+            query.fields = query.fields.isEmpty ? field : "\(query.fields),\(field)"
+        }
+    }
+
+    func branches(for query: ItemQuery) -> (genres: Branch, tags: Branch) {
+        var base = query
+        base.genreTagFilter = nil
+        let matches = GenreFilter.TaggedGenre.allCases.filter { taggedGenres.contains($0) }
+        var genres = Branch(query: base, narrowing: narrowing)
+        var tags = Branch(query: base, tagMatches: taggedGenres,
+                          selectedTags: Set((base.tags ?? []).map { $0.lowercased() }), narrowing: narrowing)
+        switch scope {
+        case .standalone:
+            // A name-scoped legacy filter already occupies Genres. Keep that constraint server-side.
+            if genres.query.genres == nil { genres.query.genres = matches.flatMap(\.names) }
+            genres.query.collapseBoxSetItems = false
+            genres.genreMatches = taggedGenres
+            genres.requestField("Genres")
+        case .alongsideNames:
+            tags.query.genres = nil
+        case .alongsideIDs:
+            tags.query.genreIDs = nil
+        }
+        tags.query.tags = matches.flatMap(\.tagNames)
+        tags.query.collapseBoxSetItems = false
+        tags.requestField("Tags")
+        if narrowing != nil {
+            for field in ["Genres", "Tags"] {
+                genres.requestField(field)
+                tags.requestField(field)
+            }
+        }
+        return (genres, tags)
+    }
+}
+
+private nonisolated struct MovieRecommendationGroup: Decodable, Sendable {
+    let items: [JellyfinItem]
+
+    enum CodingKeys: String, CodingKey {
+        case items = "Items"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        items = try container.decodeIfPresent([FailableJellyfinItem].self, forKey: .items)?.compactMap(\.value) ?? []
+    }
+}
+
+@MainActor
+struct JellyfinPlaybackReporting {
+    let client: JellyfinClient
+
+    func monthlyPopularTitles(for profile: ProfileKey, isCurrent: @escaping () -> Bool) async throws -> [JellyfinItem] {
+        let report = try await client.request(endpoint: ItemPlayCountsEndpoint(),
+                                              responseType: [ItemPlayCount].self, sessionIsCurrent: isCurrent)
+        var counts: [String: Int] = [:]
+        for row in report where row.count > 0 {
+            let id = Self.itemID(row.label)
+            guard id.utf8.count == 32, id.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
+                continue
+            }
+            counts[id, default: 0] += row.count
+        }
+
+        let watched = try await items(ids: Array(counts.keys), types: [.movie, .series, .episode],
+                                      profile: profile, isCurrent: isCurrent)
+        var titleCounts: [String: Int] = [:]
+        var watchedEpisodes: [String: Int] = [:]
+        var titles: [String: JellyfinItem] = [:]
+        for item in watched {
+            let id = Self.itemID(item.id)
+            // Each episode contributes once. Keep its play count for title-level totals.
+            guard let count = counts.removeValue(forKey: id) else { continue }
+            switch item.type {
+            case .movie, .series:
+                titleCounts[id, default: 0] += count
+                titles[id] = item
+            case .episode:
+                if let seriesID = item.seriesId {
+                    let id = Self.itemID(seriesID)
+                    titleCounts[id, default: 0] += count
+                    watchedEpisodes[id, default: 0] += 1
+                }
+            default:
+                break
+            }
+        }
+
+        let seriesIDs = titleCounts.keys.filter { titles[$0] == nil }
+        let series = try await items(ids: seriesIDs, types: [.series], profile: profile, isCurrent: isCurrent)
+        for item in series where item.type == .series {
+            titles[Self.itemID(item.id)] = item
+        }
+
+        return titleCounts.keys.sorted { lhs, rhs in
+            let left = watchedEpisodes[lhs] ?? titleCounts[lhs, default: 0]
+            let right = watchedEpisodes[rhs] ?? titleCounts[rhs, default: 0]
+            return left == right ? lhs < rhs : left > right
+        }.compactMap { titles[$0] }
+    }
+
+    private func items(ids: [String], types: [ItemType], profile: ProfileKey,
+                       isCurrent: @escaping () -> Bool) async throws -> [JellyfinItem] {
+        let batchSize = 50
+        var items: [JellyfinItem] = []
+        for start in stride(from: 0, to: ids.count, by: batchSize) {
+            try Task.checkCancellation()
+            let batch = Array(ids[start..<min(start + batchSize, ids.count)])
+            let query = ItemQuery(ids: batch, includeItemTypes: types, fields: JellyfinEndpoint.homeRowFields)
+            let response = try await client.request(endpoint: JellyfinEndpoint.items(userID: profile.userID, query: query),
+                                                    responseType: JellyfinItemsResponse.self, sessionIsCurrent: isCurrent)
+            items += response.items.filter { !$0.isVirtual }.map { $0.stamped(serverID: profile.serverID) }
+        }
+        return items
+    }
+
+    private static func itemID(_ id: String) -> String {
+        id.filter { $0 != "-" }.lowercased()
+    }
+
+    private nonisolated struct ItemPlayCount: Decodable, Sendable {
+        let label: String
+        let count: Int
+    }
+
+    /// Playback Reporting returns a count of all recorded plays per item across the server.
+    private nonisolated struct ItemPlayCountsEndpoint: APIEndpoint {
+        let path = "/user_usage_stats/ItemId/BreakdownReport"
+        let method: HTTPMethod = .get
+        let queryItems: [URLQueryItem]? = [URLQueryItem(name: "days", value: "30")]
+        let bypassesResponseCache = true
     }
 }
 

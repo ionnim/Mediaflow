@@ -53,6 +53,7 @@ struct PlayerControlsSettingsView: View {
         case .pip, .multiview: return false
         #endif
         #if os(iOS)
+        case .restart, .picture: return false
         case .rotationLock: return PlayerOrientation.isPhone
         #endif
         default: return true
@@ -269,7 +270,11 @@ struct PlayerControlsSettingsView: View {
         switch control {
         case .restart: String(localized: "player.restart", defaultValue: "Restart")
         case .episodes: String(localized: "player.episodes", defaultValue: "Episodes")
+        #if os(iOS)
+        case .chapters: String(localized: "player.scenes", defaultValue: "Scenes")
+        #else
         case .chapters: String(localized: "player.chapters", defaultValue: "Chapters")
+        #endif
         case .audio: String(localized: "player.audio", defaultValue: "Audio")
         case .subtitles: String(localized: "player.subtitles", defaultValue: "Subtitles")
         case .quality: String(localized: "settings.playback.quality", defaultValue: "Streaming Quality")

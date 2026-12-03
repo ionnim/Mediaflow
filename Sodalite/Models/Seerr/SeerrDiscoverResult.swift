@@ -7,6 +7,23 @@ struct SeerrDiscoverResult: Codable, Sendable {
     let results: [SeerrMedia]
 }
 
+struct SeerrWatchlistPage: Decodable, Sendable {
+    struct Entry: Decodable, Sendable {
+        let tmdbId: Int?
+        let mediaType: SeerrMediaType
+        let title: String?
+    }
+
+    let totalPages: Int
+    let results: [Entry]
+}
+
+struct SeerrWatchlistBody: Encodable, Sendable {
+    let tmdbId: Int
+    let mediaType: SeerrMediaType
+    let title: String
+}
+
 struct SeerrRequestsResult: Codable, Sendable {
     let pageInfo: SeerrPageInfo
     let results: [SeerrRequest]

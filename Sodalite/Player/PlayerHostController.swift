@@ -47,6 +47,39 @@ final class PlayerHostController: AVPlayerViewController {
     /// Orientation-session identity. The exit is terminal for it, so a lifecycle callback that still
     /// reaches this controller while it is going away cannot re-engage the landscape lock (Sodalite#54).
     let orientationSession = PlayerOrientation.newSession()
+    private let mobileChrome = MobilePlayerChrome()
+    private var setMobileOverlaySafeAreas: ((Bool) -> Void)?
+
+    func setMobileMiniPlayer(_ mini: Bool) {
+        if mini { viewModel.endDoubleSpeedHold() }
+        setMobileOverlaySafeAreas?(mini)
+        mobileChrome.isMini = mini
+        endKeyboardTransport()
+        if mini {
+            viewModel.hideControls()
+            viewModel.clearVolumeFeedback()
+            PlayerSystemVolume.deactivate()
+        } else if !viewModel.isLoading && viewModel.errorMessage == nil {
+            PlayerSystemVolume.activate()
+        }
+    }
+
+    func closeMobilePlayer() { dismissPlayer() }
+
+    /// AVPlayerViewController exposes a PiP permission, not a public stop command. Temporarily
+    /// revoke that permission for its native window; software has our explicit AVKit controller.
+    func returnMobilePictureInPictureInline() {
+        if pipController.isActive {
+            pipController.stop()
+        } else {
+            allowsPictureInPicturePlayback = false
+        }
+    }
+
+    func rearmMobilePictureInPicture() {
+        allowsPictureInPicturePlayback = mode.offersPictureInPicture
+        canStartPictureInPictureAutomaticallyFromInline = mode.offersPictureInPicture
+    }
 
     /// Hardware-keyboard transport for iPad (AetherEngine #367); the handlers live in
     /// PlayerHostController+Keyboard. tvOS is excluded on purpose: there a UIPress is the Siri Remote
@@ -422,25 +455,28 @@ final class PlayerHostController: AVPlayerViewController {
         #endif
 
         #if os(iOS)
-        // iOS SW-PiP: AVKit parity. The VC stays presented (no handoff, no coordinator); the flags
-        // feed the engine keepalive and the pause-safety exactly like the AVKit delegate does for
-        // the native path. Restore is inline, answer AVKit immediately.
+        // Both backends report into the same session owner; the source stays mounted in PiP.
         pipController.onWillStart = { [weak self] in
             guard let self else { return }
-            self.pipActive = true
-            self.viewModel.player.pictureInPictureActive = true
+            MobilePlayerCoordinator.shared.pipWillStart(self)
         }
-        pipController.onRestoreRequested = { completion in completion(true) }
+        pipController.onDidStart = { [weak self] in
+            guard let self else { return }
+            MobilePlayerCoordinator.shared.pipDidStart(self)
+        }
+        pipController.onRestoreRequested = { [weak self] completion in
+            guard let self else { completion(false); return }
+            MobilePlayerCoordinator.shared.restore(self, completion: completion)
+        }
         pipController.onFailedToStart = { [weak self] _ in
             guard let self else { return }
-            self.pipActive = false
-            self.viewModel.player.pictureInPictureActive = false
+            MobilePlayerCoordinator.shared.pipDidStop(self, failed: true)
         }
         pipController.onDidStop = { [weak self] in
             guard let self else { return }
-            self.pipActive = false
-            self.viewModel.player.pictureInPictureActive = false
+            MobilePlayerCoordinator.shared.pipDidStop(self)
         }
+        viewModel.onPiPContentEnded = { [weak self] in self?.dismissPlayer() }
         #endif
 
         // Nothing of SodaliteApp's environment reaches a UIHostingController mounted from UIKit, so
@@ -449,15 +485,31 @@ final class PlayerHostController: AVPlayerViewController {
         // reads `\.appearanceTheme`, and an unset environment key answers with its default rather
         // than with nothing.
         let tint = theme.palette.control.color
-        let overlay = PlayerOverlayView(
+        var overlay = PlayerOverlayView(
             viewModel: viewModel,
             onDismiss: { [weak self] in self?.dismissPlayer() },
             tintColor: tint
         )
+        #if os(iOS)
+        overlay.mobileChrome = mobileChrome
+        overlay.onMinimize = { [weak self] in
+            guard let self else { return }
+            MobilePlayerCoordinator.shared.minimize(self)
+        }
+        overlay.onExpand = { [weak self] in
+            guard let self else { return }
+            MobilePlayerCoordinator.shared.expand(self)
+        }
+        #endif
+        let themedOverlay = overlay
             .tint(tint)
             .environment(\.appearanceTheme, theme)
             .phoneLandscapeKeepsPhoneLayout()
-        let hosting = UIHostingController(rootView: overlay)
+        let hosting = UIHostingController(rootView: themedOverlay)
+        #if os(iOS)
+        // Mini buttons are positioned in card bounds; window safe areas belong to fullscreen only.
+        setMobileOverlaySafeAreas = { [weak hosting] mini in hosting?.safeAreaRegions = mini ? [] : .all }
+        #endif
         hosting.view.backgroundColor = .clear
         #if os(iOS)
         // iOS controls (buttons, scrubber) are SwiftUI-interactive; empty overlay regions pass touches
@@ -835,7 +887,9 @@ final class PlayerHostController: AVPlayerViewController {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         #if os(iOS)
-        PlayerOrientation.engage(locked: viewModel.preferences.appliesRotationLock, session: orientationSession)
+        if !mobileChrome.isMini {
+            PlayerOrientation.engage(locked: viewModel.preferences.appliesRotationLock, session: orientationSession)
+        }
         viewModel.startVolumeObservation()
         #endif
         // Kick off playback as the modal starts appearing so network/demuxer work overlaps the present-then-layout sequence.
@@ -983,6 +1037,9 @@ final class PlayerHostController: AVPlayerViewController {
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        #if os(iOS)
+        viewModel.endDoubleSpeedHold()
+        #endif
         // HDR/SDR display-mode switches fire viewWillDisappear without dismissing; only stop playback on a real dismiss.
         // PiP also dismisses this VC on start (isBeingDismissed) but playback must continue in the PiP window,
         // so skip the stop while PiP is active (else the engine idles and PiP closes instantly).
@@ -990,6 +1047,7 @@ final class PlayerHostController: AVPlayerViewController {
         #if os(iOS)
         PlayerOrientation.unlock(session: orientationSession)
         endKeyboardTransport()
+        viewModel.stopVolumeObservation()
         #endif
         let stops = mode.stopsOnDismiss && !handingOff
         unbindForDismissal(path: "viewWillDisappear", stops: stops)
@@ -1093,9 +1151,12 @@ final class PlayerHostController: AVPlayerViewController {
     }
 
     /// Fires for the app switcher AND for the tvOS screensaver, neither of which reaches
-    /// `didEnterBackground`. On its own it changes nothing; it is here so the log says the screensaver
-    /// happened at all, which is the fork Sodalite#149 turns on.
+    /// `didEnterBackground`. The log records those interruptions even without a background event.
     @objc private func appWillResignActive() {
+        #if os(iOS)
+        viewModel.endDoubleSpeedHold()
+        viewModel.clearVolumeFeedback()
+        #endif
         guard viewModel.hasStartedPlaying else { return }
         LogTap.shared.note("[Lifecycle] #149 resignActive: \(lifecycleSessionFacts)")
     }
@@ -1115,7 +1176,7 @@ final class PlayerHostController: AVPlayerViewController {
         viewModel.setAppActive(false)
         // Sodalite#184: from here until the way back has asked the server, a session that is not
         // playing writes nothing. See `SuspendedSessionReturn`.
-        if viewModel.hasStartedPlaying, !viewModel.isLiveSession {
+        if viewModel.hasStartedPlaying, !viewModel.isLiveSession, viewModel.libraryChannel == nil {
             #if os(iOS)
             let backgroundAudio = backgroundWasPlaying && viewModel.player.playbackBackend != .none
             #else
@@ -1137,7 +1198,8 @@ final class PlayerHostController: AVPlayerViewController {
     /// the moment in between and is asked again once the files are there.
     private func refreshTopShelfForSuspension() {
         #if os(tvOS)
-        guard viewModel.hasStartedPlaying, !viewModel.isLiveSession, shelfRefreshAssertion == .invalid else { return }
+        guard viewModel.hasStartedPlaying, !viewModel.isLiveSession, viewModel.libraryChannel == nil,
+              shelfRefreshAssertion == .invalid else { return }
         // Same strong captures as the live release below, for the same reason: an assertion nobody
         // ends is a termination.
         shelfRefreshAssertion = UIApplication.shared.beginBackgroundTask(withName: "topshelf-refresh") {
@@ -1298,6 +1360,13 @@ final class PlayerHostController: AVPlayerViewController {
         // arrives with a live, playing pipeline; the unconditional tvOS reload paused it for nothing.
         let needsReload = Self.foregroundReturnNeedsReload(state: viewModel.player.state,
                                                            backend: viewModel.player.playbackBackend)
+        if let program = viewModel.libraryChannelProgram {
+            let now = Date()
+            if !viewModel.isLibraryChannelPaused && (needsReload || now < program.start || now >= program.end) {
+                viewModel.retuneLibraryChannel()
+            }
+            return
+        }
 
         // A live session cannot be reloaded at a position, and this is where that used to end in a
         // spinner that never stopped. The direct-ingest path is a custom, forward-only source: the
@@ -1846,6 +1915,9 @@ final class PlayerHostController: AVPlayerViewController {
 
     private func dismissPlayer() {
         #if os(iOS)
+        viewModel.endDoubleSpeedHold()
+        MobilePlayerCoordinator.shared.willClose(self)
+        endKeyboardTransport()
         // End the orientation session before the dismissal starts. The mask itself stays in force until
         // the modal is off screen, so this VC and the app root keep agreeing on an orientation for the
         // whole transition (a disagreement there stalls the rotation, leaving the video black + the modal up).
@@ -1866,6 +1938,9 @@ final class PlayerHostController: AVPlayerViewController {
         // stopPlayback fire-and-forgets the reportStop call (DrHurt #12); called inline so synchronous teardown finishes before onDismiss and the back press hits the dismiss animation immediately.
         viewModel.stopPlayback()
         PlayerHostDiagnostics.noteAftermath("stop")
+        #if os(iOS)
+        MobilePlayerCoordinator.shared.didClose(self)
+        #endif
         onDismiss()
         #if os(tvOS)
         PiPSessionCoordinator.shared.playerDidDismiss(self)

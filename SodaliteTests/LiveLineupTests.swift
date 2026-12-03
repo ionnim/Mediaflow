@@ -135,6 +135,62 @@ struct LiveLineupTests {
         await model.ensurePrograms(for: ["c0"])
         #expect(model.programsByChannel["c0"]?.count == 1)
     }
+
+    @Test(arguments: [true, false])
+    func libraryChannelsUseTheSameScheduleInBothGuides(hasExternalChannels: Bool) async throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let library = LibraryChannelTests.Library()
+        library.items["me"] = try ["Film", "Next"].map {
+            let data = Data(#"{"Id":"\#($0)","Name":"\#($0)","Type":"Movie","RunTimeTicks":36000000000,"Genres":["Family"]}"#.utf8)
+            return try JSONDecoder().decode(JellyfinItem.self, from: data)
+        }
+        let now = localDate(hour: 11, minute: 15)
+        let store = LibraryChannelStore(profile: .init(serverID: "mine", userID: "me"), defaults: defaults)
+        let channel = LibraryChannel(name: "Library Films", source: .lineup(["Film", "Next"]), order: .guideOrder,
+                                     sourceNumber: "24", anchor: localDate(hour: 11, minute: 0))
+        store.save(channel)
+        await store.reload(using: library)
+
+        let service = LineupStub()
+        let timers = LiveTimerStore(service: service, userID: "remote")
+        let grid = GuideViewModel(service: service, userID: "remote", timers: timers, now: now,
+                                  library: store, hasExternalChannels: hasExternalChannels)
+        let list = ChannelListViewModel(service: service, userID: "remote", timers: timers, now: now,
+                                        library: store, hasExternalChannels: hasExternalChannels)
+        await grid.load()
+        await list.load()
+        let row = try #require(grid.channels.first)
+        #expect(row.id == channel.guideID && row.isLibraryChannel)
+        #expect(grid.channels.map(\.id) == list.channels.map(\.id))
+        #expect(grid.channels.contains { $0.id == "c0" } == hasExternalChannels)
+
+        let expected = store.schedule(for: channel).programs(at: now, count: 2)
+        let programs = Array(grid.programs(for: row.id).prefix(2))
+        #expect(programs == Array(list.schedule(for: row).prefix(2)))
+        #expect(programs.map(\.libraryItemID) == expected.map { Optional($0.item.id) })
+        #expect(programs.map(\.startDate) == expected.map { Optional($0.start) })
+        #expect(programs.map(\.endDate) == expected.map { Optional($0.end) })
+        #expect(programs.allSatisfy { $0.isLibraryProgram && $0.serverID == "mine" })
+
+        await grid.ensurePrograms(for: [row.id, "c0"])
+        await list.ensurePrograms(for: [row.id, "c0"])
+        #expect(service.programChannelRequests == (hasExternalChannels ? [["c0"], ["c0"]] : []))
+        #expect(grid.allLoadedServerPrograms.allSatisfy { !$0.isLibraryProgram })
+
+        grid.apply(searchText: "24")
+        list.apply(searchText: "Library Films")
+        #expect(grid.channels == [row])
+        #expect(list.channels == [row])
+        #expect(grid.genres.availableGenres(for: .guide)?.contains { $0.name == "Семейный" } == true)
+        var movies = GuideFilter.default
+        movies.category = .movies
+        await list.apply(filter: movies)
+        #expect(list.channels == [row])
+        store.setHidden(true, id: channel.id)
+        #expect(grid.channels.isEmpty && list.channels.isEmpty)
+    }
 }
 
 /// Three channels on the default filter. The program index answers `indexChannels`, optionally held
@@ -147,6 +203,7 @@ private final class LineupStub: JellyfinLiveTvServiceProtocol, @unchecked Sendab
     private var _failIndex = false
     private var _indexCalls = 0
     private var _programStarts: [Date] = []
+    private var _programChannelRequests: [[String]] = []
     private var _programs: [JellyfinProgram] = []
 
     var indexChannels: [String] {
@@ -159,6 +216,7 @@ private final class LineupStub: JellyfinLiveTvServiceProtocol, @unchecked Sendab
     }
     var indexCalls: Int { lock.withLock { _indexCalls } }
     var programStarts: [Date] { lock.withLock { _programStarts } }
+    var programChannelRequests: [[String]] { lock.withLock { _programChannelRequests } }
     var programs: [JellyfinProgram] {
         get { lock.withLock { _programs } }
         set { lock.withLock { _programs = newValue } }
@@ -198,6 +256,7 @@ private final class LineupStub: JellyfinLiveTvServiceProtocol, @unchecked Sendab
     func getPrograms(channelIDs: [String], userID: String, start: Date, end: Date) async throws -> [JellyfinProgram] {
         lock.withLock {
             _programStarts.append(start)
+            _programChannelRequests.append(channelIDs)
             return _programs.filter { channelIDs.contains($0.channelId ?? "") }
         }
     }

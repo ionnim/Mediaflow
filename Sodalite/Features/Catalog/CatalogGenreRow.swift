@@ -39,8 +39,8 @@ struct CatalogGenreRow: View {
 
     private func filter(for genre: SeerrGenreSlide) -> CatalogFilter {
         switch kind {
-        case .movie: .movieGenre(id: genre.id, name: genre.name)
-        case .tv: .tvGenre(id: genre.id, name: genre.name)
+        case .movie: .movieGenre(id: genre.id, name: genre.displayName)
+        case .tv: .tvGenre(id: genre.id, name: genre.displayName)
         }
     }
 }
@@ -54,8 +54,8 @@ private struct GenreTile: View {
 
     var body: some View {
         ArtworkTile(
-            title: genre.name,
-            artworkURL: genre.primaryBackdrop.flatMap { SeerrImageURL.backdrop(path: $0, size: .covering(ImageWidth.wideCard)) },
+            title: genre.displayName,
+            artworkURL: genre.primaryBackdrop.flatMap { dependencies.seerrImageURLs.backdrop(path: $0, size: .covering(ImageWidth.wideCard)) },
             size: LayoutMetrics.current(hSizeClass)
                 .tileSize(cardScale: dependencies.appearancePreferences.cardScale),
             action: action
@@ -66,9 +66,7 @@ private struct GenreTile: View {
 
     private var fallbackBackground: some View {
         // LinearGradient(colors:) needs concrete Colors, so resolve the effective control-role palette here.
-        let tint = dependencies.appearancePreferences.resolvedTheme(
-            isSupporter: dependencies.storeKitService.isSupporter
-        ).palette.control.color
+        let tint = dependencies.appearancePreferences.effectiveTint
         return LinearGradient(
             colors: [tint.opacity(0.5), tint.opacity(0.2)],
             startPoint: .topLeading,

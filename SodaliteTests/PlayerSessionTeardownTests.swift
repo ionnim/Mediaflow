@@ -184,6 +184,10 @@ final class RecordingPlaybackService: JellyfinPlaybackServiceProtocol, @unchecke
             try await Task.sleep(for: .seconds(60))
         }
         let transcoding = mediaSourceID == nil ? transcodingURLWhenUnpinned.map { #","TranscodingUrl":"\#($0)""# } ?? "" : ""
+        if streamURLs[itemID] != nil {
+            return try JSONDecoder().decode(PlaybackInfoResponse.self, from: Data(
+                #"{"MediaSources":[{"Id":"src-\#(itemID)","Container":"mp4","SupportsDirectPlay":true}],"PlaySessionId":"ps-\#(itemID)"}"#.utf8))
+        }
         return try JSONDecoder().decode(
             PlaybackInfoResponse.self,
             from: Data(#"{"MediaSources":[{"Id":"src-\#(itemID)","Container":"flac"\#(transcoding)}],"PlaySessionId":"ps-\#(itemID)"}"#.utf8)
@@ -218,11 +222,19 @@ final class RecordingPlaybackService: JellyfinPlaybackServiceProtocol, @unchecke
             from: Data(#"{"MediaSources":[{"Id":"src-\#(itemID)","Container":"ts","LiveStreamId":"\#(liveStreamID)"}],"PlaySessionId":"ps-\#(itemID)"}"#.utf8)
         )
     }
-    func reportPlaybackStart(_ report: PlaybackStartReport) async throws {}
-    private var _progressReports = 0
-    var progressReports: Int { lock.withLock { _progressReports } }
+    private var _startedReports: [PlaybackStartReport] = []
+    private var _checkedInReports: [PlaybackProgressReport] = []
+    var startedReports: [PlaybackStartReport] { lock.withLock { _startedReports } }
+    var checkedInReports: [PlaybackProgressReport] { lock.withLock { _checkedInReports } }
+    var progressReports: Int { lock.withLock { _checkedInReports.count } }
+    func reportPlaybackStart(_ report: PlaybackStartReport) async throws {
+        lock.withLock {
+            _startedReports.append(report)
+            if let programme = report.sessionItem { _events.append("start:\(programme.id)") }
+        }
+    }
     func reportPlaybackProgress(_ report: PlaybackProgressReport) async throws {
-        lock.withLock { _progressReports += 1 }
+        lock.withLock { _checkedInReports.append(report) }
     }
     func closeLiveStream(liveStreamID: String) async throws {
         lock.withLock {

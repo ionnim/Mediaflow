@@ -136,7 +136,10 @@ struct ProfileSwitchBoundaryTests {
         let (container, appState) = try seerrSession(auth: auth)
         auth.onCurrentUser = {
             switchToB(container, appState)
-            appState.setSeerrConnected(server: seerrServer, user: SeerrUser.stub(id: 2), for: container.activeProfileRef())
+            appState.setSeerrConnected(
+                server: seerrServer, user: SeerrUser.stub(id: 2), imageCachingEnabled: false,
+                for: container.activeProfileRef()
+            )
         }
 
         await container.applySeerrSession(forJellyfinUserID: "user-a", jellyfinServerID: server.id)
@@ -153,6 +156,23 @@ struct ProfileSwitchBoundaryTests {
 
         #expect(appState.activeSeerrUser?.id == 1)
         #expect(container.myRequestsSeerrUserID == 1)
+    }
+
+    @Test(arguments: [true, false, nil] as [Bool?])
+    func restoredConnectionUsesTheCurrentImageSetting(_ cacheImages: Bool?) async throws {
+        let settings = try JSONDecoder().decode(
+            SeerrPublicSettings.self,
+            from: JSONEncoder().encode(cacheImages.map { ["cacheImages": $0] } ?? [:])
+        )
+        let auth = HookedSeerrAuth(result: .success(SeerrUser.stub(id: 1)), settings: settings)
+        let (container, appState) = try seerrSession(auth: auth)
+        #expect(container.seerrImageURLs == .unavailable)
+
+        await container.applySeerrSession(forJellyfinUserID: "user-a", jellyfinServerID: server.id)
+
+        #expect(container.seerrImageURLs == (cacheImages == true ? .proxy(seerrServer.url) : .direct))
+        appState.disconnectSeerr()
+        #expect(container.seerrImageURLs == .unavailable)
     }
 
     /// Until B's own Seerr sync lands, A's Seerr user is still connected. Its requests are not B's.
@@ -206,9 +226,13 @@ struct ProfileSwitchBoundaryTests {
 
     final class HookedSeerrAuth: SeerrAuthServiceProtocol, @unchecked Sendable {
         let result: Result<SeerrUser, any Error>
+        let settings: SeerrPublicSettings?
         var onCurrentUser: (@MainActor @Sendable () -> Void)?
 
-        init(result: Result<SeerrUser, any Error>) { self.result = result }
+        init(result: Result<SeerrUser, any Error>, settings: SeerrPublicSettings? = nil) {
+            self.result = result
+            self.settings = settings
+        }
 
         func currentUser() async throws -> SeerrUser {
             if let hook = onCurrentUser {
@@ -227,7 +251,8 @@ struct ProfileSwitchBoundaryTests {
         }
 
         func publicSettings() async throws -> SeerrPublicSettings {
-            throw APIError.unauthorized(message: nil)
+            guard let settings else { throw APIError.unauthorized(message: nil) }
+            return settings
         }
 
         func logout() async throws {}

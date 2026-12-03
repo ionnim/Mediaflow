@@ -52,7 +52,7 @@ struct WhatsNewView: View {
                 .tracking(2)
 
             // Brand name + version verbatim across languages, no catalog entry needed.
-            Text("Sodalite \(entry.version)")
+            Text(verbatim: "\(AppBrand.displayName) \(entry.version)")
                 .font(.system(size: isCompact ? 38 : 56, weight: .bold))
                 .multilineTextAlignment(.center)
         }

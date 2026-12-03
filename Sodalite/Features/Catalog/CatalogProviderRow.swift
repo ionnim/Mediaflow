@@ -10,6 +10,10 @@ struct CatalogProviderRow: View {
     let onSelect: (CatalogProvider) -> Void
     /// Per-provider sample backdrop resolver (local Jellyfin for home, Jellyseerr discover for catalog); nil falls back to the dark logo-only tile.
     var backdropFor: (CatalogProvider) -> URL? = { _ in nil }
+    var subtitle: LocalizedStringKey? = nil
+    var usesPortraitArtwork = false
+    var imageURLs: SeerrImageURL = .direct
+    var onOpenSection: (() -> Void)? = nil
 
     @Environment(\.horizontalSizeClass) private var hSizeClass
     @Environment(\.shellPaysLeadingInset) private var shellPaysLeading
@@ -18,9 +22,8 @@ struct CatalogProviderRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            (verbatimTitle.map { Text(verbatim: $0) } ?? Text(titleKey))
-                .font(.title3)
-                .fontWeight(.semibold)
+            MediaRowHeading(title: verbatimTitle.map { Text(verbatim: $0) } ?? Text(titleKey),
+                            subtitle: subtitle, action: onOpenSection)
                 .padding(.leading, leadingInset)
                 .padding(.trailing, metrics.rowInset)
 
@@ -29,8 +32,10 @@ struct CatalogProviderRow: View {
                 LazyHStack(spacing: metrics.itemSpacing) {
                     ForEach(providers) { provider in
                         ProviderTile(
-                            provider: provider,
-                            backdropURL: backdropFor(provider)
+                            title: provider.name,
+                            backdropURL: backdropFor(provider),
+                            logoURL: imageURLs.duotoneLogo(path: provider.logoPath),
+                            usesPortraitArtwork: usesPortraitArtwork
                         ) {
                             onSelect(provider)
                         }
@@ -42,17 +47,26 @@ struct CatalogProviderRow: View {
     }
 }
 
-private struct ProviderTile: View {
-    let provider: CatalogProvider
+struct ProviderTile: View {
+    let title: String
     let backdropURL: URL?
+    let logoURL: URL?
+    let usesPortraitArtwork: Bool
+    var artworkSize: CGSize? = nil
     let action: () -> Void
 
     @Environment(\.dependencies) private var dependencies
     @Environment(\.horizontalSizeClass) private var hSizeClass
     // The shared 16:9 tile size, so provider, genre and library rows line up.
     private var tile: CGSize {
-        LayoutMetrics.current(hSizeClass)
-            .tileSize(cardScale: dependencies.appearancePreferences.cardScale)
+        if let artworkSize { return artworkSize }
+        let metrics = LayoutMetrics.current(hSizeClass)
+        let scale = dependencies.appearancePreferences.cardScale
+        if usesPortraitArtwork {
+            let width = metrics.posterSize.width * scale
+            return CGSize(width: width, height: width * 1.5)
+        }
+        return metrics.tileSize(cardScale: scale)
     }
     private var width: CGFloat { tile.width }
     private var height: CGFloat { tile.height }
@@ -62,8 +76,9 @@ private struct ProviderTile: View {
         // bottom-left name, and the logo needs the darker mid-tile gradient below to stay
         // readable on bright backdrops. The name only stands in when a provider has no logo.
         // FocusableCard not Button: tvOS layers an unsuppressable white halo on focused buttons (as GenreTile/SeerrMediaCard).
-        FocusableCard(action: action) { isFocused in
-            ZStack {
+        FocusableCard(action: action, exposesButtonSemantics: true) { isFocused in
+            ZStack(alignment: usesPortraitArtwork ? .bottom : .center) {
+                Color(white: usesPortraitArtwork ? 0.13 : 0.08)
                 if let backdropURL {
                     AsyncCachedImage(url: backdropURL) { image in
                         image
@@ -72,31 +87,20 @@ private struct ProviderTile: View {
                     } placeholder: {
                         Color(white: 0.08)
                     }
-                    .frame(width: width, height: height)
+                    .frame(width: width, height: usesPortraitArtwork ? height * 0.72 : height)
                     .clipped()
+                    .frame(height: height, alignment: .top)
 
                     // Heavier than the genre tile gradient so the duotone logo stays readable on bright backdrops.
                     LinearGradient(
-                        colors: [.black.opacity(0.55), .black.opacity(0.85)],
+                        colors: usesPortraitArtwork ? [.clear, .black.opacity(0.65)] : [.black.opacity(0.55), .black.opacity(0.85)],
                         startPoint: .top,
                         endPoint: .bottom
                     )
-                } else {
-                    Color(white: 0.08)
                 }
 
-                if let url = SeerrImageURL.duotoneLogo(path: provider.logoPath) {
-                    AsyncCachedImage(url: url) { image in
-                        image
-                            .resizable()
-                            .aspectRatio(contentMode: .fit)
-                            .padding(28)
-                    } placeholder: {
-                        nameLabel
-                    }
-                } else {
-                    nameLabel
-                }
+                logo
+                    .frame(height: usesPortraitArtwork ? height * 0.34 : height)
             }
             .frame(width: width, height: height)
             .clipShape(RoundedRectangle(cornerRadius: ArtworkCorner.radius))
@@ -107,10 +111,23 @@ private struct ProviderTile: View {
                 )
             )
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(Text(verbatim: title))
+    }
+
+    private var logo: some View {
+        AsyncCachedImage(url: logoURL) { image in
+            image
+                .resizable()
+                .aspectRatio(contentMode: .fit)
+                .padding(usesPortraitArtwork ? 14 : 28)
+        } placeholder: {
+            nameLabel
+        }
     }
 
     private var nameLabel: some View {
-        Text(provider.name)
+        Text(verbatim: title)
             .font(.title3)
             .fontWeight(.semibold)
             .foregroundStyle(.white)

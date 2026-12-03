@@ -1,98 +1,160 @@
 import SwiftUI
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 
-/// Full-screen SwiftUI gesture catcher at the bottom of the overlay z-stack (below the controls,
-/// above the video): single-tap toggles controls (and closes a dropdown via hideControls),
-/// double-tap on the left/right third skips by the interval configured for that direction (middle =
-/// play/pause), a vertical drag near the left/right EDGE sets brightness / volume. The wide center is
-/// a dead zone, so a minimize / swipe gesture there does not accidentally change brightness or
-/// volume. A plain SwiftUI layer (Color.clear) reliably receives empty-area taps in the hosting
-/// overlay; the controls render above and win their hits.
-struct PlayerGestureCatcher: View {
+/// Sits behind the controls so gestures only begin on the picture.
+struct PlayerGestureCatcher: UIViewRepresentable {
     let viewModel: PlayerViewModel
 
-    @State private var panAxis: PanAxis = .undecided
-    @State private var panZone: PanZone = .none
-    @State private var panStartLevel: Double = 0
-    private enum PanAxis { case undecided, vertical, horizontalIgnored }
-    private enum PanZone { case brightness, volume, none }
-    /// Brightness/volume vertical swipes are confined to a strip this fraction wide at each edge; the rest
-    /// of the width is a dead center so a minimize / swipe gesture there does not change brightness or volume.
-    /// 0.18 keeps the strip ~70pt in iPhone portrait, still comfortably above a 44pt touch target.
-    private static let edgeZoneFraction: CGFloat = 0.18
+    func makeUIView(context: Context) -> GestureView { GestureView(viewModel: viewModel) }
+    func updateUIView(_ uiView: GestureView, context: Context) {}
 
-    var body: some View {
-        GeometryReader { geo in
-            Color.clear
-                .contentShape(Rectangle())
-                .onTapGesture(count: 2, coordinateSpace: .local) { location in
-                    if let direction = PlayerTouchInput.skipDirection(forTapX: location.x, width: geo.size.width) {
-                        viewModel.skipByConfiguredInterval(direction: direction)
-                    } else {
-                        viewModel.togglePlayPause()
-                    }
-                }
-                .onTapGesture {
-                    if viewModel.showControls { viewModel.hideControls() }
-                    else { viewModel.showControlsTemporarily() }
-                }
-                .simultaneousGesture(verticalPan(in: geo.size))
-        }
+    static func dismantleUIView(_ uiView: GestureView, coordinator: ()) {
+        uiView.endSpeedHold()
     }
 
-    private func verticalPan(in size: CGSize) -> some Gesture {
-        DragGesture(minimumDistance: 16)
-            .onChanged { value in
-                if panAxis == .undecided {
-                    let isVertical = abs(value.translation.height) > abs(value.translation.width)
-                    var zone = Self.zone(forStartX: value.startLocation.x, width: size.width)
-                    // Sodalite#156: while the picture is on a receiver, dimming this screen only dims
-                    // the artwork on it. Volume survives: an AirPlay 2 receiver takes the device's.
-                    if zone == .brightness, !ExternalPlaybackPresentation.localPictureControlsApply(
-                        destination: viewModel.externalPlaybackDestination) {
-                        zone = .none
-                    }
-                    // A swipe the viewer switched off is a dead strip, like the center (Sodalite#194).
-                    if let control = Self.control(for: zone),
-                       !viewModel.preferences.playerControls.isVisible(control, in: .gestures) {
-                        zone = .none
-                    }
-                    if isVertical, zone != .none {
-                        panAxis = .vertical
-                        panZone = zone
-                        panStartLevel = zone == .brightness ? Double(Self.brightness) : Double(PlayerSystemVolume.current)
-                    } else {
-                        // Vertical drag in the dead center, or a horizontal drag: ignore so it can't change levels.
-                        panAxis = .horizontalIgnored
-                    }
-                }
-                guard panAxis == .vertical else { return }
-                let level = panStartLevel + PlayerTouchInput.levelDelta(translationY: value.translation.height, height: size.height)
-                if panZone == .brightness { viewModel.setBrightness(CGFloat(level)) }
-                else if panZone == .volume { viewModel.setVolume(Float(level)) }
+    final class GestureView: UIView, UIGestureRecognizerDelegate {
+        private enum LevelControl { case brightness, volume }
+
+        private let viewModel: PlayerViewModel
+        private var levelControl: LevelControl?
+        private var initialLevel = 0.0
+        private lazy var hold = SingleFingerHold(target: self, action: #selector(held(_:)))
+        private lazy var pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:)))
+        private lazy var pan = UIPanGestureRecognizer(target: self, action: #selector(panned(_:)))
+
+        init(viewModel: PlayerViewModel) {
+            self.viewModel = viewModel
+            super.init(frame: .zero)
+            backgroundColor = .clear
+            isOpaque = false
+            accessibilityElementsHidden = true
+
+            let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
+            let doubleTap = UITapGestureRecognizer(target: self, action: #selector(doubleTapped(_:)))
+            doubleTap.numberOfTapsRequired = 2
+            tap.require(toFail: doubleTap)
+            doubleTap.require(toFail: hold)
+            hold.minimumPressDuration = 0.35
+            hold.allowableMovement = 12
+            pan.maximumNumberOfTouches = 1
+            for recognizer in [tap, doubleTap, hold, pinch, pan] {
+                recognizer.delegate = self
+                addGestureRecognizer(recognizer)
             }
-            .onEnded { _ in panAxis = .undecided; panZone = .none }
-    }
+        }
 
-    private static func control(for zone: PanZone) -> PlayerControl? {
-        switch zone {
-        case .brightness: .brightnessSwipe
-        case .volume: .volumeSwipe
-        case .none: nil
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        func endSpeedHold() { viewModel.endDoubleSpeedHold() }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            if gestureRecognizer === pan {
+                return enabledLevelControl(at: touch.location(in: self).x) != nil
+            }
+            if gestureRecognizer === pinch {
+                return ExternalPlaybackPresentation.localPictureControlsApply(
+                    destination: viewModel.externalPlaybackDestination)
+            }
+            return true
+        }
+
+        override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard !viewModel.isInputLocked else { return false }
+            if gestureRecognizer === pan {
+                let movement = pan.translation(in: self)
+                return abs(movement.y) > abs(movement.x)
+            }
+            return true
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            // A second finger can turn a hold (or an edge swipe) into a pinch.
+            (gestureRecognizer === pinch && (other === hold || other === pan))
+                || (other === pinch && (gestureRecognizer === hold || gestureRecognizer === pan))
+        }
+
+        @objc private func tapped() {
+            if viewModel.showControls { viewModel.hideControls() }
+            else { viewModel.showControlsTemporarily() }
+        }
+
+        @objc private func doubleTapped(_ recognizer: UITapGestureRecognizer) {
+            guard let direction = PlayerTouchInput.skipDirection(
+                forTapX: recognizer.location(in: self).x, width: bounds.width) else { return }
+            viewModel.skipFromDoubleTap(direction: direction)
+        }
+
+        @objc private func held(_ recognizer: UILongPressGestureRecognizer) {
+            switch recognizer.state {
+            case .began: viewModel.beginDoubleSpeedHold()
+            case .ended, .cancelled, .failed: endSpeedHold()
+            default: break
+            }
+        }
+
+        @objc private func pinched(_ recognizer: UIPinchGestureRecognizer) {
+            switch recognizer.state {
+            case .began, .changed, .ended:
+                endSpeedHold()
+                guard let mode = PlayerTouchInput.pictureMode(forPinchScale: recognizer.scale),
+                      mode != viewModel.pictureMode else { return }
+                viewModel.selectPictureMode(mode)
+            default: break
+            }
+        }
+
+        @objc private func panned(_ recognizer: UIPanGestureRecognizer) {
+            let movement = recognizer.translation(in: self)
+            switch recognizer.state {
+            case .began:
+                levelControl = enabledLevelControl(at: recognizer.location(in: self).x - movement.x)
+                initialLevel = levelControl == .brightness
+                    ? Double(window?.windowScene?.screen.brightness ?? 0.5) : Double(viewModel.systemVolume)
+            case .changed: break
+            case .ended, .cancelled, .failed:
+                levelControl = nil
+                return
+            default: return
+            }
+            guard pinch.state != .began, pinch.state != .changed, let levelControl else { return }
+            let level = initialLevel + PlayerTouchInput.levelDelta(translationY: movement.y, height: bounds.height)
+            switch levelControl {
+            case .brightness: viewModel.setBrightness(CGFloat(level))
+            case .volume: viewModel.setVolume(Float(level))
+            }
+        }
+
+        private func enabledLevelControl(at x: CGFloat) -> LevelControl? {
+            guard bounds.width > 0 else { return nil }
+            let edge = bounds.width * 0.18
+            let layout = viewModel.preferences.playerControls
+            if x < edge, layout.isVisible(.brightnessSwipe, in: .gestures),
+               ExternalPlaybackPresentation.localPictureControlsApply(destination: viewModel.externalPlaybackDestination) {
+                return .brightness
+            }
+            if x > bounds.width - edge, layout.isVisible(.volumeSwipe, in: .gestures) { return .volume }
+            return nil
         }
     }
+}
 
-    /// Classify a drag's start X into the left brightness strip, the right volume strip, or the dead center.
-    private static func zone(forStartX x: CGFloat, width: CGFloat) -> PanZone {
-        guard width > 0 else { return .none }
-        let edge = width * edgeZoneFraction
-        if x < edge { return .brightness }
-        if x > width - edge { return .volume }
-        return .none
+/// A second finger cancels the hold even before a pinch has moved far enough to recognize.
+private final class SingleFingerHold: UILongPressGestureRecognizer {
+    private var isTrackingTouch = false
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard !isTrackingTouch, touches.count == 1 else {
+            state = state == .possible ? .failed : .cancelled
+            return
+        }
+        isTrackingTouch = true
+        super.touchesBegan(touches, with: event)
     }
 
-    private static var brightness: CGFloat {
-        UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }.first?.screen.brightness ?? 0.5
+    override func reset() {
+        super.reset()
+        isTrackingTouch = false
     }
 }

@@ -59,6 +59,11 @@ struct LivePlayerLauncher: UIViewControllerRepresentable {
             // controller, never from the host, which an iPhone channel list two sheets deep leaves blocked.
             host.isLaunching = true
             let isPresentedBinding = _isPresented
+            #if os(iOS)
+            // A launch is a request, not ownership by this navigation page. Consume it once
+            // accepted so rebuilding the source view cannot restart the retained session.
+            host.onMobileLaunchAccepted = { isPresentedBinding.wrappedValue = false }
+            #endif
             let factory = sessionFactory
             let appearanceTheme = appearanceTheme
             host.presentWhenContextIsFree { [weak host] in
@@ -92,7 +97,9 @@ struct LivePlayerLauncher: UIViewControllerRepresentable {
             // Programmatic dismissal (sign-out, deep link, teardown); else the live player stays as a
             // zombie modal.
             host.cancelPendingLaunch()
+            #if !os(iOS)
             if host.presentedPlayer != nil { host.tearDownPlayer(nil) }
+            #endif
         }
     }
 

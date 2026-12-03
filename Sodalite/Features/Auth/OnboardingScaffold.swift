@@ -91,10 +91,12 @@ struct OnboardingLogo: View {
     var size: CGFloat = 112
 
     var body: some View {
-        Image("Logo")
+        Image(AppBrand.logoName)
             .resizable()
+            .renderingMode(.template)
             .aspectRatio(contentMode: .fit)
             .frame(width: size, height: size)
+            .foregroundStyle(.white)
             .accessibilityHidden(true)
     }
 }

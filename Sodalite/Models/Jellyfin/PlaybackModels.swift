@@ -179,8 +179,42 @@ enum SegmentType: String, Codable, Sendable {
 
 // MARK: - Session Reports
 
+/// Presentation data for a library-channel programme. Jellyfin can show `Item` in the session
+/// dashboard without an `ItemId` to update in the viewer's library history.
+struct PlaybackSessionItem: Encodable, Sendable {
+    let id: String
+    let name: String
+    let type: ItemType
+    let runTimeTicks: Int64?
+    let seriesName: String?
+    let parentIndexNumber: Int?
+    let indexNumber: Int?
+    let mediaType = "Video"
+
+    init(_ item: JellyfinItem) {
+        id = item.id
+        name = item.name
+        type = item.type
+        runTimeTicks = item.runTimeTicks
+        seriesName = item.seriesName
+        parentIndexNumber = item.parentIndexNumber
+        indexNumber = item.indexNumber
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id = "Id"
+        case name = "Name"
+        case type = "Type"
+        case runTimeTicks = "RunTimeTicks"
+        case seriesName = "SeriesName"
+        case parentIndexNumber = "ParentIndexNumber"
+        case indexNumber = "IndexNumber"
+        case mediaType = "MediaType"
+    }
+}
+
 struct PlaybackStartReport: Encodable, Sendable {
-    let itemId: String
+    let itemId: String?
     let mediaSourceId: String
     let playSessionId: String?
     let positionTicks: Int64
@@ -188,6 +222,7 @@ struct PlaybackStartReport: Encodable, Sendable {
     let playMethod: PlayMethod
     let audioStreamIndex: Int?
     let subtitleStreamIndex: Int?
+    var sessionItem: PlaybackSessionItem?
 
     enum CodingKeys: String, CodingKey {
         case itemId = "ItemId"
@@ -198,11 +233,12 @@ struct PlaybackStartReport: Encodable, Sendable {
         case playMethod = "PlayMethod"
         case audioStreamIndex = "AudioStreamIndex"
         case subtitleStreamIndex = "SubtitleStreamIndex"
+        case sessionItem = "Item"
     }
 }
 
 struct PlaybackProgressReport: Encodable, Sendable {
-    let itemId: String
+    let itemId: String?
     let mediaSourceId: String
     let playSessionId: String?
     let positionTicks: Int64
@@ -211,6 +247,7 @@ struct PlaybackProgressReport: Encodable, Sendable {
     let playMethod: PlayMethod
     let audioStreamIndex: Int?
     let subtitleStreamIndex: Int?
+    var sessionItem: PlaybackSessionItem?
 
     enum CodingKeys: String, CodingKey {
         case itemId = "ItemId"
@@ -222,11 +259,12 @@ struct PlaybackProgressReport: Encodable, Sendable {
         case playMethod = "PlayMethod"
         case audioStreamIndex = "AudioStreamIndex"
         case subtitleStreamIndex = "SubtitleStreamIndex"
+        case sessionItem = "Item"
     }
 }
 
 struct PlaybackStopReport: Encodable, Sendable {
-    let itemId: String
+    let itemId: String?
     let mediaSourceId: String
     let playSessionId: String?
     let positionTicks: Int64

@@ -1,9 +1,7 @@
 import Foundation
 import AetherEngine
 
-/// One row of the in-player audio menu: a track, one of the three shaping settings
-/// (AetherEngine#923) or the audio delay (AetherEngine#464), the settings stepped with left/right
-/// like the subtitle timing row.
+/// A track, one of the three audio shaping settings (AetherEngine#923), or audio delay (AetherEngine#464).
 enum AudioMenuRow: Equatable {
     case track(id: Int)
     case speakers
@@ -37,9 +35,7 @@ extension PlayerViewModel {
         case .dialogue:
             return Self.dialogueLabel(preferences.dialogueBoost)
         case .nightMode:
-            let active = preferences.nightMode == .scheduled
-                ? preferences.device.audioShapingSettings.nightModeActive(at: Date()) : nil
-            return Self.nightModeLabel(preferences.nightMode, scheduledActive: active)
+            return Self.nightModeLabel(nightModeDisplayValue)
         case .delay:
             return Self.delayLabel(preferences.audioDelayMilliseconds)
         }
@@ -51,8 +47,8 @@ extension PlayerViewModel {
         SpeakerLayout.allCases.map(speakersLabel)
             + DialogueBoost.allCases.map(dialogueLabel)
             + NightMode.allCases.flatMap { mode in
-                mode == .scheduled ? [true, false].map { nightModeLabel(mode, scheduledActive: $0) }
-                                   : [nightModeLabel(mode, scheduledActive: nil)]
+                mode == .scheduled ? [true, false].map { nightModeLabel(nightModeValue(mode, scheduledActive: $0)) }
+                                   : [nightModeLabel(nightModeValue(mode, scheduledActive: nil))]
             }
             + [delayLabel(-AudioDelay.limit)]
     }
@@ -74,12 +70,22 @@ extension PlayerViewModel {
                AudioDelay.label(milliseconds))
     }
 
-    private static func nightModeLabel(_ value: NightMode, scheduledActive: Bool?) -> String {
+    var nightModeDisplayValue: String {
+        let mode = preferences.nightMode
+        let active = mode == .scheduled ? preferences.device.audioShapingSettings.nightModeActive(at: Date()) : nil
+        return Self.nightModeValue(mode, scheduledActive: active)
+    }
+
+    private static func nightModeLabel(_ value: String) -> String {
+        String(format: String(localized: "player.audio.nightMode.value", defaultValue: "Night mode: %@"), value)
+    }
+
+    private static func nightModeValue(_ value: NightMode, scheduledActive: Bool?) -> String {
         var label = localizedValue(value.titleKey)
         if let scheduledActive {
             label += " (" + String(localized: scheduledActive ? "player.audio.nightMode.activeNow" : "player.audio.nightMode.inactiveNow") + ")"
         }
-        return String(format: String(localized: "player.audio.nightMode.value", defaultValue: "Night mode: %@"), label)
+        return label
     }
 
     /// While the audio menu is open a setting change only moves its label: the engine rebuild waits
@@ -117,8 +123,8 @@ extension PlayerViewModel {
         applyAudioShaping()
     }
 
-    /// Select on a setting row: the next value, wrapping, so a remote without left/right in the menu
-    /// (and a tap on iOS) still reaches every value. The delay has 41 values, so there Select resets
+    /// Select on a setting row reaches every value on a remote without left/right in the menu.
+    /// The delay has 41 values, so Select resets
     /// it to 0, the way it resets the subtitle timing.
     func cycleAudioSetting(_ row: AudioMenuRow) {
         func next<T: CaseIterable & Equatable>(_ value: T) -> T where T.AllCases == [T] {

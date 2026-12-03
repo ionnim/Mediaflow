@@ -2,7 +2,7 @@
   <img src=".github/sodalite-logo.png" alt="Sodalite" width="160">
 </p>
 
-<h1 align="center">Sodalite</h1>
+<h1 align="center">Mediaflow</h1>
 
 <p align="center">
   <b>Your Jellyfin library and Seerr, together on every Apple screen.</b><br>
@@ -11,14 +11,12 @@
 </p>
 
 <p align="center">
-  <a href="https://apps.apple.com/app/sodalite/id6764418563"><img src=".github/app-store-badge.svg" alt="Download on the App Store" height="64"></a>
+  <a href="#build-from-source">Build Mediaflow from source</a>
 </p>
 
 <p align="center">
-  <a href="https://sodalite.superuser404.de">Website</a> ·
-  <a href="https://testflight.apple.com/join/nWeQzmBX">TestFlight beta</a> ·
-  <a href="https://github.com/superuser404notfound/Sodalite/issues/new/choose">Report a bug</a> ·
-  <a href="https://discord.gg/P7NvpzNqnG">Discord</a>
+  <a href="https://github.com/ionnim/Mediaflow/issues">Mediaflow issues</a> ·
+  <a href="https://sodalite.superuser404.de">Upstream Sodalite</a>
 </p>
 
 <p align="center">
@@ -27,7 +25,6 @@
   <img src="https://img.shields.io/badge/macOS-26%2B-black?logo=apple">
   <img src="https://img.shields.io/badge/languages-26-blue">
   <img src="https://img.shields.io/badge/license-GPL--3.0%20%2B%20App%20Store%20Exception-lightgrey">
-  <a href="https://ko-fi.com/superuser404"><img src="https://img.shields.io/badge/Ko--fi-Support-FF5E5B?logo=kofi&logoColor=white"></a>
 </p>
 
 <p align="center">
@@ -36,7 +33,7 @@
 
 ## What it is
 
-Sodalite plays your [Jellyfin](https://jellyfin.org) library on Apple TV, iPhone, iPad and Mac. It is one universal app: the same library, the same player and the same settings on every device.
+Mediaflow is a fork of Sodalite for watching your [Jellyfin](https://jellyfin.org) library on Apple TV, iPhone, iPad and Mac.
 
 It plays your files directly, in the quality they were made in, so your server rarely has to convert anything. And it has [Seerr](https://github.com/seerr-team/seerr) built in: when something is missing, you request it from inside the app.
 
@@ -78,7 +75,7 @@ It plays your files directly, in the quality they were made in, so your server r
 
 ## Install
 
-Get Sodalite free from the **[App Store](https://apps.apple.com/app/sodalite/id6764418563)**. One download covers Apple TV, iPhone, iPad and Mac. To try new versions before they ship, join the [public TestFlight beta](https://testflight.apple.com/join/nWeQzmBX) (see [BETA.md](BETA.md)).
+Follow the [build instructions](#build-from-source) to install a local copy of Mediaflow.
 
 | Device | Needs |
 | --- | --- |
@@ -97,7 +94,7 @@ Almost everything works on every device. A few things are specific to one platfo
 | | Apple TV | iPhone & iPad | Mac |
 |---|:---:|:---:|:---:|
 | Library, Direct Play, HDR, subtitles | ✓ | ✓ | ✓ |
-| Seerr requests, Trakt, Live TV, music | ✓ | ✓ | ✓ |
+| Seerr requests, Live TV, music | ✓ | ✓ | ✓ |
 | Watch Stats, parental controls, 26 languages | ✓ | ✓ | ✓ |
 | Picture in Picture | ✓ | ✓ | ✓ |
 | Dolby Vision | ✓ | ✓ | |
@@ -145,14 +142,6 @@ Every feature is free. Settings are named as they appear in the app.
 - **Cast and filmography**: open anyone in the cast to see their photo, biography and filmography. What you own comes first, and an episode they guest in opens right at that episode.
 - **Delete from the app**: remove movies, series or seasons from your server, and optionally the matching Radarr / Sonarr entries through Seerr.
 - **Fast images**: posters and backdrops load before you reach them.
-
-### Trakt
-
-- **Built in, no server plugin**: connect Trakt in Settings → Trakt with a code you enter on your phone.
-- **Scrobbling and sync**: what you watch is scrobbled. Watched status syncs both ways and only ever adds (nothing is marked unwatched by a sync). Marking a whole series or season watched sends only the episodes Trakt is missing, dated when you watched or marked them.
-- **Ratings and resume points**: your ratings go to Trakt, Trakt ratings fill in what you have not rated, and a position you paused at in another Trakt app becomes your Continue Watching spot here.
-- **Watchlist and lists as Home rows**: a title on your server opens its page; one that is missing opens in Seerr so you can request it.
-- The connection belongs to one profile on one device. If your server runs the Jellyfin Trakt plugin, use only one of the two. Sodalite uses Trakt but is not endorsed or certified by Trakt.
 
 ### Watch
 
@@ -259,7 +248,7 @@ Every feature is free. Settings are named as they appear in the app.
 
 ### Make it yours
 
-- **Appearance**: artwork style, card size, title logos, badges, and whether ratings show at all. Three free accent colors and Graphite Glass or OLED Black backgrounds. The optional Supporter Pack adds Pastel, Bold, Electric and Cinematic palettes and animated Aurora and Noir backgrounds.
+- **Appearance**: choose System Blue, Orange, Violet or Silver accents and a Graphite Glass or OLED Black background. Adjust artwork, card size, title logos, badges and rating visibility.
 - **Tab bar or sidebar** (Apple TV): navigate from the bar at the top or from a sidebar that carries your accent color.
 - **Tabs**: choose which tabs show and in what order. Turning off Catalog also hides Seerr results in Search, for a family setup.
 - **Libraries as tabs** (Apple TV, iPad): pin a library like Movies as its own tab, anywhere between Home and Settings.
@@ -294,12 +283,12 @@ What is planned next is in [ROADMAP.md](ROADMAP.md).
 ## Build from source
 
 ```bash
-git clone https://github.com/superuser404notfound/Sodalite.git
-cd Sodalite
+git clone --branch mediaflow https://github.com/ionnim/Mediaflow.git
+cd Mediaflow
 open Sodalite.xcodeproj
 ```
 
-Pick the `Sodalite-tvOS` or `Sodalite-iOS` scheme and a matching destination, then run. Xcode 26+ and Swift 6.0+ are required. AetherEngine is a Swift package pinned in `project.yml`; Xcode fetches it automatically.
+Pick the `Mediaflow-iOS`, `Sodalite-tvOS` or `Sodalite-macOS` scheme and a matching destination, then run. See [AGENTS.md](AGENTS.md) for local signing. AetherEngine is a Swift package pinned in `project.yml`.
 
 - To work on the engine too, clone [AetherEngine](https://github.com/superuser404notfound/AetherEngine) next to this repo and point the package reference at your local copy.
 - The Xcode project is generated from `project.yml` with [XcodeGen](https://github.com/yonaskolb/XcodeGen). The generated project is committed, so a plain checkout builds. After changing `project.yml`, run `Scripts/generate-project.sh`.
@@ -308,11 +297,9 @@ Pick the `Sodalite-tvOS` or `Sodalite-iOS` scheme and a matching destination, th
 
 ## Open source
 
-Sodalite is **GPL-3.0 with an Apple Store / DRM exception**: study it, fork it, build your own, but changes must stay open. The exception keeps App Store and TestFlight distribution legal. AetherEngine is **LGPL-3.0** with the same exception, so other apps can use it while engine improvements flow back.
+Mediaflow and upstream Sodalite are licensed under **GPL-3.0 with an Apple Store / DRM exception**. AetherEngine is **LGPL-3.0** with the same exception.
 
-Sodalite is free and stays free. If you want to say thanks, there is a [Ko-fi](https://ko-fi.com/superuser404), an in-app Tip Jar and an optional Supporter Pack with cosmetic extras. Every functional feature stays free.
-
-Built by [Vincent Herbst](https://github.com/superuser404notfound) in close pair programming with **Claude** (Anthropic); nearly every commit carries a `Co-Authored-By: Claude` trailer.
+Vincent Herbst built the original Sodalite with Claude (Anthropic). Upstream commits credit Claude with a `Co-Authored-By: Claude` trailer. [Vincent Herbst](https://github.com/superuser404notfound)
 
 ## Related
 

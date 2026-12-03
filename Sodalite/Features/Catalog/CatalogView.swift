@@ -1,6 +1,9 @@
 import SwiftUI
 
 struct CatalogView: View {
+    #if os(iOS)
+    var profileControls: MobileTabProfileControls? = nil
+    #endif
     @Environment(\.appState) private var appState
     @Environment(\.dependencies) private var dependencies
     @Environment(\.horizontalSizeClass) private var hSizeClass
@@ -22,6 +25,15 @@ struct CatalogView: View {
                 if !appState.isSeerrConnected {
                     notConnectedState
                 } else if let vm = viewModel {
+                    #if os(iOS)
+                    MobileCatalogView(
+                        viewModel: vm,
+                        profileControls: profileControls,
+                        onSelect: { selectedMedia = $0 },
+                        onSelectFilter: { selectedFilter = $0 }
+                    )
+                    .id(ObjectIdentifier(vm))
+                    #else
                     VStack(spacing: 0) {
                         Picker("", selection: $selectedSection) {
                             Text("catalog.tab.discover").tag(Section.discover)
@@ -48,12 +60,28 @@ struct CatalogView: View {
                             CatalogAllRequestsView(viewModel: vm)
                         }
                     }
+                    #endif
                 } else {
+                    #if os(iOS)
+                    MobileLoadingGrid()
+                        .padding(.horizontal, metrics.rowInset)
+                        .padding(.top, TabRootView.profileChromeHeight)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    #else
                     ProgressView()
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    #endif
                 }
             }
+            #if os(iOS)
+            .mobileLoadingTransition(appState.isSeerrConnected && viewModel == nil)
+            #endif
             .reservesShellChrome()
+            #if os(iOS)
+            .overlay(alignment: .topTrailing) {
+                if !appState.isSeerrConnected || viewModel == nil { profileControls }
+            }
+            #endif
             // Present details as a full-screen cover (over the tab bar) instead of a push, so the bar is never hidden/removed and thus never re-templated gray on return (the tvOS 26 system bug). See detailCover.
             .detailCover(item: $selectedMedia) { media in
                 CatalogDetailView(media: media)
@@ -63,6 +91,11 @@ struct CatalogView: View {
             }
         }
         .onAppear(perform: bootstrap)
+        #if os(iOS)
+        .onReceive(NotificationCenter.default.publisher(for: .seerrWatchlistDidChange)) { _ in
+            Task { await viewModel?.loadWatchlist() }
+        }
+        #endif
         .onChange(of: selectedSection) { _, newValue in
             guard let vm = viewModel else { return }
             switch newValue {
@@ -83,9 +116,11 @@ struct CatalogView: View {
         .onReceive(NotificationCenter.default.publisher(for: .seerrRequestsDidChange)) { _ in
             // Section-switch handlers only load EMPTY lists, so refresh already-loaded ones here; empty lists load on next switch.
             guard let vm = viewModel else { return }
+            #if !os(iOS)
             if !vm.myRequests.isEmpty, let userID = appState.activeSeerrUser?.id {
                 Task { await vm.loadMyRequests(userID: userID) }
             }
+            #endif
             if !vm.allRequests.isEmpty {
                 Task {
                     await vm.loadAllRequests()
@@ -111,19 +146,37 @@ struct CatalogView: View {
                 selectedSection = .discover
             }
         }
+        #if os(iOS)
+        .onChange(of: appState.activeSeerrServer?.id) { oldID, newID in
+            if oldID != nil, newID != nil {
+                viewModel = nil
+                selectedMedia = nil
+                selectedFilter = nil
+                bootstrap()
+            }
+        }
+        #endif
     }
 
     private func bootstrap() {
         guard appState.isSeerrConnected else { return }
         if viewModel == nil {
+            #if os(iOS)
+            let requiresRequesterMatch = true
+            #else
+            let requiresRequesterMatch = false
+            #endif
             let vm = CatalogViewModel(
                 discoverService: dependencies.seerrDiscoverService,
                 requestService: dependencies.seerrRequestService,
                 mediaService: dependencies.seerrMediaService,
-                cacheIdentity: appState.cacheIdentity
+                cacheIdentity: appState.cacheIdentity,
+                requiresRequesterMatch: requiresRequesterMatch
             )
             viewModel = vm
+            #if !os(iOS)
             Task { await vm.loadDiscover() }
+            #endif
         }
     }
 

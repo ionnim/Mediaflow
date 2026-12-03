@@ -156,14 +156,13 @@ struct SessionCloseTests {
 
     // MARK: - PCORE-201 / 202
 
-    @Test func theCloseSendsTraktAStopAndTellsHomeTheSeries() async throws {
+    @Test func theCloseSendsJellyfinAStopAndTellsHomeTheSeries() async throws {
         let service = RecordingPlaybackService()
         var item = try episode()
         item.serverID = "server-2"
         let vm = try makeViewModel(service, item: item)
         vm.hasReportedStart = true
         vm.playSessionID = "ps-1"
-        vm.traktScrobbleState = (item.id, true)
 
         let seen = SeenStop()
         let token = NotificationCenter.default.addObserver(
@@ -177,7 +176,7 @@ struct SessionCloseTests {
         vm.makeServerSessionClose(positionTicks: 1_000)()
         await settle(service, kills: 1)
 
-        #expect(vm.traktScrobbleState == nil)
+        #expect(service.stoppedReports.first?.itemId == item.id)
         #expect(seen.itemID == "ep-1")
         #expect(seen.seriesID == "show-1")
         #expect(seen.serverID == "server-2")
@@ -188,7 +187,6 @@ struct SessionCloseTests {
         let vm = try makeViewModel(service)
         vm.hasReportedStart = true
         vm.playSessionID = "ps-1"
-        vm.traktScrobbleState = ("ep-1", true)
         vm.nextEpisode = try JSONDecoder().decode(
             JellyfinItem.self, from: Data(#"{"Id":"ep-2","Name":"Next","Type":"Episode"}"#.utf8))
 
@@ -197,7 +195,6 @@ struct SessionCloseTests {
 
         #expect(service.stoppedReports.first?.itemId == "ep-1")
         #expect(service.killedEncodings.first == "ps-1")
-        #expect(vm.traktScrobbleState?.itemID != "ep-1")
     }
 
     // MARK: - PHOST-202

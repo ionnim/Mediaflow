@@ -29,14 +29,14 @@ struct GuideProgramCellContent: View {
                 Circle().fill(Color.Theme.recording).frame(width: 10, height: 10)
             }
             titleLabel
-                .foregroundStyle(isFocused ? Color.black : Color.white)
+                .foregroundStyle(isFocused ? Color.black : Color.primary)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 10)
-                .fill(isFocused ? AnyShapeStyle(tint) : AnyShapeStyle(Color.Theme.surfaceElevated))
+                .fill(isFocused ? tint : Self.surface)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 10)
@@ -49,6 +49,14 @@ struct GuideProgramCellContent: View {
         // the block's own geometry around.
         .clipped()
     }
+
+    private static let surface: Color = {
+        #if os(iOS)
+        Color(uiColor: .secondarySystemBackground)
+        #else
+        Color.Theme.surfaceElevated
+        #endif
+    }()
 
     /// Two sizes, never a continuum (#137 round 2). This used to be `minimumScaleFactor(0.85)`,
     /// which is not a second size but a floor: SwiftUI shrinks each cell by whatever fraction makes
@@ -85,18 +93,23 @@ struct GuideChannelCellContent: View {
     let isFocused: Bool
     let tint: Color
     let metrics: GuideMetrics
+    var libraryChannel: LibraryChannel? = nil
 
     var body: some View {
         HStack(spacing: 10) {
-            AsyncCachedImage(url: logoURL) { image in
-                image.resizable().aspectRatio(contentMode: .fit)
-            } placeholder: {
-                Image(systemName: "tv")
-                    .font(.system(size: metrics.channelLogoSize * 0.5))
-                    .foregroundStyle(isFocused ? AnyShapeStyle(Color.black.opacity(0.4))
-                                               : AnyShapeStyle(.tertiary))
+            if let libraryChannel {
+                PersonalChannelLogo(channel: libraryChannel, size: metrics.channelLogoSize)
+            } else {
+                AsyncCachedImage(url: logoURL) { image in
+                    image.resizable().aspectRatio(contentMode: .fit)
+                } placeholder: {
+                    Image(systemName: "tv")
+                        .font(.system(size: metrics.channelLogoSize * 0.5))
+                        .foregroundStyle(isFocused ? AnyShapeStyle(Color.black.opacity(0.4))
+                                                   : AnyShapeStyle(.tertiary))
+                }
+                .frame(width: metrics.channelLogoSize, height: metrics.channelLogoSize)
             }
-            .frame(width: metrics.channelLogoSize, height: metrics.channelLogoSize)
 
             nameBlock
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -110,7 +123,13 @@ struct GuideChannelCellContent: View {
         }
         .padding(.horizontal, 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(isFocused ? AnyShapeStyle(tint) : AnyShapeStyle(Color.Theme.surface))
+        #if os(iOS)
+        .mobileLiveTVChannelBackground(focusedTint: isFocused ? tint : nil)
+        .padding(.vertical, 4)
+        .padding(.horizontal, 4)
+        #else
+        .background(isFocused ? tint : Color.Theme.surface)
+        #endif
     }
 
     /// The second line IPTV names need (they are suffixed "(1080p)" and similar, and one line at
@@ -148,9 +167,14 @@ struct GuideChannelCellContent: View {
             Text(name)
                 .font(font)
                 .lineLimit(lineLimit)
-                .foregroundStyle(isFocused ? Color.black : Color.white)
-            if let number {
-                Text(number)
+                .foregroundStyle(isFocused ? Color.black : Color.primary)
+            if libraryChannel != nil || number != nil {
+                HStack(spacing: 4) {
+                    if let number { Text(number) }
+                    if libraryChannel != nil {
+                        Image(systemName: "rectangle.stack").accessibilityLabel("Медиатека")
+                    }
+                }
                     .font(.caption2)
                     .foregroundStyle(isFocused ? AnyShapeStyle(Color.black.opacity(0.7))
                                                : AnyShapeStyle(.secondary))
@@ -243,12 +267,12 @@ final class GuideChannelCell: UICollectionViewCell {
 
     func configure(name: String, number: String?, logoURL: URL?, isFavorite: Bool,
                    tint: Color, metrics: GuideMetrics, dependencies: DependencyContainer,
-                   theme: ResolvedAppearanceTheme) {
+                   theme: ResolvedAppearanceTheme, libraryChannel: LibraryChannel? = nil) {
         configurationUpdateHandler = { cell, state in
             cell.contentConfiguration = UIHostingConfiguration {
                 GuideChannelCellContent(
                     name: name, number: number, logoURL: logoURL, isFavorite: isFavorite,
-                    isFocused: state.isFocused, tint: tint, metrics: metrics)
+                    isFocused: state.isFocused, tint: tint, metrics: metrics, libraryChannel: libraryChannel)
                     .guideCellEnvironment(dependencies, theme)
             }
             .margins(.all, 0)

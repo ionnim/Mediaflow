@@ -8,6 +8,12 @@ import AetherEngine
 enum PlayerModalDismisser {
     /// Walks the active scene's modal chain and dismisses PlayerHostController if presented (dismissing the direct presenter leaves other modal levels alone). Logged via EngineLog with `logPrefix` for TestFlight overlay confirmation.
     static func dismissActive(logPrefix: String) {
+        #if os(iOS)
+        if MobilePlayerCoordinator.shared.hasActiveSession {
+            MobilePlayerCoordinator.shared.close()
+            return
+        }
+        #endif
         #if os(macOS)
         // Nothing to walk: the Mac player closes off `appState.requestPlayerDismissal`, which every
         // caller of this bumps in the same turn.

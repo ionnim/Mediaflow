@@ -1,0 +1,3 @@
+// Set MEDIAFLOW_IOS_DEVELOPMENT_TEAM to your Xcode team ID in the optional local file.
+MEDIAFLOW_IOS_DEVELOPMENT_TEAM =
+#include? "Mediaflow-iOS-Local.xcconfig"

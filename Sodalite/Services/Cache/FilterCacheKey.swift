@@ -9,8 +9,9 @@ enum FilterCacheKey {
         }
 
         /// Genre filter keyed by name (Jellyfin queries genres by name, not id).
-        nonisolated static func genre(name: String) -> String {
-            "home-genre-\(name)"
+        nonisolated static func genre(name: String, russian: Bool = GenreFilter.usesRussian) -> String {
+            if GenreFilter.TaggedGenre.anime.matches(name) { return "home-genre-anime-with-tags" }
+            return russian ? "home-genre-ru1-\(name)" : "home-genre-\(name)"
         }
 
         /// The Home banner's titles in one of its modes, so a launch paints the banner with the rows.

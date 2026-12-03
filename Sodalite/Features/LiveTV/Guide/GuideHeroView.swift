@@ -7,6 +7,7 @@ struct GuideHeroView: View {
     let channel: JellyfinChannel?
     let metrics: GuideMetrics
     let tint: Color
+    var libraryChannel: LibraryChannel? = nil
 
     @Environment(\.dependencies) private var dependencies
 
@@ -52,9 +53,13 @@ struct GuideHeroView: View {
                 .aspectRatio(contentMode: showsChannelLogo ? .fit : .fill)
                 .padding(showsChannelLogo ? 8 : 0)
         } placeholder: {
-            Image(systemName: "tv")
-                .font(.system(size: metrics.heroThumbSize.height * 0.3))
-                .foregroundStyle(.tertiary)
+            if let libraryChannel {
+                PersonalChannelLogo(channel: libraryChannel, size: metrics.heroThumbSize.height - 16)
+            } else {
+                Image(systemName: "tv")
+                    .font(.system(size: metrics.heroThumbSize.height * 0.3))
+                    .foregroundStyle(.tertiary)
+            }
         }
         .frame(width: metrics.heroThumbSize.width, height: metrics.heroThumbSize.height)
         .background(Color.Theme.surface)
@@ -100,20 +105,21 @@ struct GuideHeroView: View {
             let formatter = DateFormatter.guideShortTime
             parts.append("\(formatter.string(from: start)) - \(formatter.string(from: end))")
         }
-        if let first = program.genres?.first { parts.append(first) }
+        if let first = program.genres?.compactMap(GuideGenreFilter.displayName).first { parts.append(first) }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     private var programImageURL: URL? {
         guard let program, !program.isSynthesized else { return nil }
+        if program.isLibraryProgram && program.primaryImageTag == nil { return nil }
         return dependencies.jellyfinImageService.imageURL(
-            itemID: program.id, serverID: program.serverID, imageType: .primary,
+            itemID: program.libraryItemID ?? program.id, serverID: program.serverID, imageType: .primary,
             tag: program.primaryImageTag,
             maxWidth: Int(metrics.heroThumbSize.width * 2))
     }
 
     private var channelLogoURL: URL? {
-        guard let channel else { return nil }
+        guard let channel, !channel.isLibraryChannel else { return nil }
         return dependencies.jellyfinImageService.imageURL(
             itemID: channel.id, serverID: channel.serverID, imageType: .primary,
             tag: channel.primaryImageTag,

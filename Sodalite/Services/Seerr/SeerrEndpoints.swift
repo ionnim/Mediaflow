@@ -13,6 +13,11 @@ enum SeerrEndpoint: APIEndpoint {
     case discoverTV(page: Int)
     case discoverUpcomingMovies(page: Int)
     case discoverUpcomingTV(page: Int)
+    case discoverHiddenGems(page: Int)
+    case discoverAudienceFavoritesTV(page: Int)
+    case discoverWatchlist(page: Int)
+    case addToWatchlist(body: SeerrWatchlistBody)
+    case removeFromWatchlist(tmdbID: Int, mediaType: SeerrMediaType)
     case discoverMoviesByGenre(genreID: Int, page: Int)
     case discoverTVByGenre(genreID: Int, page: Int)
     case discoverMoviesByStudio(studioID: Int, page: Int)
@@ -73,10 +78,13 @@ enum SeerrEndpoint: APIEndpoint {
         case .authMe: "/api/v1/auth/me"
         case .authLogout: "/api/v1/auth/logout"
         case .discoverTrending: "/api/v1/discover/trending"
-        case .discoverMovies: "/api/v1/discover/movies"
-        case .discoverTV: "/api/v1/discover/tv"
+        case .discoverMovies, .discoverHiddenGems: "/api/v1/discover/movies"
+        case .discoverTV, .discoverAudienceFavoritesTV: "/api/v1/discover/tv"
         case .discoverUpcomingMovies: "/api/v1/discover/movies/upcoming"
         case .discoverUpcomingTV: "/api/v1/discover/tv/upcoming"
+        case .discoverWatchlist: "/api/v1/discover/watchlist"
+        case .addToWatchlist: "/api/v1/watchlist"
+        case .removeFromWatchlist(let id, _): "/api/v1/watchlist/\(id)"
         case .discoverMoviesByGenre(let genreID, _): "/api/v1/discover/movies/genre/\(genreID)"
         case .discoverTVByGenre(let genreID, _): "/api/v1/discover/tv/genre/\(genreID)"
         case .discoverMoviesByStudio(let studioID, _): "/api/v1/discover/movies/studio/\(studioID)"
@@ -116,9 +124,9 @@ enum SeerrEndpoint: APIEndpoint {
 
     var method: HTTPMethod {
         switch self {
-        case .authJellyfin, .authLocal, .createRequest: .post
+        case .authJellyfin, .authLocal, .createRequest, .addToWatchlist: .post
         case .authLogout: .post
-        case .mediaFileDelete, .deleteRequest: .delete
+        case .mediaFileDelete, .deleteRequest, .removeFromWatchlist: .delete
         case .approveRequest, .declineRequest, .retryRequest: .post
         case .updateRequest: .put
         default: .get
@@ -131,8 +139,27 @@ enum SeerrEndpoint: APIEndpoint {
              .discoverMovies(let page),
              .discoverTV(let page),
              .discoverUpcomingMovies(let page),
-             .discoverUpcomingTV(let page):
+             .discoverUpcomingTV(let page),
+             .discoverWatchlist(let page):
             return [URLQueryItem(name: "page", value: String(page))]
+
+        case .discoverHiddenGems(let page):
+            return [
+                URLQueryItem(name: "page", value: String(page)),
+                URLQueryItem(name: "sortBy", value: "vote_average.desc"),
+                URLQueryItem(name: "voteAverageGte", value: "7.2"),
+                URLQueryItem(name: "voteCountGte", value: "100"),
+                URLQueryItem(name: "voteCountLte", value: "1000")
+            ]
+
+        case .discoverAudienceFavoritesTV(let page):
+            return [
+                URLQueryItem(name: "page", value: String(page)),
+                URLQueryItem(name: "sortBy", value: "vote_count.desc")
+            ]
+
+        case .removeFromWatchlist(_, let type):
+            return [URLQueryItem(name: "mediaType", value: type.rawValue)]
 
         case .discoverMoviesByGenre(_, let page),
              .discoverTVByGenre(_, let page),
@@ -192,6 +219,7 @@ enum SeerrEndpoint: APIEndpoint {
         case .authJellyfin(let body): body
         case .authLocal(let body): body
         case .createRequest(let body): body
+        case .addToWatchlist(let body): body
         case .updateRequest(_, let body): body
         default: nil
         }
@@ -201,6 +229,13 @@ enum SeerrEndpoint: APIEndpoint {
         switch self {
         case .status, .authJellyfin, .authLocal, .publicSettings: false
         default: true
+        }
+    }
+
+    var bypassesResponseCache: Bool {
+        switch self {
+        case .publicSettings: true
+        default: false
         }
     }
 }

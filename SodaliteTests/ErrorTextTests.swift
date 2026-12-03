@@ -56,6 +56,5 @@ struct ErrorTextTests {
         #expect(!ErrorText.user(for: DependencyContainer.ServerSwitchError.unknown).contains("ServerSwitchError"))
         #expect(!ErrorText.user(for: KeychainError.loadFailed(-25300)).contains("KeychainError"))
         #expect(ErrorText.user(for: KeychainError.loadFailed(-25300)).contains("-25300"))
-        #expect(!ErrorText.user(for: StoreKitServiceError.verificationFailed).contains("StoreKitServiceError"))
     }
 }

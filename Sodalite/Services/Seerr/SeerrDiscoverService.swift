@@ -1,5 +1,9 @@
 import Foundation
 
+extension Notification.Name {
+    static let seerrWatchlistDidChange = Self("seerrWatchlistDidChange")
+}
+
 protocol SeerrDiscoverServiceProtocol: Sendable {
     func trending(page: Int) async throws -> SeerrDiscoverResult
     func popularMovies(page: Int) async throws -> SeerrDiscoverResult
@@ -14,6 +18,9 @@ protocol SeerrDiscoverServiceProtocol: Sendable {
     func tvByWatchProvider(providerID: Int, region: String, page: Int) async throws -> SeerrDiscoverResult
     func movieGenres() async throws -> [SeerrGenreSlide]
     func tvGenres() async throws -> [SeerrGenreSlide]
+    func browse(_ section: CatalogBrowseSection, page: Int) async throws -> SeerrDiscoverResult
+    func watchlist(page: Int) async throws -> SeerrWatchlistPage
+    func setWatchlisted(_ media: SeerrMedia, saved: Bool) async throws
 }
 
 extension SeerrDiscoverServiceProtocol {
@@ -52,6 +59,32 @@ final class SeerrDiscoverService: SeerrDiscoverServiceProtocol {
 
     init(client: SeerrClient) {
         self.client = client
+    }
+
+    func browse(_ section: CatalogBrowseSection, page: Int) async throws -> SeerrDiscoverResult {
+        let endpoint: SeerrEndpoint = switch section {
+        case .trending: .discoverTrending(page: page)
+        case .hiddenGems: .discoverHiddenGems(page: page)
+        case .upcomingMovies: .discoverUpcomingMovies(page: page)
+        case .audienceFavoritesTV: .discoverAudienceFavoritesTV(page: page)
+        case .upcomingTV: .discoverUpcomingTV(page: page)
+        case .popularMovies: .discoverMovies(page: page)
+        case .popularTV: .discoverTV(page: page)
+        }
+        return try await client.request(endpoint: endpoint, responseType: SeerrDiscoverResult.self)
+    }
+
+    func watchlist(page: Int) async throws -> SeerrWatchlistPage {
+        try await client.request(endpoint: SeerrEndpoint.discoverWatchlist(page: page),
+                                 responseType: SeerrWatchlistPage.self)
+    }
+
+    func setWatchlisted(_ media: SeerrMedia, saved: Bool) async throws {
+        let endpoint: SeerrEndpoint = saved
+            ? .addToWatchlist(body: SeerrWatchlistBody(tmdbId: media.id, mediaType: media.mediaType,
+                                                      title: media.displayTitle))
+            : .removeFromWatchlist(tmdbID: media.id, mediaType: media.mediaType)
+        try await client.request(endpoint: endpoint)
     }
 
     func trending(page: Int = 1) async throws -> SeerrDiscoverResult {

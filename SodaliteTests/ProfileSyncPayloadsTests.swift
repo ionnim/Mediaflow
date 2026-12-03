@@ -67,6 +67,31 @@ struct ProfileSyncPayloadsTests {
         #expect(targetLook.showPosterRating)
     }
 
+    @Test func aSyncedRetiredThemeFallsBackForTheReceivingProfile() throws {
+        let defaults = scratch("retiredTheme")
+        let source = AppearancePreferences(store: defaults, scope: "s:a")
+        source.accentChoice = .silver
+        let target = AppearancePreferences(store: defaults, scope: "s:b")
+        target.accentChoice = .orange
+        target.backgroundStyle = .oledBlack
+        var legacy = ProfileAppearancePayload(collecting: source, stamp: .now)
+        legacy.accentChoice = "gold"
+        legacy.backgroundStyle = "cinemaNoir"
+        legacy.largeCards = true
+        let data = try ProfileSyncPayload.appearance(legacy).encoded()
+        guard case .appearance(let decoded) = try ProfileSyncPayload.decode(data, kind: .appearance) else {
+            Issue.record("wrong payload kind")
+            return
+        }
+
+        decoded.apply(to: target)
+
+        let reloaded = AppearancePreferences(store: defaults, scope: "s:b")
+        #expect(reloaded.resolvedTheme == .default)
+        #expect(reloaded.largeCards)
+        #expect(source.accentChoice == .silver)
+    }
+
     @Test func theUprightArtworkDefaultsToTheBackdrop() {
         #expect(AppearancePreferences(store: scratch("uprightDefault")).uprightArtwork == .backdrop)
     }

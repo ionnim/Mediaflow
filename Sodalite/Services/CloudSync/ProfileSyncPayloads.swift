@@ -280,8 +280,7 @@ struct ProfileAppearancePayload: Codable, Equatable {
 }
 
 extension ProfileAppearancePayload {
-    /// The stored raw accent and background, not the resolved ones, so a supporter-gated choice
-    /// survives the trip exactly as the legacy record keeps it.
+    /// Known retired choices are mapped to their defaults. Values from newer builds round-trip.
     @MainActor
     init(collecting a: AppearancePreferences, stamp: Date) {
         self.init(
@@ -314,8 +313,8 @@ extension ProfileAppearancePayload {
 
     @MainActor
     func apply(to a: AppearancePreferences) {
-        if let accent = AppearancePreferences.AccentChoice(rawValue: accentChoice) { a.accentChoice = accent }
-        if let background = BackgroundStyle(rawValue: backgroundStyle) { a.backgroundStyle = background }
+        if let accent = AccentPreset.fromStoredRawValue(accentChoice) { a.accentChoice = accent }
+        if let background = BackgroundStyle.fromStoredRawValue(backgroundStyle) { a.backgroundStyle = background }
         a.showContentLogos = showContentLogos
         a.continueWatchingImage = AppearancePreferences.ContinueWatchingImage(rawValue: continueWatchingImage) ?? a.continueWatchingImage
         a.largeCards = largeCards

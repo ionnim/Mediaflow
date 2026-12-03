@@ -8,11 +8,12 @@ import SwiftUI
 private let imageLoadAttemptLimit = 3
 private let imageLoadRetryDelayMilliseconds = 250
 
-/// Authenticated, memory-cached AsyncImage replacement: attaches the Jellyfin `X-Emby-Token` header (stock AsyncImage can't inject headers, so auth-gated image endpoints 401), re-issues on URL change via `.task(id:)` (profile switch swaps the token), and keeps a memory-only cache (URLSession's disk cache can serve stale 401s across launches).
+/// Authenticated image loader. `ImageCache` keeps decoded images in memory and `ImageFetch` owns the HTTP artwork cache.
 struct AsyncCachedImage<Content: View, Placeholder: View>: View {
     let url: URL?
     /// Second URL tried when the primary is nil or fails, e.g. a series Thumb falling back to backdrop/episode still.
     var fallbackURL: URL? = nil
+    var showsLoadingArtwork = false
     /// Fires with the decoded image whenever one lands, cache hit included, so a caller can derive
     /// artwork colours (ArtworkTint) without decoding the bytes a second time.
     var onImageLoaded: ((PlatformImage) -> Void)? = nil
@@ -25,6 +26,11 @@ struct AsyncCachedImage<Content: View, Placeholder: View>: View {
     /// closure and its size see the visible mark and not the canvas around it. The title logo only
     /// (Sodalite#192).
     var trimsTransparentMargin = false
+    private struct ArtworkKey: Equatable {
+        let primary: URL?
+        let fallback: URL?
+    }
+    private let artworkKey: ArtworkKey
     /// Built with the decoded image AND that image's own size, so a caller that has to size its
     /// frame from the source's aspect ratio reads both out of the same state. Handing the size back
     /// through `onImageLoaded` instead puts it in the CALLER's state, one view up, where the image
@@ -36,6 +42,7 @@ struct AsyncCachedImage<Content: View, Placeholder: View>: View {
     init(
         url: URL?,
         fallbackURL: URL? = nil,
+        showsLoadingArtwork: Bool = false,
         onImageLoaded: ((PlatformImage) -> Void)? = nil,
         onLoadFailed: ((Bool) -> Void)? = nil,
         @ViewBuilder content: @escaping (Image) -> Content,
@@ -44,6 +51,7 @@ struct AsyncCachedImage<Content: View, Placeholder: View>: View {
         self.init(
             url: url,
             fallbackURL: fallbackURL,
+            showsLoadingArtwork: showsLoadingArtwork,
             onImageLoaded: onImageLoaded,
             onLoadFailed: onLoadFailed,
             sizedContent: { image, _ in content(image) },
@@ -54,6 +62,7 @@ struct AsyncCachedImage<Content: View, Placeholder: View>: View {
     init(
         url: URL?,
         fallbackURL: URL? = nil,
+        showsLoadingArtwork: Bool = false,
         onImageLoaded: ((PlatformImage) -> Void)? = nil,
         onLoadFailed: ((Bool) -> Void)? = nil,
         trimsTransparentMargin: Bool = false,
@@ -62,22 +71,28 @@ struct AsyncCachedImage<Content: View, Placeholder: View>: View {
     ) {
         self.url = url
         self.fallbackURL = fallbackURL
+        self.showsLoadingArtwork = showsLoadingArtwork
         self.onImageLoaded = onImageLoaded
         self.onLoadFailed = onLoadFailed
         self.trimsTransparentMargin = trimsTransparentMargin
         self.content = sizedContent
         self.placeholder = placeholder
+        let key = ArtworkKey(primary: url.map { Self.cacheKey(for: $0, trimmed: trimsTransparentMargin) },
+                             fallback: fallbackURL.map { Self.cacheKey(for: $0, trimmed: trimsTransparentMargin) })
+        artworkKey = key
         // A card that scrolls back into a lazy row is a new view, and an empty first frame faded its
         // cached artwork in again over the placeholder, a reload in all but the network (Sodalite#212).
-        _loaded = State(initialValue: url.flatMap {
-            ImageCache.shared.image(for: Self.cacheKey(for: $0, trimmed: trimsTransparentMargin))
+        _displayed = State(initialValue: key.primary.flatMap {
+            ImageCache.shared.image(for: $0).map { (key, $0) }
         })
     }
 
     @Environment(\.dependencies) private var dependencies
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.appState) private var appState
-    @State private var loaded: PlatformImage?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var displayed: (key: ArtworkKey, image: PlatformImage)?
+    @State private var exhausted = false
     /// Failures that heal on their own (offline blip, an iOS local-network permission prompt still
     /// unanswered, a resize the server had not finished writing) must not latch the placeholder
     /// forever.
@@ -93,26 +108,31 @@ struct AsyncCachedImage<Content: View, Placeholder: View>: View {
     /// unstructured `Task { load() }` was never cancelled and could write an old URL's image (CMP-202).
     @State private var retryToken = 0
 
+    private var loaded: PlatformImage? {
+        guard let displayed, displayed.key == artworkKey else { return nil }
+        return displayed.image
+    }
+
     var body: some View {
         ZStack {
             if let loaded {
                 content(Image(platformImage: loaded), loaded.size)
-                    .transition(.opacity.animation(.easeIn(duration: 0.25)))
+                    .transition(reduceMotion ? .identity : .opacity.animation(.easeIn(duration: 0.25)))
                     // Above the placeholder for the length of the swap, which is what lets the
                     // placeholder stay opaque underneath instead of having to fade in step.
                     .zIndex(1)
             } else {
-                placeholder()
+                placeholderContent
                     // The image faded IN and the placeholder was removed with no transition at all,
                     // so between the two there was a gap where neither was drawn: every artwork on
                     // the page appeared to pop out and then fade back (Sodalite discussion #98,
                     // point 3). It now holds full strength until the image above it is opaque, and
                     // lets go behind it, so nothing ever uncovers what is behind them both.
-                    .transition(.opacity.animation(.easeOut(duration: 0.2).delay(0.25)))
+                    .transition(reduceMotion ? .identity : .opacity.animation(.easeOut(duration: 0.2).delay(0.25)))
                     .zIndex(0)
             }
         }
-        .task(id: "\(url?.absoluteString ?? "")|\(fallbackURL?.absoluteString ?? "")|\(retryToken)") {
+        .task(id: "\(artworkKey.primary?.absoluteString ?? "")|\(artworkKey.fallback?.absoluteString ?? "")|\(retryToken)") {
             await load()
         }
         .onChange(of: scenePhase) { _, phase in
@@ -129,19 +149,33 @@ struct AsyncCachedImage<Content: View, Placeholder: View>: View {
         }
     }
 
+    @ViewBuilder
+    private var placeholderContent: some View {
+        #if os(iOS)
+        if showsLoadingArtwork, !exhausted, url != nil || fallbackURL != nil {
+            MobileLoadingArtwork()
+        } else {
+            placeholder()
+        }
+        #else
+        placeholder()
+        #endif
+    }
+
     @MainActor
     private func load() async {
-        // A hit is drawn without the reset below, so a card seeded from the cache in `init` keeps its
-        // first frame instead of blanking and fading back in.
-        if let url, let cached = ImageCache.shared.image(for: Self.cacheKey(for: url, trimmed: trimsTransparentMargin)) {
+        // A lazy grid can restart this task for an unchanged card on scroll back. Its decoded
+        // artwork is still usable even if the shared cache has evicted it in the meantime.
+        let cached = artworkKey.primary.flatMap { ImageCache.shared.image(for: $0) }
+        if let image = cached ?? loaded {
             retryOnActivate = false
             onLoadFailed?(false)
-            loaded = cached
-            onImageLoaded?(cached)
+            displayed = (artworkKey, image)
+            onImageLoaded?(image)
             return
         }
-        // Reset on URL change so a stale image from the previous profile doesn't flash while the new one loads.
-        loaded = nil
+        displayed = nil
+        exhausted = false
         retryOnActivate = false
         onLoadFailed?(false)
 
@@ -169,8 +203,8 @@ struct AsyncCachedImage<Content: View, Placeholder: View>: View {
                 }
                 LogTap.shared.note(
                     "[Image] attempt \(attempt + 1)/\(imageLoadAttemptLimit)"
-                        + " \(outcome.diagnosticName) \(Self.imageKind(candidate))"
-                        + " \(Self.itemTail(candidate))"
+                        + " \(outcome.diagnosticName) \(CachedImageDecode.imageKind(candidate))"
+                        + " \(CachedImageDecode.itemTail(candidate))"
                 )
             },
             sleep: { milliseconds in
@@ -180,10 +214,19 @@ struct AsyncCachedImage<Content: View, Placeholder: View>: View {
 
         switch result {
         case .image(let image):
-            loaded = image
+            #if os(iOS)
+            if showsLoadingArtwork && !reduceMotion {
+                withAnimation(.easeIn(duration: 0.25)) { displayed = (artworkKey, image) }
+            } else {
+                displayed = (artworkKey, image)
+            }
+            #else
+            displayed = (artworkKey, image)
+            #endif
             onLoadFailed?(false)
             onImageLoaded?(image)
         case .exhausted(let armSceneRetry):
+            exhausted = true
             retryOnActivate = armSceneRetry
             onLoadFailed?(true)
         case .cancelled:
@@ -195,25 +238,6 @@ struct AsyncCachedImage<Content: View, Placeholder: View>: View {
 
     nonisolated private static func cacheKey(for url: URL, trimmed: Bool) -> URL {
         trimmed ? ImageCache.trimmedKey(for: url) : url
-    }
-
-    /// "Logo", "Backdrop", "Primary": the segment after /Images/, which is what a reader of the
-    /// diagnostic log is actually looking for.
-    nonisolated private static func imageKind(_ url: URL?) -> String {
-        guard let parts = url?.pathComponents,
-              let index = parts.firstIndex(of: "Images"),
-              index + 1 < parts.count
-        else { return "?" }
-        return parts[index + 1]
-    }
-
-    /// Last six of the item id: enough to tell two logos apart in the log, short enough to read.
-    nonisolated private static func itemTail(_ url: URL?) -> String {
-        guard let parts = url?.pathComponents,
-              let index = parts.firstIndex(of: "Items"),
-              index + 1 < parts.count
-        else { return "" }
-        return String(parts[index + 1].suffix(6))
     }
 
     @MainActor
@@ -228,13 +252,34 @@ struct AsyncCachedImage<Content: View, Placeholder: View>: View {
         // Request built on MainActor to read the MainActor-isolated tokens; attach auth only for a participating Jellyfin server, matched by host and port, so external URLs (TMDB/CDN posters) don't see our token.
         let request = ImageCache.request(for: url, auth: ImageAuth.snapshot(dependencies.sessionRegistry))
 
-        let outcome = await Self.fetchAndDecode(
+        let outcome = await CachedImageDecode.fetchAndDecode(
             request: request, attempt: attempt, trimsTransparentMargin: trimsTransparentMargin)
         guard case .image(let prepared) = outcome else { return outcome }
         // Cache before the cancellation check: a `.task(id:)` invalidation may cancel between decode and @State write, but the bytes are already in memory, so skipping the store would re-pay bandwidth+decode on next mount. Only a WHOLE image ever gets here, so a payload that stopped in the middle cannot latch itself into the session (Sodalite#123).
         ImageCache.shared.store(prepared, for: cacheKey)
         guard !Task.isCancelled else { return .noImage }
         return .image(prepared)
+    }
+}
+
+private enum CachedImageDecode {
+    /// "Logo", "Backdrop", "Primary": the segment after /Images/, which is what a reader of the
+    /// diagnostic log is actually looking for.
+    nonisolated static func imageKind(_ url: URL?) -> String {
+        guard let parts = url?.pathComponents,
+              let index = parts.firstIndex(of: "Images"),
+              index + 1 < parts.count
+        else { return "?" }
+        return parts[index + 1]
+    }
+
+    /// Last six of the item id: enough to tell two logos apart in the log, short enough to read.
+    nonisolated static func itemTail(_ url: URL?) -> String {
+        guard let parts = url?.pathComponents,
+              let index = parts.firstIndex(of: "Items"),
+              index + 1 < parts.count
+        else { return "" }
+        return String(parts[index + 1].suffix(6))
     }
 
     /// Network + decode + force-decompress off the MainActor. `preparingForDisplay()` runs the pixel decode now so the first draw isn't a scroll frame-drop. Cancellation propagates from the enclosing `.task(id:)`.
@@ -251,7 +296,7 @@ struct AsyncCachedImage<Content: View, Placeholder: View>: View {
     /// The trim runs here, after `ImageFetch` has refused a payload that stopped short, so a
     /// half-written logo is never measured (Sodalite#123), and before the cache, so a hit costs
     /// nothing (Sodalite#192).
-    @concurrent nonisolated private static func fetchAndDecode(
+    @concurrent nonisolated static func fetchAndDecode(
         request: URLRequest, attempt: Int, trimsTransparentMargin: Bool
     ) async -> ImageLoadOutcome {
         switch await ImageFetch.load(request, attempt: attempt) {
@@ -419,7 +464,9 @@ extension ImageCache {
     nonisolated static func request(for url: URL, auth: ImageAuth?, timeout: TimeInterval = 15) -> URLRequest {
         var request = URLRequest(url: url)
         request.timeoutInterval = timeout
-        if let token = auth?.token(for: url) {
+        if SeerrImageURL.isProxyURL(url) {
+            request.httpShouldHandleCookies = false
+        } else if let token = auth?.token(for: url) {
             request.setValue(token, forHTTPHeaderField: "X-Emby-Token")
         }
         return request

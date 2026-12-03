@@ -3,16 +3,7 @@ import SwiftUI
 struct GraphiteGlassBackground: View {
     var body: some View {
         #if os(iOS)
-        Rectangle()
-            .fill(.regularMaterial)
-            .overlay {
-                LinearGradient(
-                    colors: [.white.opacity(0.12), .white.opacity(0.04)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            }
-            .ignoresSafeArea()
+        BackgroundStyle.graphiteGlass.mobileSurface.ignoresSafeArea()
         #else
         // Graphite is the only theme that is not opaque on its own, so its tone used to come from
         // whatever each surface happened to leave behind it: the system backdrop on the tab shell,
@@ -32,8 +23,8 @@ extension View {
         background { GraphiteGlassBackground() }
     }
 
-    func themedStaticBackground(pausesMotion: Bool = true) -> some View {
-        modifier(ThemedStaticBackgroundModifier(pausesMotion: pausesMotion))
+    func themedStaticBackground() -> some View {
+        modifier(ThemedStaticBackgroundModifier())
     }
 
     func themedRootBackground() -> some View {
@@ -47,26 +38,22 @@ extension View {
 
 private struct IsolatedThemedSurface<Content: View>: View {
     let theme: ResolvedAppearanceTheme
-    let depth: Int
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            AppBackgroundView(theme: theme, mode: .automatic)
+            AppBackgroundView(style: theme.background)
             content()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .environment(\.backgroundSurfaceDepth, depth)
     }
 }
 
 private struct ThemedRootBackgroundModifier: ViewModifier {
     @Environment(\.appearanceTheme) private var theme
-    @Environment(\.backgroundSurfaceDepth) private var depth
-
     func body(content: Content) -> some View {
-        IsolatedThemedSurface(theme: theme, depth: depth) {
+        IsolatedThemedSurface(theme: theme) {
             content
         }
     }
@@ -74,14 +61,10 @@ private struct ThemedRootBackgroundModifier: ViewModifier {
 
 private struct ThemedPresentationBackgroundModifier: ViewModifier {
     @Environment(\.appearanceTheme) private var theme
-    @Environment(\.backgroundSurfaceDepth) private var parentDepth
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        let surface = IsolatedThemedSurface(
-            theme: theme,
-            depth: parentDepth + 1
-        ) {
+        let surface = IsolatedThemedSurface(theme: theme) {
             content
         }
 
@@ -95,25 +78,19 @@ private struct ThemedPresentationBackgroundModifier: ViewModifier {
 
 private struct ThemedStaticBackgroundModifier: ViewModifier {
     @Environment(\.appearanceTheme) private var theme
-    let pausesMotion: Bool
-
-    @ViewBuilder
     func body(content: Content) -> some View {
-        let renderedContent = content.background {
+        content.background {
+            #if os(iOS)
+            theme.background.mobileSurface.ignoresSafeArea()
+            #else
             // The same plate the isolated surfaces carry. Graphite Glass is a material and a tvOS
             // fullScreenCover keeps its presenter composited, so without this a backdrop-less page
             // samples the screen it was opened from.
             ZStack {
                 Color.black.ignoresSafeArea()
-                AppBackgroundView(theme: theme, mode: .static)
+                AppBackgroundView(style: theme.background)
             }
-        }
-
-        if pausesMotion {
-            renderedContent
-                .pausesAppBackgroundMotion()
-        } else {
-            renderedContent
+            #endif
         }
     }
 }

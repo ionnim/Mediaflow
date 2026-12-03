@@ -1,8 +1,18 @@
 import SwiftUI
 
 struct HomeView: View {
+    #if os(iOS)
+    var showsLibrary = false
+    var profileControls: MobileTabProfileControls? = nil
+    @Environment(\.horizontalSizeClass) private var hSizeClass
+    @State private var selectedHomeSection: MobileHomeSection?
+    @State private var selectedLibraryKey: String?
+    @State private var showsLibrarySettings = false
+    #endif
+
     @Environment(\.appState) private var appState
     @Environment(\.dependencies) private var dependencies
+    @Environment(\.pageBackground) private var pageBackground
     @Environment(\.scenePhase) private var scenePhase
     @State private var viewModel: HomeViewModel?
     @State private var selectedItem: JellyfinItem?
@@ -12,14 +22,29 @@ struct HomeView: View {
     @State private var heroPlayFromBeginning = false
     @Environment(\.shellLeadingSlot) private var shellLeadingSlot
     @State private var selectedFilter: FilterDestination?
-    /// A Trakt list entry the server does not have, opened on its Seerr page.
+    /// Selection from a Seerr provider grid.
     @State private var selectedCatalogMedia: SeerrMedia?
+
+    private func makeViewModel(userID: String) -> HomeViewModel {
+        #if os(iOS)
+        let surface: HomeViewModel.Surface = showsLibrary ? .mobileLibrary : .mobileHome
+        #else
+        let surface: HomeViewModel.Surface = .standard
+        #endif
+        return HomeViewModel(
+            libraryService: dependencies.jellyfinLibraryService,
+            imageService: dependencies.jellyfinImageService,
+            discoverService: dependencies.seerrDiscoverService,
+            userID: userID,
+            serverID: appState.activeServer?.id ?? userID,
+            sources: dependencies.homeSources(activeUserID: userID),
+            surface: surface
+        )
+    }
 
     /// Spinner accent: HomeView's NavigationStack resets the inherited TabView tint to white, so re-apply the effective tint to match the Live TV spinner.
     private var spinnerTint: Color {
-        dependencies.appearancePreferences.effectiveTint(
-            isSupporter: dependencies.storeKitService.isSupporter
-        )
+        dependencies.appearancePreferences.effectiveTint
     }
 
     /// Which content row holds focus; nil when focus leaves the rows (Up from the top row to the tab bar). Drives auto-scroll-to-top so the tab bar isn't clipped on arrival from below.
@@ -47,7 +72,12 @@ struct HomeView: View {
     @State private var historyRemovalError: String?
 
     /// True while something is presented over Home: a detail page or a filtered grid.
-    private var isCovered: Bool { selectedItem != nil || selectedFilter != nil || selectedCatalogMedia != nil }
+    private var isCovered: Bool {
+        #if os(iOS)
+        if selectedHomeSection != nil || showsLibrarySettings { return true }
+        #endif
+        return selectedItem != nil || selectedFilter != nil || selectedCatalogMedia != nil
+    }
 
     @Environment(\.shellPageIsShown) private var pageIsShown
 
@@ -61,40 +91,13 @@ struct HomeView: View {
     /// Any player modal over the app, whoever presented it (audit FR-BRW-1).
     @State private var playerCoverUp = PlayerModalPresence.isPlayerCoverUp
 
-    private struct TraktRowsTrigger: Equatable {
-        let lists: TraktListsSnapshot
-        let connected: Bool
-        let includesCatalog: Bool
-        let hasViewModel: Bool
-    }
-
-    private var traktRowsTrigger: TraktRowsTrigger {
-        TraktRowsTrigger(
-            lists: dependencies.trakt.lists,
-            connected: dependencies.trakt.isConnected,
-            includesCatalog: SeerrSurfacePolicy.browsingEnabled(appState: appState,
-                                                                appearance: dependencies.appearancePreferences),
-            hasViewModel: viewModel != nil
-        )
-    }
-
-    private func refreshTraktRows(_ trigger: TraktRowsTrigger) async {
-        guard let vm = viewModel else { return }
-        let trakt = dependencies.trakt
-        guard trigger.connected, !(trigger.lists.watchlist.isEmpty && trigger.lists.lists.isEmpty) else {
-            vm.traktRows = []
-            return
-        }
-        guard let index = try? await trakt.libraryIndex() else { return }
-        vm.traktRows = TraktHomeRows.build(snapshot: trigger.lists, index: index,
-                                           includeCatalog: trigger.includesCatalog)
-    }
-
     var body: some View {
         ThemeNavigationStack {
             Group {
                 if let vm = viewModel {
-                    if let state = blockingState(vm: vm) {
+                    if showsSelectedDownloads {
+                        mainContent(vm: vm)
+                    } else if let state = blockingState(vm: vm) {
                         ServerUnreachableView(
                             state: state,
                             serverName: appState.activeServer?.name ?? "",
@@ -102,18 +105,18 @@ struct HomeView: View {
                             onRetry: { await retry(vm: vm) },
                             onOpenDownloads: dependencies.downloadStore.items.isEmpty ? nil : { appState.requestedTab = .downloads }
                         )
-                    } else if vm.isLoading {
-                        ProgressView()
-                            .tint(spinnerTint)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if showsLoading(vm: vm) {
+                        loadingContent
                     } else {
-                        contentView(vm: vm)
+                        mainContent(vm: vm)
                     }
                 } else {
-                    ProgressView()
-                        .tint(spinnerTint)
+                    loadingContent
                 }
             }
+            #if os(iOS)
+            .mobileLoadingTransition(viewModel.map { showsLoading(vm: $0) } ?? true)
+            #endif
             // Home runs full width under the sidebar rail and makes room for it here; the banner's
             // art reaches back under it (SidebarShell.fullBleedTabs). Starting at the screen edge
             // puts the page inside tvOS's 80 pt overscan margin, and the NavigationStack hands that
@@ -122,6 +125,14 @@ struct HomeView: View {
             // and as scroll content margins, it changed nothing).
             .padding(.leading, shellLeadingSlot)
             .ignoresSafeArea(.container, edges: shellLeadingSlot > 0 ? .leading : [])
+            #if os(iOS)
+            .overlay(alignment: .topTrailing) {
+                if !showsLibrary, viewModel.map({ showsLoading(vm: $0) || blockingState(vm: $0) != nil }) ?? true {
+                    profileControls
+                }
+            }
+            .toolbarVisibility(isCovered || heroPlayItem != nil ? .visible : .hidden, for: .navigationBar)
+            #endif
             // The cards' Play (menu and remote button) takes the same autoplay route as the hero's.
             // Below the covers, so a detail page's own rows do not ask this host for a second one.
             .environment(\.playMediaItem, PlayMediaItemAction { item, fromBeginning in
@@ -133,12 +144,16 @@ struct HomeView: View {
                 DetailRouterView(item: item)
             }
             .detailCover(item: $selectedCatalogMedia) { media in
+                #if os(iOS)
+                CatalogDetailView(media: media, opensLibraryDetail: true)
+                #else
                 CatalogDetailView(media: media)
+                #endif
             }
             .detailCover(item: $heroPlayItem) { item in
                 DetailRouterView(item: item, autoPlay: true, autoPlayFromBeginning: heroPlayFromBeginning)
             }
-            .environment(\.cardMenuWillOpen) { focusLeavesForMenu = true }
+            .environment(\.cardMenuWillOpen, CardMenuWillOpenAction { focusLeavesForMenu = true })
             .detailCover(item: $selectedFilter) { filter in
                 FilteredGridView(
                     title: filter.title,
@@ -153,18 +168,23 @@ struct HomeView: View {
                 // A My Media tile from a combined Home's secondary browses that server (Sodalite#85).
                 .environment(\.serverSession, filter.serverID.map { dependencies.sessionRegistry.session(forServerID: $0) })
             }
+            #if os(iOS)
+            .navigationDestination(item: $selectedHomeSection) { section in
+                if let viewModel {
+                    mobileHomePage(section, vm: viewModel)
+                        .detailCoverPush(hidesTabBar: false)
+                }
+            }
+            .navigationDestination(isPresented: $showsLibrarySettings) {
+                HomeCustomizeView()
+                    .detailCoverPush()
+            }
+            #endif
         }
         .onAppear {
             guard let userID = appState.activeUser?.id else { return }
             if viewModel == nil {
-                viewModel = HomeViewModel(
-                    libraryService: dependencies.jellyfinLibraryService,
-                    imageService: dependencies.jellyfinImageService,
-                    discoverService: dependencies.seerrDiscoverService,
-                    userID: userID,
-                    serverID: appState.activeServer?.id ?? userID,
-                    sources: dependencies.homeSources(activeUserID: userID)
-                )
+                viewModel = makeViewModel(userID: userID)
                 attachCallbacks(to: viewModel)
                 viewModel?.isHidden = homeIsHidden
                 Task { await viewModel?.loadContent() }
@@ -188,7 +208,6 @@ struct HomeView: View {
             guard phase == .active else { return }
             Task { await viewModel?.refreshIfStale(trigger: .foreground, covered: homeIsHidden) }
         }
-        .task(id: traktRowsTrigger) { await refreshTraktRows(traktRowsTrigger) }
         // Home becoming the screen again. A cover dismiss fires no `onAppear` either (measured,
         // iOS 26.5), so this is the other half of the same gate: what the user changed behind the
         // cover already arrives by notification, what passed in the meantime does not.
@@ -284,14 +303,7 @@ struct HomeView: View {
                 viewModel = nil
                 return
             }
-            viewModel = HomeViewModel(
-                libraryService: dependencies.jellyfinLibraryService,
-                imageService: dependencies.jellyfinImageService,
-                discoverService: dependencies.seerrDiscoverService,
-                userID: userID,
-                serverID: appState.activeServer?.id ?? userID,
-                sources: dependencies.homeSources(activeUserID: userID)
-            )
+            viewModel = makeViewModel(userID: userID)
             attachCallbacks(to: viewModel)
             viewModel?.isHidden = homeIsHidden
             Task { await viewModel?.loadContent() }
@@ -373,10 +385,14 @@ struct HomeView: View {
         }
     }
 
+    private func showsLoading(vm: HomeViewModel) -> Bool {
+        vm.isLoading || (dependencies.isCheckingJellyfinRoute && vm.loadFailedEntirely
+            && vm.rows.isEmpty && vm.tagRows.isEmpty)
+    }
+
     /// What Home shows instead of content, or nil to keep loading or keep showing rows.
     ///
-    /// The rule is `ServerReachability.blockingState`, shared with the library grid so one question
-    /// keeps one answer. What belongs to Home is only the reading of "has content" below.
+    /// A failed Home fetch can decide only once the shared route check has finished.
     private func blockingState(vm: HomeViewModel) -> ServerReachability? {
         // A feed painted from disk is not evidence that the server answered (Sodalite#117), so the
         // verdict still speaks over it. Otherwise a cached shelf would stand in front of the
@@ -384,7 +400,7 @@ struct HomeView: View {
         let hasContent = !vm.tagRows.isEmpty || (!vm.rows.isEmpty && !vm.isShowingCachedFeed)
         return appState.serverReachability.blockingState(
             hasContent: hasContent,
-            loadFailedEntirely: vm.loadFailedEntirely
+            loadFailedEntirely: vm.loadFailedEntirely && !dependencies.isCheckingJellyfinRoute
         )
     }
 
@@ -470,173 +486,97 @@ struct HomeView: View {
         }
     }
 
+    @ViewBuilder
+    private var loadingContent: some View {
+        #if os(iOS)
+        MobileLoadingGrid(style: showsLibrary ? .poster : .landscape)
+            .padding(.horizontal, LayoutMetrics.current(hSizeClass).rowInset)
+            .padding(.top, showsLibrary ? 14 : TabRootView.profileChromeHeight)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .background { pageBackground.ignoresSafeArea() }
+        #else
+        ProgressView()
+            .tint(spinnerTint)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        #endif
+    }
+
+    @ViewBuilder
+    private func mainContent(vm: HomeViewModel) -> some View {
+        #if os(iOS)
+        if showsLibrary {
+            mobileLibrary(vm: vm)
+        } else {
+            contentView(vm: vm)
+        }
+        #else
+        contentView(vm: vm)
+        #endif
+    }
+
     private func contentView(vm: HomeViewModel) -> some View {
+        #if os(iOS)
+        GeometryReader { geometry in
+            scrollingContent(vm: vm, safeTop: geometry.safeAreaInsets.top)
+                .scrollEdgeEffectHidden(true, for: .top)
+                .ignoresSafeArea(.container, edges: .top)
+        }
+        #else
+        scrollingContent(vm: vm)
+        #endif
+    }
+
+    private func hero(_ vm: HomeViewModel) -> some View {
+        HomeHeroCarousel(
+            items: vm.heroItems,
+            backdropURL: vm.heroBackdropURL(for:),
+            tallBackdropURL: vm.heroTallBackdropURL(for:),
+            posterURL: vm.heroPosterURL(for:),
+            onOpen: { selectedItem = $0 },
+            onPlay: {
+                heroPlayFromBeginning = false
+                heroPlayItem = $0
+            },
+            isCovered: homeIsHidden
+        )
+    }
+
+    private func scrollingContent(vm: HomeViewModel, safeTop: CGFloat = 0) -> some View {
         ScrollViewReader { proxy in
-            ScrollView(.vertical, showsIndicators: false) {
-                // Invisible zero-height scroll-to-top anchor for when focus leaves the rows.
-                Color.clear.frame(height: 0).id("top")
-                HomeHeroCarousel(
-                    items: vm.heroItems,
-                    backdropURL: vm.heroBackdropURL(for:),
-                    tallBackdropURL: vm.heroTallBackdropURL(for:),
-                    posterURL: vm.heroPosterURL(for:),
-                    onOpen: { selectedItem = $0 },
-                    onPlay: {
-                        heroPlayFromBeginning = false
-                        heroPlayItem = $0
-                    },
-                    isCovered: homeIsHidden
-                )
-                LazyVStack(alignment: .leading, spacing: 40) {
-                    if !vm.unreachableServerNames.isEmpty {
-                        CombinedHomeNotice(serverNames: vm.unreachableServerNames)
-                    }
-                    ForEach(Array(vm.orderedSections().enumerated()), id: \.element.id) { idx, section in
-                    switch section {
-                    case .media(let row) where row.type == .upcoming:
-                        UpcomingRow(
-                            items: row.items,
-                            imageURLProvider: { vm.imageURL(for: $0, rowType: row.type) },
-                            onItemSelected: { item in
-                                if item.type == .movie {
-                                    selectedItem = item
-                                    return
-                                }
-                                // The episode has no page of its own yet, so the card opens its show.
-                                guard let seriesID = item.seriesId else { return }
-                                var series = JellyfinItem(seriesStub: seriesID, name: item.seriesName ?? "")
-                                series.serverID = item.serverID
-                                selectedItem = series
-                            },
-                            itemLabel: { vm.serverLabel(forItem: $0, in: row) },
-                            verbatimTitle: vm.customTitle(forRow: row.id)
-                        )
-                        .focused($focusedRowIndex, equals: idx)
-
-                    case .media(let row):
-                        let cwImage = row.type.usesBackdrop
-                            ? dependencies.appearancePreferences.continueWatchingImage
-                            : .still
-                        let rowStyle = ArtworkShape.style(for: row.items, default: row.type.cardStyle)
-                        HorizontalMediaRow(
-                            title: row.type.localizedTitle,
-                            verbatimTitle: vm.customTitle(forRow: row.id)
-                                ?? (row.isCollectionShelf
-                                ? [row.libraryName ?? "", vm.serverLabel(forRow: row)].compactMap { $0 }.joined(separator: " · ")
-                                : row.type == .libraryLatest
-                                ? String(
-                                    format: String(
-                                        localized: "home.libraryLatest.format",
-                                        defaultValue: "Latest in %@"
-                                    ),
-                                    [row.libraryName ?? "", vm.serverLabel(forRow: row)].compactMap { $0 }.joined(separator: " · ")
-                                )
-                                : nil),
-                            items: row.items,
-                            imageURLProvider: {
-                                vm.imageURL(
-                                    for: $0,
-                                    rowType: row.type,
-                                    cwImage: cwImage,
-                                    spoilerSafe: needsSpoilerSafeArtwork($0, cwImage: cwImage)
-                                )
-                            },
-                            fallbackURLProvider: cwImage == .thumb
-                                ? {
-                                    vm.fallbackImageURL(
-                                        for: $0,
-                                        cwImage: cwImage,
-                                        spoilerSafe: needsSpoilerSafeArtwork($0, cwImage: cwImage)
-                                    )
-                                }
-                                : nil,
-                            onItemSelected: { selectedItem = $0 },
-                            cardStyle: rowStyle,
-                            showsSeriesArtwork: cwImage != .still,
-                            itemLabel: { vm.serverLabel(forItem: $0, in: row) },
-                            onShowAll: showAllFilter(for: row).map { filter in { selectedFilter = filter } }
-                        )
-                        .environment(\.dropSeries, row.type == .continueWatching || row.type == .nextUp
-                            ? DropSeriesAction { item in
-                                DroppedSeriesStore.drop(item, fallbackServerID: vm.serverID, scope: vm.homeScope)
-                                withAnimation(.easeInOut(duration: 0.25)) { vm.removeDroppedSeries() }
-                            }
-                            : nil)
-                        .environment(\.removeSeriesHistory, row.type == .continueWatching || row.type == .nextUp
-                            ? DropSeriesAction { historyRemovalItem = $0 }
-                            : nil)
-                        .focused($focusedRowIndex, equals: idx)
-
-                    case .tags(let tagRow):
-                        TagRow(
-                            title: tagRow.type.localizedTitle,
-                            verbatimTitle: vm.customTitle(forRow: tagRow.id),
-                            tags: tagRow.tags,
-                            onTagSelected: { tagData in
-                                selectedFilter = makeFilter(for: tagData, type: tagRow.type)
-                            }
-                        )
-                        .focused($focusedRowIndex, equals: idx)
-
-                    case .discoverProviders:
-                        // Hide zero-match tiles. nil count = not yet computed, so first-run shows everything until the background precompute fills the dict and empties fade out.
-                        let visibleProviders = CatalogProviders.networks.filter { provider in
-                            let count = vm.providerItemCounts[provider.id]
-                            return count == nil || count! > 0
-                        }
-                        if !visibleProviders.isEmpty {
-                            CatalogProviderRow(
-                                titleKey: HomeRowType.discoverProviders.localizedTitle,
-                                verbatimTitle: vm.customTitle(forRow: HomeRowType.discoverProviders.rawValue),
-                                providers: visibleProviders,
-                                onSelect: { provider in
-                                    selectedFilter = makeJellyfinFilter(for: provider)
-                                },
-                                backdropFor: { provider in
-                                    vm.providerBackdrops[provider.id]
-                                }
-                            )
-                            .focused($focusedRowIndex, equals: idx)
-                        }
-
-                    case .trakt(let row):
-                        TraktHomeRow(
-                            row: row.type == .traktWatchlist
-                                ? TraktHomeRowData(
-                                    type: row.type,
-                                    id: row.id,
-                                    listName: vm.customTitle(forRow: row.type.rawValue),
-                                    entries: row.entries
-                                )
-                                : row,
-                            imageURLProvider: { vm.imageURL(for: $0, rowType: row.type) },
-                            onItemSelected: { selectedItem = $0 },
-                            onCatalogSelected: { selectedCatalogMedia = $0 }
-                        )
-                        .focused($focusedRowIndex, equals: idx)
-
-                    case .libraries(let libraries):
-                        LibraryRow(
-                            titleKey: HomeRowType.myMedia.localizedTitle,
-                            verbatimTitle: vm.customTitle(forRow: HomeRowType.myMedia.rawValue),
-                            libraries: libraries,
-                            label: { vm.serverLabel(forLibrary: $0) },
-                            onSelect: { library in
-                                selectedFilter = makeLibraryFilter(for: library)
-                            }
-                        )
-                        .focused($focusedRowIndex, equals: idx)
-                    }
+            let scroll = ScrollView(.vertical, showsIndicators: false) {
+                if vm.surface != .mobileHome {
+                    // Keep the scroll-to-top anchor out of the full-bleed carousel's layout.
+                    Color.clear.frame(height: 0).id("top")
                 }
+                if vm.surface != .mobileLibrary {
+                    #if os(iOS)
+                    if vm.heroItems.isEmpty {
+                        Color.clear
+                            .frame(height: safeTop + (profileControls == nil ? 0 : TabRootView.profileChromeHeight))
+                            .overlay(alignment: .topTrailing) { profileControls.padding(.top, safeTop) }
+                    } else {
+                        hero(vm)
+                            .overlay(alignment: .topTrailing) { profileControls.padding(.top, safeTop) }
+                    }
+                    #else
+                    hero(vm)
+                    #endif
                 }
-                .padding(.vertical, 40)
+                #if os(iOS)
+                if vm.surface == .mobileHome {
+                    mobileHomeSections(vm: vm)
+                } else {
+                    customizedSections(vm: vm)
+                }
+                #else
+                customizedSections(vm: vm)
+                #endif
             }
             .drivesShellBar()
-            .scrollsUnderShellChrome()
             #if os(tvOS)
             // The banner's art reaches past the scroll view's left edge, under the sidebar rail. The
             // rows clip themselves, so nothing else spills.
-            .scrollClipDisabled()
+            scroll.scrollClipDisabled()
             // tvOS only: the move it answers is the focus engine handing Up to the tab bar. On the Mac
             // the hero rebuilds its buttons on every page, focus left the first row each time, and
             // the page jumped back to the top while someone was scrolling it.
@@ -660,8 +600,363 @@ struct HomeView: View {
                     }
                 }
             }
+            #else
+            scroll
             #endif
         }
+    }
+
+    private func customizedSections(vm: HomeViewModel) -> some View {
+        LazyVStack(alignment: .leading, spacing: 40) {
+            if !vm.unreachableServerNames.isEmpty {
+                CombinedHomeNotice(serverNames: vm.unreachableServerNames)
+            }
+            ForEach(Array(vm.orderedSections().enumerated()), id: \.element.id) { idx, section in
+                switch section {
+                case .media(let row) where row.type == .upcoming:
+                    UpcomingRow(
+                        items: row.items,
+                        imageURLProvider: { vm.imageURL(for: $0, rowType: row.type) },
+                        onItemSelected: { item in
+                            if item.type == .movie {
+                                selectedItem = item
+                                return
+                            }
+                            // The episode has no page of its own yet, so the card opens its show.
+                            guard let seriesID = item.seriesId else { return }
+                            var series = JellyfinItem(seriesStub: seriesID, name: item.seriesName ?? "")
+                            series.serverID = item.serverID
+                            selectedItem = series
+                        },
+                        itemLabel: { vm.serverLabel(forItem: $0, in: row) },
+                        verbatimTitle: vm.customTitle(forRow: row.id)
+                    )
+                    .focused($focusedRowIndex, equals: idx)
+
+                case .media(let row):
+                    mediaRow(row, vm: vm)
+                        .focused($focusedRowIndex, equals: idx)
+
+                case .tags(let tagRow):
+                    TagRow(
+                        title: tagRow.type.localizedTitle,
+                        verbatimTitle: vm.customTitle(forRow: tagRow.id),
+                        tags: tagRow.tags,
+                        onTagSelected: { tagData in
+                            selectedFilter = makeGenreFilter(for: tagData.genre)
+                        }
+                    )
+                    .focused($focusedRowIndex, equals: idx)
+
+                case .discoverProviders:
+                    // Hide zero-match tiles. nil count = not yet computed, so first-run shows everything until the background precompute fills the dict and empties fade out.
+                    let visibleProviders = CatalogProviders.networks.filter { provider in
+                        let count = vm.providerItemCounts[provider.id]
+                        return count == nil || count! > 0
+                    }
+                    if !visibleProviders.isEmpty {
+                        CatalogProviderRow(
+                            titleKey: HomeRowType.discoverProviders.localizedTitle,
+                            verbatimTitle: vm.customTitle(forRow: HomeRowType.discoverProviders.rawValue),
+                            providers: visibleProviders,
+                            onSelect: { provider in
+                                selectedFilter = makeJellyfinFilter(for: provider)
+                            },
+                            backdropFor: { provider in
+                                vm.providerBackdrops[provider.id]
+                            }
+                        )
+                        .focused($focusedRowIndex, equals: idx)
+                    }
+
+                case .libraries(let libraries):
+                    if vm.surface != .mobileLibrary {
+                        LibraryRow(
+                            titleKey: HomeRowType.myMedia.localizedTitle,
+                            verbatimTitle: vm.customTitle(forRow: HomeRowType.myMedia.rawValue),
+                            libraries: libraries,
+                            label: { vm.serverLabel(forLibrary: $0) },
+                            onSelect: { library in
+                                selectedFilter = makeLibraryFilter(for: library)
+                            }
+                        )
+                        .focused($focusedRowIndex, equals: idx)
+                    }
+                }
+            }
+        }
+        .padding(.vertical, vm.surface == .mobileLibrary ? 16 : 40)
+    }
+
+    private func mediaRow(
+        _ row: HomeRowData, vm: HomeViewModel, subtitle: LocalizedStringKey? = nil,
+        onOpenSection: (() -> Void)? = nil
+    ) -> some View {
+        let cwImage = row.type.usesBackdrop
+            ? dependencies.appearancePreferences.continueWatchingImage
+            : .still
+        let rowStyle = vm.surface == .mobileHome
+            ? row.type.cardStyle
+            : ArtworkShape.style(for: row.items, default: row.type.cardStyle)
+        return HorizontalMediaRow(
+            title: row.type.localizedTitle,
+            verbatimTitle: (vm.surface == .mobileHome ? nil : vm.customTitle(forRow: row.id))
+                ?? (row.isCollectionShelf
+                ? [row.libraryName ?? "", vm.serverLabel(forRow: row)].compactMap { $0 }.joined(separator: " · ")
+                : row.type == .libraryLatest
+                ? String(
+                    format: String(
+                        localized: "home.libraryLatest.format",
+                        defaultValue: "Latest in %@"
+                    ),
+                    [row.libraryName ?? "", vm.serverLabel(forRow: row)].compactMap { $0 }.joined(separator: " · ")
+                )
+                : nil),
+            items: row.items,
+            imageURLProvider: {
+                vm.imageURL(
+                    for: $0,
+                    rowType: row.type,
+                    cwImage: cwImage,
+                    spoilerSafe: needsSpoilerSafeArtwork($0, cwImage: cwImage)
+                )
+            },
+            fallbackURLProvider: cwImage == .thumb
+                ? {
+                    vm.fallbackImageURL(
+                        for: $0,
+                        cwImage: cwImage,
+                        spoilerSafe: needsSpoilerSafeArtwork($0, cwImage: cwImage)
+                    )
+                }
+                : nil,
+            onItemSelected: { selectedItem = $0 },
+            cardStyle: rowStyle,
+            showsSeriesArtwork: cwImage != .still,
+            itemLabel: { vm.serverLabel(forItem: $0, in: row) },
+            onShowAll: showAllFilter(for: row).map { filter in { selectedFilter = filter } },
+            presentation: vm.surface == .mobileHome ? .artworkWithBadges : .standard,
+            subtitle: subtitle,
+            onOpenSection: onOpenSection,
+            showsResumeControls: vm.surface == .mobileHome && row.type == .continueWatching
+        )
+        .environment(\.dropSeries, row.type == .continueWatching || row.type == .nextUp
+            ? DropSeriesAction { item in
+                DroppedSeriesStore.drop(item, fallbackServerID: vm.serverID, scope: vm.homeScope)
+                withAnimation(.easeInOut(duration: 0.25)) { vm.removeDroppedSeries() }
+            }
+            : nil)
+        .environment(\.removeSeriesHistory, row.type == .continueWatching || row.type == .nextUp
+            ? DropSeriesAction { historyRemovalItem = $0 }
+            : nil)
+    }
+
+    #if os(iOS)
+    private func mobileHomeSections(vm: HomeViewModel) -> some View {
+        let profile = ProfileKey(serverID: vm.serverID, userID: vm.userID)
+        let profileRef = ProfileRef(serverID: profile.serverID, userID: profile.userID)
+        return LazyVStack(alignment: .leading, spacing: 26) {
+            if !vm.unreachableServerNames.isEmpty {
+                CombinedHomeNotice(serverNames: vm.unreachableServerNames)
+            }
+            mobileMediaSection(.continueWatching, row: .continueWatching, empty: "home.mobile.continue.empty", vm: vm)
+            if !dependencies.appearancePreferences.isTabHidden(.catalog) {
+                MobileHomeRequestsRow(
+                    isShown: !homeIsHidden,
+                    onOpenSection: { selectedHomeSection = .requests },
+                    onSelect: { selectedCatalogMedia = $0 }
+                )
+            }
+            mobileMediaSection(.recentlyAdded, row: .recentlyAdded, empty: "home.mobile.added.empty", vm: vm)
+            MobileHomeAssistant(
+                isShown: !homeIsHidden,
+                revision: vm.loadGeneration,
+                loadSuggestions: { try await dependencies.mobileMovieSuggestions(for: profile) },
+                imageURL: { vm.imageURL(for: $0, rowType: .recentlyAdded) },
+                onSelect: { item in
+                    guard appState.profileKey == profile, dependencies.isActiveProfile(profileRef) else { return }
+                    selectedItem = item
+                }
+            )
+            .id(profile)
+            .padding(.horizontal, LayoutMetrics.current(hSizeClass).rowInset)
+            MobileHomeRecommendations(
+                items: vm.recommendedMovies,
+                isShown: !homeIsHidden,
+                imageURL: { vm.imageURL(for: $0, rowType: .recentlyAdded) },
+                onSelect: { selectedItem = $0 },
+                onOpenSection: { selectedHomeSection = .recommendedMovies }
+            )
+            if vm.recentlyWatched.isEmpty {
+                MobileHomeEmptyRow(
+                    title: "home.mobile.watched", subtitle: MobileHomeSection.recentlyWatched.subtitle,
+                    message: "home.mobile.watched.empty",
+                    onOpenSection: { selectedHomeSection = .recentlyWatched }
+                )
+            } else {
+                HorizontalMediaRow(
+                    title: "home.mobile.watched",
+                    items: vm.recentlyWatched,
+                    imageURLProvider: historyBackdrop(for:),
+                    fallbackURLProvider: historyPoster(for:),
+                    onItemSelected: { selectedItem = $0 },
+                    cardStyle: .landscape,
+                    presentation: .artworkOnly,
+                    subtitle: MobileHomeSection.recentlyWatched.subtitle,
+                    onOpenSection: { selectedHomeSection = .recentlyWatched }
+                )
+            }
+        }
+        .padding(.top, 23)
+        .padding(.bottom, 64)
+    }
+
+    @ViewBuilder
+    private func mobileMediaSection(
+        _ section: MobileHomeSection, row type: HomeRowType, empty: LocalizedStringKey, vm: HomeViewModel
+    ) -> some View {
+        if let row = vm.rows.first(where: { $0.type == type }) {
+            mediaRow(row, vm: vm, subtitle: section.subtitle) { selectedHomeSection = section }
+        } else {
+            MobileHomeEmptyRow(title: section.title, subtitle: section.subtitle, message: empty,
+                               onOpenSection: { selectedHomeSection = section })
+        }
+    }
+
+    private func historyBackdrop(for item: JellyfinItem) -> URL? {
+        dependencies.jellyfinImageService.backdropURL(for: item, maxWidth: ImageWidth.wideCard)
+    }
+
+    private func historyPoster(for item: JellyfinItem) -> URL? {
+        dependencies.jellyfinImageService.posterURL(for: item, maxWidth: ImageWidth.wideCard)
+    }
+
+    @ViewBuilder
+    private func mobileHomePage(_ section: MobileHomeSection, vm: HomeViewModel) -> some View {
+        switch section {
+        case .continueWatching:
+            let image = dependencies.appearancePreferences.continueWatchingImage
+            MobileHomeMediaPage(
+                section: section,
+                emptyMessage: "home.mobile.continue.empty",
+                items: vm.rows.first(where: { $0.type == .continueWatching })?.items ?? [],
+                cardStyle: .landscape,
+                imageURL: {
+                    vm.imageURL(for: $0, rowType: .continueWatching, cwImage: image,
+                                spoilerSafe: needsSpoilerSafeArtwork($0, cwImage: image))
+                },
+                fallbackURL: {
+                    vm.fallbackImageURL(for: $0, cwImage: image,
+                                        spoilerSafe: needsSpoilerSafeArtwork($0, cwImage: image))
+                },
+                showsSeriesArtwork: image != .still,
+                loadItems: { await expandedHomeRow(.continueWatching, vm: vm) }
+            )
+        case .requests:
+            MobileHomeRequestsPage()
+        case .recentlyAdded:
+            MobileHomeMediaPage(
+                section: section,
+                emptyMessage: "home.mobile.added.empty",
+                items: vm.rows.first(where: { $0.type == .recentlyAdded })?.items ?? [],
+                cardStyle: .poster,
+                imageURL: { vm.imageURL(for: $0, rowType: .recentlyAdded) },
+                loadItems: { await expandedHomeRow(.recentlyAdded, vm: vm) }
+            )
+        case .recommendedMovies:
+            MobileHomeMediaPage(
+                section: section,
+                emptyMessage: "home.mobile.recommended.empty",
+                items: vm.recommendedMovies ?? [],
+                cardStyle: .poster,
+                imageURL: { vm.imageURL(for: $0, rowType: .recentlyAdded) },
+                loadItems: { await vm.loadRecommendedMovies(limit: 30) }
+            )
+        case .recentlyWatched:
+            MobileHomeMediaPage(
+                section: section,
+                emptyMessage: "home.mobile.watched.empty",
+                items: vm.recentlyWatched,
+                cardStyle: .landscape,
+                imageURL: historyBackdrop(for:),
+                fallbackURL: historyPoster(for:),
+                loadItems: { await vm.loadRecentlyWatched(limit: 60) }
+            )
+        }
+    }
+
+    private func expandedHomeRow(_ type: HomeRowType, vm: HomeViewModel) async -> [JellyfinItem]? {
+        let limit = 60
+        let config = HomeRowConfig(type: type, isEnabled: true, sortOrder: 0)
+        let rows = await vm.fetchAcrossSources(config, limit: limit)
+        guard !rows.isEmpty, !Task.isCancelled else { return nil }
+        let merged = HomeMerger.merge(
+            rows.map(\.items), type: type,
+            mergedContinueWatching: HomeRowConfig.mergeContinueWatchingNextUp(scope: vm.homeScope),
+            limit: limit
+        )
+        return Array(merged.prefix(limit))
+    }
+
+    @ViewBuilder
+    private func mobileLibrary(vm: HomeViewModel) -> some View {
+        let appearance = dependencies.appearancePreferences
+        let pinOrder = TabOrder.arrange(appearance.pinnedLibraryTabs.map(ShellTab.library), by: appearance.tabOrder)
+        let pins = pinOrder.compactMap { tab -> String? in
+            if case .library(let pin) = tab { pin.originKey } else { nil }
+        }
+        let tiles = vm.myMediaTiles.filter { MyMediaLibraries.aggregateType($0) != .series }
+        let libraries = pins.compactMap { key in tiles.first { $0.originKey == key } }
+            + tiles.filter { !pins.contains($0.originKey) }
+
+        let library = libraries.first(where: { $0.originKey == selectedLibraryKey })
+            ?? libraries.first(where: { $0.libraryType == .movies })
+            ?? libraries.first
+        let anime = JellyfinGenre.anime()
+        let animeID = LibraryGridSelector.animeID
+        let downloadsID = LibraryGridSelector.downloadsID
+        let showsAnime = selectedLibraryKey == animeID
+        let showsDownloads = showsSelectedDownloads || (!showsAnime && library == nil && !vm.isLoading)
+        let selector = LibraryGridSelector(
+            selectedID: showsDownloads ? downloadsID : showsAnime ? animeID : library?.originKey ?? "",
+            libraries: libraries.map {
+                LibraryGridSelector.Entry(id: $0.originKey, title: $0.name, serverName: vm.serverLabel(forLibrary: $0))
+            } + [
+                LibraryGridSelector.Entry(id: animeID, title: anime.name, serverName: nil),
+                LibraryGridSelector.Entry(id: downloadsID, title: String(localized: "library.mobile.downloads"), serverName: nil),
+            ],
+            onSelect: { selectedLibraryKey = $0 },
+            onEdit: { showsLibrarySettings = true }
+        )
+
+        if showsDownloads {
+            DownloadsView(librarySelector: selector)
+        } else if let filter = showsAnime ? makeGenreFilter(for: anime) : library.map(makeLibraryFilter(for:)) {
+            FilteredGridView(
+                title: filter.title,
+                query: filter.query,
+                cacheScope: filter.cacheScope,
+                sortScope: filter.sortScope,
+                hidesAudioPlaylists: filter.hidesAudioPlaylists,
+                sources: filter.sources,
+                isTabRoot: true,
+                librarySelector: selector
+            )
+            .id(selector.selectedID)
+            .id(filter.query.collapseBoxSetItems)
+            .environment(\.serverSession, filter.serverID.map { dependencies.sessionRegistry.session(forServerID: $0) })
+        } else {
+            loadingContent
+        }
+    }
+    #endif
+
+    private var showsSelectedDownloads: Bool {
+        #if os(iOS)
+        showsLibrary && selectedLibraryKey == LibraryGridSelector.downloadsID
+        #else
+        false
+        #endif
     }
 
     /// Pairs a tile key with the session; nil before a user is resolved, which leaves the grid uncached rather than caching under a guess.
@@ -754,21 +1049,12 @@ struct HomeView: View {
         )
     }
 
-    private func makeFilter(for tag: TagCardData, type: HomeRowType) -> FilterDestination {
+    private func makeGenreFilter(for genre: JellyfinGenre) -> FilterDestination {
         FilterDestination(
-            title: tag.name,
-            query: ItemQuery(
-                includeItemTypes: [.movie, .series],
-                sortBy: "SortName",
-                sortOrder: "Ascending",
-                limit: 50,
-                genres: [tag.name],
-                // Mirrors precomputeGenreCaches, which pre-warms this exact cache key.
-                fields: JellyfinEndpoint.homeRowFields
-            ),
-            // Without a cache scope FilteredGridView.init falls to the empty-state branch with isLoading=true on every visit (the brief flash on opening a genre tile). Tag name is a stable enough key, once the session is in the scope: "Action" is the same name on every server.
-            cacheScope: homeTileScope(FilterCacheKey.Home.genre(name: tag.name)),
-            sortScope: sortScopeID.map { LibrarySortScope.genre(name: tag.name, scope: $0) },
+            title: genre.name,
+            query: genre.browseQuery(limit: 50),
+            cacheScope: homeTileScope(FilterCacheKey.Home.genre(name: genre.name)),
+            sortScope: sortScopeID.map { LibrarySortScope.genre(name: genre.name, scope: $0) },
             sources: combinedSources
         )
     }

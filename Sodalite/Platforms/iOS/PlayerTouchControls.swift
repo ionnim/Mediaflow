@@ -1,33 +1,66 @@
 import SwiftUI
 import AetherEngine
 
-/// Purpose-built touch controls for the iOS/iPadOS player. Custom, tinted, matching the tvOS look,
-/// but designed for touch (no focus model): top bar (close + title), a bottom block with a drag
-/// scrubber, a centered play/pause, and a tinted icon row whose items open compact tinted pickers.
-/// Drives the shared PlayerViewModel directly; the screen gestures live in PlayerGestureCatcher below.
+/// Fullscreen touch controls for iPhone and iPad. Picture gestures are mounted underneath.
 struct PlayerTouchControls: View {
     let viewModel: PlayerViewModel
     let onDismiss: () -> Void
+    var onMinimize: (() -> Void)? = nil
     let tintColor: Color
+    var isLandscape = false
+    var showsControls = true
+    var showsNextEpisodeInFooter = true
+    var chromeInsets: EdgeInsets = .init()
+    var centerOffset: CGSize = .zero
     var episodeImageURL: (JellyfinItem) -> URL? = { _ in nil }
     var chapterThumbnail: (Int) async -> CGImage? = { _ in nil }
-    /// Drawn between the top bar and the bottom block. Only the folded iPhone Duo panel fills it (with
-    /// the subtitle lines); over the picture that space stays empty so the picture shows through.
+    /// The channel strip, when the controls have their own panel below the iPhone Duo fold.
     var centerContent: AnyView? = nil
 
     @State private var activePicker: PickerKind?
+    @State private var revealedItemID: String?
+    @State private var synopsisContentHeight: CGFloat?
     @Environment(\.horizontalSizeClass) private var hSizeClass
     private var isPad: Bool { hSizeClass == .regular }
 
-    private enum PickerKind: Identifiable {
-        case audio, subtitle, secondarySubtitle, quality, speed, picture, episodes, chapters
-        var id: Int { hashValue }
+    private enum PickerKind: Hashable {
+        case mediaOptions, audio, subtitle, secondarySubtitle, quality, speed
+        case audioSpeakers, audioDialogue, audioDialogueLevel, audioNightMode, audioDelay
+        case details, episodes, scenes
+
+        var isInformation: Bool { self == .details || self == .episodes || self == .scenes }
+
+        var isAudioPicker: Bool {
+            switch self {
+            case .audio, .audioSpeakers, .audioDialogue, .audioDialogueLevel, .audioNightMode, .audioDelay: true
+            default: false
+            }
+        }
+
+        var title: LocalizedStringResource {
+            switch self {
+            case .mediaOptions: "player.moreOptions"
+            case .audio: "player.audio"
+            case .audioSpeakers: "settings.playback.speakers"
+            case .audioDialogue: "settings.playback.dialogueBoost"
+            case .audioDialogueLevel: "player.audio.dialogueLevel"
+            case .audioNightMode: "settings.playback.nightMode"
+            case .audioDelay: "settings.playback.audioDelay"
+            case .subtitle, .secondarySubtitle: "player.subtitles"
+            case .quality: "settings.playback.quality"
+            case .speed: "playerControls.control.speed"
+            case .episodes: "player.episodes"
+            case .details: "player.details"
+            case .scenes: "player.scenes"
+            }
+        }
     }
 
     private var tint: Color { tintColor }
+    private var controls: PlayerControlsLayout { viewModel.preferences.playerControls }
 
     /// Window-safe content width minus the given horizontal margin per side; UIKit truth, immune to
-    /// the corrupt SwiftUI safe rect (see the fixed-width comment in body). nil (no window yet) lets
+    /// the corrupt SwiftUI safe rect used by AVKit. nil (no window yet) lets
     /// .frame(width:) fall through to flexible layout.
     static func chromeContentWidth(margin: CGFloat) -> CGFloat? {
         let window = UIApplication.shared.connectedScenes
@@ -43,356 +76,451 @@ struct PlayerTouchControls: View {
     }
 
     var body: some View {
-        // No safe-area-aware constructs anywhere in here: this subtree sits in controlsOverlay's
-        // absolute-geometry wrapper, which applies the window insets as plain padding, because the
-        // AVKit hosting pipeline serves corrupt insets in portrait (Sodalite#15 portrait clip). The
-        // bottom scrim lives in that wrapper for the same reason (it needs to full-bleed).
         ZStack {
-            VStack(spacing: 0) {
-                topBar
-                if let centerContent {
-                    centerContent
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    Spacer()
-                }
-                bottomBlock
+            // Only the controls and panels are inset. The backdrop fills the player viewport.
+            if showsControls && activePicker?.isInformation == true {
+                pickerBackdrop
             }
-            // FIXED width instead of horizontal padding (Sodalite#15 portrait clip): inside AVKit,
-            // flexible children balloon symmetrically into a corrupt safe rect for the first seconds
-            // after open/rotation in portrait, regardless of node type (measured at every level).
-            // The balloon stays centered on the screen, so a fixed-width child computed from UIKit
-            // truth lands correctly in both the corrupt and the healthy state.
-            .frame(width: Self.chromeContentWidth(margin: isPad ? 40 : 20))
-            .padding(.vertical, isPad ? 28 : 14)
 
-            if let picker = activePicker {
-                // Tap-catching scrim that closes only the picker.
-                Color.black.opacity(0.001)
-                    .onTapGesture { activePicker = nil }
-                pickerPanel(picker)
+            insetChrome(playerChrome)
+                .allowsHitTesting(!showsControls || activePicker?.isInformation != false)
+                .accessibilityHidden(showsControls && activePicker?.isInformation == false)
+
+            if showsControls, let picker = activePicker, !picker.isInformation {
+                pickerBackdrop
+                insetChrome(pickerPanel(picker))
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .tint(tint)
         .foregroundStyle(.white)
-        // Keep the controls up while a picker is open; re-arm the auto-hide when it closes.
+        .environment(\.colorScheme, .dark)
+        .accessibilityAction(.escape) { activePicker = nil }
         .onChange(of: activePicker) { _, newValue in
-            viewModel.audioPanelOpen = newValue == .audio
+            viewModel.audioPanelOpen = newValue?.isAudioPicker == true
             if newValue == nil { viewModel.scheduleControlsHide() }
             else { viewModel.cancelControlsHide() }
         }
-        // The subtitle-delete confirmation dialog + error alert live on PlayerOverlayView's root, NOT
-        // here: presentation modifiers are safe-area-aware, and any such node in this subtree re-applies
-        // the corrupt portrait insets AVKit's hosting serves (Sodalite#15 portrait clip).
+        .onChange(of: showsControls) { _, visible in
+            if !visible { activePicker = nil }
+        }
+        .onChange(of: viewModel.item.id) { activePicker = nil }
+        .onDisappear { viewModel.audioPanelOpen = false }
+    }
+
+    private func insetChrome<Content: View>(_ content: Content) -> some View {
+        content
+            .frame(width: Self.chromeContentWidth(margin: isPad ? 32 : 16))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(chromeInsets)
+    }
+
+    private var playerChrome: some View {
+        ZStack {
+            if showsControls && activePicker?.isInformation != true && centerContent == nil {
+                playPauseButton(size: isPad ? 76 : 64)
+                    .offset(x: centerOffset.width, y: centerOffset.height)
+            }
+            VStack(spacing: 0) {
+                topBar
+                if showsControls {
+                    if let picker = activePicker, picker.isInformation {
+                        informationPanel(picker)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                    } else {
+                        if let centerContent {
+                            VStack(spacing: 4) {
+                                playPauseButton(size: 44)
+                                centerContent
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else {
+                            Spacer(minLength: 0)
+                        }
+                        bottomBlock
+                    }
+                } else {
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+    }
+
+    private var pickerBackdrop: some View {
+        Color.black.opacity(0.28)
+            .onTapGesture { activePicker = nil }
+            .accessibilityHidden(true)
     }
 
     // MARK: - Top bar
 
     private var topBar: some View {
-        HStack(alignment: .top, spacing: 12) {
-            // Defer to the next runloop: dismissing the presenting modal synchronously from inside
-            // this SwiftUI button (a child of that modal) leaves it half-closed (stream stops, modal
-            // stays). Deferring lets the tap handler return first, then the dismiss completes.
-            Button { DispatchQueue.main.async { onDismiss() } } label: {
-                Image(systemName: "xmark")
-                    .font(.headline.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .padding(11)
-                    .background(.ultraThinMaterial, in: Circle())
-                    .contentShape(Circle())
+        VStack(alignment: .trailing, spacing: 5) {
+            HStack(alignment: .center, spacing: 0) {
+                leadingActions
+                Spacer(minLength: 8)
+                volumeControl
             }
-            .buttonStyle(.plain)
+            HStack(spacing: 8) {
+                if let speedIndex = viewModel.visibleSpeedIndex {
+                    SpeedBadge(index: speedIndex)
+                }
+                if showsControls && viewModel.videoFormat != .sdr {
+                    VideoFormatBadge(format: viewModel.videoFormat, compact: true)
+                }
+            }
+            .allowsHitTesting(false)
+        }
+        .padding(.top, isPad ? 16 : 8)
+    }
 
-            VStack(alignment: .leading, spacing: 3) {
-                Text(titleText)
-                    .font(.headline)
-                    .foregroundStyle(.white)
+    private var leadingActions: some View {
+        HStack(spacing: 8) {
+            closeButton
+            topActions
+        }
+        .opacity(showsControls ? 1 : 0)
+        .allowsHitTesting(showsControls)
+        .accessibilityHidden(!showsControls)
+    }
+
+    private var volumeControl: some View {
+        let visible = showsControls || viewModel.showsVolumeFeedback
+        return PlayerVolumeSlider(value: viewModel.systemVolume, setValue: viewModel.setVolume) { isEditing in
+            if isEditing {
+                if !showsControls { viewModel.showControlsTemporarily() }
+                viewModel.cancelControlsHide()
+            } else if activePicker == nil {
+                viewModel.scheduleControlsHide()
+            }
+        }
+        .frame(minWidth: 72, maxWidth: isLandscape ? (isPad ? 188 : 160) : 120)
+        .layoutPriority(1)
+        .opacity(visible ? 1 : 0)
+        .allowsHitTesting(visible)
+        .accessibilityHidden(!visible)
+        .animation(.easeInOut(duration: 0.2), value: visible)
+    }
+
+    private var titleLines: PlayerTitleLines {
+        PlayerTitleLines(item: viewModel.item, spoilerPolicy: viewModel.spoilerPolicy, includesMetadata: false)
+    }
+
+    private var title: some View {
+        let lines = titleLines
+        return VStack(alignment: .leading, spacing: 2) {
+            if let episode = lines.subtitle {
+                Text(episode)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.82))
                     .lineLimit(1)
-                if let sub = subtitleText {
-                    Text(sub)
-                        .font(.subheadline)
-                        .foregroundStyle(.white.opacity(0.7))
-                        .lineLimit(1)
-                }
             }
-            Spacer()
-            // Right column: action buttons up top, format badge right-aligned underneath them (echoes
-            // tvOS's free-floating top-right badge). Kept out of both the button row and the title's
-            // metadata line, each of which the fixed-width badge starved on a narrow phone (it always
-            // won its row and crushed whatever shared it).
-            VStack(alignment: .trailing, spacing: 8) {
-                HStack(spacing: 12) {
-                    // The viewer's arrangement (Sodalite#194); the iPad has no rotation lock to show.
-                    ForEach(controls.visibleControls(in: .topBar), id: \.self) { control in
-                        topBarButton(control)
-                    }
-                }
-                if viewModel.preferences.showPlayerClock || viewModel.videoFormat != .sdr {
-                    HStack(spacing: 8) {
-                        // Sodalite#251. The player hides the status bar, so this is the only clock. Under the
-                        // buttons rather than beside them: there, a phone in portrait cut the title to a word.
-                        if viewModel.preferences.showPlayerClock {
-                            PlayerClockText()
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.white)
-                                .fixedSize()
-                        }
-                        if viewModel.videoFormat != .sdr {
-                            VideoFormatBadge(format: viewModel.videoFormat, compact: true)
-                        }
-                    }
-                }
-            }
+            Text(lines.header)
+                .font(.title3.weight(.bold))
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .allowsHitTesting(false)
+    }
+
+    private var closeButton: some View {
+        glassIcon("xmark", label: Text("player.mini.close")) {
+            // Let the button's event return before dismissing its hosting controller.
+            DispatchQueue.main.async { onDismiss() }
         }
     }
 
-    private var controls: PlayerControlsLayout { viewModel.preferences.playerControls }
+    private var topActions: some View {
+        HStack(spacing: 0) {
+            ForEach(controls.visibleControls(in: .topBar), id: \.self) { control in
+                topBarButton(control)
+            }
+            if let onMinimize {
+                glassIcon("pip.enter", label: Text("player.minimize"), grouped: true) {
+                    DispatchQueue.main.async { onMinimize() }
+                }
+            }
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .glassEffect(.regular.interactive(), in: .capsule)
+    }
 
     @ViewBuilder
     private func topBarButton(_ control: PlayerControl) -> some View {
         switch control {
         case .rotationLock where PlayerOrientation.isPhone:
-            rotationLockButton
+            let locked = viewModel.preferences.playerRotationLocked
+            glassIcon(locked ? "lock.rotation" : "lock.open.rotation",
+                      label: Text("playerControls.control.rotationLock"), active: locked, grouped: true) {
+                viewModel.preferences.playerRotationLocked = !locked
+                if locked { PlayerOrientation.follow() }
+                else { PlayerOrientation.lockToCurrent() }
+            }
+            .accessibilityValue(Text(locked ? "common.on" : "common.off"))
         case .childLock:
-            childLockButton
+            glassIcon("lock.fill", label: Text("player.lock.engage"), grouped: true, action: viewModel.lockInput)
         case .airPlay:
-            // Auto-PiP (swipe-Home) is AVKit's own; no manual button (a custom AVPictureInPictureController
-            // breaks AVKit's auto-PiP and can't survive backgrounding). AirPlay button for discoverability.
             AirPlayRouteButton(tint: .white)
                 .frame(width: 44, height: 44)
-                .background(.ultraThinMaterial, in: Circle())
+                .accessibilityLabel(Text("playerControls.control.airPlay"))
         default:
             EmptyView()
         }
     }
 
-    /// System-rotation-lock style toggle: open = follow device rotation, closed = pin the orientation
-    /// the user is holding. Remembered across sessions (PlaybackPreferences.playerRotationLocked).
-    /// The engaged lock fills the circle with the tint (Control Center pattern); the two padlock
-    /// glyphs alone are too similar to read as an on/off state.
-    private var rotationLockButton: some View {
-        let locked = viewModel.preferences.playerRotationLocked
-        return Button {
-            if locked {
-                viewModel.preferences.playerRotationLocked = false
-                PlayerOrientation.follow()
-            } else {
-                viewModel.preferences.playerRotationLocked = true
-                PlayerOrientation.lockToCurrent()
-            }
-        } label: {
-            Image(systemName: locked ? "lock.rotation" : "lock.open.rotation")
-                .font(.headline.weight(.semibold))
-                .foregroundStyle(.white)
-                .frame(width: 44, height: 44)
-                .background(
-                    Circle().fill(locked ? AnyShapeStyle(tint) : AnyShapeStyle(.ultraThinMaterial))
-                )
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
+    private func playPauseButton(size: CGFloat) -> some View {
+        glassIcon(viewModel.isPlaying ? "pause.fill" : "play.fill",
+                  label: Text(viewModel.isPlaying ? "player.mini.pause" : "player.mini.play"),
+                  size: size, action: viewModel.togglePlayPause)
     }
 
-    /// Child lock: one tap disables all touch input (PlayerLockOverlay takes over). A plain lock.fill
-    /// padlock; the rotation lock beside it is lock.rotation (with the circular arrow), so the two
-    /// stay distinguishable. Released only by the hold-to-unlock control in the overlay.
-    private var childLockButton: some View {
-        Button {
-            viewModel.lockInput()
-        } label: {
-            Image(systemName: "lock.fill")
-                .font(.headline.weight(.semibold))
-                .foregroundStyle(.white)
-                .frame(width: 44, height: 44)
-                .background(Circle().fill(.ultraThinMaterial))
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(Text("player.lock.engage"))
-    }
-
-    private var titleLines: PlayerTitleLines { PlayerTitleLines(item: viewModel.item, spoilerPolicy: viewModel.spoilerPolicy) }
-
-    private var titleText: String { titleLines.header }
-
-    private var subtitleText: String? { titleLines.subtitle }
-
-    // MARK: - Bottom block
+    // MARK: - Bottom controls
 
     private var bottomBlock: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 6) {
+            PlayerNoticeBanner(text: viewModel.transientNotice)
+                .allowsHitTesting(false)
             if viewModel.isScrubbing, let image = viewModel.scrubPreview.previewImage {
                 Image(decorative: image, scale: 1.0)
                     .resizable()
                     .aspectRatio(contentMode: .fit)
-                    .frame(height: isPad ? 150 : 110)
+                    .frame(height: isLandscape ? (isPad ? 112 : 76) : (isPad ? 150 : 110))
                     .clipShape(RoundedRectangle(cornerRadius: 10))
                     .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.Theme.hairline, lineWidth: 1))
+                    .frame(maxWidth: .infinity, alignment: isLandscape ? .leading : .center)
+                    .allowsHitTesting(false)
             }
 
-            iconRow
+            title
 
-            // A pre-roll plays under the movie's item: its scrubber and times would be the movie's (Sodalite#244).
+            // A pre-roll plays under the movie's item, whose duration belongs to the movie.
             if !viewModel.isPlayingPreroll {
+                timeline
+            }
+
+            footer
+        }
+        .padding(.bottom, isPad ? 10 : 6)
+    }
+
+    @ViewBuilder
+    private var timeline: some View {
+        if viewModel.isLiveSession {
+            LiveRailLabels(viewModel: viewModel)
+            LiveNextUpLine(viewModel: viewModel)
+        }
+
+        if isLandscape && !viewModel.isLiveSession {
+            HStack(spacing: 10) {
+                timelineClock(positionLabel)
                 scrubber
+                timelineClock(viewModel.totalTime)
             }
-
-            // Sodalite#104: the same programme framing the ten-foot bar carries, in the type scale
-            // this one already gives its two time slots. Both read one implementation.
-            if viewModel.isLiveSession {
-                LiveRailLabels(viewModel: viewModel)
-                LiveNextUpLine(viewModel: viewModel)
-            }
-
+        } else {
             HStack {
-                // A live session has no elapsed time worth reading and no remaining time at all,
-                // so the two slots carry the live vocabulary the tvOS bar uses: the distance from
-                // the edge on the left, the LIVE pill on the right. They used to print seconds
-                // since the tune and a permanent -00:00 (Sodalite#104).
-                Text(viewModel.isLiveSession ? viewModel.livePositionLabel : viewModel.currentTime)
-                    .font(.caption).monospacedDigit().foregroundStyle(.white.opacity(0.75))
-                    .opacity(viewModel.isPlayingPreroll ? 0 : 1)
-                Spacer()
-                Button { viewModel.togglePlayPause() } label: {
-                    Image(systemName: viewModel.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 30, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 60, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
+                timelineClock(positionLabel)
                 Spacer()
                 if viewModel.isLiveSession {
-                    liveBadge
+                    LiveBadge(isAtLiveEdge: viewModel.isAtLiveEdge, horizontalPadding: 10, verticalPadding: 5)
                 } else {
-                    Text(viewModel.remainingTime)
-                        .font(.caption).monospacedDigit().foregroundStyle(.white.opacity(0.75))
-                        .opacity(viewModel.isPlayingPreroll ? 0 : 1)
+                    timelineClock(viewModel.totalTime)
                 }
             }
+            .accessibilityHidden(true)
+            .allowsHitTesting(false)
 
-            // Sodalite#251: its own line under the remaining time. Beside it, the wider right label
-            // would push the play button off centre. The line holds its room while there is no
-            // estimate (a pre-roll, the last second), so the controls above it do not jump.
-            if viewModel.preferences.showPlayerClock, !viewModel.isLiveSession {
-                HStack {
-                    Spacer()
-                    PlayerEndTimeText(viewModel: viewModel, reservesSpace: true)
-                        .font(.caption2)
-                        .foregroundStyle(.white.opacity(0.6))
-                }
+            scrubber
                 .padding(.top, -10)
-            }
         }
     }
 
-    // MARK: - Icon row
+    private func timelineClock(_ text: String) -> some View {
+        Text(text)
+            .font(.caption.weight(.medium).monospacedDigit())
+            .fixedSize()
+            .accessibilityHidden(true)
+            .allowsHitTesting(false)
+    }
 
-    // FlowLayout, not HStack: eight fixed 44pt targets with 20pt gaps need 492pt and the portrait
-    // chrome is 362pt, so the row clipped at both edges. Balanced so a wrap never leaves one lonely
-    // icon under a full row. Landscape and iPad still measure to a single row.
-    private var iconRow: some View {
-        FlowLayout(alignment: .center, spacing: isPad ? 28 : 20, balanced: true) {
-            // The prompts lead, outside the viewer's arrangement, as on tvOS (Sodalite#194).
-            if viewModel.isLiveSession && !viewModel.isAtLiveEdge {
-                returnToLiveButton
-            }
-            if viewModel.activeSkipSegment != nil {
-                iconButton("forward.end.fill") { viewModel.skipActiveSegment() }
-            }
-            // One list for both session kinds: the touch bar has never had a live row of its own.
-            // None of them during a pre-roll: tracks, chapters, quality and Restart all act on the movie.
-            if !viewModel.isPlayingPreroll {
-                ForEach(controls.visibleControls(in: .transport), id: \.self) { control in
-                    iconRowButton(control)
+    private var positionLabel: String {
+        if viewModel.isLiveSession { return viewModel.livePositionLabel }
+        return viewModel.isScrubbing ? viewModel.scrubTime : viewModel.currentTime
+    }
+
+    // MARK: - Footer actions
+
+    private var visibleTransportControls: [PlayerControl] { controls.visibleControls(in: .transport) }
+
+    private var offersEpisodes: Bool {
+        viewModel.item.type == .episode && !viewModel.seasonEpisodes.isEmpty
+            && controls.isVisible(.episodes, in: .transport)
+    }
+
+    private var offersScenes: Bool {
+        viewModel.chapters.count > 1 && controls.isVisible(.chapters, in: .transport)
+    }
+
+    var mediaOptions: [PlayerControl] {
+        visibleTransportControls.filter { mediaPicker(for: $0) != nil }
+    }
+
+    private var footer: some View {
+        let media = mediaOptions
+        return GlassEffectContainer(spacing: 6) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    HStack(spacing: 8) { informationButtons }
+                    Spacer(minLength: 8)
+                    HStack(spacing: 8) { transportButtons(media: media) }
+                }
+                FlowLayout(alignment: .leading, spacing: 8) {
+                    informationButtons
+                    transportButtons(media: media)
                 }
             }
         }
     }
 
     @ViewBuilder
-    private func iconRowButton(_ control: PlayerControl) -> some View {
-        switch control {
-        case .restart where !viewModel.isLiveSession:
-            iconButton("arrow.counterclockwise") { viewModel.restartFromBeginning() }
-                .accessibilityLabel(Text("player.restart"))
-        case .episodes where viewModel.seasonEpisodes.count > 1:
-            iconButton("list.bullet") { activePicker = .episodes }
-        // Gated on chapter data alone (it used to vanish on any series episode), and on a split-bar
-        // glyph so it never reads as the episode list it can now stand next to.
-        case .chapters where viewModel.chapters.count > 1:
-            iconButton("rectangle.split.3x1") { activePicker = .chapters }
-        case .audio where !viewModel.displayAudioTracks.isEmpty:
-            iconButton("speaker.wave.2") { activePicker = .audio }
-        case .subtitles where !viewModel.displaySubtitleStreams.isEmpty || viewModel.supportsSubtitleSearch:
-            iconButton("captions.bubble") { activePicker = .subtitle }
-        case .quality where viewModel.supportsQualityChoice:
-            iconButton("dial.medium") { activePicker = .quality }
-        case .speed:
-            iconButton("gauge.with.needle") { activePicker = .speed }
-        // Sodalite#156: picture mode sets videoGravity on this device's layer, which nobody is
-        // looking at while the picture plays on a receiver or an external display.
-        case .picture where ExternalPlaybackPresentation.localPictureControlsApply(
-            destination: viewModel.externalPlaybackDestination):
-            iconButton(pictureIcon) { activePicker = .picture }
-        case .upscaling where viewModel.upscaleToggleState != nil:
-            iconButton(viewModel.upscaleChipIcon, active: viewModel.upscaleToggleState != .off) {
-                viewModel.toggleUpscaling()
+    private var informationButtons: some View {
+        if !viewModel.isPlayingPreroll {
+            informationButton(.details)
+            if offersEpisodes { informationButton(.episodes) }
+            if offersScenes { informationButton(.scenes) }
+        }
+    }
+
+    @ViewBuilder
+    private func transportButtons(media: [PlayerControl]) -> some View {
+        if viewModel.isLiveSession && !viewModel.isAtLiveEdge {
+            returnToLiveButton
+        }
+        if let segment = viewModel.activeSkipSegment {
+            glassIcon("forward.end.fill", label: Text(segment.kind.buttonLabel)) {
+                viewModel.skipActiveSegment()
+                viewModel.showControlsTemporarily()
             }
-            .accessibilityLabel(Text(viewModel.upscaleChipLabel))
+        }
+        if showsNextEpisodeInFooter, viewModel.showNextEpisodeOverlay, let next = viewModel.nextEpisode {
+            nextEpisodeButton(next)
+        }
+        if !viewModel.isPlayingPreroll {
+            ForEach(visibleTransportControls, id: \.self) { control in
+                if media.contains(control) {
+                    if control == media.first { mediaButtons(media) }
+                } else {
+                    footerButton(control)
+                }
+            }
+        }
+    }
+
+    private func nextEpisodeButton(_ item: JellyfinItem) -> some View {
+        let countdown = NextEpisodeCountdown.ringTarget(
+            remaining: viewModel.isCountdownActive ? viewModel.nextEpisodeCountdown : 0,
+            total: viewModel.nextEpisodeCountdownTotal)
+        return Button {
+            Task { await viewModel.playNextEpisode() }
+        } label: {
+            HStack(spacing: 8) {
+                CountdownRingIcon(progress: countdown, diameter: 18)
+                    .accessibilityHidden(true)
+                Text(NextEpisodePill.label(for: item))
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 12)
+            .frame(minHeight: 44)
+            .contentShape(Capsule())
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .capsule)
+    }
+
+    @ViewBuilder
+    private func mediaButtons(_ media: [PlayerControl]) -> some View {
+        if isLandscape {
+            HStack(spacing: 2) {
+                ForEach(media, id: \.self) { control in
+                    glassIcon(PlayerControlsSettingsView.symbol(for: control),
+                              label: Text(PlayerControlsSettingsView.label(for: control)), grouped: true) {
+                        activePicker = mediaPicker(for: control)
+                    }
+                }
+            }
+            .padding(.horizontal, 2)
+            .glassEffect(.regular.interactive(), in: .capsule)
+        } else {
+            glassIcon("ellipsis", label: Text("player.moreOptions")) { activePicker = .mediaOptions }
+        }
+    }
+
+    private func mediaPicker(for control: PlayerControl) -> PickerKind? {
+        switch control {
+        case .audio where !viewModel.displayAudioTracks.isEmpty: .audio
+        case .subtitles where !viewModel.displaySubtitleStreams.isEmpty || viewModel.supportsSubtitleSearch: .subtitle
+        case .speed: .speed
+        case .quality where viewModel.supportsQualityChoice: .quality
+        default: nil
+        }
+    }
+
+    @ViewBuilder
+    private func footerButton(_ control: PlayerControl) -> some View {
+        let label = Text(PlayerControlsSettingsView.label(for: control))
+        let symbol = PlayerControlsSettingsView.symbol(for: control)
+        switch control {
+        case .upscaling where viewModel.upscaleToggleState != nil:
+            glassIcon(viewModel.upscaleChipIcon, label: Text(viewModel.upscaleChipLabel),
+                      active: viewModel.upscaleToggleState != .off) {
+                viewModel.toggleUpscaling()
+                viewModel.showControlsTemporarily()
+            }
         case .stats:
-            iconButton("info.circle", active: viewModel.showStatsOverlay) {
+            glassIcon(symbol, label: label, active: viewModel.showStatsOverlay) {
                 viewModel.showStatsOverlay.toggle()
+                viewModel.showControlsTemporarily()
             }
         default:
             EmptyView()
         }
     }
 
-    private func iconButton(_ systemImage: String, active: Bool = false, action: @escaping () -> Void) -> some View {
-        Button { action(); viewModel.showControlsTemporarily() } label: {
-            Image(systemName: systemImage)
-                .font(.title3)
-                .foregroundStyle(active ? tint : .white)
-                .frame(width: 44, height: 40)
+    private func glassIcon(_ symbol: String, label: Text, active: Bool = false,
+                           size: CGFloat = 44, grouped: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: size > 44 ? 28 : 17, weight: .semibold))
+                .foregroundStyle(.white)
+                .background {
+                    if grouped && active {
+                        Circle().fill(tint.opacity(0.65)).frame(width: 36, height: 36)
+                    }
+                }
+                .frame(width: size, height: size)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .glassEffect(grouped ? .identity : .regular.tint(active ? tint : nil).interactive(), in: .circle)
+        .accessibilityLabel(label)
     }
 
-    /// The same pill the tvOS bar carries, in this bar's metrics.
-    private var liveBadge: some View {
-        LiveBadge(isAtLiveEdge: viewModel.isAtLiveEdge, horizontalPadding: 10, verticalPadding: 5)
-    }
-
-    /// The affordance tvOS offers as a focusable pill, with its label: a bare glyph in a row of
-    /// eight is not something anyone finds while the channel sits thirty seconds behind live.
     private var returnToLiveButton: some View {
         Button {
             viewModel.returnToLiveEdge()
             viewModel.showControlsTemporarily()
         } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "forward.end.alt.fill")
-                    .font(.subheadline)
-                Text("livetv.returnToLive")
-                    .font(.footnote.weight(.semibold))
-                    .lineLimit(1)
-            }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 14)
-            .frame(height: 40)
-            .background(Capsule().fill(.tint))
-            .contentShape(Capsule())
+            Label("livetv.returnToLive", systemImage: "forward.end.alt.fill")
+                .font(.footnote.weight(.semibold))
+                .lineLimit(1)
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14)
+                .frame(minHeight: 44)
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-    }
-
-    private var pictureIcon: String {
-        switch viewModel.pictureMode {
-        case .original: return "rectangle.ratio.16.to.9"
-        case .fill: return "rectangle.expand.vertical"
-        }
+        .glassEffect(.regular.tint(tint).interactive(), in: .capsule)
     }
 
     // MARK: - Scrubber
@@ -405,7 +533,7 @@ struct PlayerTouchControls: View {
             // numbers come from the view model, so this bar and the tvOS one cannot drift apart.
             let live = viewModel.isLiveSession
             let frac = CGFloat(live ? viewModel.liveDisplayedProgress : viewModel.displayedProgress)
-            let knobX = max(0, min(width, width * frac))
+            let playheadX = max(0, min(width, width * frac))
             let bufferedX = max(0, min(width, width * CGFloat(viewModel.bufferedProgress)))
             let rail = viewModel.liveRail
             let availableX = max(0, min(width, width * CGFloat(rail.availableFrom)))
@@ -421,35 +549,30 @@ struct PlayerTouchControls: View {
                         Capsule().fill(.black.opacity(0.55)).frame(width: availableX, height: 6)
                     }
                     // Recorded and not yet watched.
-                    if edgeX > knobX {
+                    if edgeX > playheadX {
                         Capsule().fill(.white.opacity(0.4))
-                            .frame(width: edgeX - knobX, height: 6)
-                            .offset(x: knobX)
+                            .frame(width: edgeX - playheadX, height: 6)
+                            .offset(x: playheadX)
                     }
-                } else if bufferedX > knobX {
+                } else if bufferedX > playheadX {
                     Capsule().fill(.white.opacity(0.4)).frame(width: bufferedX, height: 6)
                 }
                 if live {
-                    // Quarter-hour marks, above the track and below the watched fill so they melt
-                    // into the tint behind the playhead, as the chapter ticks do on a stored title.
+                    // Quarter-hour marks sit under the played portion of the live rail.
                     ForEach(viewModel.liveRailBlock.quarterHourFractions, id: \.self) { fraction in
                         Capsule().fill(.white.opacity(0.55))
                             .frame(width: 2, height: 10)
                             .offset(x: width * CGFloat(fraction) - 1)
                     }
                 }
-                Capsule().fill(tint)
-                    .frame(width: max(0, knobX - fillFrom), height: 6)
+                Capsule().fill(.white)
+                    .frame(width: max(0, playheadX - fillFrom), height: 6)
                     .offset(x: fillFrom)
                 if live {
                     // The live edge where it actually is inside the block.
-                    Capsule().fill(tint).frame(width: 3, height: 14)
-                        .offset(x: min(edgeX, width - 3))
+                    Capsule().fill(.white).frame(width: 3, height: 14)
+                        .offset(x: max(0, min(edgeX, width - 3)))
                 }
-                Circle().fill(tint)
-                    .frame(width: viewModel.isScrubbing ? 22 : 16, height: viewModel.isScrubbing ? 22 : 16)
-                    .offset(x: knobX - (viewModel.isScrubbing ? 11 : 8))
-                    .shadow(color: .black.opacity(0.4), radius: 3, y: 1)
             }
             .frame(maxHeight: .infinity)
             .contentShape(Rectangle())
@@ -460,75 +583,350 @@ struct PlayerTouchControls: View {
                     }
                     .onEnded { _ in viewModel.commitScrub() }
             )
-            .animation(.easeInOut(duration: 0.15), value: viewModel.isScrubbing)
         }
-        .frame(height: 28)
+        .frame(height: 44)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text("player.timeline"))
+        .accessibilityValue(Text(verbatim: viewModel.isLiveSession
+                                 ? positionLabel : "\(positionLabel) / \(viewModel.totalTime)"))
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: viewModel.skipByConfiguredInterval(direction: 1)
+            case .decrement: viewModel.skipByConfiguredInterval(direction: -1)
+            @unknown default: break
+            }
+        }
     }
 
-    // MARK: - Picker panel
+    // MARK: - Information
+
+    private func informationButton(_ picker: PickerKind) -> some View {
+        let selected = activePicker == picker
+        return Button {
+            activePicker = picker
+        } label: {
+            Text(picker.title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(selected ? .black : .white)
+                .lineLimit(1)
+                .padding(.horizontal, 14)
+                .frame(minHeight: 44)
+                .background {
+                    if selected { Capsule().fill(.white) }
+                }
+                .contentShape(Capsule())
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .buttonStyle(.plain)
+        .glassEffect(selected ? .identity : .regular.interactive(), in: .capsule)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func informationPanel(_ picker: PickerKind) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 8) {
+                FlowLayout(alignment: .leading, spacing: 8) {
+                    informationButtons
+                }
+                glassIcon("xmark", label: Text("common.done")) { activePicker = nil }
+            }
+
+            if picker == .episodes {
+                episodes
+            } else if revealsInformation(for: picker) {
+                if picker == .scenes {
+                    scenes
+                } else {
+                    synopsis
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("spoiler.hidden").foregroundStyle(.white.opacity(0.8))
+                    Button("spoiler.reveal") { revealedItemID = viewModel.item.id }
+                        .buttonStyle(.glass)
+                        .tint(.white)
+                        .frame(minHeight: 44)
+                }
+                .padding(.horizontal, 4)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: isLandscape ? 586 : 470)
+        .glassEffect(.regular, in: .rect(cornerRadius: 24))
+        .padding(.bottom, isPad ? 12 : 8)
+    }
+
+    private func revealsInformation(for picker: PickerKind) -> Bool {
+        if revealedItemID == viewModel.item.id { return true }
+        let surface: SpoilerPolicy.Surface = picker == .scenes ? .artwork : .text
+        return !viewModel.spoilerPolicy.isHidden(viewModel.item, surface: surface)
+    }
+
+    private var synopsis: some View {
+        let limit: CGFloat = isLandscape ? 166 : 280
+        return ScrollView {
+            synopsisContent.onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
+                synopsisContentHeight = height
+            }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .defaultScrollAnchor(.top)
+        .frame(height: min(synopsisContentHeight ?? limit, limit))
+    }
+
+    private var synopsisContent: some View {
+        let item = viewModel.item
+        let description = item.overview?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return HStack(alignment: .top, spacing: 14) {
+            if isLandscape, let url = episodeImageURL(item) {
+                AsyncCachedImage(url: url) { image in
+                    image.resizable().scaledToFill()
+                } placeholder: { Color.white.opacity(0.08) }
+                .frame(width: 132, height: 82)
+                .clipShape(.rect(cornerRadius: 10))
+                .accessibilityHidden(true)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                title
+                if let description, !description.isEmpty {
+                    Text(description).font(.body)
+                } else {
+                    Text("detail.noDescription").foregroundStyle(.white.opacity(0.75))
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 4)
+        .padding(.bottom, 4)
+    }
+
+    private var scenes: some View {
+        let active = viewModel.activeChapterIndex
+        return informationRail {
+            ForEach(viewModel.chapters.indices, id: \.self) { index in
+                sceneButton(at: index, selected: index == active)
+            }
+        }
+        .id(viewModel.item.id)
+    }
+
+    private var episodes: some View {
+        ScrollViewReader { proxy in
+            informationRail {
+                ForEach(viewModel.seasonEpisodes) { episode in
+                    episodeButton(episode)
+                }
+            }
+            .onAppear { proxy.scrollTo(viewModel.item.id, anchor: .center) }
+        }
+    }
+
+    private func informationRail<Cards: View>(@ViewBuilder cards: () -> Cards) -> some View {
+        ScrollView(.horizontal) {
+            LazyHStack(spacing: 10, content: cards)
+                .padding(2)
+        }
+        .scrollIndicators(.hidden)
+        .frame(height: 129)
+        .defaultScrollAnchor(.leading)
+    }
+
+    private func sceneButton(at index: Int, selected: Bool) -> some View {
+        let chapter = viewModel.chapters[index]
+        let name = chapter.name.flatMap { $0.isEmpty ? nil : $0 }
+            ?? String(localized: "player.scene.fallback", defaultValue: "Scene \(index + 1)")
+        let time = viewModel.formatSeconds(chapter.startSeconds)
+        return informationCard(name: name, detail: time, selected: selected) {
+            viewModel.selectChapter(at: index)
+            activePicker = nil
+        } thumbnail: {
+            ChapterThumb(index: index, load: chapterThumbnail)
+        }
+    }
+
+    private func episodeButton(_ episode: JellyfinItem) -> some View {
+        let spoilerPolicy = viewModel.spoilerPolicy
+        let name = spoilerPolicy.displayName(of: episode)
+        let number = EpisodeMetadataFormatter.seasonEpisode(
+            season: episode.parentIndexNumber, episode: episode.indexNumber)
+        return informationCard(name: name, detail: number, selected: episode.id == viewModel.item.id) {
+            activePicker = nil
+            Task {
+                guard let index = viewModel.seasonEpisodes.firstIndex(where: { $0.id == episode.id }) else { return }
+                await viewModel.selectEpisode(at: index)
+            }
+        } thumbnail: {
+            if !spoilerPolicy.isHidden(episode, surface: .artwork), let url = episodeImageURL(episode) {
+                AsyncCachedImage(url: url) { image in
+                    image.resizable().scaledToFill()
+                } placeholder: {
+                    Color.white.opacity(0.1)
+                }
+            } else {
+                Color.white.opacity(0.1)
+            }
+        }
+    }
+
+    private func informationCard<Thumbnail: View>(name: String, detail: String, selected: Bool,
+                                                   action: @escaping () -> Void,
+                                                   @ViewBuilder thumbnail: () -> Thumbnail) -> some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 4) {
+                thumbnail()
+                    .frame(width: 125, height: 70)
+                    .clipShape(.rect(cornerRadius: 8))
+                    .accessibilityHidden(true)
+                Text(name).font(.footnote.weight(.semibold)).lineLimit(1)
+                Label {
+                    Text(detail).monospacedDigit()
+                } icon: {
+                    if selected { Image(systemName: "checkmark") }
+                }
+                .font(.caption2)
+                .foregroundStyle(.white.opacity(0.82))
+            }
+            .padding(5)
+            .frame(width: 135, alignment: .leading)
+            .background(.white.opacity(selected ? 0.16 : 0.06), in: .rect(cornerRadius: 12))
+            .overlay {
+                if selected { RoundedRectangle(cornerRadius: 12).strokeBorder(tint, lineWidth: 2) }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(name))
+        .accessibilityValue(Text(detail))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    // MARK: - Playback options
 
     private func pickerPanel(_ picker: PickerKind) -> some View {
         let panelRows = rows(for: picker)
-        let hasThumbs = panelRows.contains { $0.imageURL != nil || $0.chapterIndex != nil }
-        let rowHeight: CGFloat = hasThumbs ? 56 : 44
-        return VStack {
-            Spacer()
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    ForEach(Array(panelRows.enumerated()), id: \.offset) { _, row in
-                        if let step = row.stepper {
-                            stepperRow(row, step: step, height: rowHeight)
-                        } else {
-                            HStack(spacing: 0) {
-                                Button {
-                                    if let submenu = row.opensSubmenu {
-                                        activePicker = submenu
-                                    } else {
-                                        row.action()
-                                        activePicker = nil
-                                    }
-                                } label: {
-                                    HStack(spacing: 12) {
-                                        thumbnail(for: row)
-                                        Text(row.label)
-                                            .foregroundStyle(row.isActive ? tint : .white)
-                                            .lineLimit(1)
-                                        Spacer()
-                                        if row.isActive {
-                                            Image(systemName: "checkmark").foregroundStyle(tint)
-                                        }
-                                    }
-                                    .padding(.horizontal, 14)
-                                    .frame(height: rowHeight)
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
+        let rowHeight: CGFloat = 44
+        let parent = parentPicker(for: picker)
+        let returnTo = picker.isAudioPicker && picker != .audio ? parent : nil
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                if let parent {
+                    glassIcon("chevron.backward", label: Text("common.back"), grouped: true) { activePicker = parent }
+                }
+                Text(picker.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .accessibilityAddTraits(.isHeader)
+                    .layoutPriority(1)
+                Spacer(minLength: 0)
+                glassIcon("xmark", label: Text("common.done"), grouped: true) { activePicker = nil }
+            }
+            .padding(.leading, 8)
 
-                                if let deleteIndex = row.deleteStreamIndex {
-                                    Button {
-                                        activePicker = nil
-                                        viewModel.requestSubtitleDeletion(streamIndex: deleteIndex)
-                                    } label: {
-                                        Image(systemName: "trash")
-                                            .foregroundStyle(Color.Theme.destructive)
-                                            .frame(width: 44, height: rowHeight)
-                                            .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-                                }
+            if picker == .audioDelay {
+                audioDelayPicker(rowHeight: rowHeight)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 3) {
+                        ForEach(Array(panelRows.enumerated()), id: \.offset) { _, row in
+                            if let step = row.stepper {
+                                stepperRow(row, step: step, height: rowHeight)
+                            } else {
+                                pickerRow(row, height: rowHeight, showsSelection: picker != .mediaOptions,
+                                          returnTo: returnTo)
                             }
                         }
                     }
                 }
+                .id(picker)
+                .frame(maxHeight: min(CGFloat(panelRows.count) * (rowHeight + 3), isLandscape ? 240 : 312))
             }
-            // Size to content (capped) so a 2-track audio menu is not a tall empty panel.
-            .frame(maxHeight: min(CGFloat(panelRows.count) * rowHeight, 280))
-            .frame(maxWidth: hasThumbs ? (isPad ? 520 : 420) : (isPad ? 420 : 320))
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
-            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.Theme.panelEdge, lineWidth: 1))
-            .padding(.bottom, isPad ? 150 : 120)
         }
+        .padding(6)
+        .frame(maxWidth: 312)
+        .glassEffect(.regular, in: .rect(cornerRadius: 24))
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: isLandscape ? .bottomTrailing : .bottom)
+        .padding(.bottom, 56)
         .transition(.opacity)
+    }
+
+    private func parentPicker(for picker: PickerKind) -> PickerKind? {
+        switch picker {
+        case .secondarySubtitle: .subtitle
+        case .audio, .subtitle, .speed, .quality: isLandscape ? nil : .mediaOptions
+        case .audioSpeakers, .audioDialogue, .audioNightMode, .audioDelay: .audio
+        case .audioDialogueLevel: .audioDialogue
+        default: nil
+        }
+    }
+
+    private func pickerRow(_ row: PickerRow, height: CGFloat, showsSelection: Bool, returnTo: PickerKind?) -> some View {
+        HStack(spacing: 0) {
+            Button {
+                if let submenu = row.opensSubmenu {
+                    activePicker = submenu
+                } else {
+                    row.action()
+                    activePicker = returnTo
+                }
+            } label: {
+                HStack(spacing: 10) {
+                    if showsSelection && row.value == nil {
+                        Image(systemName: "checkmark")
+                            .font(.footnote.weight(.semibold))
+                            .opacity(row.isActive ? 1 : 0)
+                            .frame(width: 16)
+                            .accessibilityHidden(true)
+                    }
+                    if let symbol = row.symbol {
+                        Image(systemName: symbol)
+                            .frame(width: 24)
+                            .accessibilityHidden(true)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(row.label)
+                            .lineLimit(row.value == nil ? 2 : nil)
+                        if let value = row.value {
+                            Text(value)
+                                .font(.footnote)
+                                .foregroundStyle(.white.opacity(0.68))
+                        }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(1)
+                    Spacer(minLength: 0)
+                    if row.opensSubmenu != nil {
+                        Image(systemName: "chevron.forward")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.72))
+                            .accessibilityHidden(true)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, row.value == nil ? 0 : 2)
+                .frame(minHeight: height)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text(row.label))
+            .accessibilityValue(Text(row.value ?? ""))
+            .accessibilityAddTraits(row.isActive ? .isSelected : [])
+
+            if let deleteIndex = row.deleteStreamIndex {
+                Button {
+                    activePicker = nil
+                    viewModel.requestSubtitleDeletion(streamIndex: deleteIndex)
+                } label: {
+                    Image(systemName: "trash")
+                        .foregroundStyle(Color.Theme.destructive)
+                        .frame(width: 44, height: height)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text("player.subtitle.delete.confirm"))
+                .accessibilityValue(Text(row.label))
+            }
+        }
+        .background(.white.opacity(row.isActive ? 0.16 : 0), in: .rect(cornerRadius: 12))
     }
 
     private func stepperRow(_ row: PickerRow, step: @escaping (Int) -> Void, height: CGFloat) -> some View {
@@ -556,41 +954,67 @@ struct PlayerTouchControls: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-    }
-
-    @ViewBuilder
-    private func thumbnail(for row: PickerRow) -> some View {
-        if let url = row.imageURL {
-            AsyncCachedImage(url: url) { image in
-                image.resizable().aspectRatio(contentMode: .fill)
-            } placeholder: {
-                Color.white.opacity(0.1)
-            }
-            .frame(width: 64, height: 38)
-            .clipShape(RoundedRectangle(cornerRadius: 6))
-        } else if let idx = row.chapterIndex {
-            ChapterThumb(index: idx, load: chapterThumbnail)
-                .frame(width: 64, height: 38)
-                .clipShape(RoundedRectangle(cornerRadius: 6))
-        }
+        .accessibilityLabel(Text(steps < 0 ? "player.adjust.decrease" : "player.adjust.increase"))
     }
 
     private struct PickerRow {
         let label: String
         let isActive: Bool
-        var imageURL: URL? = nil
-        var chapterIndex: Int? = nil
+        var value: String? = nil
+        var symbol: String? = nil
         var opensSubmenu: PickerKind? = nil
         /// Non-nil on a deletable (external/downloaded) subtitle row: shows a trailing trash button.
         var deleteStreamIndex: Int? = nil
-        /// A stepper row (subtitle timing, the audio shaping settings): minus and plus call this with
-        /// -1 / +1, the label runs `action`, the panel stays.
+        /// Subtitle timing keeps its step buttons. The label runs `action` without closing the panel.
         var stepper: ((Int) -> Void)? = nil
         let action: () -> Void
     }
 
+    private func audioSettingRow(_ picker: PickerKind, value: String) -> PickerRow {
+        PickerRow(label: String(localized: picker.title), isActive: false, value: value, opensSubmenu: picker) {}
+    }
+
+    private func audioChoices<Value: Equatable>(_ choices: [Value],
+                                                selection: ReferenceWritableKeyPath<PlaybackPreferences, Value>,
+                                                label: (Value) -> String) -> [PickerRow] {
+        let preferences = viewModel.preferences
+        return choices.map { choice in
+            PickerRow(label: label(choice), isActive: choice == preferences[keyPath: selection]) {
+                preferences[keyPath: selection] = choice
+            }
+        }
+    }
+
+    private func audioDelayPicker(rowHeight: CGFloat) -> some View {
+        let preferences = viewModel.preferences
+        let milliseconds = preferences.audioDelayMilliseconds
+        let delay = Binding(get: { Double(preferences.audioDelayMilliseconds) },
+                            set: { preferences.audioDelayMilliseconds = Int($0.rounded()) })
+        return VStack(spacing: 3) {
+            Text(AudioDelay.label(milliseconds))
+                .font(.subheadline.monospacedDigit())
+                .accessibilityHidden(true)
+            Slider(value: delay, in: Double(-AudioDelay.limit)...Double(AudioDelay.limit), step: Double(AudioDelay.step)) {
+                Text("settings.playback.audioDelay")
+            }
+            .frame(minHeight: rowHeight)
+            .padding(.horizontal, 10)
+            .accessibilityValue(Text(AudioDelay.label(milliseconds)))
+            pickerRow(PickerRow(label: String(localized: "common.off"), isActive: milliseconds == 0) {
+                preferences.audioDelayMilliseconds = 0
+            }, height: rowHeight, showsSelection: true, returnTo: .audio)
+        }
+    }
+
     private func rows(for picker: PickerKind) -> [PickerRow] {
+        let preferences = viewModel.preferences
         switch picker {
+        case .mediaOptions:
+            return mediaOptions.map { control in
+                PickerRow(label: PlayerControlsSettingsView.label(for: control), isActive: false,
+                          symbol: PlayerControlsSettingsView.symbol(for: control),
+                          opensSubmenu: mediaPicker(for: control)) {}
+            }
         case .audio:
             return viewModel.audioMenuRows.map { row in
                 switch row {
@@ -599,12 +1023,46 @@ struct PlayerTouchControls: View {
                                      isActive: id == viewModel.activeAudioIndex) {
                         viewModel.selectAudioTrack(id: id, userInitiated: true)
                     }
-                case .speakers, .dialogue, .nightMode, .delay:
-                    return PickerRow(label: viewModel.audioMenuLabel(for: row), isActive: false,
-                                     stepper: { viewModel.stepAudioSetting(row, by: $0) }) {
-                        viewModel.cycleAudioSetting(row)
-                    }
+                case .speakers:
+                    let value = String(localized: String.LocalizationValue(preferences.speakerLayout.titleKey))
+                    return audioSettingRow(.audioSpeakers, value: value)
+                case .dialogue:
+                    let value = String(localized: preferences.dialogueBoost == .off ? "common.off" : "common.on")
+                    return audioSettingRow(.audioDialogue, value: value)
+                case .nightMode:
+                    return audioSettingRow(.audioNightMode, value: viewModel.nightModeDisplayValue)
+                case .delay:
+                    let milliseconds = preferences.audioDelayMilliseconds
+                    let value = milliseconds == 0 ? String(localized: "common.off") : AudioDelay.label(milliseconds)
+                    return audioSettingRow(.audioDelay, value: value)
                 }
+            }
+        case .audioSpeakers:
+            return audioChoices(SpeakerLayout.allCases, selection: \.speakerLayout) {
+                String(localized: String.LocalizationValue($0.titleKey))
+            }
+        case .audioDialogue:
+            let level = preferences.dialogueBoost
+            var choices = [
+                PickerRow(label: String(localized: "common.off"), isActive: level == .off) {
+                    preferences.dialogueBoost = .off
+                },
+                PickerRow(label: String(localized: "common.on"), isActive: level != .off) {
+                    if preferences.dialogueBoost == .off { preferences.dialogueBoost = .low }
+                }
+            ]
+            if level != .off {
+                let value = String(localized: String.LocalizationValue(level.titleKey))
+                choices.append(audioSettingRow(.audioDialogueLevel, value: value))
+            }
+            return choices
+        case .audioDialogueLevel:
+            return audioChoices(DialogueBoost.allCases.filter { $0 != .off }, selection: \.dialogueBoost) {
+                String(localized: String.LocalizationValue($0.titleKey))
+            }
+        case .audioNightMode:
+            return audioChoices(NightMode.allCases, selection: \.nightMode) {
+                String(localized: String.LocalizationValue($0.titleKey))
             }
         case .subtitle:
             var rows: [PickerRow] = []
@@ -665,7 +1123,8 @@ struct PlayerTouchControls: View {
         case .quality:
             return viewModel.pickerQualities.map { quality in
                 let title = String(localized: String.LocalizationValue(quality.titleKey))
-                let label = viewModel.qualityPickerHint(quality).map { "\(title) · \($0)" } ?? title
+                let hint = viewModel.qualityPickerHint(quality, showsTranscodeLabel: false)
+                let label = hint.map { "\(title) · \($0)" } ?? title
                 return PickerRow(label: label, isActive: quality == viewModel.displayedStreamingQuality) {
                     viewModel.selectStreamingQuality(quality)
                 }
@@ -677,28 +1136,8 @@ struct PlayerTouchControls: View {
                     viewModel.selectSpeed(index: idx)
                 }
             }
-        case .picture:
-            return PlaybackPreferences.PictureMode.allCases.map { mode in
-                PickerRow(label: String(localized: String.LocalizationValue(mode.titleKey)),
-                          isActive: mode == viewModel.pictureMode) {
-                    viewModel.selectPictureMode(mode)
-                }
-            }
-        case .episodes:
-            return viewModel.seasonEpisodes.enumerated().map { idx, ep in
-                PickerRow(label: viewModel.spoilerPolicy.displayName(of: ep), isActive: ep.id == viewModel.item.id, imageURL: episodeImageURL(ep)) {
-                    Task { await viewModel.selectEpisode(at: idx) }
-                }
-            }
-        case .chapters:
-            let active = viewModel.activeChapterIndex
-            return viewModel.chapters.enumerated().map { idx, chapter in
-                let name = chapter.name.flatMap { $0.isEmpty ? nil : $0 }
-                    ?? String(localized: "player.chapter.fallback", defaultValue: "Chapter \(idx + 1)")
-                return PickerRow(label: name, isActive: idx == active, chapterIndex: idx) {
-                    viewModel.selectChapter(at: idx)
-                }
-            }
+        case .audioDelay, .details, .episodes, .scenes:
+            return []
         }
     }
 }
@@ -718,5 +1157,75 @@ private struct ChapterThumb: View {
             }
         }
         .task(id: index) { image = await load(index) }
+    }
+}
+
+/// Uses the session's output volume for both gestures and hardware feedback.
+private struct PlayerVolumeSlider: View {
+    let value: Float
+    let setValue: (Float) -> Void
+    let onEditingChanged: (Bool) -> Void
+
+    @GestureState private var dragValue: Float?
+    private var displayValue: Float { dragValue ?? value }
+
+    private var speaker: String {
+        switch displayValue {
+        case ..<0.001: "speaker.slash.fill"
+        case ..<0.33: "speaker.wave.1.fill"
+        case ..<0.66: "speaker.wave.2.fill"
+        default: "speaker.wave.3.fill"
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            GeometryReader { geometry in
+                let width = geometry.size.width
+                Capsule()
+                    .fill(.white.opacity(0.28))
+                    .overlay(alignment: .leading) {
+                        Rectangle()
+                            .fill(.white.opacity(0.94))
+                            .frame(width: width * CGFloat(displayValue))
+                    }
+                    .clipShape(Capsule())
+                    .frame(height: dragValue == nil ? 5 : 8)
+                    .frame(maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .updating($dragValue) { touch, level, _ in
+                                level = volume(at: touch.location.x, width: width)
+                            }
+                            .onChanged { touch in
+                                setValue(volume(at: touch.location.x, width: width))
+                            }
+                    )
+            }
+            Image(systemName: speaker)
+                .font(.subheadline.weight(.semibold))
+                .frame(width: 22)
+                .accessibilityHidden(true)
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 44)
+        .glassEffect(.regular.interactive(), in: .capsule)
+        .animation(dragValue == nil ? .easeOut(duration: 0.2) : nil, value: displayValue)
+        .onChange(of: dragValue != nil) { _, editing in onEditingChanged(editing) }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text("player.volume"))
+        .accessibilityValue(Text(value.formatted(.percent.precision(.fractionLength(0)))))
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: setValue(value + 0.0625)
+            case .decrement: setValue(value - 0.0625)
+            @unknown default: break
+            }
+        }
+    }
+
+    private func volume(at x: CGFloat, width: CGFloat) -> Float {
+        Float(min(max(x / max(width, 1), 0), 1))
     }
 }

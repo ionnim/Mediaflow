@@ -142,10 +142,10 @@ extension DependencyContainer {
     /// The identity probe, reporting each answer to `gate` as it lands, so a request held for one
     /// address goes the moment that address proves itself rather than after the slower slot.
     func verifyingProbe(
-        serverID: String, gate: RouteGate?, epoch: UInt64
+        serverID: String, gate: RouteGate?, epoch: UInt64, timeout: TimeInterval = ServerProbe.timeout
     ) -> @Sendable (URL) async -> Bool {
         { [jellyfinAnswer, weak gate] url in
-            let answer = await jellyfinAnswer(url, serverID)
+            let answer = await jellyfinAnswer(url, serverID, timeout)
             // Cancelled because the other slot won: that says nothing about this one.
             if !Task.isCancelled { await gate?.record(url, identity: answer.identity, epoch: epoch) }
             return answer.isReady
@@ -266,6 +266,11 @@ extension DependencyContainer {
     }
 
     private func resolveJellyfinRoute(generation: UInt64) async {
+        guard isCurrentRoutePass(generation) else { return }
+        isCheckingJellyfinRoute = true
+        defer {
+            if isCurrentRoutePass(generation) { isCheckingJellyfinRoute = false }
+        }
         let gate = jellyfinClient.routeGate
         let epoch = gate?.epoch ?? 0
         guard let server = activeServer else {
@@ -289,26 +294,29 @@ extension DependencyContainer {
         }
         guard isCurrentRoutePass(generation) else { return }
 
-        // One failed probe is a suspicion; two are a verdict. The probe's two second cap is tight
-        // on a slow cellular link, and being wrong is no longer free: a failure now paints a screen
-        // where it used to fall back silently, so a working remote server on a bad link would flash
-        // an error before its first row landed. Paid only on the failure path, and only once.
         var isReachable = resolved.isReachable
         if !isReachable {
-            isReachable = await probe(resolved.url)
+            // The route selection cap keeps alternate addresses responsive. Before reporting an
+            // outage, give the selected address enough time to prove both identity and readiness.
+            let canWait = RouteGate.needsProof(resolved.url)
+                ? mayBeOnNetwork(of: resolved.url, knownSubnets: ServerHomeNetworks.known(serverID: server.id))
+                : currentPathReading()?.isSatisfied != false
+            let confirm = canWait
+                ? verifyingProbe(serverID: server.id, gate: gate, epoch: epoch, timeout: ServerProbe.confirmationTimeout)
+                : probe
+            isReachable = await confirm(resolved.url)
             guard isCurrentRoutePass(generation) else { return }
         }
-        publishReachability(url: resolved.url, isReachable: isReachable, server: server)
         isOnVerifiedHomeNetwork = resolved.route == .internal && isReachable
 
         serverRouteStore.setLastRoute(resolved.route, serverID: server.id)
         activeJellyfinRoute = resolved.route
         let moved = jellyfinClient.baseURL != resolved.url
         jellyfinClient.baseURL = resolved.url
-        await proveIfStillUnproved(resolved.url, serverID: server.id, gate: gate, epoch: epoch)
-        guard isCurrentRoutePass(generation) else { return }
         // After the move, so a held request reads the address it is released to.
         gate?.settle(epoch: epoch)
+        publishReachability(url: resolved.url, isReachable: isReachable, server: server,
+                            recoveredDuringCheck: !resolved.isReachable && isReachable)
         // A queued download waits for this proof, and nothing else starts it again (R-ROUTE-6).
         downloadManager?.serversChanged()
 
@@ -358,9 +366,11 @@ extension DependencyContainer {
     /// A verdict that improves back to reachable also asks the features to reload. Home gave up
     /// while the server was unreachable and holds nothing that would bring it back on its own; this
     /// is the same signal the return from a Local Network denial raises, for the same reason.
-    private func publishReachability(url: URL, isReachable: Bool, server: JellyfinServer) {
+    private func publishReachability(
+        url: URL, isReachable: Bool, server: JellyfinServer, recoveredDuringCheck: Bool
+    ) {
         guard let appState else { return }
-        let reading = NetworkPathSnapshot.shared.current
+        let reading = currentPathReading()
         let isLANAddress = LocalNetworkAccess.isGoverned(url)
         if isReachable, isLANAddress, let subnets = reading?.subnets {
             ServerHomeNetworks.record(subnets, serverID: server.id)
@@ -378,18 +388,18 @@ extension DependencyContainer {
             )
         )
         let previous = appState.serverReachability
-        guard verdict != previous else { return }
-        appState.serverReachability = verdict
-        LogTap.shared.note("[network] \(server.name) is \(verdict) at \(url.host() ?? "?")")
-        if verdict == .reachable, previous.isFailure {
+        if verdict != previous {
+            appState.serverReachability = verdict
+            LogTap.shared.note("[network] \(server.name) is \(verdict) at \(url.host() ?? "?")")
+            // First contact or recovery hands the progress made offline back to the server.
+            if verdict == .reachable { runDownloadSync() }
+            if verdict.isFailure { startReachabilityWatch() }
+        }
+        // The feed may already have failed while confirmation was pending, even if the app
+        // never published an outage. Give it the same recovery signal as a return from one.
+        if verdict == .reachable, previous.isFailure || recoveredDuringCheck {
             appState.requestContentReload += 1
         }
-        // Sodalite#81: first contact after launch, and every return after an outage, hands the
-        // progress made offline back to the server.
-        if verdict == .reachable { runDownloadSync() }
-        // A bad answer starts the watch, a good one lets it fall out on its own next check. Started
-        // here rather than at the failure site because this is the one place the verdict changes.
-        if verdict.isFailure { startReachabilityWatch() }
     }
 
     /// A request just went unserved, which is the only evidence about the SERVER that exists in
@@ -410,7 +420,7 @@ extension DependencyContainer {
         // its failures re-measured this route every cooldown (audit NET-208).
         guard baseURL == jellyfinClient.baseURL else { return }
         guard let appState, activeServer != nil, !appState.serverReachability.isFailure else { return }
-        guard transportRecheckTask == nil else { return }
+        guard !isCheckingJellyfinRoute, transportRecheckTask == nil else { return }
         if let last = lastTransportRecheck, ContinuousClock.now - last < ReachabilityRecheck.cooldown {
             return
         }
@@ -455,9 +465,8 @@ extension DependencyContainer {
     /// changes when the server comes BACK either. Without it a session would sit on a stale failure
     /// until someone pressed a button, which on a screen nobody is looking at is forever.
     ///
-    /// The probe it drives is an unauthenticated GET capped at two seconds, so the steady state
-    /// costs two requests a minute against a host that is already down, and it stops on the first
-    /// answer rather than on a timer.
+    /// Each attempt uses the same bounded, unauthenticated checks as the initial route pass.
+    /// The watch stops once the active Jellyfin server answers again.
     func startReachabilityWatch() {
         guard reachabilityWatchTask == nil else { return }
         LogTap.shared.note("[network] recheck watch armed")
@@ -557,10 +566,10 @@ extension DependencyContainer {
     var jellyfinProbe: @Sendable (URL, String) async -> Bool {
         get {
             let answer = jellyfinAnswer
-            return { await answer($0, $1).isReady }
+            return { await answer($0, $1, ServerProbe.timeout).isReady }
         }
         set {
-            jellyfinAnswer = { await newValue($0, $1) ? .ready : .silent }
+            jellyfinAnswer = { url, id, _ in await newValue(url, id) ? .ready : .silent }
             jellyfinIdentity = { await newValue($0, $1) ? .matches : .noAnswer }
         }
     }

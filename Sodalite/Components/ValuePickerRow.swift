@@ -55,6 +55,8 @@ struct ValuePickerRow<Value: Hashable>: View {
 
     #if os(tvOS)
     @State private var focusAcquiredAt: Date?
+    #elseif os(iOS)
+    @Environment(\.usesGroupedSettingsControls) private var usesGroupedSettingsControls
     #endif
 
     var body: some View {
@@ -89,8 +91,24 @@ struct ValuePickerRow<Value: Hashable>: View {
                     onCancel: { isListPresented = false }
                 )
             }
+        #elseif os(iOS)
+        if usesGroupedSettingsControls {
+            MobileSettingsControl(subtitle: subtitle) {
+                Picker(selection: $selection) {
+                    ForEach(options, id: \.self) { value in
+                        Text(verbatim: label(value)).tag(value)
+                    }
+                } label: {
+                    (verbatimTitle.map(Text.init(verbatim:)) ?? Text(title))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .pickerStyle(.menu)
+                .tint(.primary)
+            }
+        } else {
+            surface.focusableSurface(true).focused($focused)
+        }
         #else
-        // iOS uses the tappable chevrons, both directions.
         surface
             .focusableSurface(true)
             .focused($focused)
@@ -186,7 +204,11 @@ struct ValuePickerRow<Value: Hashable>: View {
             Text(label(selection))
                 .font(.body)
                 .fontWeight(.semibold)
+                #if os(iOS)
+                .foregroundStyle(.primary)
+                #else
                 .foregroundStyle(focused ? .white : Color.white.opacity(0.85))
+                #endif
                 .frame(minWidth: isCompact ? 72 : 110, alignment: .center)
                 .contentTransition(.opacity)
             Image(systemName: "chevron.right")

@@ -19,6 +19,10 @@ struct HorizontalMediaRow: View {
     var onShowAll: (() -> Void)? = nil
     /// Overrides the tier's row inset so the row can line up with a host screen that insets differently.
     var inset: CGFloat? = nil
+    var presentation: MediaCardPresentation = .standard
+    var subtitle: LocalizedStringKey? = nil
+    var onOpenSection: (() -> Void)? = nil
+    var showsResumeControls = false
 
     @Environment(\.horizontalSizeClass) private var hSizeClass
     @Environment(\.shellPaysLeadingInset) private var shellPaysLeading
@@ -31,50 +35,151 @@ struct HorizontalMediaRow: View {
         shellPaysLeading ? metrics.rowLeading(shellPaysLeading: true) : rowInset
     }
 
+    private var titleText: Text { verbatimTitle.map { Text(verbatim: $0) } ?? Text(title) }
+    #if os(iOS)
+    private var previewLimit: Int {
+        cardStyle == .landscape ? MobileBrowse.widePreviewLimit : MobileBrowse.posterPreviewLimit
+    }
+    #endif
+    private var previewItems: ArraySlice<JellyfinItem> {
+        #if os(iOS)
+        items.prefix(previewLimit)
+        #else
+        items[...]
+        #endif
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Group {
-                if let verbatimTitle {
-                    Text(verbatimTitle)
-                } else {
-                    Text(title)
-                }
-            }
-            .font(.title3)
-            .fontWeight(.semibold)
-            .padding(.leading, leadingInset)
-            .padding(.trailing, rowInset)
+        VStack(alignment: .leading, spacing: presentation == .standard ? 12 : 9) {
+            heading.padding(.leading, leadingInset).padding(.trailing, rowInset)
 
             RowScrollView(leading: leadingInset, trailing: rowInset,
-                          vertical: metrics.rowVerticalPadding) {
+                          vertical: presentation == .standard ? metrics.rowVerticalPadding : 2) {
                 LazyHStack(spacing: metrics.itemSpacing) {
                     // Per server: two servers can carry the same id, and a repeated identity draws a blank card.
-                    ForEach(items, id: \.originKey) { item in
-                        FocusableCard(opensMenuOnHold: true) {
-                            onItemSelected?(item)
-                        } content: { isFocused in
-                            MediaCard(
-                                item: item,
-                                imageURL: imageURLProvider(item),
-                                fallbackURL: fallbackURLProvider?(item),
-                                style: cardStyle,
-                                isFocused: isFocused,
-                                showsSeriesArtwork: showsSeriesArtwork,
-                                serverLabel: itemLabel?(item)
-                            )
-                        }
-                        .mediaContextMenu(for: item) { onItemSelected?($0) }
+                    ForEach(previewItems, id: \.originKey) { item in
+                        rowCard(for: item)
                     }
+                    #if !os(iOS)
                     if let onShowAll {
                         FocusableCard(action: onShowAll, exposesButtonSemantics: true) { isFocused in
                             ShowAllCard(style: cardStyle, isFocused: isFocused)
                         }
                     }
+                    #endif
                 }
             }
             // A row is its own focus section so vertical navigation can reach it from any column (#80).
             .focusSectionCompat()
-            .enrichesPosterBadges(items)
+            .enrichesPosterBadges(presentation.showsOverlays && !showsResumeControls ? Array(previewItems) : [])
+        }
+    }
+
+    @ViewBuilder
+    private var heading: some View {
+        #if os(iOS)
+        if let action = onOpenSection ?? onShowAll {
+            MediaRowHeading(title: titleText, subtitle: subtitle, action: action)
+        } else if items.count > previewLimit {
+            NavigationLink {
+                MobileJellyfinShelfPage(title: titleText, items: items, style: cardStyle, imageURL: imageURLProvider,
+                                        fallbackURL: fallbackURLProvider, showsSeriesArtwork: showsSeriesArtwork)
+                    .detailCoverPush(hidesTabBar: false)
+            } label: {
+                MediaRowHeading(title: titleText, subtitle: subtitle, showsChevron: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        } else {
+            MediaRowHeading(title: titleText, subtitle: subtitle)
+        }
+        #else
+        MediaRowHeading(title: titleText, subtitle: subtitle, action: onOpenSection)
+        #endif
+    }
+
+    @ViewBuilder
+    private func rowCard(for item: JellyfinItem) -> some View {
+        #if os(iOS)
+        if showsResumeControls {
+            MobileHomeResumeCard(item: item, imageURL: imageURLProvider(item),
+                                 fallbackURL: fallbackURLProvider?(item), showsSeriesArtwork: showsSeriesArtwork) {
+                onItemSelected?($0)
+            }
+        } else {
+            standardCard(for: item)
+        }
+        #else
+        standardCard(for: item)
+        #endif
+    }
+
+    private func standardCard(for item: JellyfinItem) -> some View {
+        FocusableCard(opensMenuOnHold: true) {
+            onItemSelected?(item)
+        } content: { isFocused in
+            MediaCard(
+                item: item,
+                imageURL: imageURLProvider(item),
+                fallbackURL: fallbackURLProvider?(item),
+                style: cardStyle,
+                isFocused: isFocused,
+                showsSeriesArtwork: showsSeriesArtwork,
+                serverLabel: itemLabel?(item),
+                presentation: presentation
+            )
+        }
+        .mediaContextMenu(for: item) { onItemSelected?($0) }
+    }
+}
+
+struct MediaRowHeading: View {
+    let title: Text
+    var subtitle: LocalizedStringKey? = nil
+    var action: (() -> Void)? = nil
+    var showsChevron = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            heading
+                .font(.title3.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+
+            if let subtitle {
+                Text(subtitle)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private var heading: some View {
+        Group {
+            if let action {
+                Button(action: action) {
+                    linkedTitle
+                    .padding(.vertical, subtitle == nil ? 6 : 0)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            } else if showsChevron {
+                linkedTitle.padding(.vertical, subtitle == nil ? 6 : 0)
+            } else {
+                title
+            }
+        }
+    }
+
+    private var linkedTitle: some View {
+        HStack(spacing: 7) {
+            title
+            Image(systemName: "chevron.forward")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
         }
     }
 }

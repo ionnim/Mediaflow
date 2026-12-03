@@ -157,6 +157,7 @@ struct ServerFacets: Sendable, Equatable {
     var genres: [String] = []
     /// Lowercased name to id, from `/Items/Filters2`. Empty on a server that does not have it.
     var genreIDs: [String: String] = [:]
+    var genreCatalog: [JellyfinGenre]?
     var officialRatings: [String] = []
     var tags: [String] = []
     var years: [Int] = []
@@ -165,6 +166,10 @@ struct ServerFacets: Sendable, Equatable {
     var studioIDs: [String: String] = [:]
     var audioLanguages: [LanguageFacet] = []
     var subtitleLanguages: [LanguageFacet] = []
+
+    var genreSources: [NamedItem] {
+        genres.map { NamedItem(id: genreIDs[$0.lowercased()] ?? "", name: $0) }
+    }
 }
 
 /// What a grid's menu lists: every server's facets joined, plus each server's ids.
@@ -183,7 +188,8 @@ struct LibraryFacets: Sendable, Equatable {
     /// Years run newest first, like the web client's list.
     static func merge(_ servers: [(serverID: String, facets: ServerFacets)]) -> LibraryFacets {
         var merged = LibraryFacets()
-        merged.genres = joinNames(servers.map(\.facets.genres))
+        merged.genres = joinNames(servers.map { $0.facets.genreCatalog?.map(\.name) ?? $0.facets.genres })
+            .filter { !GenreFilter.isHidden($0) }
         merged.officialRatings = joinNames(servers.map(\.facets.officialRatings))
         merged.tags = joinNames(servers.map(\.facets.tags))
         merged.studios = joinNames(servers.map(\.facets.studios))
@@ -192,6 +198,16 @@ struct LibraryFacets: Sendable, Equatable {
         merged.subtitleLanguages = joinLanguages(servers.map(\.facets.subtitleLanguages))
         for server in servers { merged.byServer[server.serverID] = server.facets }
         return merged
+    }
+
+    /// An unanswered combined source can still try the exact names returned by other sources.
+    func fallbackGenreNames(for selection: Set<String>) -> [String]? {
+        let selected = Set(selection.map { $0.lowercased() })
+        let originals = byServer.values.flatMap { server in
+            (server.genreCatalog ?? []).filter { selected.contains($0.id) }.flatMap(\.sources)
+        }
+        let names = JellyfinGenre.names(in: originals).sorted()
+        return names.isEmpty ? nil : names
     }
 
     private static func joinNames(_ lists: [[String]]) -> [String] {
@@ -222,6 +238,9 @@ struct LibraryFilterSelection: Hashable, Sendable {
     var features: Set<LibraryFeatureFilter> = []
     var videoTypes: Set<LibraryVideoTypeFilter> = []
     var genres: Set<String> = []
+    var taggedGenres: Set<GenreFilter.TaggedGenre> {
+        Set(GenreFilter.TaggedGenre.allCases.filter { genre in genres.contains(where: genre.matches) })
+    }
     var officialRatings: Set<String> = []
     var tags: Set<String> = []
     var years: Set<Int> = []
@@ -287,10 +306,8 @@ struct LibraryFilterSelection: Hashable, Sendable {
     /// genre or studio picked is missing from its library, and leaving the parameter off would
     /// widen the grid instead.
     ///
-    /// `facets` nil (the server did not answer the facet calls) falls back to names, which only
-    /// works where the grid does not constrain that axis itself: `Genres` names OR with a genre
-    /// tile's own genre, and `Studios` names replace a studio tile's.
-    func applied(to query: ItemQuery, facets: ServerFacets?) -> ItemQuery? {
+    /// Preserve a genre tile's existing scope by using the other genre parameter when narrowing it.
+    func applied(to query: ItemQuery, facets: ServerFacets?, genreFallback: [String]? = nil) -> ItemQuery? {
         var narrowed = query
         let filters = (query.filters ?? []) + jellyfinFilters.filter { !(query.filters ?? []).contains($0) }
         narrowed.filters = filters.isEmpty ? nil : filters
@@ -310,13 +327,30 @@ struct LibraryFilterSelection: Hashable, Sendable {
         if !discs.isEmpty { narrowed.videoTypes = discs }
 
         if !genres.isEmpty {
-            if let ids = facets?.genreIDs, !ids.isEmpty {
-                let resolved = Self.sorted(genres).compactMap { ids[$0.lowercased()] }
-                guard !resolved.isEmpty else { return nil }
-                narrowed.genreIDs = resolved
+            let originals: [NamedItem]
+            if let catalog = facets?.genreCatalog {
+                let selected = Set(genres.map { $0.lowercased() })
+                originals = catalog.filter { selected.contains($0.id) }.flatMap(\.sources)
+            } else if let ids = facets?.genreIDs, !ids.isEmpty {
+                originals = Self.sorted(genres).compactMap { name in
+                    ids[name.lowercased()].map { NamedItem(id: $0, name: name) }
+                }
             } else {
-                guard query.genres == nil else { return nil }
-                narrowed.genres = Self.sorted(genres)
+                originals = (genreFallback ?? Self.sorted(genres)).map { NamedItem(id: "", name: $0) }
+            }
+            let tagged = taggedGenres
+            let names = JellyfinGenre.names(in: originals)
+            if !tagged.isEmpty, query.genreTagFilter?.scope == .standalone {
+                narrowed.genreTagFilter?.narrowing = .init(names: Set(names.map { $0.lowercased() }), taggedGenres: tagged)
+            } else if !tagged.isEmpty, originals.isEmpty || genres.allSatisfy({ name in tagged.contains { $0.matches(name) } }) {
+                narrowed.genreTagFilter = GenreTagFilter(scope: .standalone, taggedGenres: tagged)
+            } else if query.genreIDs == nil, let ids = JellyfinGenre.ids(in: originals) {
+                narrowed.genreIDs = ids
+                if !tagged.isEmpty { narrowed.genreTagFilter = GenreTagFilter(scope: .alongsideIDs, taggedGenres: tagged) }
+            } else {
+                guard !originals.isEmpty, query.genres == nil else { return nil }
+                narrowed.genres = Set(names + tagged.flatMap(\.names)).sorted()
+                if !tagged.isEmpty { narrowed.genreTagFilter = GenreTagFilter(scope: .alongsideNames, taggedGenres: tagged) }
             }
         }
         if !studios.isEmpty {
@@ -361,8 +395,13 @@ enum LibraryFilterGroups {
                 return query.includeItemTypes?.contains(.series) ?? false
             case .genres:
                 guard let facets, !facets.genres.isEmpty else { return false }
-                // A genre tile can only narrow by more genres through ids (see `applied`).
-                return query.genres == nil || facets.byServer.values.contains { !$0.genreIDs.isEmpty }
+                // A tile scoped by names can only use groups with ids to narrow it further.
+                guard query.genres != nil else { return true }
+                guard query.genreIDs == nil else { return false }
+                return facets.byServer.values.contains { server in
+                    if let catalog = server.genreCatalog { return catalog.contains { JellyfinGenre.ids(in: $0.sources) != nil } }
+                    return !server.genreIDs.isEmpty
+                }
             case .studios:
                 // On a studio or streaming tile the server would take the tile's names and drop ours.
                 guard query.studioNames == nil, let facets else { return false }

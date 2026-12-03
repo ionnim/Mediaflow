@@ -111,10 +111,15 @@ struct GuideView: View {
         } else {
             VStack(spacing: 0) {
                 GuideHeroView(program: model.heroProgram, channel: model.heroChannel,
-                              metrics: model.metrics, tint: tint)
+                              metrics: model.metrics, tint: tint,
+                              libraryChannel: model.heroChannel.flatMap { model.libraryChannel(for: $0.id) })
                 GuideControlsView(model: model, metrics: model.metrics, tint: tint,
                                   isFocusable: !chromeFocusSuppressed)
                 canvas
+                    #if os(iOS)
+                    .mobileLoadingTransition(model.channels.isEmpty
+                        && (!model.channelsComplete || model.genres.isResolving || model.categories.isResolving))
+                    #endif
             }
         }
     }
@@ -131,8 +136,14 @@ struct GuideView: View {
             } else {
                 // Still fetching. isLoadingChannels is not the test: it stays false while the
                 // guide-info request runs ahead of the first channel page.
+                #if os(iOS)
+                MobileLoadingGrid(style: .landscape)
+                    .padding(16)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                #else
                 ProgressView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                #endif
             }
         } else {
             GuideGridContainer(
@@ -149,7 +160,7 @@ struct GuideView: View {
                     watchLive(LivePlaybackContext(channel: channel, program: program))
                 },
                 onToggleFavorite: { channel in
-                    model.timers.toggleFavorite(channelID: channel.id)
+                    if !channel.isLibraryChannel { model.timers.toggleFavorite(channelID: channel.id) }
                 },
                 onGridFocused: onGridFocused)
             // Keep the top safe area so the grid starts below the tab bar.

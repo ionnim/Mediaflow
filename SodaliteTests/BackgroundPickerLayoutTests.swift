@@ -4,9 +4,9 @@ import Testing
 
 @Suite("Background picker layout")
 struct BackgroundPickerLayoutTests {
-    @Test("tvOS uses three uniform columns")
+    @Test("tvOS uses two uniform columns")
     func tvOSColumns() {
-        #expect(BackgroundPickerLayout.tvOSColumnCount == 3)
+        #expect(BackgroundPickerLayout.tvOSColumnCount == 2)
         #expect(BackgroundPickerLayout.columnSpacing == 24)
     }
 
@@ -16,12 +16,10 @@ struct BackgroundPickerLayoutTests {
             abs(BackgroundPickerLayout.previewAspectRatio - 16.0 / 9.0)
                 < 0.0001
         )
-        #expect(BackgroundPickerLayout.tvOSMetadataHeight == 144)
-        #expect(BackgroundPickerLayout.iOSMetadataHeight == 68)
         #if os(tvOS)
-        #expect(BackgroundPickerLayout.metadataHeight == 144)
+        #expect(BackgroundPickerLayout.metadataHeight == BackgroundPickerLayout.tvOSMetadataHeight)
         #else
-        #expect(BackgroundPickerLayout.metadataHeight == 68)
+        #expect(BackgroundPickerLayout.metadataHeight == BackgroundPickerLayout.iOSMetadataHeight)
         #endif
     }
 }

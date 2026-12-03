@@ -64,12 +64,6 @@ enum Changelog {
                 ),
                 ChangelogHighlight(
                     .new,
-                    "changelog.1_1_0.trakt.title",
-                    "changelog.1_1_0.trakt.body",
-                    icon: "arrow.triangle.2.circlepath"
-                ),
-                ChangelogHighlight(
-                    .new,
                     "changelog.1_1_0.home.title",
                     "changelog.1_1_0.home.body",
                     icon: "rectangle.topthird.inset.filled"
@@ -811,12 +805,6 @@ enum Changelog {
                     "changelog.0_5_0.staleSubtitleGhost.title",
                     "changelog.0_5_0.staleSubtitleGhost.body",
                     icon: "captions.bubble"
-                ),
-                ChangelogHighlight(
-                    .fix,
-                    "changelog.0_5_0.supporterIcon.title",
-                    "changelog.0_5_0.supporterIcon.body",
-                    icon: "star.circle.fill"
                 ),
                 ChangelogHighlight(
                     .fix,

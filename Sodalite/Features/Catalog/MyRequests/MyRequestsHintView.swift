@@ -2,6 +2,7 @@ import SwiftUI
 
 /// What changed on the user's own requests since they last looked.
 struct MyRequestsHintView: View {
+    @Environment(\.dependencies) private var dependencies
     let events: [MyRequestEvent]
     let onWatch: (String) -> Void
     let onDone: () -> Void
@@ -34,7 +35,7 @@ struct MyRequestsHintView: View {
 
     private func row(_ event: MyRequestEvent) -> some View {
         HStack(spacing: 24) {
-            AsyncImage(url: SeerrImageURL.poster(path: event.posterPath, size: .w342)) { image in
+            AsyncCachedImage(url: dependencies.seerrImageURLs.poster(path: event.posterPath, size: .w342)) { image in
                 image.resizable().aspectRatio(2 / 3, contentMode: .fill)
             } placeholder: {
                 Color.Theme.restFill

@@ -5,8 +5,11 @@ import SwiftUI
 /// Not on tvOS, which downloads nothing.
 struct DownloadsView: View {
     @Environment(\.dependencies) private var dependencies
-    /// Set when the view is a sheet (compact iPhone, opened from the button beside the gear).
+    /// Set when opened as a sheet.
     var onClose: (() -> Void)? = nil
+    #if os(iOS)
+    var librarySelector: LibraryGridSelector? = nil
+    #endif
     @State private var confirmsDeleteAll = false
     /// Measured off the render path: a directory walk per body pass would run on every progress tick.
     @State private var usageText = ""
@@ -14,67 +17,91 @@ struct DownloadsView: View {
     private var store: DownloadStore { dependencies.downloadStore }
 
     var body: some View {
+        #if os(iOS)
+        if librarySelector != nil {
+            downloadsList
+        } else {
+            standalone
+        }
+        #else
+        standalone
+        #endif
+    }
+
+    private var standalone: some View {
         ThemeNavigationStack {
-            let groups = DownloadsGrouping.group(Array(store.items.values))
-            List {
-                if !groups.active.isEmpty {
-                    Section("downloads.section.active") {
-                        ForEach(groups.active) { item in
-                            DownloadRow(item: item, showsControls: true)
-                        }
-                    }
-                }
-                if !groups.movies.isEmpty {
-                    Section("downloads.section.movies") {
-                        ForEach(groups.movies) { item in
-                            NavigationLink {
-                                OfflineDetailView(item: item).themedNavigationDestination()
-                            } label: {
-                                DownloadRow(item: item)
-                            }
-                            .swipeActions { deleteButton(ids: [item.id]) }
-                        }
-                    }
-                }
-                if !groups.series.isEmpty {
-                    Section("downloads.section.series") {
-                        ForEach(groups.series) { series in
-                            NavigationLink {
-                                DownloadedSeriesView(seriesID: series.id).themedNavigationDestination()
-                            } label: {
-                                SeriesRow(series: series)
-                            }
-                            .swipeActions { deleteButton(ids: series.seasons.flatMap(\.episodes).map(\.id)) }
-                        }
-                    }
-                }
-                if store.items.isEmpty {
-                    Text("downloads.empty")
-                        .foregroundStyle(.secondary)
-                } else {
-                    Section {
-                        Button("downloads.deleteAll", role: .destructive) { confirmsDeleteAll = true }
-                    } footer: {
-                        Text("downloads.footer.usage \(usageText)")
+            downloadsList.navigationTitle("tab.downloads")
+        }
+    }
+
+    private var downloadsList: some View {
+        let groups = DownloadsGrouping.group(Array(store.items.values))
+        return List {
+            #if os(iOS)
+            if let librarySelector {
+                librarySelector.titleMenu(String(localized: "library.mobile.downloads"))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
+            #endif
+            if !groups.active.isEmpty {
+                Section("downloads.section.active") {
+                    ForEach(groups.active) { item in
+                        DownloadRow(item: item, showsControls: true)
                     }
                 }
             }
-            .scrollContentBackground(.hidden)
-            .navigationTitle("tab.downloads")
-            .task(id: usageKey) { measureUsage() }
-            .toolbar {
-                if let onClose {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button(role: .close, action: onClose)
+            if !groups.movies.isEmpty {
+                Section("downloads.section.movies") {
+                    ForEach(groups.movies) { item in
+                        NavigationLink {
+                            OfflineDetailView(item: item).themedNavigationDestination()
+                                .detailCoverPush(hidesTabBar: false)
+                        } label: {
+                            DownloadRow(item: item)
+                        }
+                        .swipeActions { deleteButton(ids: [item.id]) }
                     }
                 }
             }
-            .alert("downloads.deleteAll.confirm.title", isPresented: $confirmsDeleteAll) {
-                Button("downloads.deleteAll", role: .destructive) { Task { await deleteAll() } }
-                Button("common.cancel", role: .cancel) {}
-            } message: {
-                Text("downloads.deleteAll.confirm.body \(store.items.count) \(usageText)")
+            if !groups.series.isEmpty {
+                Section("downloads.section.series") {
+                    ForEach(groups.series) { series in
+                        NavigationLink {
+                            DownloadedSeriesView(seriesID: series.id).themedNavigationDestination()
+                                .detailCoverPush(hidesTabBar: false)
+                        } label: {
+                            SeriesRow(series: series)
+                        }
+                        .swipeActions { deleteButton(ids: series.seasons.flatMap(\.episodes).map(\.id)) }
+                    }
+                }
             }
+            if store.items.isEmpty {
+                Text("downloads.empty")
+                    .foregroundStyle(.secondary)
+            } else {
+                Section {
+                    Button("downloads.deleteAll", role: .destructive) { confirmsDeleteAll = true }
+                } footer: {
+                    Text("downloads.footer.usage \(usageText)")
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .task(id: usageKey) { measureUsage() }
+        .toolbar {
+            if let onClose {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(role: .close, action: onClose)
+                }
+            }
+        }
+        .alert("downloads.deleteAll.confirm.title", isPresented: $confirmsDeleteAll) {
+            Button("downloads.deleteAll", role: .destructive) { Task { await deleteAll() } }
+            Button("common.cancel", role: .cancel) {}
+        } message: {
+            Text("downloads.deleteAll.confirm.body \(store.items.count) \(usageText)")
         }
     }
 

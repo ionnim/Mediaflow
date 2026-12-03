@@ -12,7 +12,14 @@ extension EnvironmentValues {
     @Entry var removeSeriesHistory: DropSeriesAction?
     /// Told when a card's hold is about to open its menu, which takes focus off the row. Home needs
     /// to tell that apart from the move to the tab bar, which looks the same to its focus state.
-    @Entry var cardMenuWillOpen: (() -> Void)?
+    @Entry var cardMenuWillOpen: CardMenuWillOpenAction?
+}
+
+/// Home writes the same view state even when the action is rebuilt during a render.
+struct CardMenuWillOpenAction: Equatable {
+    let perform: () -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool { true }
 }
 
 /// Always equal: its one publisher (Home) routes into state storage that outlives every render, so
@@ -43,9 +50,13 @@ extension View {
     ///
     /// On tvOS the remote's Play button on the focused card starts the same playback as the menu's
     /// Play (Sodalite#196), the way the TV app, Netflix and Hulu answer it.
-    func mediaContextMenu(for item: JellyfinItem, open: @escaping (JellyfinItem) -> Void) -> some View {
-        contextMenu { MediaContextMenu(item: item, open: open) }
-            .modifier(PlayButtonStartsPlayback(item: item))
+    @ViewBuilder func mediaContextMenu(for item: JellyfinItem, enabled: Bool = true, open: @escaping (JellyfinItem) -> Void) -> some View {
+        if enabled {
+            contextMenu { MediaContextMenu(item: item, open: open) }
+                .modifier(PlayButtonStartsPlayback(item: item))
+        } else {
+            self
+        }
     }
 }
 
@@ -81,7 +92,7 @@ private struct PlayButtonStartsPlayback: ViewModifier {
     }
 }
 
-private struct MediaContextMenu: View {
+struct MediaContextMenu: View {
     let item: JellyfinItem
     let open: (JellyfinItem) -> Void
 

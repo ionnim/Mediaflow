@@ -14,6 +14,7 @@ struct DownloadedSeriesView: View {
                     ForEach(season.episodes) { episode in
                         NavigationLink {
                             OfflineDetailView(item: episode).themedNavigationDestination()
+                                .detailCoverPush(hidesTabBar: false)
                         } label: {
                             DownloadRow(item: episode)
                         }
@@ -32,6 +33,10 @@ struct DownloadedSeriesView: View {
         }
         .scrollContentBackground(.hidden)
         .navigationTitle(series?.name ?? "")
+        #if os(iOS)
+        .toolbarVisibility(.visible, for: .navigationBar)
+        .restoresEdgeSwipeBack(withHiddenToolbar: false)
+        #endif
     }
 }
 #endif

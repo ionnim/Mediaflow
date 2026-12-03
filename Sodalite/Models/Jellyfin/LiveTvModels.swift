@@ -13,6 +13,7 @@ struct JellyfinChannel: Codable, Sendable, Identifiable, Equatable {
     var serverID: String? = nil
     /// Jellyfin's `ChannelType` ("TV" / "Radio"), filled on every channel without a `Fields` entry.
     var channelType: String? = nil
+    var genres: [String]? = nil
 
     enum CodingKeys: String, CodingKey {
         case id = "Id"
@@ -23,6 +24,7 @@ struct JellyfinChannel: Codable, Sendable, Identifiable, Equatable {
         case userData = "UserData"
         case serverID = "ServerId"
         case channelType = "ChannelType"
+        case genres = "Genres"
     }
 
     /// Primary image tag, used to build the channel-logo URL.
@@ -30,6 +32,8 @@ struct JellyfinChannel: Codable, Sendable, Identifiable, Equatable {
 
     /// Server-side favorite flag (nil when UserData wasn't requested).
     var isFavorite: Bool { userData?.isFavorite ?? false }
+
+    var isLibraryChannel: Bool { LibraryChannel.id(fromGuideID: id) != nil }
 
     /// A channel without a type is TV: the M3U tuner never sets one, and Jellyfin defaults it so.
     var kind: GuideFilter.ChannelKind {
@@ -51,7 +55,8 @@ extension JellyfinChannel {
             currentProgram: try? c.decodeIfPresent(JellyfinProgram.self, forKey: .currentProgram),
             userData: try c.decodeIfPresent(ChannelUserData.self, forKey: .userData),
             serverID: try c.decodeIfPresent(String.self, forKey: .serverID),
-            channelType: try c.decodeIfPresent(String.self, forKey: .channelType))
+            channelType: try c.decodeIfPresent(String.self, forKey: .channelType),
+            genres: try? c.decodeIfPresent([String].self, forKey: .genres))
     }
 }
 
@@ -97,6 +102,8 @@ struct JellyfinProgram: Codable, Sendable, Identifiable, Equatable {
     /// date, which identifies nothing on a guide entry, so only `movieYear` reads it.
     var productionYear: Int? = nil
     var serverID: String? = nil
+    // App-generated guide slots have their own ID. Artwork still belongs to the library item.
+    var libraryItemID: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case id = "Id"
@@ -125,6 +132,13 @@ struct JellyfinProgram: Codable, Sendable, Identifiable, Equatable {
     }
 
     var primaryImageTag: String? { imageTags?["Primary"] }
+    var isLibraryProgram: Bool { channelId.flatMap(LibraryChannel.id(fromGuideID:)) != nil }
+
+    var guideTitle: String {
+        guard isLibraryProgram, isSeries == true else { return name }
+        return EpisodeMetadataFormatter.label(seriesName: seriesName, season: parentIndexNumber,
+                                              episode: indexNumber, title: episodeTitle ?? name)
+    }
 
     /// Sodalite#159: the line a stored movie draws under its title.
     var movieYear: Int? { isMovie == true ? productionYear : nil }

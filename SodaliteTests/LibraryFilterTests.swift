@@ -96,7 +96,7 @@ struct LibraryFilterTests {
         selection.genres = ["Horror", "Action"]
         selection.studios = ["a24"]
         let narrowed = try #require(selection.applied(to: movies, facets: serverFacets))
-        #expect(value("GenreIds", in: narrowed) == "g-action|g-horror")
+        #expect(value("GenreIds", in: narrowed) == "g-action,g-horror")
         #expect(value("Genres", in: narrowed) == nil)
         #expect(value("StudioIds", in: narrowed) == "s-a24")
         #expect(value("Studios", in: narrowed) == nil)
@@ -139,7 +139,215 @@ struct LibraryFilterTests {
         #expect(selection.applied(to: tile, facets: nil) == nil)
     }
 
+    @Test func russianGenreUsesEveryOriginalIdFromTheSameServer() throws {
+        let originals = [NamedItem(id: "en", name: "Action"), NamedItem(id: "ru", name: "боевик"),
+                         NamedItem(id: "tv", name: "TV Movie")]
+        let catalog = GenreFilter.catalog(originals, russian: true)
+        let facets = ServerFacets(genreCatalog: catalog)
+        #expect(LibraryFacets.merge([("server", facets)]).genres == ["Боевик", "Телефильм"])
+
+        var selection = LibraryFilterSelection()
+        selection.genres = ["Боевик"]
+        let narrowed = try #require(selection.applied(to: movies, facets: facets))
+        #expect(value("GenreIds", in: narrowed) == "en,ru")
+        #expect(value("Genres", in: narrowed) == nil)
+
+        selection.genres = ["Телефильм"]
+        let tvMovie = try #require(selection.applied(to: movies, facets: facets))
+        #expect(value("GenreIds", in: tvMovie) == nil)
+        #expect(tvMovie.genres?.contains("TV Movie") == true)
+        #expect(tvMovie.genres?.contains("телевизионный фильм") == true)
+        #expect(GenreFilter.catalog(originals, russian: false).map(\.name) == originals.map(\.name))
+    }
+
+    @Test func anIdScopedGenreGridAndAnOlderServerUseOriginalNames() throws {
+        let originals = [NamedItem(id: "en", name: "Action"), NamedItem(id: "", name: "боевик")]
+        let facets = ServerFacets(genreCatalog: GenreFilter.catalog(originals, russian: true))
+        var tile = movies
+        tile.genreIDs = ["genre-tile"]
+        var selection = LibraryFilterSelection()
+        selection.genres = ["Боевик"]
+        let narrowed = try #require(selection.applied(to: tile, facets: facets))
+        #expect(value("GenreIds", in: narrowed) == "genre-tile")
+        #expect(value("Genres", in: narrowed) == "Action|боевик")
+    }
+
+    @Test func russianNamesDeduplicateMetadataAndMatchAnEnglishSearch() throws {
+        #expect(GenreFilter.isRussian("ru-RU"))
+        #expect(!GenreFilter.isRussian("en-RU"))
+        #expect(GenreFilter.displayNames(["Action", "боевик", "Documentary"], russian: true) == ["Боевик", "Документальный"])
+        let genre = try #require(GenreFilter.catalog([NamedItem(id: "en", name: "Sci-Fi")], russian: true).first)
+        #expect(genre.name == "Фантастика")
+        #expect(genre.matchesSearch("Sci"))
+        #expect(genre.matchesSearch("фантастика"))
+        let custom = GenreFilter.displayName("Space Opera", russian: true)
+        #expect(custom.range(of: #"\p{Latin}"#, options: .regularExpression) == nil)
+    }
+
+    @Test func catalogCombinesBothJellyfinListsAndHidesSuspense() async throws {
+        let http = RecordingHTTPClient()
+        http.responses["/Genres"] = Data(#"""
+        {"Items":[{"Id":"s","Name":"Suspense"},{"Id":"tv","Name":"TV Movie"},
+                  {"Id":"music","Name":"Music"},{"Id":"doc","Name":"Documentary"}],"TotalRecordCount":4}
+        """#.utf8)
+        http.responses["/Items/Filters"] = Data(#"""
+        {"Genres":["TV Movie","телевизионный фильм","вестерн","музыка","Суспенсе"],
+         "Tags":["musical","anime adaptation"]}
+        """#.utf8)
+        let client = JellyfinClient(httpClient: http)
+        client.baseURL = URL(string: "https://jellyfin.invalid")
+        let service: any JellyfinLibraryServiceProtocol = JellyfinLibraryService(client: client)
+        let catalog = try await service.getGenreCatalogSource(userID: "u").catalog(russian: true)
+        #expect(catalog.map(\.name) == ["Вестерн", "Документальный", "Музыка", "Мюзикл", "Телефильм"])
+
+        let cases = ["Вестерн": ["вестерн", "Western"], "Телефильм": ["TV Movie", "телевизионный фильм"],
+                     "Музыка": ["Music", "музыка"]]
+        for (name, names) in cases {
+            let genre = try #require(catalog.first { $0.name == name })
+            var query = movies
+            genre.apply(to: &query, useIDs: true)
+            let actual = Set(query.genres ?? [])
+            #expect(Set(names).isSubset(of: actual))
+            #expect(value("GenreIds", in: query) == nil)
+        }
+        let documentary = try #require(catalog.first { $0.name == "Документальный" })
+        var query = movies
+        documentary.apply(to: &query, useIDs: true)
+        #expect(value("GenreIds", in: query) == "doc")
+        #expect(GenreFilter.displayNames(["Suspense", "Саспенс", "Drama"], tags: ["musical"], russian: true)
+            == ["Драма", "Мюзикл"])
+        #expect(GenreFilter.catalog([NamedItem(id: "s", name: "Suspense")], russian: false).isEmpty)
+    }
+
+    @Test func searchUsesKnownAliasesWhenJellyfinOnlyListsOneEnglishID() throws {
+        let inputs = [NamedItem(id: "w", name: "Western"), NamedItem(id: "m", name: "Music"),
+                      NamedItem(id: "tv", name: "TV Movie"), NamedItem(id: "martial", name: "Martial Arts"),
+                      NamedItem(id: "talk", name: "Talk Show")]
+        let catalog = GenreFilter.catalog(inputs, russian: true)
+        #expect(Set(catalog.map(\.name)) == ["Вестерн", "Музыка", "Телефильм", "Боевые искусства", "Ток-шоу"])
+
+        for (title, rawName) in ["Вестерн": "вестерн", "Музыка": "музыка", "Телефильм": "телевизионный фильм"] {
+            let genre = try #require(catalog.first { $0.name == title })
+            var query = movies
+            genre.apply(to: &query, useIDs: true)
+            #expect(query.genreIDs == nil)
+            #expect(query.genres?.contains(rawName) == true)
+        }
+        let martialArts = try #require(catalog.first { $0.name == "Боевые искусства" })
+        let martialQuery = martialArts.browseQuery(limit: 50)
+        let martialFilter = try #require(martialQuery.genreTagFilter)
+        #expect(martialFilter.branches(for: martialQuery).tags.query.tags?.contains("martial arts") == true)
+        #expect(GenreFilter.TaggedGenre.martialArts.hasTag(in: ["martial arts"]))
+        #expect(!GenreFilter.TaggedGenre.martialArts.hasTag(in: ["martial arts parody"]))
+
+        let talkShow = try #require(catalog.first { $0.name == "Ток-шоу" })
+        let talkQuery = talkShow.browseQuery(limit: 50)
+        let talkFilter = try #require(talkQuery.genreTagFilter)
+        #expect(talkFilter.branches(for: talkQuery).genres.query.genres?.contains("Talk") == true)
+        #expect(GenreFilter.TaggedGenre.talkShow.hasTag(in: ["talk show"]))
+        #expect(!GenreFilter.TaggedGenre.talkShow.hasTag(in: ["talk"]))
+    }
+
     // MARK: - Endpoint
+
+    @Test func taggedAnimeIsANormalGenreChoiceAndPreservesOtherFilters() throws {
+        let originals = [NamedItem(id: "drama-id", name: "Drama"), NamedItem(id: "anime-id", name: "Anime")]
+        let catalog = GenreFilter.catalog(originals, taggedGenres: [.anime], russian: true)
+        #expect(catalog.filter(\.isAnime).map(\.name) == ["Аниме"])
+        #expect(GenreFilter.catalog([], taggedGenres: [.anime], russian: true).map(\.name) == ["Аниме"])
+        #expect(GenreFilter.catalog([], russian: true).isEmpty)
+
+        var selection = LibraryFilterSelection()
+        selection.genres = ["Аниме", "Драма"]
+        selection.tags = ["featured"]
+        selection.years = [2024]
+        let narrowed = try #require(selection.applied(to: movies, facets: ServerFacets(genreCatalog: catalog)))
+        let filter = try #require(narrowed.genreTagFilter)
+        let alternatives = filter.branches(for: narrowed)
+        #expect(alternatives.genres.query.genreIDs == ["anime-id", "drama-id"])
+        #expect(alternatives.genres.query.tags == ["featured"])
+        #expect(alternatives.tags.query.genreIDs == nil)
+        #expect(alternatives.tags.query.tags == ["anime", "аниме"])
+        #expect(alternatives.tags.query.parentID == movies.parentID)
+        #expect(alternatives.tags.query.includeItemTypes == [.movie])
+        #expect(alternatives.tags.query.years == [2024])
+        let tagMatch = try JSONDecoder().decode(JellyfinItem.self, from: Data(
+            #"{"Id":"t","Name":"T","Type":"Series","Tags":["аниме","featured"]}"#.utf8))
+        let missingOtherTag = try JSONDecoder().decode(JellyfinItem.self, from: Data(
+            #"{"Id":"m","Name":"M","Type":"Movie","Tags":["anime"]}"#.utf8))
+        #expect(alternatives.tags.includes(tagMatch))
+        #expect(!alternatives.tags.includes(missingOtherTag))
+    }
+
+    @Test func animeLibraryKeepsTheMovieAndSeriesScopeAndNarrowing() throws {
+        var query = JellyfinGenre.anime(russian: true).browseQuery(limit: 50)
+        #expect(query.includeItemTypes == [.movie, .series])
+        query.genres = ["Horror"]
+        let filter = try #require(query.genreTagFilter)
+        let alternatives = filter.branches(for: query)
+        #expect(alternatives.genres.query.genres == ["Horror"])
+        #expect(alternatives.genres.genreMatches == [.anime])
+        #expect(alternatives.tags.query.genres == ["Horror"])
+        #expect(alternatives.tags.query.tags == ["anime", "аниме"])
+        #expect(GenreFilter.displayNames(["Animation"], tags: ["anime"], russian: true) == ["Мультфильм", "Аниме"])
+        #expect(GenreFilter.displayNames(["Anime"], tags: ["аниме"], russian: true) == ["Аниме"])
+    }
+
+    @Test func animeLibraryUnitesMoviesAndSeriesWithoutRepeatingATitle() async throws {
+        // This stub ignores the wire filters, allowing the service's exact match checks and
+        // its protection against a server repeating the first page to run together.
+        let http = RecordingHTTPClient()
+        http.responses["/Users/u/Items"] = Data(#"""
+        {"Items":[
+            {"Id":"tag","Name":"A","Type":"Movie","Genres":["Animation"],"Tags":["anime"]},
+            {"Id":"genre","Name":"B","Type":"Series","Genres":["Аниме"]},
+            {"Id":"both","Name":"C","Type":"Series","Genres":["Anime"],"Tags":["аниме"]},
+            {"Id":"unrelated","Name":"D","Type":"Movie","Genres":["Animation"],"Tags":["anime adaptation"]}
+        ],"TotalRecordCount":4}
+        """#.utf8)
+        let client = JellyfinClient(httpClient: http)
+        client.baseURL = URL(string: "https://jellyfin.invalid")
+        let service = JellyfinLibraryService(client: client)
+        var query = JellyfinGenre.anime().browseQuery(limit: 2)
+        query.startIndex = 1
+
+        let response = try await service.getItems(userID: "u", query: query)
+
+        #expect(response.items.map(\.id) == ["genre", "both"])
+        #expect(response.totalRecordCount == 3)
+    }
+
+    @Test func musicalGenreIncludesExactTagsAndNativeGenresWithinTheRequestedScope() async throws {
+        let http = RecordingHTTPClient()
+        http.responses["/Users/u/Items"] = Data(#"""
+        {"Items":[
+            {"Id":"tag","Name":"A","Type":"Movie","Genres":["Music"],"Tags":["musical"]},
+            {"Id":"genre","Name":"B","Type":"Series","Genres":["Мюзикл"]},
+            {"Id":"both","Name":"C","Type":"Movie","Genres":["Musical"],"Tags":["мюзикл"]},
+            {"Id":"music","Name":"D","Type":"Movie","Genres":["Music"],"Tags":["musical number"]}
+        ],"TotalRecordCount":4}
+        """#.utf8)
+        let client = JellyfinClient(httpClient: http)
+        client.baseURL = URL(string: "https://jellyfin.invalid")
+        let service = JellyfinLibraryService(client: client)
+        let genre = try #require(GenreFilter.catalog([], taggedGenres: [.musical], russian: true).first)
+        var query = genre.browseQuery(limit: 50)
+        query.parentID = "movies"
+        let response = try await service.getItems(userID: "u", query: query)
+        #expect(response.items.map(\.id) == ["tag", "genre", "both"])
+        #expect(response.totalRecordCount == 3)
+
+        var selection = LibraryFilterSelection()
+        selection.genres = ["Мюзикл"]
+        let facets = ServerFacets(genreCatalog: [genre])
+        let narrowed = try #require(selection.applied(to: movies, facets: facets))
+        let filter = try #require(narrowed.genreTagFilter)
+        let branches = filter.branches(for: narrowed)
+        #expect(branches.genres.query.parentID == movies.parentID)
+        #expect(branches.tags.query.parentID == movies.parentID)
+        #expect(branches.tags.query.includeItemTypes == [.movie])
+        #expect(branches.tags.query.tags?.contains("musical") == true)
+    }
 
     /// `/Users/{id}/Items` ignores the language parameters (Jellyfin 12.2), `/Items` honours them.
     @Test func languageFiltersMoveTheQueryToItemsWithUserId() {

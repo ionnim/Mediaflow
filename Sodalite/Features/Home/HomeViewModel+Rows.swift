@@ -114,13 +114,14 @@ extension HomeViewModel {
 
     /// One row from one source. Throws, so the combined fan-out can tell a refused token from a
     /// server that is down (Sodalite#85). nil for the row types this does not fetch.
-    func loadRow(config: HomeRowConfig, source: HomeSource) async throws -> HomeRowData? {
+    func loadRow(config: HomeRowConfig, source: HomeSource, limit: Int? = nil) async throws -> HomeRowData? {
         do {
             let type = config.type
             let items: [JellyfinItem]
 
             switch type {
             case .continueWatching:
+                let count = limit ?? 16
                 if HomeRowConfig.mergeContinueWatchingNextUp(scope: homeScope) {
                     // Combined row: resume items, then Next Up. The two fetches ride concurrently
                     // (Sodalite#117): every other row in the fan-out issues one call, so a serial
@@ -130,8 +131,8 @@ extension HomeViewModel {
                     // failing must not take resume items down (try?), and resume failing takes the
                     // row down as before, cancelling the Next Up call on the way out.
                     let rewatching = HomeRowConfig.enableRewatchingNextUp(scope: homeScope)
-                    async let resumeResponse = source.libraryService.getResumeItems(userID: source.userID, mediaType: "Video", limit: 16)
-                    async let nextUpResponse = source.libraryService.getNextUp(userID: source.userID, seriesID: nil, limit: 16, rewatching: rewatching)
+                    async let resumeResponse = source.libraryService.getResumeItems(userID: source.userID, mediaType: "Video", limit: count)
+                    async let nextUpResponse = source.libraryService.getNextUp(userID: source.userID, seriesID: nil, limit: count, rewatching: rewatching)
                     let response = try await resumeResponse
                     let nextUp = (try? await nextUpResponse)?.items ?? []
                     var seen = Set(response.items.map(\.id))
@@ -140,7 +141,7 @@ extension HomeViewModel {
                         serverID: source.serverID, scope: homeScope
                     )
                 } else {
-                    let resume = try await source.libraryService.getResumeItems(userID: source.userID, mediaType: "Video", limit: 16).items
+                    let resume = try await source.libraryService.getResumeItems(userID: source.userID, mediaType: "Video", limit: count).items
                     items = DroppedSeriesStore.filter(resume, serverID: source.serverID, scope: homeScope)
                 }
 
@@ -294,7 +295,7 @@ extension HomeViewModel {
                     includeItemTypes: [.movie, .series],
                     sortBy: "DateCreated",
                     sortOrder: "Descending",
-                    limit: 20,
+                    limit: limit ?? 20,
                     fields: JellyfinEndpoint.homeRowFields
                 )
                 let response = try await source.libraryService.getItems(userID: source.userID, query: query)
@@ -357,7 +358,7 @@ extension HomeViewModel {
                 )
                 items = Array(await foldIntoSeries(latest, source: source).prefix(16))
 
-            case .myMedia, .genres, .discoverProviders, .traktWatchlist, .traktLists:
+            case .myMedia, .genres, .discoverProviders:
                 return nil
             }
 
@@ -380,106 +381,81 @@ extension HomeViewModel {
         ItemQuery(parentID: libraryID, limit: limit, fields: JellyfinEndpoint.homeRowFields)
     }
 
-    func loadTagRow(type: HomeRowType) async -> HomeTagRowData? {
-        do {
-            let tags: [NamedItem]
-            // Which source probes each genre: the first one that lists it (Sodalite#85).
-            var owners: [String: HomeSource] = [:]
-            switch type {
-            case .genres:
-                if sources.count > 1 {
-                    let deadline = secondaryDeadline
-                    var lists: [Int: [NamedItem]?] = [:]
-                    await withTaskGroup(of: (Int, [NamedItem]?).self) { group in
-                        for (index, source) in sources.enumerated() {
-                            let run: @MainActor @Sendable () async -> [NamedItem]? = {
-                                try? await source.libraryService.getGenres(userID: source.userID)
-                            }
-                            let isActive = source.isActive
-                            group.addTask {
-                                (index, isActive ? await run() : await Deadline.race(deadline) { await run() } ?? nil)
-                            }
-                        }
-                        for await (index, list) in group { lists[index] = list }
-                    }
-                    guard let activeGenres = lists[0] ?? nil else { return nil }
-                    var seen = Set<String>()
-                    var union: [NamedItem] = []
-                    for (index, source) in sources.enumerated() {
-                        let list = index == 0 ? activeGenres : ((lists[index] ?? nil) ?? [])
-                        for genre in list where GenreFilter.isPrimary(genre.name) && seen.insert(genre.name.lowercased()).inserted {
-                            union.append(genre)
-                            owners[genre.id] = source
-                        }
-                    }
-                    tags = union
-                } else {
-                    let allGenres = try await libraryService.getGenres(userID: userID)
-                    tags = allGenres.filter { GenreFilter.isPrimary($0.name) }
-                }
-            default:
-                return nil
-            }
-
-            let probeLimit = GenreTilePick.candidateCount
-            let probeFields = GenreTilePick.fields(JellyfinEndpoint.homeRowFields)
-            let probes: [(String, [JellyfinItem])] = await withTaskGroup(
-                of: (String, [JellyfinItem]).self,
-                returning: [(String, [JellyfinItem])].self
-            ) { group in
-                // Bounded fan-out: at most maxConcurrent backdrop queries at a time, not all ~15-20 up front, so a genre-heavy library doesn't burst the HTTPClient limiter on first load.
-                var iter = tags.makeIterator()
-                let maxConcurrent = 6
-
-                func enqueue(_ tag: NamedItem) {
-                    let owner = owners[tag.id]
-                    group.addTask {
-                        let query = ItemQuery(
-                            includeItemTypes: [.movie, .series],
-                            sortBy: "Random",
-                            limit: probeLimit,
-                            genres: [tag.name],
-                            fields: probeFields
-                        )
-                        let service = owner?.libraryService ?? self.libraryService
-                        let user = owner?.userID ?? self.userID
-                        let items = (try? await service.getItems(userID: user, query: query).items) ?? []
-                        return (tag.id, items)
-                    }
-                }
-
-                for _ in 0..<maxConcurrent {
-                    guard let next = iter.next() else { break }
-                    enqueue(next)
-                }
-                var results: [(String, [JellyfinItem])] = []
-                for await result in group {
-                    results.append(result)
-                    if let next = iter.next() { enqueue(next) }
-                }
-                return results
-            }
-
-            // Build cards on MainActor (image URL construction needs it)
-            let picks = GenreTilePick.pick(tags: tags, candidates: Dictionary(uniqueKeysWithValues: probes))
-            let ignored = picks.values.filter { $0?.id == nil }.count
-            if ignored > 0 {
-                LogTap.shared.note("[home] Genres filter not applied by the server for \(ignored) of \(picks.count) genre tiles")
-            }
-            // Only surface genres that actually have movie/series content; the per-genre probe above
-            // comes back empty for those, so drop them instead of rendering dead tiles.
-            let cardData: [TagCardData] = tags.compactMap { tag in
-                guard let pick = picks[tag.id] else { return nil }
-                let backdropURL = pick.flatMap { item in
-                    imageService.backdropURL(for: item, maxWidth: ImageWidth.wideCard)
-                        ?? imageService.posterURL(for: item, maxWidth: ImageWidth.wideCard)
-                }
-                return TagCardData(id: tag.id, name: tag.name, backdropURL: backdropURL)
-            }
-
-            return HomeTagRowData(type: type, tags: cardData)
-        } catch {
-            return nil
+    func loadTagRow(type: HomeRowType, russian: Bool = GenreFilter.usesRussian) async -> HomeTagRowData? {
+        guard type == .genres else { return nil }
+        let sources = self.sources
+        let identity = feedIdentity
+        let outcomes = await SourceFanOut.collect(sources, deadline: secondaryDeadline) { source in
+            try await source.libraryService.getGenreCatalogSource(userID: source.userID)
         }
+        guard !Task.isCancelled, feedIdentity == identity else { return nil }
+
+        var genres: [JellyfinGenre] = []
+        // The first source with a genre supplies its artwork. The grid can query all sources.
+        var owners: [String: HomeSource] = [:]
+        for (source, outcome) in zip(sources, outcomes) {
+            let identity = CacheIdentity(serverID: source.serverID, userID: source.userID)
+            let catalog: [JellyfinGenre]
+            if case .value(let input) = outcome {
+                catalog = FilterCache.shared.prepareGenreCatalog(input, identity: identity, russian: russian)
+            } else if let cached = FilterCache.shared.genreCatalog(identity: identity, russian: russian) {
+                catalog = cached
+            } else if source.isActive {
+                return nil
+            } else {
+                continue
+            }
+            for genre in catalog where GenreFilter.isPrimary(genre.name, russian: russian) {
+                genres.append(genre)
+                if owners[genre.id] == nil { owners[genre.id] = source }
+            }
+        }
+        let tags = GenreFilter.merge(genres, russian: russian)
+        let probeLimit = GenreTilePick.candidateCount
+        let probeFields = GenreTilePick.fields(JellyfinEndpoint.homeRowFields)
+
+        let probes = await withTaskGroup(of: (String, [JellyfinItem]).self) { group in
+            // The six-request cap keeps artwork queries from filling the HTTP client's queue.
+            var iterator = tags.makeIterator()
+            func enqueue(_ tag: JellyfinGenre) {
+                guard let owner = owners[tag.id] else { return }
+                group.addTask {
+                    var query = tag.browseQuery(limit: probeLimit)
+                    query.sortBy = "Random"
+                    query.enableTotalRecordCount = false
+                    query.fields = probeFields
+                    let items = try? await owner.libraryService.getItems(userID: owner.userID, query: query).items
+                    return (tag.id, items ?? [])
+                }
+            }
+
+            for _ in 0..<6 {
+                guard let next = iterator.next() else { break }
+                enqueue(next)
+            }
+            var results: [String: [JellyfinItem]] = [:]
+            for await (id, items) in group {
+                results[id] = items
+                if let next = iterator.next() { enqueue(next) }
+            }
+            return results
+        }
+        guard !Task.isCancelled, feedIdentity == identity else { return nil }
+
+        let picks = GenreTilePick.pick(tags: tags, candidates: probes)
+        let ignored = picks.values.filter { $0?.id == nil }.count
+        if ignored > 0 {
+            LogTap.shared.note("[home] Genres filter not applied by the server for \(ignored) of \(picks.count) genre tiles")
+        }
+        // A genre with no movies or series stays out of the Home shelf.
+        let cards: [TagCardData] = tags.compactMap { tag in
+            guard let pick = picks[tag.id] else { return nil }
+            let backdropURL = pick.flatMap { item in
+                imageService.backdropURL(for: item, maxWidth: ImageWidth.wideCard)
+                    ?? imageService.posterURL(for: item, maxWidth: ImageWidth.wideCard)
+            }
+            return TagCardData(genre: tag, backdropURL: backdropURL)
+        }
+        return HomeTagRowData(type: type, tags: cards)
     }
 }

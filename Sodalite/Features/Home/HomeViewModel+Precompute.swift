@@ -189,23 +189,16 @@ extension HomeViewModel {
     /// Pre-warms FilterCache for every on-screen genre tile so the first tap renders from disk. Mirrors the provider precompute (detached, capped, one run per session); grids still revalidate on open.
     static func runGenreCaches(_ owner: () -> HomeViewModel?) async {
         guard let inputs = owner()?.genrePassInputs() else { return }
-        let genreNames = inputs.genreNames
+        let genres = inputs.genres
         // A combined Home pre-warms the same merged first page its genre grid opens on (Sodalite#85).
         if inputs.sources.count > 1 {
             var resolved: [(String, [JellyfinItem])] = []
-            for name in genreNames {
+            for genre in genres {
                 guard !Task.isCancelled else { return }
-                let query = ItemQuery(
-                    includeItemTypes: [.movie, .series],
-                    sortBy: "SortName",
-                    sortOrder: "Ascending",
-                    limit: 50,
-                    genres: [name],
-                    fields: JellyfinEndpoint.homeRowFields
-                )
+                let query = genre.browseQuery(limit: 50)
                 let pager = MergedPager(sources: MergedPager.sources(from: inputs.sources, query: query),
                                         sort: .default, pageSize: 50)
-                resolved.append((name, await pager.nextPage()))
+                resolved.append((genre.name, await pager.nextPage()))
             }
             guard !Task.isCancelled else { return }
             owner()?.applyGenreCaches(resolved)
@@ -219,23 +212,15 @@ extension HomeViewModel {
                 of: (String, [JellyfinItem]).self,
                 returning: [(String, [JellyfinItem])].self
             ) { group in
-                var iter = genreNames.makeIterator()
+                var iter = genres.makeIterator()
                 let maxConcurrent = 4
 
-                func enqueue(_ name: String) {
+                func enqueue(_ genre: JellyfinGenre) {
                     group.addTask {
-                        let query = ItemQuery(
-                            includeItemTypes: [.movie, .series],
-                            sortBy: "SortName",
-                            sortOrder: "Ascending",
-                            limit: 50,
-                            genres: [name],
-                            fields: JellyfinEndpoint.homeRowFields
-                        )
                         let items = (try? await lib.getItems(
-                            userID: uid, query: query
+                            userID: uid, query: genre.browseQuery(limit: 50)
                         ).items) ?? []
-                        return (name, items)
+                        return (genre.name, items)
                     }
                 }
 
@@ -265,7 +250,7 @@ extension HomeViewModel {
     }
 
     private struct GenrePassInputs {
-        let genreNames: [String]
+        let genres: [JellyfinGenre]
         let libraryService: JellyfinLibraryServiceProtocol
         let userID: String
         let sources: [HomeSource]
@@ -274,11 +259,11 @@ extension HomeViewModel {
     private func genrePassInputs() -> GenrePassInputs? {
         if genreCachesComputedAt != nil { return nil }
         // Empty-bail lets the next Home appearance retry if the genres row genuinely had nothing yet.
-        let genreNames: [String] = tagRows
+        let genres = tagRows
             .filter { $0.type == .genres }
-            .flatMap { $0.tags.map(\.name) }
-        if genreNames.isEmpty { return nil }
-        return GenrePassInputs(genreNames: genreNames, libraryService: libraryService, userID: userID, sources: sources)
+            .flatMap { $0.tags.map(\.genre) }
+        if genres.isEmpty { return nil }
+        return GenrePassInputs(genres: genres, libraryService: libraryService, userID: userID, sources: sources)
     }
 
     private func applyGenreCaches(_ resolved: [(String, [JellyfinItem])]) {

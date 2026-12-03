@@ -2,9 +2,12 @@ import SwiftUI
 
 struct CatalogDetailView: View {
     let media: SeerrMedia
+    let opensLibraryDetail: Bool
     @Environment(\.appState) private var appState
     @Environment(\.dependencies) private var dependencies
+    @Environment(\.pageBackground) private var pageBackground
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
     @Environment(\.horizontalSizeClass) private var hSizeClass
     @Environment(\.verticalSizeClass) private var vSizeClass
 
@@ -38,11 +41,25 @@ struct CatalogDetailView: View {
 
     /// Recommendations (falling back to similar), loaded in parallel with the detail so the screen paints first.
     @State private var recommendations: [SeerrMedia] = []
+    @State private var showMoreDetails = false
+    @State private var selectedEpisode: SeerrEpisode?
+    @State private var selectedSeasonOverview: SeerrSeason?
+    @State private var libraryItem: JellyfinItem?
+    @State private var playLibraryItem: JellyfinItem?
+    @State private var libraryTrailers: [JellyfinItem] = []
+    @State private var selectedLocalTrailer: JellyfinItem?
+    @State private var showLocalTrailer = false
+    @State private var watchlistOverride: Bool?
+    @State private var isUpdatingWatchlist = false
+    #if !os(tvOS)
+    @State private var selectedTrailer: YouTubeTrailer?
+    #endif
     /// Rotten Tomatoes critics score, best-effort from Seerr's ratings endpoint; nil on older server / no RT data.
     @State private var rtCriticsScore: Int?
     @State private var imdbRating: Double?
     @State private var navigateToMedia: SeerrMedia?
     @State private var selectedCastMember: CastMember?
+    @State private var castDirectory: PersonDirectory?
     /// TMDB collection this movie belongs to; nil for standalone movies and for every series (Sodalite#52).
     @State private var navigateToCollection: SeerrCollectionRef?
 
@@ -53,11 +70,11 @@ struct CatalogDetailView: View {
     @FocusState private var focusedField: DetailFocus?
     /// Overview box below the fold holds focus: Withdraw request leaves the focus engine for that
     /// time so an up-move can only land on the request button (Sodalite#53 follow-up).
-    @State private var overviewHasFocus = false
     private enum DetailFocus: Hashable { case request }
 
-    init(media: SeerrMedia) {
+    init(media: SeerrMedia, opensLibraryDetail: Bool = false) {
         self.media = media
+        self.opensLibraryDetail = opensLibraryDetail
         _draft = State(initialValue: SeerrRequestDraft(mediaType: media.mediaType, tmdbID: media.id))
     }
 
@@ -74,25 +91,36 @@ struct CatalogDetailView: View {
     }
 
     var body: some View {
-        ZStack {
-            DetailBackdrop(
-                imageURL: SeerrImageURL.backdrop(path: backdropPath),
-                posterFallbackURL: SeerrImageURL.poster(path: posterPath, size: .w780)
-            )
-                .id(backdropPath ?? "empty")
-                .ignoresSafeArea()
-
-            content
+        Group {
+            if opensLibraryDetail, let libraryItem {
+                DetailRouterView(item: libraryItem)
+            } else {
+                #if os(iOS)
+                if opensLibraryDetail, !isLoading, media.mediaType == .movie,
+                   let download = dependencies.downloadStore.completedMovie(tmdbID: media.id, jellyfinItemID: linkedLibraryID) {
+                    OfflineDetailView(item: download)
+                } else {
+                    catalogPage
+                }
+                #else
+                catalogPage
+                #endif
+            }
         }
-        .ignoresSafeArea(when: !isPhonePortrait)
-        .hidesToolbarBackground()
+        .task { await load() }
+    }
+
+    private var catalogPage: some View {
+        content
+        .background { pageBackground.ignoresSafeArea() }
+        .titleDetailChrome(title: displayTitle, tmdbID: media.id, isSeries: media.mediaType == .tv)
         .hidesShellTabBar()
         .navigationDestination(item: $navigateToMedia) { media in
             CatalogDetailView(media: media)
                 .detailCoverPush()
         }
         .navigationDestination(item: $selectedCastMember) { member in
-            PersonDetailView(personID: member.personID, personName: member.name)
+            PersonDetailView(personID: member.personID, jellyfinPersonID: member.jellyfinPersonID, personName: member.name)
                 .detailCoverPush()
         }
         .navigationDestination(item: $navigateToCollection) { collection in
@@ -124,13 +152,49 @@ struct CatalogDetailView: View {
                 onCancel: { showRequestSheet = false }
             )
         }
+        .detailDestination(item: $playLibraryItem) { item in
+            DetailRouterView(item: item, autoPlay: true)
+        }
+        .overlay {
+            if let userID = appState.activeUser?.id {
+                PlayerLauncher(isPresented: $showLocalTrailer, item: showLocalTrailer ? selectedLocalTrailer : nil,
+                               startFromBeginning: true, playbackService: dependencies.jellyfinPlaybackService,
+                               itemService: dependencies.jellyfinItemService, userID: userID,
+                               preferences: dependencies.playbackPreferences, trackMemory: dependencies.trackSelectionMemory,
+                               spoilerPolicy: dependencies.spoilerPolicy(userID: userID))
+                    .allowsHitTesting(false)
+            }
+        }
+        .menuPresentation(isPresented: $showMoreDetails, panel: .plain) {
+            DetailMoreOverlay(title: displayTitle, synopsis: overview, facts: detailFacts, genres: genreNames,
+                              summary: [displayYear, runtimeLabel, metadataCertification].compactMap { $0 },
+                              isPresented: $showMoreDetails)
+        }
+        .menuPresentation(item: $selectedEpisode, panel: .plain) { episode in
+            DetailMoreOverlay(title: episode.name ?? episodeLabel(episode.episodeNumber),
+                              synopsis: episode.overview, facts: TechFacts(sections: [], caption: nil),
+                              summary: [seasonLabel(episode.seasonNumber ?? viewedSeasonNumber ?? 1),
+                                        episodeLabel(episode.episodeNumber), episode.runtime.flatMap(durationLabel)]
+                                .compactMap { $0 },
+                              isPresented: Binding(get: { selectedEpisode != nil },
+                                                   set: { if !$0 { selectedEpisode = nil } }))
+        }
+        .menuPresentation(item: $selectedSeasonOverview, panel: .plain) { season in
+            DetailMoreOverlay(title: seasonLabel(season.seasonNumber), synopsis: season.overview,
+                              facts: TechFacts(sections: [], caption: nil),
+                              isPresented: Binding(get: { selectedSeasonOverview != nil },
+                                                   set: { if !$0 { selectedSeasonOverview = nil } }))
+        }
+        #if !os(tvOS)
+        .sheet(item: $selectedTrailer) { YouTubeTrailerSheet(trailer: $0) }
+        #endif
         .onChange(of: isLoading) { _, loading in
             // Focus the action button so nothing below the fold auto-scrolls; defer dodges the focus-commit race (as MovieDetailView).
             if loading == false {
                 deferOnMain(by: 0.1) { focusedField = .request }
             }
         }
-        .task { await load() }
+        .task(id: libraryItem?.originKey) { await loadLibraryTrailers() }
     }
 
     @ViewBuilder
@@ -141,19 +205,32 @@ struct CatalogDetailView: View {
         } else if let errorMessage {
             errorState(message: errorMessage)
         } else {
-            // Same shape as MovieDetailView: hero + bottom-aligned primary block fill screen one, rest scrolls below the fold; default focus stays in the visible block so opening never auto-scrolls (left the tab bar stuck hidden on mid-scroll back-out).
-            DetailContentOverlay(
-                heroImageURL: SeerrImageURL.backdrop(path: backdropPath),
-                heroPosterURL: SeerrImageURL.poster(path: posterPath, size: .w780),
-                heroTallImageURL: SeerrImageURL.backdrop(path: backdropPath, size: .original),
-                portraitHero: true,
-                hero: {
-                heroTitle
-            }, primary: {
-                primaryBlock
-            }) {
+            TitleDetailPage(
+                backdrop: dependencies.seerrImageURLs.backdrop(path: backdropPath),
+                portraitBackdrop: dependencies.seerrImageURLs.backdrop(path: backdropPath, size: .original),
+                poster: dependencies.seerrImageURLs.poster(path: posterPath, size: .w780),
+                genres: genreNames,
+                certification: metadataCertification,
+                synopsis: overview,
+                onMore: { showMoreDetails = true }
+            ) {
+                if let libraryItem {
+                    ContentLogoTitle(itemID: libraryItem.id, logo: .from(imageTags: libraryItem.imageTags, hasFullDetail: true)) {
+                        TitleDetailName(name: displayTitle)
+                    }
+                } else {
+                    TitleDetailName(name: displayTitle)
+                }
+            } actions: {
+                requestActionRow
+            } metadata: {
+                SeerrMetadataRow(rating: metadataRating, runtimeMinutes: metadataRuntime, year: displayYear,
+                                 certification: metadataCertification, rtCriticsScore: rtCriticsScore,
+                                 imdbRating: imdbRating, compact: isPhonePortrait)
+            } sections: {
                 trailingBody
             }
+            .modifier(TitleDetailLocalRating(item: libraryItem, session: dependencies.sessionRegistry.active))
         }
     }
 
@@ -190,114 +267,73 @@ struct CatalogDetailView: View {
         .screenContentInset()
     }
 
-    // MARK: - Hero + primary block (first screen)
+    // MARK: - Actions
 
-    @ViewBuilder
-    private var heroTitle: some View {
-        if isPhonePortrait {
-            // On the narrow phone the year + status badge would steal the title's line and squeeze it
-            // into a sliver that hard-wraps and truncates. Give the title the full width and drop the
-            // year/badge onto their own row beneath it.
-            VStack(alignment: .leading, spacing: 8) {
-                Text(displayTitle)
-                    .font(.largeTitle)
-                    .fontWeight(.bold)
-                    .fixedSize(horizontal: false, vertical: true)
-                heroTitleMeta
+    private var requestActionRow: some View {
+        VStack(alignment: isPhonePortrait ? .center : .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                if let libraryItem {
+                    GlassActionButton(title: "detail.play", systemImage: "play.fill", isProminent: true,
+                                      usesNeutralFill: true, artworkGlass: .play,
+                                      action: { playLibraryItem = libraryItem })
+                        .focused($focusedField, equals: .request)
+                        .contextMenu {
+                            Button("catalog.button.request", systemImage: "tray.and.arrow.down") { openRequestSheet() }
+                        }
+                } else {
+                    GlassActionButton(
+                        title: draft.didSubmit ? "catalog.request.sent" : "catalog.title.request",
+                        systemImage: draft.didSubmit ? "checkmark" : "tray.and.arrow.down",
+                        isProminent: true,
+                        usesNeutralFill: true,
+                        artworkGlass: .labeled,
+                        action: { if draft.didSubmit { dismiss() } else { openRequestSheet() } }
+                    )
+                    .focused($focusedField, equals: .request)
+                }
+                if let isWatchlisted {
+                    Button { Task { await toggleWatchlist(isSaved: isWatchlisted) } } label: {
+                        TitleDetailCircle(
+                            symbol: isWatchlisted ? "star.fill" : "star",
+                            symbolColor: isWatchlisted ? .yellow : nil
+                        )
+                    }
+                    #if os(tvOS)
+                    .buttonStyle(.plain)
+                    #else
+                    .catalogArtworkGlass(.circle)
+                    #endif
+                    .accessibilityIdentifier("catalog.title.watchlist")
+                    .accessibilityLabel(Text(isWatchlisted ? "catalog.mobile.watchlist.remove" : "catalog.mobile.watchlist.add"))
+                    .disabled(isUpdatingWatchlist)
+                }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        } else {
-            HStack(alignment: .firstTextBaseline, spacing: 16) {
-                Text(displayTitle)
-                    .font(.largeTitle)
-                    .fontWeight(.bold)
-                heroTitleMeta
-                Spacer(minLength: 0)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        // No extra horizontal padding: DetailContentOverlay's hero slot already insets by 50, lining up with the bubble and request button.
-    }
-
-    @ViewBuilder
-    private var heroTitleMeta: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 16) {
-            if let year = displayYear {
-                Text(year)
-                    .font(.title3)
-                    .foregroundStyle(.secondary)
-            }
-            if let status = mediaStatus, status != .unknown {
+            if let status = mediaStatus, status != .unknown,
+               !opensLibraryDetail || (status != .processing && status != .available) {
                 SeerrStatusBadge(status: status)
             }
-        }
-    }
-
-    private var primaryBlock: some View {
-        VStack(alignment: .leading, spacing: 24) {
-            metadataBubble
-            requestActionRow
-        }
-        .padding(.horizontal, metrics.rowInset)
-    }
-
-    /// Metadata in a frosted bubble (matching Home detail views); left edge at the primary padding (50), aligned with hero title and request button.
-    private var metadataBubble: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SeerrMetadataRow(
-                rating: metadataRating,
-                runtimeMinutes: metadataRuntime,
-                year: nil,
-                certification: metadataCertification,
-                rtCriticsScore: rtCriticsScore,
-                imdbRating: imdbRating
-            )
-            if !genres.isEmpty {
-                Text(genres.map(\.name).joined(separator: " · "))
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+            if canRetryFailedRequests || !openRequests.isEmpty {
+                FlowLayout(alignment: isPhonePortrait ? .center : .leading, spacing: 8) {
+                    if canRetryFailedRequests {
+                        GlassActionButton(title: "home.retry", systemImage: "arrow.clockwise", isLoading: isRetryingRequest,
+                                          artworkGlass: .labeled,
+                                          action: { Task { await retryFailedRequests() } })
+                    }
+                    if !openRequests.isEmpty {
+                        GlassActionButton(title: "catalog.request.cancel", systemImage: "xmark.circle",
+                                          isDestructive: true, isLoading: isCancellingRequest,
+                                          artworkGlass: .labeled,
+                                          action: { showCancelRequestConfirm = true })
+                    }
+                }
             }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(isPhonePortrait ? 16 : 30)
-        .background(
-            RoundedRectangle(cornerRadius: 20)
-                .fill(.ultraThinMaterial)
-        )
-    }
-
-    @ViewBuilder
-    private var requestActionRow: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if draft.didSubmit {
-                // Post-request CTA: nothing else focusable, so give a back-to-catalog action (else tvOS Menu exits the app).
-                GlassActionButton(
-                    title: "catalog.request.sent",
-                    systemImage: "checkmark.circle.fill",
-                    action: { dismiss() }
-                )
-                .focused($focusedField, equals: .request)
-            } else if media.mediaType == .movie || media.mediaType == .tv {
-                // Side by side wherever there is width (tvOS, iPad, phone landscape), matching the movie and series
-                // detail rows; only the narrow phone portrait stacks them full width.
-                if isPhonePortrait {
-                    VStack(spacing: 12) { requestButtons }
-                } else {
-                    HStack(spacing: 16) { requestButtons }
-                }
-
-                if showsFailedHint {
-                    Label("catalog.request.failed.hint", systemImage: "exclamationmark.triangle")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-
-                if let requestActionError {
-                    Text(requestActionError)
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                }
+            if showsFailedHint {
+                Label("catalog.request.failed.hint", systemImage: "exclamationmark.triangle")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if let requestActionError {
+                Text(requestActionError).font(.caption).foregroundStyle(.red)
             }
         }
         .confirmationDialog(
@@ -315,42 +351,6 @@ struct CatalogDetailView: View {
             }
         } message: {
             Text("catalog.request.cancel.confirm.message")
-        }
-    }
-
-    @ViewBuilder
-    private var requestButtons: some View {
-        GlassActionButton(
-            title: "catalog.button.request",
-            systemImage: "tray.and.arrow.down",
-            isProminent: true,
-            action: { openRequestSheet() }
-        )
-        .focused($focusedField, equals: .request)
-        .frame(maxWidth: isPhonePortrait ? .infinity : nil)
-
-        if canRetryFailedRequests {
-            GlassActionButton(
-                title: "home.retry",
-                systemImage: "arrow.clockwise",
-                isLoading: isRetryingRequest,
-                action: { Task { await retryFailedRequests() } }
-            )
-            .frame(maxWidth: isPhonePortrait ? .infinity : nil)
-            .focusSuppressed(overviewHasFocus && openRequests.isEmpty)
-        }
-
-        // Only offered while a request is actually open. Jellyseerr never revisits a request once it stops moving (its availability sync looks at available titles only), so a title pulled out of Sonarr elsewhere keeps reporting a pipeline state with no way to clear it from here.
-        if !openRequests.isEmpty {
-            GlassActionButton(
-                title: "catalog.request.cancel",
-                systemImage: "xmark.circle",
-                isDestructive: true,
-                isLoading: isCancellingRequest,
-                action: { showCancelRequestConfirm = true }
-            )
-            .frame(maxWidth: isPhonePortrait ? .infinity : nil)
-            .focusSuppressed(overviewHasFocus)
         }
     }
 
@@ -414,9 +414,13 @@ struct CatalogDetailView: View {
     /// One button, one meaning: the sheet owns the season selection, the options and the confirm.
     /// It used to scroll the page to the season chips on the first press and submit on the second,
     /// which is what Sodalite#132 reported.
-    private func openRequestSheet() {
+    private func openRequestSheet(seasonNumber: Int? = nil) {
         if let seasons = availableSeasons, !seasons.isEmpty {
             draft.seed(seasons: seasons, status: { seasonStatus(number: $0) })
+            if let seasonNumber, seasons.contains(where: { $0.seasonNumber == seasonNumber }) {
+                draft.clearSelection()
+                draft.toggle(seasonNumber)
+            }
         }
         // A failure from a previous attempt is history the moment the sheet is opened again.
         draft.error = nil
@@ -425,91 +429,109 @@ struct CatalogDetailView: View {
 
     // MARK: - Trailing (scrolls below the fold)
 
+    @ViewBuilder
     private var trailingBody: some View {
-        VStack(alignment: .leading, spacing: 24) {
-            if let overview, !overview.isEmpty {
-                // Up out of the box lands on the row's last button, here Withdraw request, unless it
-                // is corrected: the engine resolves it from the box's centre (Sodalite#53).
-                ExpandableTextBox(
-                    text: overview,
-                    onFocusMovedUp: { focusedField = .request },
-                    onFocusChanged: { overviewHasFocus = $0 }
-                )
-            }
-
-            // The stub rides along on `/movie/{id}`, so the entry point costs no extra request; the parts are fetched only once the collection is opened.
-            if let collection = movieDetail?.collection {
-                SeerrCollectionBanner(collection: collection) {
-                    navigateToCollection = collection
-                }
-            }
-
-            if media.mediaType == .tv, let seasons = availableSeasons, !seasons.isEmpty {
-                seasonSelection(seasons: seasons)
-            }
-
-            if !castMembers.isEmpty {
-                MediaCastRow(members: castMembers) { member in
-                    if member.personID != nil {
-                        selectedCastMember = member
-                    }
-                }
-                .padding(.horizontal, -metrics.rowInset)
-            }
-
-            if !regionWatchProviders.isEmpty {
-                SeerrWatchProvidersRow(providers: regionWatchProviders)
-                    .padding(.horizontal, -metrics.rowInset)
-            }
-
-            if !recommendations.isEmpty {
-                SeerrHorizontalMediaRow(
-                    title: "detail.moreLikeThis",
-                    items: recommendations,
-                    onItemSelected: { navigateToMedia = $0 }
-                )
-                .padding(.horizontal, -metrics.rowInset)
-            }
+        if let seasons = availableSeasons, let selected = seasons.first(where: { $0.seasonNumber == viewedSeasonNumber }) {
+            seasonSelection(seasons: seasons, selected: selected)
         }
-        .padding(.horizontal, metrics.rowInset)
+        if !trailers.isEmpty || !libraryTrailers.isEmpty {
+            TrailersAndExtrasRow(localTrailers: libraryTrailers, youTubeTrailers: trailers, extras: [],
+                                imageURLProvider: { dependencies.jellyfinImageService.episodeThumbnailURL(for: $0) },
+                                fallbackURLProvider: { _ in dependencies.seerrImageURLs.backdrop(path: backdropPath) },
+                                onItemSelected: { item in
+                                    selectedLocalTrailer = item
+                                    showLocalTrailer = true
+                                }, onYouTubeSelected: { trailer in
+                                    #if os(tvOS)
+                                    openURL(trailer.watchURL)
+                                    #else
+                                    selectedTrailer = trailer
+                                    #endif
+                                })
+        }
+        if !recommendations.isEmpty {
+            SeerrHorizontalMediaRow(title: "detail.similar", items: recommendations,
+                                    onItemSelected: { navigateToMedia = $0 }, presentation: .artworkOnly,
+                                    subtitle: "detail.title.similar.subtitle")
+        }
+        if !castMembers.isEmpty {
+            MediaCastRow(members: castMembers, subtitle: "detail.title.cast.subtitle") { member in
+                if member.personID != nil { selectedCastMember = member }
+            }
+            .readsPersonDirectory(session: dependencies.sessionRegistry.active, userID: appState.activeUser?.id) { castDirectory = $0 }
+        }
+        if let collection = movieDetail?.collection {
+            SeerrCollectionBanner(collection: collection) { navigateToCollection = collection }
+                .padding(.horizontal, metrics.rowInset)
+        }
+        TitleDetailAbout(title: displayTitle, isSeries: media.mediaType == .tv, genres: genreNames,
+                         synopsis: overview, facts: detailFacts,
+                         ratings: RatingDisplay.resolve(communityRating: nil, criticRating: nil,
+                            external: ExternalRatings(tmdb: metadataRating, imdb: imdbRating, rottenTomatoes: rtCriticsScore),
+                            awaitingExternal: false),
+                         onOpen: { showMoreDetails = true })
     }
 
-    /// Browsing, not requesting: the chips pick which season's episodes to show, and the status badge
-    /// says where that season stands. Picking WHAT to request moved into the request sheet, which is
-    /// where the confirm button lives (Sodalite#132).
-    private func seasonSelection(seasons: [SeerrSeason]) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("catalog.seasons.title")
-                .font(.title3)
-                .fontWeight(.semibold)
-
-            ScrollViewReader { proxy in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 12) {
+    private func seasonSelection(seasons: [SeerrSeason], selected: SeerrSeason) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                Menu {
+                    Picker("catalog.season", selection: Binding(
+                        get: { selected.seasonNumber },
+                        set: { number in
+                            if let season = seasons.first(where: { $0.seasonNumber == number }) {
+                                selectSeasonForViewing(season)
+                            }
+                        }
+                    )) {
                         ForEach(seasons) { season in
-                            CatalogSeasonTab(
-                                season: season,
-                                isViewed: viewedSeasonNumber == season.seasonNumber,
-                                availabilityStatus: seasonStatus(season),
-                                action: { selectSeasonForViewing(season) }
-                            )
-                            .id(season.seasonNumber)
+                            Text(verbatim: seasonLabel(season.seasonNumber)).tag(season.seasonNumber)
                         }
                     }
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 12)
+                    if let overview = selected.overview, !overview.isEmpty {
+                        Button("detail.title.seasonInfo", systemImage: "info.circle") { selectedSeasonOverview = selected }
+                    }
+                } label: {
+                    Label(seasonLabel(selected.seasonNumber), systemImage: "chevron.up.chevron.down")
+                        .font(.title3.weight(.semibold))
                 }
-                .focusSectionCompat()
-                .onChange(of: viewedSeasonNumber) { _, newValue in
-                    guard let newValue else { return }
-                    withAnimation { proxy.scrollTo(newValue, anchor: .center) }
-                }
-            }
+                .menuOrder(.fixed)
+                .tint(.white)
 
-            if let viewed = viewedSeasonNumber,
-               let season = seasons.first(where: { $0.seasonNumber == viewed }) {
-                seasonDetailBlock(season: season)
+                if SeerrRequestDraft.isWorthRequesting(seasonStatus(number: selected.seasonNumber)) {
+                    Button {
+                        openRequestSheet(seasonNumber: selected.seasonNumber)
+                    } label: {
+                        Label("catalog.title.requestSeason", systemImage: "plus")
+                            .font(.subheadline.weight(.medium))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                }
+                #if os(iOS)
+                if let episodes = seasonEpisodes[selected.seasonNumber], episodes.count > MobileBrowse.widePreviewLimit {
+                    Spacer(minLength: 0)
+                    NavigationLink {
+                        MobileBrowsePage(title: Text(verbatim: seasonLabel(selected.seasonNumber))) {
+                            LazyVStack(spacing: 14) {
+                                ForEach(episodes) { mobileEpisode($0, seasonNumber: selected.seasonNumber) }
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                        .detailCoverPush(hidesTabBar: false)
+                    } label: {
+                        Image(systemName: "rectangle.stack").frame(width: 38, height: 38)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text("detail.title.episodes.all"))
+                }
+                #endif
             }
+            .padding(.horizontal, metrics.rowInset)
+            Text("detail.title.episodes.subtitle")
+                .font(.caption).foregroundStyle(.secondary)
+                .padding(.horizontal, metrics.rowInset)
+            seasonDetailBlock(season: selected)
         }
     }
 
@@ -519,29 +541,6 @@ struct CatalogDetailView: View {
         let episodes = seasonEpisodes[n]
 
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
-                Text(seasonHeading(season: season))
-                    .font(.title3)
-                    .fontWeight(.semibold)
-                // Informational, and it never gates anything: a season deleted server-side reports stale
-                // availability, so every season stays requestable in the sheet whatever this says.
-                if let status = seasonStatus(season) {
-                    Label(status.seasonLabelKey, systemImage: status.systemImage)
-                        .font(.caption)
-                        .foregroundStyle(status.color)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 4)
-
-            // Same box as the series overview above: a season synopsis is regularly longer than the
-            // three lines a plain Text could show, so it gets the identical focusable / tappable
-            // full-text overlay instead of a truncation the user cannot open.
-            if let overview = season.overview, !overview.isEmpty {
-                ExpandableTextBox(text: overview)
-                    .padding(.horizontal, 4)
-            }
-
             if loadingSeasons.contains(n) && (episodes?.isEmpty ?? true) {
                 HStack {
                     ProgressView()
@@ -552,39 +551,56 @@ struct CatalogDetailView: View {
                     compact: hSizeClass == .compact,
                     cardScale: dependencies.appearancePreferences.cardScale
                 ).height + (hSizeClass == .compact ? 58 : 40))
-                .padding(.horizontal, 20)
+                .padding(.horizontal, metrics.rowInset)
             } else if let episodes, !episodes.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: hSizeClass == .compact ? metrics.itemSpacing : 24) {
-                        ForEach(episodes) { ep in
-                            FocusableCard(action: {}) { focused in
-                                SeerrEpisodeCard(episode: ep, isFocused: focused)
+                        #if os(iOS)
+                        ForEach(episodes.prefix(MobileBrowse.widePreviewLimit)) { mobileEpisode($0, seasonNumber: n) }
+                        #else
+                        ForEach(episodes) { episode in
+                            FocusableCard(action: { selectedEpisode = episode }, exposesButtonSemantics: true) { focused in
+                                SeerrEpisodeCard(episode: episode, isFocused: focused,
+                                                 isAvailable: seasonStatus(number: n) == .available)
                             }
-                            .id("\(n)-\(ep.episodeNumber)")
                         }
+                        #endif
                     }
-                    .padding(.horizontal, 20)
-                    // Room for the focused card's scale (1.04) + drop shadow (radius 14, y 6) the ScrollView would otherwise clip.
+                    .padding(.horizontal, metrics.rowInset)
+                    #if !os(iOS)
                     .padding(.top, 16)
                     .padding(.bottom, 24)
+                    #endif
                 }
                 .focusSectionCompat()
             } else if !loadingSeasons.contains(n) {
                 Text("catalog.seasons.noEpisodes")
                     .font(.callout)
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 20)
+                    .padding(.horizontal, metrics.rowInset)
             }
         }
-        .padding(.top, 4)
     }
 
-    private func seasonHeading(season: SeerrSeason) -> String {
-        let label = String(localized: "catalog.season", defaultValue: "Season")
-        if let name = season.name, !name.isEmpty, name != "\(label) \(season.seasonNumber)" {
-            return "\(label) \(season.seasonNumber) · \(name)"
+    #if os(iOS)
+    private func mobileEpisode(_ episode: SeerrEpisode, seasonNumber: Int) -> some View {
+        let select = { selectedEpisode = episode }
+        return MobileEpisodeTile(number: episode.episodeNumber, title: episode.name ?? episodeLabel(episode.episodeNumber),
+                                 synopsis: episode.overview,
+                                 imageURL: dependencies.seerrImageURLs.backdrop(path: episode.stillPath, size: .w780),
+                                 fallbackURL: dependencies.seerrImageURLs.backdrop(path: backdropPath, size: .w780),
+                                 runtime: episode.runtime.flatMap(durationLabel),
+                                 artworkSaturation: seasonStatus(number: seasonNumber) == .available ? 1 : 0,
+                                 onSelect: select) {
+            Button(action: select) { MobileEpisodeMoreIcon() }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text("detail.episode.showDetails"))
         }
-        return "\(label) \(season.seasonNumber)"
+    }
+    #endif
+
+    private func seasonLabel(_ number: Int) -> String {
+        String(localized: "detail.title.season \(number)")
     }
 
     private func selectSeasonForViewing(_ season: SeerrSeason) {
@@ -627,6 +643,45 @@ struct CatalogDetailView: View {
         movieDetail?.genres ?? tvDetail?.genres ?? []
     }
 
+    private var genreNames: [String] { GenreFilter.displayNames(genres.map(\.name)) }
+
+    private var trailers: [YouTubeTrailer] {
+        SeerrRelatedVideo.trailers(tvDetail?.relatedVideos ?? [])
+    }
+
+    private func loadLibraryTrailers() async {
+        libraryTrailers = []
+        guard let item = libraryItem, item.type == .movie, item.localTrailerCount != 0,
+              let profile = appState.profileKey else { return }
+        let trailers = try? await dependencies.jellyfinItemService.getLocalTrailers(userID: profile.userID, itemID: item.id)
+        guard !Task.isCancelled, appState.profileKey == profile, libraryItem?.originKey == item.originKey else { return }
+        libraryTrailers = trailers ?? []
+    }
+
+    private var isWatchlisted: Bool? {
+        watchlistOverride ?? movieDetail?.onUserWatchlist ?? tvDetail?.onUserWatchlist
+    }
+
+    private func toggleWatchlist(isSaved: Bool) async {
+        let profile = appState.profileKey
+        let seerrUserID = appState.activeSeerrUser?.id
+        let seerrServerID = appState.activeSeerrServer?.id
+        guard !isUpdatingWatchlist, let seerrUserID, let seerrServerID else { return }
+        isUpdatingWatchlist = true
+        defer { isUpdatingWatchlist = false }
+        requestActionError = nil
+
+        do {
+            try await dependencies.seerrDiscoverService.setWatchlisted(media, saved: !isSaved)
+            guard appState.profileKey == profile, appState.activeSeerrUser?.id == seerrUserID,
+                  appState.activeSeerrServer?.id == seerrServerID else { return }
+            watchlistOverride = !isSaved
+            NotificationCenter.default.post(name: .seerrWatchlistDidChange, object: nil)
+        } catch {
+            if !Task.isCancelled { requestActionError = ErrorText.user(for: error) }
+        }
+    }
+
     private var backdropPath: String? {
         movieDetail?.backdropPath ?? tvDetail?.backdropPath ?? media.backdropPath
     }
@@ -646,6 +701,10 @@ struct CatalogDetailView: View {
         return seerr
     }
 
+    private var linkedLibraryID: String? {
+        movieDetail?.mediaInfo?.jellyfinMediaId ?? tvDetail?.mediaInfo?.jellyfinMediaId ?? media.mediaInfo?.jellyfinMediaId
+    }
+
     private var availableSeasons: [SeerrSeason]? {
         tvDetail?.seasons?.filter { $0.seasonNumber > 0 }
     }
@@ -658,9 +717,57 @@ struct CatalogDetailView: View {
         movieDetail?.voteAverage ?? tvDetail?.voteAverage ?? media.voteAverage
     }
 
-    /// Runtime in minutes. Movies only; TV omits it in SP1.
     private var metadataRuntime: Int? {
-        movieDetail?.runtime
+        movieDetail?.runtime ?? tvDetail?.episodeRunTime?.first(where: { $0 > 0 })
+    }
+
+    private var runtimeLabel: String? { metadataRuntime.flatMap(durationLabel) }
+
+    private func durationLabel(_ minutes: Int) -> String? {
+        guard minutes > 0 else { return nil }
+        return (TimeInterval(minutes) * 60).durationDisplay
+    }
+
+    private var detailFacts: TechFacts {
+        let originalLanguage = movieDetail?.originalLanguage ?? tvDetail?.originalLanguage
+        let local = libraryItem.map {
+            TechFacts.resolve(item: $0, sourceID: nil, originalLanguageFallback: originalLanguage)
+        }
+        let studios = movieDetail?.productionCompanies ?? tvDetail?.productionCompanies ?? []
+        let networks = tvDetail?.networks ?? []
+        let countries = movieDetail?.productionCountries ?? tvDetail?.productionCountries ?? []
+        let releaseDate = movieDetail?.releaseDate ?? tvDetail?.firstAirDate ?? media.releaseDate ?? media.firstAirDate
+        let releases = movieDetail?.releases?.results
+        let releaseRegion = releases?.first { $0.iso31661 == deviceRegion } ?? releases?.first { $0.iso31661 == "US" }
+        let dates = releaseRegion?.releaseDates ?? []
+        let digital = TechFacts.premiereText(dates.first { $0.type == 4 }?.releaseDate)
+        let physical = TechFacts.premiereText(dates.first { $0.type == 5 }?.releaseDate)
+        let rows: [(String, LocalizedStringKey, String?)] = [
+            ("premiere", "detail.tech.premiere", TechFacts.premiereText(releaseDate)),
+            ("certification", "detail.title.certification", metadataCertification),
+            ("countries", "detail.title.originRegion", countries.compactMap(\.name).joined(separator: ", ")),
+            ("studios", "detail.studios", (studios.isEmpty ? networks : studios).compactMap(\.name).joined(separator: ", ")),
+            ("digital", "catalog.title.digitalRelease", digital),
+            ("physical", "catalog.title.physicalRelease", physical),
+            ("runtime", "detail.title.runtime", runtimeLabel)
+        ]
+        let facts = rows.compactMap { id, label, value -> TechFacts.Row? in
+            guard let value, !value.isEmpty else { return nil }
+            return TechFacts.Row(id: id, label: .key(label), value: value)
+        } + TechFacts.MovieFinances(budget: movieDetail?.budget, revenue: movieDetail?.revenue).rows
+        let localInfo = local?.sections.first { $0.id == "about" }?.rows ?? []
+        let catalogIDs = Set(facts.map(\.id))
+        let info = facts + localInfo.filter { !catalogIDs.contains($0.id) }
+        var sections: [TechFacts.Section] = []
+        if !info.isEmpty {
+            sections.append(TechFacts.Section(id: "about", title: "detail.title.information", rows: info))
+        }
+        if let local {
+            sections += local.sections.filter { $0.id != "about" }
+        } else if let languages = TechFacts.languages(originalLanguage: originalLanguage) {
+            sections.append(languages)
+        }
+        return TechFacts(sections: sections, caption: local?.caption)
     }
 
     private var metadataCertification: String? {
@@ -671,28 +778,22 @@ struct CatalogDetailView: View {
     private var castMembers: [CastMember] {
         let cast = movieDetail?.credits?.cast ?? tvDetail?.credits?.cast ?? []
         return cast.prefix(15).map { member in
-            CastMember(
+            let provider = PersonProviderIDs(tmdbID: member.id)
+            let matches = castDirectory?.candidates(ids: provider, names: []) ?? []
+            let aliases = PersonLibrary.aliases(of: nil, in: matches, catalogID: provider, names: [])
+            let person = PersonLibrary.preferred(aliases)
+            return CastMember(
                 id: "\(member.id)",
-                name: member.name,
+                name: PersonName.display((person?.names ?? []) + aliases.flatMap(\.names) + [member.name]),
                 role: member.character,
-                imageURL: SeerrImageURL.profile(
+                imageURL: dependencies.seerrImageURLs.profile(
                     path: member.profilePath,
                     size: .covering(metrics.castImageWidth)
                 ),
                 personID: member.id,
-                jellyfinPersonID: nil
+                jellyfinPersonID: person?.id
             )
         }
-    }
-
-    /// Flatrate providers for the device region, falling back to US then the first region; empty when none.
-    private var regionWatchProviders: [SeerrWatchProvider] {
-        let regions = movieDetail?.watchProviders ?? tvDetail?.watchProviders ?? []
-        guard !regions.isEmpty else { return [] }
-        let pick = regions.first { $0.iso31661 == deviceRegion }
-            ?? regions.first { $0.iso31661 == "US" }
-            ?? regions.first
-        return pick?.flatrate ?? []
     }
 
     /// Informational status for the season, or nil if untracked. Never gates requesting (status is display-only); a deleted/declined season must still be re-requestable.
@@ -717,102 +818,98 @@ struct CatalogDetailView: View {
     // MARK: - Actions
 
     private func load() async {
+        let profile = appState.profileKey
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
-
-        // Fire-and-forget (not async let): detail render must not block on best-effort Radarr/Sonarr config that only feeds optional dropdowns.
-        Task {
-            await draft.options.load(
-                service: dependencies.seerrServiceConfigService,
-                mediaType: media.mediaType
-            )
-        }
-        Task { await loadRecommendations() }
-        Task { await loadRatings() }
+        if !opensLibraryDetail { loadCatalogExtras() }
 
         do {
             switch media.mediaType {
             case .movie:
                 movieDetail = try await dependencies.seerrMediaService.movieDetail(tmdbID: media.id)
-                // Background: reconcile Seerr's cached availability against the Jellyfin library; patches the badge after first paint, never blocks.
-                Task { await reconcileAvailability() }
-                return
             case .tv:
-                let detail = try await dependencies.seerrMediaService.tvDetail(tmdbID: media.id)
-                tvDetail = detail
-                Task { await reconcileAvailability() }
-                // Default to the lowest real season (skip specials/season 0) synchronously so the episode block has content the instant loading ends.
-                let realSeasons = (detail.seasons ?? [])
-                    .filter { $0.seasonNumber > 0 }
-                    .map(\.seasonNumber)
-                    .sorted()
-                if let first = realSeasons.first {
-                    viewedSeasonNumber = first
-                    // Strictly lazy (one season up front). Fanning out one tvSeasonDetail per season fired 30+ parallel HTTP/2 streams at remote Jellyseerr, saturating the pool and starving TMDB artwork loads.
-                    Task { await loadSeasonEpisodes(seasonNumber: first) }
-                }
-                return
+                tvDetail = try await dependencies.seerrMediaService.tvDetail(tmdbID: media.id)
             case .person, .unknown:
                 return
             }
         } catch {
             errorMessage = ErrorText.user(for: error)
         }
+        guard !Task.isCancelled, appState.profileKey == profile else { return }
+
+        if opensLibraryDetail {
+            // Resolve the destination before drawing a request page. Jellyfin can have the media while Seerr is still processing it.
+            await reconcileAvailability()
+            guard !Task.isCancelled, libraryItem == nil else { return }
+            loadCatalogExtras()
+        } else if errorMessage == nil {
+            Task { await reconcileAvailability() }
+        }
+
+        if let first = availableSeasons?.map(\.seasonNumber).min() {
+            viewedSeasonNumber = first
+            Task { await loadSeasonEpisodes(seasonNumber: first) }
+        }
     }
 
-    /// Cross-checks Seerr's cached availability against the Jellyfin library (the playability ground truth). Runs only when Seerr claims available/partially-available; degrades to .unknown (trust Seerr) on any lookup failure, never a false "deleted". For series it also builds the per-season episode-file map so individually deleted seasons surface even when the show is otherwise present.
-    private func reconcileAvailability() async {
-        guard let userID = appState.activeUser?.id else { return }
-        let seerrStatus = movieDetail?.mediaInfo?.status ?? tvDetail?.mediaInfo?.status
-        guard seerrStatus == .available || seerrStatus == .partiallyAvailable else { return }
+    private func loadCatalogExtras() {
+        Task { await draft.options.load(service: dependencies.seerrServiceConfigService, mediaType: media.mediaType) }
+        Task { await loadRecommendations() }
+        Task { await loadRatings() }
+    }
 
-        let service = dependencies.jellyfinItemService
+    /// Cross-checks Seerr's cached availability and resolves the library destination for a personal request.
+    private func reconcileAvailability() async {
+        guard let profile = appState.profileKey else { return }
+        let seerrStatus = movieDetail?.mediaInfo?.status ?? tvDetail?.mediaInfo?.status ?? media.mediaInfo?.status
+        guard opensLibraryDetail || seerrStatus == .available || seerrStatus == .partiallyAvailable else {
+            libraryItem = nil
+            return
+        }
+
+        let type: ItemType
         switch media.mediaType {
-        case .movie:
-            do {
-                let item: JellyfinItem
-                switch try await resolveLibraryItem(userID: userID, types: [.movie]) {
-                case .found(let found): item = found
-                case .gone:
-                    titlePresence = .absent
-                    return
-                case .unresolved:
-                    // Not proven gone: leave Seerr's own status standing.
-                    titlePresence = .unknown
-                    return
-                }
-                // Present only if the matched item carries a real media source; a shell with no file counts as gone.
-                titlePresence = (item.mediaSources?.isEmpty == false) ? .present : .absent
-            } catch {
+        case .movie: type = .movie
+        case .tv: type = .series
+        case .person, .unknown: return
+        }
+
+        do {
+            let result = try await resolveLibraryItem(userID: profile.userID, type: type)
+            guard !Task.isCancelled, appState.profileKey == profile else { return }
+            let item: JellyfinItem
+            switch result {
+            case .found(let found): item = found.stamped(serverID: profile.serverID)
+            case .gone:
+                libraryItem = nil
+                titlePresence = .absent
+                return
+            case .unresolved:
+                libraryItem = nil
                 titlePresence = .unknown
+                return
             }
-        case .tv:
-            do {
-                let series: JellyfinItem
-                switch try await resolveLibraryItem(userID: userID, types: [.series]) {
-                case .found(let found): series = found
-                case .gone:
-                    titlePresence = .absent
-                    return
-                case .unresolved:
-                    titlePresence = .unknown
-                    return
-                }
+
+            if type == .movie {
+                let hasFile = !item.isVirtual && item.mediaSources?.isEmpty == false
+                libraryItem = hasFile ? item : nil
+                titlePresence = hasFile ? .present : .absent
+            } else {
+                let seasons = try await dependencies.jellyfinItemService.getSeasons(seriesID: item.id, userID: profile.userID).items
+                guard !Task.isCancelled, appState.profileKey == profile else { return }
                 titlePresence = .present
-                // childCount rides on the seasons endpoint's ChildCount field (seasonListFields, and it has to be that exact field); a season Jellyfin lists with zero episode files, or doesn't list at all, was deleted.
-                let seasons = try await service.getSeasons(seriesID: series.id, userID: userID).items
                 var hasFiles: [Int: Bool] = [:]
                 for season in seasons {
                     guard let n = season.indexNumber else { continue }
-                    hasFiles[n] = (season.childCount ?? 0) > 0
+                    hasFiles[n] = !season.isVirtual && (season.childCount ?? 0) > 0
                 }
                 jellyfinSeasonHasFiles = hasFiles
-            } catch {
-                titlePresence = .unknown
+                libraryItem = hasFiles.values.contains(true) ? item : nil
             }
-        case .person, .unknown:
-            break
+        } catch {
+            guard !Task.isCancelled, appState.profileKey == profile else { return }
+            titlePresence = .unknown
         }
     }
 
@@ -825,26 +922,43 @@ struct CatalogDetailView: View {
     }
 
     /// Jellyseerr's own `jellyfinMediaId` first: it is an exact link, written by the scan that decided this title is available. A 404 on it is real proof the item is gone, which no provider-id guess can give, but only for a user who could see it (`seesWholeLibrary`): a restricted profile gets the same 404 for an item outside its reach.
-    /// Only when Seerr carries no link (Overseerr, or an unmatched title) does it fall back to the id-verified title search.
-    private func resolveLibraryItem(userID: String, types: [ItemType]) async throws -> LibraryLookup {
+    /// A personal request can also find a replacement by provider ID after the old library link goes stale.
+    private func resolveLibraryItem(userID: String, type: ItemType) async throws -> LibraryLookup {
         let service = dependencies.jellyfinItemService
-        let info = movieDetail?.mediaInfo ?? tvDetail?.mediaInfo
-        if let linkedID = info?.jellyfinMediaId, !linkedID.isEmpty {
+        let seesWholeLibrary = appState.activeUser?.seesWholeLibrary == true
+        var missing: LibraryLookup = .unresolved
+        if let linkedID = linkedLibraryID, !linkedID.isEmpty {
             do {
-                return .found(try await service.getItemDetail(userID: userID, itemID: linkedID))
+                let linked = try await service.getItemDetail(userID: userID, itemID: linkedID)
+                if linked.type == type { return .found(linked) }
             } catch let error as APIError where error.isNotFound {
-                return appState.activeUser?.seesWholeLibrary == true ? .gone : .unresolved
+                if seesWholeLibrary { missing = .gone }
             }
+            if !opensLibraryDetail { return missing }
         }
-        let match = try await service.findByProviderIDs(
-            userID: userID,
-            tmdbID: media.id,
-            tvdbID: tvDetail?.externalIds?.tvdbId,
-            imdbID: tvDetail?.externalIds?.imdbId ?? movieDetail?.externalIds?.imdbId,
-            includeItemTypes: types,
-            searchTerm: tvDetail?.name ?? movieDetail?.title ?? media.displayTitle
-        )
-        return match.map(LibraryLookup.found) ?? .unresolved
+        let title = tvDetail?.name ?? movieDetail?.title ?? media.displayTitle
+        func find(searchTerm: String?) async throws -> JellyfinItem? {
+            try await service.findByProviderIDs(
+                userID: userID,
+                tmdbID: media.id,
+                tvdbID: tvDetail?.externalIds?.tvdbId,
+                imdbID: tvDetail?.externalIds?.imdbId ?? movieDetail?.externalIds?.imdbId,
+                includeItemTypes: [type],
+                searchTerm: searchTerm
+            )
+        }
+        var match = try await find(searchTerm: title.isEmpty ? nil : title)
+        if opensLibraryDetail, match == nil, !title.isEmpty {
+            // A library entry can carry the same provider ID under a different localized title.
+            try Task.checkCancellation()
+            match = try await find(searchTerm: nil)
+        }
+        guard let match, match.type == type else { return missing }
+        if type == .movie {
+            let detail = try await service.getItemDetail(userID: userID, itemID: match.id)
+            return detail.type == type ? .found(detail) : .unresolved
+        }
+        return .found(match)
     }
 
     private func loadRecommendations() async {

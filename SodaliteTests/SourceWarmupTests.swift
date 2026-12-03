@@ -83,6 +83,17 @@ struct PlaybackStreamSelectionTests {
         #expect(resolved.isWarmable)
     }
 
+    @Test("a capped channel prefers a server HLS transcode over an advertised direct route")
+    func cappedChannelPrefersHLS() throws {
+        let response = try source(#"{"Id":"src1","Container":"mp4","SupportsDirectPlay":true,"TranscodingUrl":"/Videos/item1/master.m3u8?VideoBitrate=1600000"}"#)
+        let service = MockService()
+        let capped = try #require(PlaybackStreamSelection.resolve(
+            itemID: "item1", source: response, using: service, prefersTranscode: true))
+        #expect(capped.method == .transcode)
+        #expect(capped.url.path.hasSuffix("/master.m3u8"))
+        #expect(PlaybackStreamSelection.resolve(itemID: "item1", source: response, using: service)?.method == .directPlay)
+    }
+
     /// The expensive route is also the useless one. Asking for a transcode URL starts an ffmpeg
     /// session on the server for an item nobody is watching, and what comes back is a playlist the
     /// engine hands to AVPlayer, where it issues no requests of its own and there is nothing for a

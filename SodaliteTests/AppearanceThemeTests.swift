@@ -4,39 +4,19 @@ import Testing
 
 @Suite("Appearance theme")
 struct AppearanceThemeTests {
-    @Test("catalog has three free and twenty supporter accents")
+    @Test("appearance offers the four base accents and two backgrounds")
     func catalogMembership() {
-        #expect(AccentPreset.allCases.filter { $0.tier == .free }.count == 4)
-        #expect(AccentPreset.allCases.filter { $0.tier == .supporter }.count == 20)
-        #expect(Set(AccentPreset.allCases.map(\.rawValue)).count == 24)
-        for preset in AccentPreset.allCases {
-            #expect(preset.category.presets.contains(preset))
-        }
+        #expect(AccentPreset.allCases == [.systemBlue, .orange, .violet, .silver])
+        #expect(BackgroundStyle.allCases == [.graphiteGlass, .oledBlack])
     }
 
-    @Test("background catalog has two free and two supporter choices")
-    func backgroundCatalogMembership() {
-        #expect(BackgroundStyle.allCases.filter { $0.tier == .free }.count == 2)
-        #expect(BackgroundStyle.allCases.filter { $0.tier == .supporter }.count == 2)
-        #expect(BackgroundStyle.allCases.map(\.rawValue) == [
-            "graphiteGlass", "oledBlack", "accentAurora", "cinemaNoir"
-        ])
-    }
-
-    @Test("legacy raw identifiers resolve to approved presets", arguments: [
-        ("system", AccentPreset.systemBlue),
-        ("gold", .champagne),
-        ("sunset", .apricot),
-        ("rose", .blush),
-        ("crimson", .ruby),
-        ("ocean", .sky),
-        ("mint", .mint),
-        ("emerald", .emerald),
-        ("amethyst", .royalViolet),
-        ("lavender", .lavender)
+    @Test("retired accent identifiers resolve to System Blue", arguments: [
+        "ocean", "mint", "rose", "sunset", "lavender", "cobalt", "emerald", "crimson",
+        "amber", "amethyst", "cyan", "magenta", "lime", "ultraviolet", "solarOrange",
+        "petrol", "burgundy", "indigo", "copper", "gold"
     ])
-    func legacyIdentifiers(raw: String, expected: AccentPreset) {
-        #expect(AccentPreset(rawValue: raw) == expected)
+    func retiredAccent(raw: String) {
+        #expect(AccentPreset.fromStoredRawValue(raw) == .systemBlue)
     }
 
     @Test("role colors meet fixed reference contrast")
@@ -53,7 +33,7 @@ struct AppearanceThemeTests {
         }
     }
 
-    /// The catalog assertion above only proves the rule on 24 hand-picked hexes. The rule itself is
+    /// The catalog assertion above checks four hand-picked hexes. The rule itself is
     /// a claim about every colour, and the 0.30 threshold is the whole of it: nudge it up and the
     /// fills just under the new value keep a white label that no longer clears 3:1.
     @Test("the derived foreground clears 3:1 on any fill, not just the catalog")
@@ -81,7 +61,7 @@ struct AppearanceThemeTests {
             let ratio = preset.palette.foreground.contrastRatio(with: preset.palette.restingControl)
             #expect(ratio >= 3.0, "\(preset.rawValue) draws its glyph at \(ratio):1 while unfocused")
         }
-        // Same argument as the rule above: the claim is about every colour, not the 24 in the
+        // Same argument as the rule above: the claim is about every colour, not those in the
         // catalog. Measured floor is 3.72:1, at a magenta just over the foreground threshold.
         for step in 0...255 {
             let value = UInt32(step)
@@ -95,9 +75,7 @@ struct AppearanceThemeTests {
     }
 
     /// The other half of #112: the resting shade is the focus signal, so it has to be a real step.
-    /// Indigo is the tightest at 1.363:1, and dropping the darkening to 25% would put it under this
-    /// floor, which is the point. Anything that reads "focused" only because a ring is missing is
-    /// not a focus state on a screen where Play/Pause is what focus lands on by default.
+    /// The focus state needs a visible change in fill for each accent choice.
     @Test("the resting fill is a visible step below the accent")
     func restingFillIsAVisibleStep() {
         for preset in AccentPreset.allCases {
@@ -107,39 +85,23 @@ struct AppearanceThemeTests {
         }
     }
 
-    @Test("entitlement fallback is independent per axis")
-    func entitlementResolution() {
-        let free = AppearanceThemeResolver.resolve(
-            storedAccent: .violet,
-            storedBackground: .oledBlack,
-            isSupporter: false
-        )
-        #expect(free.accent == .violet)
-        #expect(free.background == .oledBlack)
+    @Test("a stored choice falls back independently of the other setting", arguments: [
+        ("ultraviolet", "oledBlack", AccentPreset.systemBlue, BackgroundStyle.oledBlack),
+        ("orange", "cinemaNoir", .orange, .graphiteGlass),
+        ("violet", "accentAurora", .violet, .graphiteGlass)
+    ])
+    @MainActor
+    func storedChoiceFallback(accent: String, background: String, expectedAccent: AccentPreset, expectedBackground: BackgroundStyle) {
+        let suite = "AppearanceThemeTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(accent, forKey: "appearance.accentChoice")
+        defaults.set(background, forKey: "appearance.backgroundStyle")
 
-        let premiumAccent = AppearanceThemeResolver.resolve(
-            storedAccent: .ultraviolet,
-            storedBackground: .oledBlack,
-            isSupporter: false
-        )
-        #expect(premiumAccent.accent == .systemBlue)
-        #expect(premiumAccent.background == .oledBlack)
-
-        let premiumBackground = AppearanceThemeResolver.resolve(
-            storedAccent: .orange,
-            storedBackground: .cinemaNoir,
-            isSupporter: false
-        )
-        #expect(premiumBackground.accent == .orange)
-        #expect(premiumBackground.background == .graphiteGlass)
-
-        let supporter = AppearanceThemeResolver.resolve(
-            storedAccent: .ultraviolet,
-            storedBackground: .cinemaNoir,
-            isSupporter: true
-        )
-        #expect(supporter.accent == .ultraviolet)
-        #expect(supporter.background == .cinemaNoir)
+        let preferences = AppearancePreferences(store: defaults)
+        #expect(preferences.resolvedTheme == ResolvedAppearanceTheme(accent: expectedAccent, background: expectedBackground))
+        #expect(preferences.storedAccentRawValue == expectedAccent.rawValue)
+        #expect(preferences.storedBackgroundRawValue == expectedBackground.rawValue)
     }
 
     @Test("background defaults to graphite and persists")
@@ -151,10 +113,10 @@ struct AppearanceThemeTests {
 
         let first = AppearancePreferences(store: defaults)
         #expect(first.backgroundStyle == .graphiteGlass)
-        first.backgroundStyle = .cinemaNoir
+        first.backgroundStyle = .oledBlack
 
         let second = AppearancePreferences(store: defaults)
-        #expect(second.backgroundStyle == .cinemaNoir)
+        #expect(second.backgroundStyle == .oledBlack)
     }
 
     @Test("removed crystal preference falls back to graphite")
@@ -170,46 +132,17 @@ struct AppearanceThemeTests {
         #expect(preferences.backgroundStyle == .graphiteGlass)
     }
 
-    @Test("categories presets and backgrounds expose localized titles")
+    @Test("accents and backgrounds expose localized titles")
     func localizedTitles() {
-        #expect(AccentCategory.allCases.map(\.title) == [
-            String(localized: "appearance.category.basic", defaultValue: "Basic"),
-            String(localized: "appearance.category.pastel", defaultValue: "Pastel"),
-            String(localized: "appearance.category.bold", defaultValue: "Bold"),
-            String(localized: "appearance.category.electric", defaultValue: "Electric"),
-            String(localized: "appearance.category.cinematic", defaultValue: "Cinematic")
-        ])
         #expect(AccentPreset.allCases.map(\.title) == [
             String(localized: "appearance.accent.system", defaultValue: "System Blue"),
             String(localized: "appearance.accent.orange", defaultValue: "Orange"),
             String(localized: "appearance.accent.violet", defaultValue: "Violet"),
-            String(localized: "appearance.accent.silver", defaultValue: "Silver"),
-            String(localized: "appearance.accent.sky", defaultValue: "Sky"),
-            String(localized: "appearance.accent.mint", defaultValue: "Mint"),
-            String(localized: "appearance.accent.blush", defaultValue: "Blush"),
-            String(localized: "appearance.accent.apricot", defaultValue: "Apricot"),
-            String(localized: "appearance.accent.lavender", defaultValue: "Lavender"),
-            String(localized: "appearance.accent.cobalt", defaultValue: "Cobalt"),
-            String(localized: "appearance.accent.emerald", defaultValue: "Emerald"),
-            String(localized: "appearance.accent.ruby", defaultValue: "Ruby"),
-            String(localized: "appearance.accent.amber", defaultValue: "Amber"),
-            String(localized: "appearance.accent.royalViolet", defaultValue: "Royal Violet"),
-            String(localized: "appearance.accent.cyan", defaultValue: "Cyan"),
-            String(localized: "appearance.accent.magenta", defaultValue: "Magenta"),
-            String(localized: "appearance.accent.lime", defaultValue: "Lime"),
-            String(localized: "appearance.accent.ultraviolet", defaultValue: "Ultraviolet"),
-            String(localized: "appearance.accent.solarOrange", defaultValue: "Solar Orange"),
-            String(localized: "appearance.accent.petrol", defaultValue: "Petrol"),
-            String(localized: "appearance.accent.burgundy", defaultValue: "Burgundy"),
-            String(localized: "appearance.accent.indigo", defaultValue: "Indigo"),
-            String(localized: "appearance.accent.copper", defaultValue: "Copper"),
-            String(localized: "appearance.accent.champagne", defaultValue: "Champagne")
+            String(localized: "appearance.accent.silver", defaultValue: "Silver")
         ])
         #expect(BackgroundStyle.allCases.map(\.title) == [
             String(localized: "appearance.background.graphite", defaultValue: "Graphite Glass"),
-            String(localized: "appearance.background.oled", defaultValue: "OLED Black"),
-            String(localized: "appearance.background.aurora", defaultValue: "Accent Aurora"),
-            String(localized: "appearance.background.noir", defaultValue: "Cinema Noir")
+            String(localized: "appearance.background.oled", defaultValue: "OLED Black")
         ])
     }
 }

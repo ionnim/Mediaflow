@@ -89,7 +89,6 @@ private struct ParentalGateHost: ViewModifier {
                 PINEntryView(mode: .unlock(reason: request.reason)) { unlocked in
                     dependencies.parentalGate.resolve(unlocked)
                 }
-                .pausesAppBackgroundMotion()
             }
             // Registered on appear rather than in init: the stack has to follow what is on screen,
             // and a host that never appeared must not swallow a challenge it cannot show.

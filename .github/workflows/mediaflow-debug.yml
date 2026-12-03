@@ -1,0 +1,77 @@
+name: Mediaflow Debug
+
+on:
+  push:
+    branches:
+      - 'codex/ci/*'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.platform }} Debug
+    runs-on: xcode-27
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: iOS
+            scheme: Mediaflow-iOS
+            destination: generic/platform=iOS
+            product: Debug-iphoneos/Sodalite.app
+          - platform: macOS
+            scheme: Sodalite-macOS
+            destination: platform=macOS,arch=arm64
+            product: Debug/Mediaflow.app
+          - platform: tvOS
+            scheme: Sodalite-tvOS
+            destination: generic/platform=tvOS
+            product: Debug-appletvos/Sodalite.app
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Check commit and Xcode
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          printf "Building %s\n" "$GITHUB_SHA"
+          xcodebuild -version
+
+      - name: Generate the Xcode project
+        run: |
+          brew install xcodegen
+          bash Scripts/generate-project.sh
+          git diff --exit-code -- Sodalite.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+
+      - name: Build unsigned application
+        env:
+          SCHEME: ${{ matrix.scheme }}
+          DESTINATION: ${{ matrix.destination }}
+        run: |
+          xcodebuild -project Sodalite.xcodeproj \
+            -scheme "$SCHEME" \
+            -configuration Debug \
+            -destination "$DESTINATION" \
+            -derivedDataPath "$RUNNER_TEMP/MediaflowDerivedData" \
+            -onlyUsePackageVersionsFromResolvedFile \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+
+      - name: Package the application
+        env:
+          PRODUCT: ${{ matrix.product }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          app="$RUNNER_TEMP/MediaflowDerivedData/Build/Products/$PRODUCT"
+          test -d "$app"
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/Mediaflow-$PLATFORM-Debug-unsigned-attempt-$GITHUB_RUN_ATTEMPT.zip"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ runner.temp }}/Mediaflow-${{ matrix.platform }}-Debug-unsigned-attempt-${{ github.run_attempt }}.zip
+          archive: false
+          if-no-files-found: error

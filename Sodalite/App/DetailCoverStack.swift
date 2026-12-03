@@ -8,11 +8,8 @@ import SwiftUI
 /// grid and lands on Home while the arrow beside it goes back one step. Two buttons, one of which
 /// silently means something else, so the X stands down while the arrow is there.
 ///
-/// A SET of tokens, not a counter: the appear/disappear pair that brackets a push does not arrive in
-/// a fixed order (a stack raises the incoming page's appear before the covered page's disappear, and
-/// on a pop the reappearing page's appear before the popped page's disappear). A set is insensitive
-/// to that order, cannot be double-counted by a page whose appear fires twice, and cannot be driven
-/// negative by a disappear whose appear it never saw.
+/// Track each page by token because a navigation transition can report the incoming page before
+/// the outgoing page leaves. Repeated callbacks for the same page count once.
 @MainActor
 @Observable
 final class DetailCoverStack {
@@ -22,13 +19,16 @@ final class DetailCoverStack {
         private let id = UUID()
     }
 
-    private var pushed: Set<Token> = []
+    private var pushed: [Token: Bool] = [:]
 
     /// True while at least one page sits above the cover's root.
     var isPushed: Bool { !pushed.isEmpty }
 
-    func enter(_ token: Token) { pushed.insert(token) }
-    func leave(_ token: Token) { pushed.remove(token) }
+    /// Home's browse sections keep the tabs reachable, while media details give the screen to the title.
+    var hidesTabBar: Bool { pushed.values.contains(true) }
+
+    func enter(_ token: Token, hidesTabBar: Bool = true) { pushed[token] = hidesTabBar }
+    func leave(_ token: Token) { pushed.removeValue(forKey: token) }
 }
 
 /// nil outside a `detailCover`, which is what makes `.detailCoverPush()` free to apply to any
@@ -50,20 +50,21 @@ extension EnvironmentValues {
 /// Applied at the push site rather than inside the pushed screens: the same screens (a detail router,
 /// a person page) are also used AS a cover's root, where the close button is the only way out.
 private struct DetailCoverPush: ViewModifier {
+    let hidesTabBar: Bool
     @Environment(\.detailCoverStack) private var stack
     @State private var token = DetailCoverStack.Token()
 
     func body(content: Content) -> some View {
         content
-            .onAppear { stack?.enter(token) }
+            .onAppear { stack?.enter(token, hidesTabBar: hidesTabBar) }
             .onDisappear { stack?.leave(token) }
             .pushedPage()
     }
 }
 
 extension View {
-    func detailCoverPush() -> some View {
-        modifier(DetailCoverPush())
+    func detailCoverPush(hidesTabBar: Bool = true) -> some View {
+        modifier(DetailCoverPush(hidesTabBar: hidesTabBar))
     }
 }
 

@@ -17,7 +17,7 @@ enum TabOrder {
 
     static func key(for tab: AppTab) -> String? {
         switch tab {
-        case .home, .settings, .profiles: nil
+        case .home, .mediaLibrary, .settings, .profiles: nil
         case .liveTV, .music, .catalog, .search, .downloads: tab.rawValue
         }
     }

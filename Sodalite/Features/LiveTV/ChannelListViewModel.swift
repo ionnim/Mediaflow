@@ -10,9 +10,14 @@ final class ChannelListViewModel {
     /// The channel and program loader this list shares with the guide (LTM-R203).
     private let lineup: LiveLineup
     var channels: [JellyfinChannel] { lineup.channels }
+    var channelGroups: [LiveTVChannelGroup<JellyfinChannel>] {
+        LiveTVChannelGroup.group(channels, by: lineup.genre(for:))
+    }
     var programsByChannel: [String: [JellyfinProgram]] { lineup.programsByChannel }
     var isLoading: Bool { lineup.isLoadingChannels }
     var loadError: String? { lineup.loadError }
+    var channelsComplete: Bool { lineup.channelsComplete }
+    var hasExternalChannels: Bool { lineup.hasExternalChannels }
     /// Latched, see GuideViewModel.hasRadioChannels.
     var hasRadioChannels: Bool { lineup.hasRadioChannels }
     var filter: GuideFilter { lineup.filter }
@@ -28,10 +33,12 @@ final class ChannelListViewModel {
 
     private var didLoad = false
 
-    init(service: JellyfinLiveTvServiceProtocol, userID: String, timers: LiveTimerStore, now: Date = Date()) {
+    init(service: JellyfinLiveTvServiceProtocol, userID: String, timers: LiveTimerStore, now: Date = Date(),
+         library: LibraryChannelStore? = nil, hasExternalChannels: Bool = true, initialFilter: GuideFilter = .default) {
         let window = Self.window(at: now)
         self.lineup = LiveLineup(service: service, userID: userID, timers: timers,
-                                 windowStart: window.start, windowEnd: window.end)
+                                 windowStart: window.start, windowEnd: window.end, library: library,
+                                 hasExternalChannels: hasExternalChannels, now: now, initialFilter: initialFilter)
     }
 
     /// Two days from the current half hour, the same horizon and rounding the grid uses.
@@ -53,10 +60,15 @@ final class ChannelListViewModel {
         await lineup.fetchChannels()
     }
 
+    func loadChannelGenres() async {
+        await lineup.loadProviderGenres()
+    }
+
     /// LTM-206: the list outlives its window (a Mac app left running overnight), so the window is
     /// re-derived from the clock and the rows re-requested. Returns true when it moved.
     @discardableResult
     func refreshWindow(now: Date = Date()) -> Bool {
+        lineup.refreshLibraryFilters(now: now)
         let window = Self.window(at: now)
         guard window.start != lineup.windowStart else { return false }
         lineup.setWindow(start: window.start, end: window.end)
@@ -99,8 +111,10 @@ final class ChannelListViewModel {
     }
 
     func schedule(for channel: JellyfinChannel) -> [JellyfinProgram] {
-        programsByChannel[channel.id] ?? []
+        lineup.programs(for: channel.id)
     }
+
+    func libraryChannel(for guideID: String) -> LibraryChannel? { lineup.libraryChannel(for: guideID) }
 
     /// `AddCurrentProgram=true` already delivers this with the channel list, so the row's first line
     /// needs no extra request; the fetched schedule only refines it once loaded.
@@ -138,7 +152,7 @@ final class ChannelListViewModel {
     /// The channel's programs on one calendar day, for the schedule sheet.
     func schedule(for channel: JellyfinChannel, on day: Date) -> [JellyfinProgram] {
         let calendar = Calendar.current
-        return (programsByChannel[channel.id] ?? []).filter { program in
+        return schedule(for: channel).filter { program in
             guard let start = program.startDate else { return false }
             return calendar.isDate(start, inSameDayAs: day)
         }

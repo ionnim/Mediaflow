@@ -14,9 +14,15 @@ struct PosterBadgeOverlay: View {
     var body: some View {
         let appearance = dependencies.appearancePreferences
         let pills = appearance.showPosterBadges ? dependencies.posterBadgeStore.badges(for: item).pills : []
+        #if os(iOS)
+        if !pills.isEmpty {
+            PosterBadgePills(pills: pills, fontSize: fontSize)
+        }
+        #else
         let rating = appearance.showPosterRating ? item.userData?.rating : nil
         if !pills.isEmpty || rating != nil {
             PosterBadgePills(pills: pills, fontSize: fontSize, rating: rating)
         }
+        #endif
     }
 }

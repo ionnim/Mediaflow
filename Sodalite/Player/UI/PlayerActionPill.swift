@@ -85,9 +85,17 @@ struct PlayerGlassPill: ViewModifier {
     var metrics: PlayerPillMetrics = .current
 
     func body(content: Content) -> some View {
-        content
+        let padded = content
             .padding(.horizontal, metrics.horizontalPadding)
             .padding(.vertical, metrics.verticalPadding)
+        #if os(iOS)
+        padded
+            .frame(minHeight: 44)
+            .contentShape(Capsule())
+            .glassEffect(.regular.interactive(), in: .capsule)
+            .environment(\.colorScheme, .dark)
+        #else
+        padded
             .background(
                 Capsule()
                     .fill(.ultraThinMaterial)
@@ -98,6 +106,7 @@ struct PlayerGlassPill: ViewModifier {
                     .strokeBorder(.white.opacity(0.35), lineWidth: 1)
             )
             .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
+        #endif
     }
 }
 
@@ -229,6 +238,13 @@ enum NextEpisodeCountdown {
 ///
 /// Takes plain values, not a `JellyfinItem`, so the whole surface renders on a Mac.
 struct NextEpisodePill: View {
+    /// Episodes show "Next Episode"; a movie reached via a shuffle queue shows "Up Next".
+    static func label(for item: JellyfinItem) -> String {
+        item.type == .episode
+            ? String(localized: "player.nextEpisode", defaultValue: "Next Episode")
+            : String(localized: "player.upNext", defaultValue: "Up Next")
+    }
+
     let title: String
     /// `S2, E4 · Plates, plates, plates`, or nil for a movie reached through a shuffle queue.
     let metadata: String?

@@ -3,6 +3,41 @@ import AetherEngine
 
 extension PlayerViewModel {
 
+    /// Jellyfin exposes one Now Playing item per device session. Its stop endpoint clears that item,
+    /// so a delayed stop for a channel's previous programme must precede the next start.
+    private struct ReportScope: Hashable {
+        let server: URL?
+        let deviceID: String
+        let userID: String
+        let unboundService: ObjectIdentifier?
+
+        init(service: JellyfinPlaybackServiceProtocol, userID: String) {
+            server = service.baseURL
+            deviceID = service.deviceID
+            self.userID = userID
+            unboundService = server == nil ? ObjectIdentifier(service as AnyObject) : nil
+        }
+    }
+
+    private static var pendingLibraryChannelReports: [ReportScope: (id: UUID, task: Task<Void, Never>)] = [:]
+
+    @discardableResult
+    static func enqueueLibraryChannelReport(service: JellyfinPlaybackServiceProtocol, userID: String,
+                                            _ send: @escaping @Sendable () async -> Void) -> Task<Void, Never> {
+        let scope = ReportScope(service: service, userID: userID)
+        let previous = pendingLibraryChannelReports[scope]?.task
+        let identifier = UUID()
+        let report = Task {
+            await previous?.value
+            await send()
+            if pendingLibraryChannelReports[scope]?.id == identifier {
+                pendingLibraryChannelReports.removeValue(forKey: scope)
+            }
+        }
+        pendingLibraryChannelReports[scope] = (identifier, report)
+        return report
+    }
+
     /// Sodalite#81: every position the server would get also lands in the manifest, online or not.
     func recordLocalProgress(positionTicks: Int64, played: Bool) {
         guard let local = localDownload, let store = downloadStore, positionTicks > 0 || played else { return }
@@ -45,42 +80,40 @@ extension PlayerViewModel {
         )
     }
 
-    /// Trakt sees the same session the server does: start, pause and stop, never live TV.
-    func traktScrobble(_ action: TraktEndpoint.ScrobbleAction, positionTicks: Int64) {
-        guard !isLiveSession else { return }
-        if action == .stop {
-            guard traktScrobbleState?.itemID == item.id else { return }
-            traktScrobbleState = nil
-        } else {
-            traktScrobbleState = (item.id, action == .start)
-        }
-        let trakt = DependencyContainer.shared.trakt
-        trakt.scrobble(action, item: item, positionTicks: positionTicks)
-        if action == .stop { trakt.syncAfterPlayback() }
-    }
-
     func reportStart() async {
         guard !hasReportedStart else { return }
+        let isLibraryChannel = libraryChannel != nil
+        if !isLibraryChannel {
+            // A viewer may leave a channel and immediately open a film in the same Jellyfin session.
+            let scope = ReportScope(service: playbackService, userID: userID)
+            await Self.pendingLibraryChannelReports[scope]?.task.value
+        }
+        guard !hasReportedStart, !Task.isCancelled, !isTearingDown else { return }
         hasReportedStart = true
-        let ticks = currentPositionTicks
-        traktScrobble(.start, positionTicks: ticks)
+        let ticks = isLibraryChannel ? resumePositionTicks : currentPositionTicks
         let report = PlaybackStartReport(
-            itemId: item.id,
+            itemId: isLibraryChannel ? nil : item.id,
             mediaSourceId: mediaSourceID,
             playSessionId: playSessionID,
             positionTicks: ticks,
-            canSeek: true,
+            canSeek: !isLibraryChannel,
             playMethod: activePlayMethod,
             audioStreamIndex: nil,
-            subtitleStreamIndex: nil
+            subtitleStreamIndex: nil,
+            sessionItem: isLibraryChannel ? PlaybackSessionItem(item) : nil
         )
-        do {
-            try await playbackService.reportPlaybackStart(report)
-        } catch {
-            #if DEBUG
-            print("[SessionReport] Start FAILED: \(error)")
-            #endif
+        let service = playbackService
+        let send: @Sendable () async -> Void = {
+            do {
+                try await service.reportPlaybackStart(report)
+            } catch {
+                #if DEBUG
+                print("[SessionReport] Start FAILED: \(error)")
+                #endif
+            }
         }
+        if isLibraryChannel { await Self.enqueueLibraryChannelReport(service: service, userID: userID, send).value }
+        else { await send() }
     }
 
     /// `whileHeld` is for the one report that belongs to the suspension itself, the position sent on
@@ -89,31 +122,38 @@ extension PlayerViewModel {
     func reportProgress(whileHeld: Bool = false, allowsZero: Bool = false) async {
         // The item is the movie while a pre-roll plays, and nothing about the movie happened yet.
         guard !isPlayingPreroll else { return }
+        let isLibraryChannel = libraryChannel != nil
+        if isLibraryChannel, !hasReportedStart || isTearingDown || Task.isCancelled { return }
         guard whileHeld || !progressReportsHeldForSuspension || isPlaying else { return }
         let ticks = currentPositionTicks
-        guard ticks > 0 || allowsZero else { return } // Don't report position 0
-        recordLocalProgress(positionTicks: ticks, played: false)
-        if hasReportedStart, let state = traktScrobbleState, state.itemID == item.id, state.playing != isPlaying {
-            traktScrobble(isPlaying ? .start : .pause, positionTicks: ticks)
+        guard isLibraryChannel || ticks > 0 || allowsZero else { return }
+        if !isLibraryChannel {
+            recordLocalProgress(positionTicks: ticks, played: false)
         }
         let report = PlaybackProgressReport(
-            itemId: item.id,
+            itemId: isLibraryChannel ? nil : item.id,
             mediaSourceId: mediaSourceID,
             playSessionId: playSessionID,
             positionTicks: ticks,
             isPaused: !isPlaying,
-            canSeek: true,
+            canSeek: !isLibraryChannel,
             playMethod: activePlayMethod,
             audioStreamIndex: nil,
-            subtitleStreamIndex: nil
+            subtitleStreamIndex: nil,
+            sessionItem: isLibraryChannel ? PlaybackSessionItem(item) : nil
         )
-        do {
-            try await playbackService.reportPlaybackProgress(report)
-        } catch {
-            #if DEBUG
-            print("[SessionReport] Progress FAILED: \(error)")
-            #endif
+        let service = playbackService
+        let send: @Sendable () async -> Void = {
+            do {
+                try await service.reportPlaybackProgress(report)
+            } catch {
+                #if DEBUG
+                print("[SessionReport] Progress FAILED: \(error)")
+                #endif
+            }
         }
+        if isLibraryChannel { await Self.enqueueLibraryChannelReport(service: service, userID: userID, send).value }
+        else { await send() }
     }
 
     /// Sends one stop report and tells the rest of the app about it. Every session close ends here
@@ -124,11 +164,12 @@ extension PlayerViewModel {
     ) async {
         do {
             try await service.reportPlaybackStopped(report)
+            guard let itemID = report.itemId else { return }
             // Payload lets detail/Home patch this item's resume position in
             // place, race-free, instead of re-fetching (issue #24). The series and server ids let Home
             // bring a hidden show back and name the right server on a combined Home.
             var userInfo: [String: Any] = [
-                PlaybackProgressKey.itemID: report.itemId,
+                PlaybackProgressKey.itemID: itemID,
                 PlaybackProgressKey.positionTicks: report.positionTicks
             ]
             userInfo[PlaybackProgressKey.seriesID] = seriesID

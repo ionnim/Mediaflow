@@ -21,7 +21,7 @@ struct ImageDecodeOffMainTests {
     /// The functions that decode image bytes or JSON for a MainActor caller.
     @Test func theDecodePathsAreConcurrent() throws {
         let expected = [
-            ("Sodalite/Components/AsyncCachedImage.swift", "@concurrent nonisolated private static func fetchAndDecode("),
+            ("Sodalite/Components/AsyncCachedImage.swift", "@concurrent nonisolated static func fetchAndDecode("),
             ("Sodalite/Player/PlayerViewModel.swift", "@concurrent nonisolated private static func loadServerChapterImage("),
             ("Sodalite/Player/PlayerViewModel+NowPlaying.swift", "@concurrent nonisolated static func nowPlayingJPEG("),
             ("Sodalite/Player/TrickplayTileStore.swift", "@concurrent nonisolated private static func decode("),

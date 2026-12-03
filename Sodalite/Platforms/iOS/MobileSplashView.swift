@@ -1,0 +1,237 @@
+#if os(iOS)
+import AVFoundation
+import CoreHaptics
+import SwiftUI
+import UIKit
+
+/// The approved 2.4-second intro, above the existing session-restoration flow.
+/// Playback is local, silent, and does not configure the media player's audio session.
+struct MobileSplashView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var hasVideoFrame = false
+
+    private func variant(for size: CGSize) -> String {
+        guard UIDevice.current.userInterfaceIdiom == .pad else { return "iPhone" }
+        return size.width > size.height ? "iPadLandscape" : "iPadPortrait"
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            let asset = "MediaflowSplash\(variant(for: geometry.size))"
+            let movieURL = reduceMotion ? nil : Bundle.main.url(forResource: asset, withExtension: "mp4")
+            ZStack {
+                Color(.mediaflowLaunchBackground)
+                Image(asset + (movieURL == nil ? "Still" : "First"))
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+                    .clipped()
+
+                if let movieURL {
+                    SplashMovie(url: movieURL, scenePhase: scenePhase) { hasVideoFrame = true }
+                        .frame(width: geometry.size.width, height: geometry.size.height)
+
+                    // Match the system launch screen while the local decoder prepares the video.
+                    Color(.mediaflowLaunchBackground)
+                        .opacity(hasVideoFrame ? 0 : 1)
+                        .animation(.easeInOut(duration: 0.35), value: hasVideoFrame)
+                }
+            }
+        }
+        .ignoresSafeArea()
+        .accessibilityHidden(true)
+    }
+}
+
+private struct SplashMovie: UIViewRepresentable {
+    let url: URL
+    let scenePhase: ScenePhase
+    let onReady: @MainActor () -> Void
+
+    func makeUIView(context: Context) -> SplashMovieView {
+        SplashMovieView(onReady: onReady)
+    }
+
+    func updateUIView(_ view: SplashMovieView, context: Context) {
+        view.load(url)
+        view.setHapticsActive(scenePhase == .active)
+    }
+
+    static func dismantleUIView(_ view: SplashMovieView, coordinator: ()) {
+        view.stop()
+    }
+}
+
+private final class SplashMovieView: UIView {
+    override class var layerClass: AnyClass { AVPlayerLayer.self }
+
+    private let player = AVPlayer()
+    private var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+    private var loadedURL: URL?
+    private var readinessObservation: NSKeyValueObservation?
+    private var splashHaptics: SplashHaptics?
+    private var didPrepareHaptics = false
+
+    init(onReady: @escaping @MainActor () -> Void) {
+        super.init(frame: .zero)
+        isUserInteractionEnabled = false
+        backgroundColor = .clear
+        player.isMuted = true
+        player.automaticallyWaitsToMinimizeStalling = false
+        player.actionAtItemEnd = .pause
+        player.preventsDisplaySleepDuringVideoPlayback = false
+        playerLayer.player = player
+        playerLayer.videoGravity = .resizeAspectFill
+        readinessObservation = playerLayer.observe(\.isReadyForDisplay) { [weak self] layer, _ in
+            guard layer.isReadyForDisplay else { return }
+            Task { @MainActor [weak self] in
+                guard let self, readinessObservation != nil else { return }
+                readinessObservation = nil
+                onReady()
+            }
+        }
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func load(_ url: URL) {
+        guard loadedURL != url else { return }
+        // An iPad rotation changes the composition without restarting the intro.
+        let time = loadedURL == nil ? CMTime.zero : player.currentTime()
+        loadedURL = url
+        player.replaceCurrentItem(with: AVPlayerItem(url: url))
+        if time > .zero {
+            player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
+        }
+        player.play()
+    }
+
+    func setHapticsActive(_ active: Bool) {
+        guard active else {
+            splashHaptics?.stop()
+            splashHaptics = nil
+            return
+        }
+        guard !didPrepareHaptics, UIDevice.current.userInterfaceIdiom == .phone else { return }
+        didPrepareHaptics = true
+        splashHaptics = SplashHaptics(video: player, layer: playerLayer)
+    }
+
+    func stop() {
+        setHapticsActive(false)
+        readinessObservation = nil
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+    }
+}
+
+/// One short haptic pattern driven by the local intro's playback position.
+private final class SplashHaptics {
+    private static let firstCue = 0.20
+    private static let latestStart = 0.40
+
+    private let video: AVPlayer
+    private weak var layer: AVPlayerLayer?
+    private var engine: CHHapticEngine?
+    private var patternPlayer: (any CHHapticAdvancedPatternPlayer)?
+    private var cueObserver: Any?
+    private var playbackObservation: NSKeyValueObservation?
+
+    init?(video: AVPlayer, layer: AVPlayerLayer) {
+        guard CHHapticEngine.capabilitiesForHardware().supportsHaptics,
+              let engine = try? CHHapticEngine() else { return nil }
+        self.video = video
+        self.layer = layer
+        self.engine = engine
+        engine.playsHapticsOnly = true
+
+        // A second cue gives the first frame and the haptic engine a little more time to be ready.
+        let cues = [Self.firstCue, 0.32].map { NSValue(time: CMTime(seconds: $0, preferredTimescale: 600)) }
+        cueObserver = video.addBoundaryTimeObserver(forTimes: cues, queue: .main) { [weak self] in
+            Task { @MainActor [weak self] in self?.playAtVideoTime() }
+        }
+        engine.start { [weak self] error in
+            Task { @MainActor [weak self] in
+                guard let self, let engine = self.engine else { return }
+                guard error == nil,
+                      let player = try? engine.makeAdvancedPlayer(with: Self.makePattern()) else {
+                    stop()
+                    return
+                }
+                patternPlayer = player
+                playAtVideoTime()
+            }
+        }
+    }
+
+    private func playAtVideoTime() {
+        guard let cueObserver, let patternPlayer, layer?.isReadyForDisplay == true,
+              video.timeControlStatus == .playing,
+              UIApplication.shared.applicationState == .active else { return }
+        let time = video.currentTime().seconds
+        // Bound the delay so an unavailable engine never plays a cue over the next screen.
+        guard time >= Self.firstCue else { return }
+        guard time <= Self.latestStart else {
+            stop()
+            return
+        }
+
+        video.removeTimeObserver(cueObserver)
+        self.cueObserver = nil
+        do {
+            try patternPlayer.start(atTime: CHHapticTimeImmediate)
+            let offset = time - Self.firstCue
+            if offset > 1.0 / 60 { try patternPlayer.seek(toOffset: offset) }
+        } catch {
+            stop()
+            return
+        }
+
+        // Stop if video is interrupted so the effect doesn't carry on by itself.
+        playbackObservation = video.observe(\.timeControlStatus) { [weak self] player, _ in
+            guard player.timeControlStatus != .playing else { return }
+            Task { @MainActor [weak self] in self?.stop() }
+        }
+    }
+
+    func stop() {
+        if let cueObserver { video.removeTimeObserver(cueObserver) }
+        cueObserver = nil
+        playbackObservation = nil
+        try? patternPlayer?.stop(atTime: CHHapticTimeImmediate)
+        patternPlayer = nil
+        engine?.stop(completionHandler: nil)
+        engine = nil
+    }
+
+    private static func makePattern() throws -> CHHapticPattern {
+        // Video timestamps: lines build around 0.55s, swing faster around 1.05s,
+        // and fade to the white mark at 1.8s. Use a rounded feel throughout.
+        let sweepEnd = 1.67
+        let settleTime = 1.80
+        let wave: [(time: TimeInterval, gain: Float)] = [
+            (firstCue, 0), (0.34, 0.28), (0.55, 0.69), (0.78, 0.22),
+            (0.93, 0.56), (1.06, 1), (1.22, 0.66), (1.42, 0.31), (sweepEnd, 0),
+            // Restore the multiplier in the quiet gap so it doesn't mute the final tap.
+            (settleTime - 0.03, 1)
+        ]
+        let intensity = CHHapticParameterCurve(
+            parameterID: .hapticIntensityControl,
+            controlPoints: wave.map { .init(relativeTime: $0.time - firstCue, value: $0.gain) },
+            relativeTime: 0
+        )
+        let sweep = CHHapticEvent(eventType: .hapticContinuous, parameters: [
+            .init(parameterID: .hapticIntensity, value: 0.64),
+            .init(parameterID: .hapticSharpness, value: 0.15)
+        ], relativeTime: 0, duration: sweepEnd - firstCue)
+        let settle = CHHapticEvent(eventType: .hapticTransient, parameters: [
+            .init(parameterID: .hapticIntensity, value: 0.50),
+            .init(parameterID: .hapticSharpness, value: 0.18)
+        ], relativeTime: settleTime - firstCue)
+        return try CHHapticPattern(events: [sweep, settle], parameterCurves: [intensity])
+    }
+}
+#endif

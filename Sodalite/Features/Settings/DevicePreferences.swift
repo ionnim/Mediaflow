@@ -230,7 +230,11 @@ final class DevicePreferences {
         self.trueHDAtmosHeights = store.object(forKey: Keys.trueHDAtmosHeights) as? Bool ?? true
         self.objectAudioLayout = store.string(forKey: Keys.objectAudioLayout)
             .flatMap(SpatialSpeakerLayout.init(rawValue:)) ?? .l916
+        #if os(iOS)
+        self.playerRotationLocked = store.object(forKey: Keys.playerRotationLocked) as? Bool ?? false
+        #else
         self.playerRotationLocked = store.object(forKey: Keys.playerRotationLocked) as? Bool ?? true
+        #endif
         self.networkBufferDepth = store.string(forKey: Keys.networkBufferDepth)
             .flatMap(PlaybackPreferences.NetworkBufferDepth.init(rawValue:)) ?? .system
         self.liveBufferDepth = store.string(forKey: Keys.liveBufferDepth)

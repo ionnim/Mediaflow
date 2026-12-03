@@ -54,8 +54,26 @@ struct HomeRowCustomTitleTests {
             == HomeRowConfig.maxCustomTitleLength)
     }
 
-    @Test func traktListsAreNotRenamable() {
-        #expect(!HomeRowConfig(type: .traktLists, isEnabled: true, sortOrder: 0).isRenamable)
-        #expect(HomeRowConfig(type: .traktWatchlist, isEnabled: true, sortOrder: 0).isRenamable)
+    @Test func retiredRowsAreSkippedAndOtherRowsKeepTheirConfiguration() throws {
+        let scope = Self.scope()
+        defer { UserDefaults.standard.removeObject(forKey: "homeRowConfigs.\(scope)") }
+        let legacy = """
+        [
+            {"type":"continueWatching","isEnabled":true,"sortOrder":2,"customTitle":"Keep watching"},
+            {"type":"traktWatchlist","isEnabled":true,"sortOrder":3},
+            {"type":"traktLists","isEnabled":true,"sortOrder":4},
+            {"type":"latestMovies","isEnabled":false,"sortOrder":5,"customTitle":"Recent films"}
+        ]
+        """
+        HomeRowConfig.setRawConfigData(Data(legacy.utf8), scope: scope)
+        let rows = HomeRowConfig.loadFromStorage(scope: scope)
+
+        #expect(rows.map(\.type).contains(.nextUp))
+        #expect(rows.count == HomeRowConfig.defaultConfig().count)
+        let resume = try #require(rows.first { $0.type == .continueWatching })
+        let movies = try #require(rows.first { $0.type == .latestMovies })
+        #expect(resume == HomeRowConfig(type: .continueWatching, isEnabled: true, sortOrder: 2, customTitle: "Keep watching"))
+        #expect(movies == HomeRowConfig(type: .latestMovies, isEnabled: false, sortOrder: 5, customTitle: "Recent films"))
+        #expect(rows.dropFirst(2).allSatisfy { $0.sortOrder > movies.sortOrder })
     }
 }

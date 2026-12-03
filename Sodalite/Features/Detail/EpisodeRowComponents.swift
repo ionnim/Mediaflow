@@ -1,5 +1,10 @@
 import SwiftUI
 
+func episodeLabel(_ number: Int) -> String {
+    let padded = String(format: "%02lld", Int64(number))
+    return String(localized: "detail.title.episode \(padded)")
+}
+
 /// Sub-components extracted from SeriesDetailView. SeasonTab receives the season-bar FocusState as a parameter, so nothing here reaches into the view's focus state.
 
 // MARK: - Season Tab
@@ -61,6 +66,115 @@ struct EpisodeCardButtonStyle: ButtonStyle {
     }
 }
 
+#if os(iOS)
+struct MobileEpisodeTile<More: View>: View {
+    let number: Int?
+    let title: String
+    let synopsis: String?
+    let imageURL: URL?
+    var fallbackURL: URL? = nil
+    var item: JellyfinItem? = nil
+    var runtime: String? = nil
+    var isPlayed = false
+    var isFavorite = false
+    var progress: Double? = nil
+    var artworkSaturation: Double = 1
+    let onSelect: () -> Void
+    @ViewBuilder let more: () -> More
+
+    @Environment(\.dependencies) private var dependencies
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    private let shape = RoundedRectangle(cornerRadius: 13)
+
+    static func width(metrics: LayoutMetrics, scale: CGFloat) -> CGFloat { metrics.landscapeSize.width * scale * 1.22 }
+
+    var body: some View {
+        let metrics = LayoutMetrics.current(sizeClass)
+        let width = Self.width(metrics: metrics, scale: dependencies.appearancePreferences.cardScale)
+        Button(action: onSelect) {
+            VStack(alignment: .leading, spacing: 0) {
+                artwork(width: width)
+                VStack(alignment: .leading, spacing: 4) {
+                    if let number {
+                        Text(verbatim: episodeLabel(number)).textCase(.uppercase)
+                            .font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                    }
+                    Text(verbatim: title).font(.subheadline.weight(.semibold)).lineLimit(2)
+                    if let synopsis, !synopsis.isEmpty {
+                        Text(verbatim: synopsis).font(.caption).foregroundStyle(.secondary)
+                            .lineLimit(4, reservesSpace: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    HStack(spacing: 7) {
+                        if isPlayed {
+                            Label("detail.title.episode.watched", systemImage: "checkmark")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 6).padding(.vertical, 3)
+                                .background(.black.opacity(0.65), in: .capsule)
+                        }
+                        if let runtime { Text(verbatim: runtime).foregroundStyle(.secondary) }
+                    }
+                    .font(.caption2).lineLimit(1)
+                    .frame(minHeight: 28, alignment: .leading)
+                    .padding(.trailing, 34)
+                }
+                .padding(.horizontal, 12)
+                .padding(.bottom, 8)
+            }
+            .frame(width: width, alignment: .leading)
+            .background(Color.Theme.titleDetailCardFill, in: shape)
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(.white.opacity(0.09)))
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: title))
+        .overlay(alignment: .bottomTrailing) { more().padding(.trailing, 3).padding(.bottom, 3) }
+    }
+
+    private func artwork(width: CGFloat) -> some View {
+        let image = AsyncCachedImage(url: imageURL, fallbackURL: fallbackURL) { image in
+            image.resizable().scaledToFill()
+        } placeholder: {
+            Color.Theme.surface.overlay(Image(systemName: "tv").foregroundStyle(.secondary))
+        }
+        return Group {
+            if let item { image.spoilerVeil(for: item, style: .image) }
+            else { image }
+        }
+        .frame(width: width, height: width * 0.52)
+        .clipped()
+        .saturation(artworkSaturation)
+        .mask {
+            VStack(spacing: 0) {
+                Rectangle()
+                LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 37)
+            }
+        }
+        .overlay {
+            if let progress { ResumeProgressBar(fraction: progress, remaining: nil, posterWidth: width * 0.5) }
+        }
+        .overlay(alignment: .topTrailing) {
+            if isFavorite {
+                Image(systemName: "heart.fill").font(.caption).padding(7)
+                    .background(.black.opacity(0.62), in: .circle).padding(8)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+struct MobileEpisodeMoreIcon: View {
+    var body: some View {
+        Image(systemName: "ellipsis").font(.subheadline.weight(.medium))
+            .frame(width: 44, height: 38)
+            .contentShape(Rectangle())
+    }
+}
+#endif
+
 struct SeasonTabButtonStyle: ButtonStyle {
     @Environment(\.isFocused) private var isFocused
 
@@ -93,19 +207,26 @@ struct EpisodeSkeletonCard: View {
     @Environment(\.dependencies) private var dependencies
     @Environment(\.horizontalSizeClass) private var hSizeClass
     private var cardSize: CGSize {
-        LayoutMetrics.current(hSizeClass)
-            .tileSize(cardScale: dependencies.appearancePreferences.cardScale)
+        let metrics = LayoutMetrics.current(hSizeClass)
+        let scale = dependencies.appearancePreferences.cardScale
+        #if os(iOS)
+        let width = MobileEpisodeTile<EmptyView>.width(metrics: metrics, scale: scale)
+        return CGSize(width: width, height: width * 0.52)
+        #else
+        return metrics.tileSize(cardScale: scale)
+        #endif
     }
 
-    /// What is left for the artwork once the ring has its margin. The CARD keeps `cardSize`, so the
-    /// row's spacing, the scroll aim and every tile measurement stay exactly where they were.
-    private var artworkSize: CGSize {
-        CGSize(width: cardSize.width - 2 * EpisodeCardStroke.ringMargin,
-               height: cardSize.height - 2 * EpisodeCardStroke.ringMargin)
-    }
     private var synopsisWidth: CGFloat { cardSize.width - 28 }
 
     var body: some View {
+        #if os(iOS)
+        RoundedRectangle(cornerRadius: 13)
+            .fill(Color(white: 0.17))
+            .frame(width: cardSize.width, height: cardSize.height + 114)
+            .overlay(shimmerOverlay.clipShape(RoundedRectangle(cornerRadius: 13)))
+            .onAppear(perform: startShimmer)
+        #else
         VStack(alignment: .leading, spacing: 10) {
             RoundedRectangle(cornerRadius: 12)
                 .fill(Color.Theme.surface)
@@ -132,10 +253,13 @@ struct EpisodeSkeletonCard: View {
                 .background(RoundedRectangle(cornerRadius: 12).fill(Color.Theme.surface))
                 .overlay(shimmerOverlay.clipShape(RoundedRectangle(cornerRadius: 12)))
         }
-        .onAppear {
-            withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: false)) {
-                shimmer = true
-            }
+        .onAppear(perform: startShimmer)
+        #endif
+    }
+
+    private func startShimmer() {
+        withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: false)) {
+            shimmer = true
         }
     }
 
@@ -153,9 +277,6 @@ struct EpisodeSkeletonCard: View {
 struct EpisodeLandscapeCard: View {
     let episode: JellyfinItem
     let imageURL: URL?
-
-    /// The episode the page's Play button acts on, resolved by the page's own playTarget so the ring and the button cannot claim different cards.
-    var isPlayTarget: Bool = false
 
     /// Passed explicitly (focusedEpisodeID == episode.id): @Environment(\.isFocused) in a Button label is unreliable on tvOS.
     var isFocused: Bool = false
@@ -211,6 +332,11 @@ struct EpisodeLandscapeCard: View {
                 // own state rather than content.
                 .spoilerVeil(for: episode, style: .image)
                 .clipShape(RoundedRectangle(cornerRadius: 12))
+                .overlay(alignment: .bottom) {
+                    LinearGradient(colors: [.clear, .black.opacity(0.44)], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 30)
+                        .allowsHitTesting(false)
+                }
                 .overlay(
                     // Outer stroke (MediaCard pattern): no inner bite, leaves the progress bar fully visible.
                     RoundedRectangle(cornerRadius: 12 + strokeWidth)
@@ -237,41 +363,28 @@ struct EpisodeLandscapeCard: View {
             // The ring's room, inside the card rather than outside it.
             .padding(EpisodeCardStroke.ringMargin)
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 4) {
+                if let number = episode.indexNumber {
+                    Text(verbatim: episodeLabel(number))
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .textCase(.uppercase)
+                }
+                if let title = spoilerPolicy.visibleTitle(of: episode) {
+                    Text(verbatim: title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                } else if episode.indexNumber == nil {
+                    Text(spoilerPolicy.displayName(of: episode)).font(.subheadline.weight(.semibold)).lineLimit(1)
+                }
                 HStack(spacing: 6) {
-                    // No separator glyph: the accent colour is what sets the token off the title here.
-                    let token = EpisodeMetadataFormatter.seasonEpisode(season: nil,
-                                                                       episode: episode.indexNumber)
-                    if !token.isEmpty {
-                        Text(verbatim: token)
-                            .font(.caption)
-                            .foregroundStyle(.tint)
-                            .fontWeight(.semibold)
-                    }
-                    // A veiled name next to its own number token says nothing, so it draws nothing.
-                    if let title = spoilerPolicy.visibleTitle(of: episode) {
-                        Text(title)
-                            .font(.caption)
-                            .lineLimit(1)
-                    } else if token.isEmpty {
-                        Text(spoilerPolicy.displayName(of: episode))
-                            .font(.caption)
-                            .lineLimit(1)
+                    if isPlayed { Image(systemName: "checkmark.circle.fill") }
+                    if let runtime = episode.runTimeTicks, runtime > 0 {
+                        Text(runtime.ticksToDurationDisplay)
                     }
                 }
-
-                if let runtime = episode.runTimeTicks {
-                    // The total stays on a started episode too (Sodalite#193): the badge on the
-                    // artwork is the time left, this line is the episode's length, and the badge
-                    // drops out where the locale's label does not fit beside the track.
-                    Text(runtime.ticksToDurationDisplay)
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                }
+                .font(.caption2).foregroundStyle(.secondary)
             }
-            // Inset with the artwork above it, so the episode number still starts on its left edge.
-            .frame(width: artworkSize.width, alignment: .leading)
-            .padding(.horizontal, EpisodeCardStroke.ringMargin)
+            .padding(.horizontal, 12)
+            .frame(width: cardSize.width, alignment: .leading)
         }
     }
 
@@ -290,17 +403,11 @@ struct EpisodeLandscapeCard: View {
     }
 
     private var stroke: EpisodeCardStroke {
-        .role(isFocused: isFocused, isPlayTarget: isPlayTarget)
+        .role(isFocused: isFocused)
     }
 
-    /// Focus takes the semantic media role, the play target a green that is neither of the two accent
-    /// roles on this row (the tint on the episode token, the focus role on the ring next door).
-    private var strokeStyle: AnyShapeStyle {
-        switch stroke {
-        case .focused: return AnyShapeStyle(appearanceTheme.palette.focus.color)
-        case .playTarget: return AnyShapeStyle(Color.Theme.success.opacity(0.8))
-        case .none: return AnyShapeStyle(Color.clear)
-        }
+    private var strokeStyle: Color {
+        isFocused ? appearanceTheme.palette.focus.color : .clear
     }
 
     private var strokeWidth: CGFloat { stroke.lineWidth }
@@ -350,12 +457,12 @@ struct EpisodeSynopsisBox: View {
             // Sodalite#50: only the text is veiled, so the material and the focus stroke stay sharp.
             .spoilerVeil(for: episode, style: .text)
             .padding(.horizontal, 14)
-            .padding(.vertical, 12)
+            .padding(.vertical, 8)
             .background(
                 // Material base for the full-bleed backdrop redesign (ExpandableTextBox rationale).
                 ZStack {
                     RoundedRectangle(cornerRadius: 12)
-                        .fill(.ultraThinMaterial)
+                        .fill(.clear)
                     RoundedRectangle(cornerRadius: 12)
                         .fill(isFocused ? Color.Theme.focusFill : .clear)
                 }
@@ -364,6 +471,7 @@ struct EpisodeSynopsisBox: View {
             .focusResponse(.inline, isFocused: isFocused)
             .focusableSurface(hasText)
             .focused($isFocused)
+            .accessibilityAddTraits(hasText ? .isButton : [])
             .stableTap(isFocused: isFocused) {
                 guard hasText else { return }
                 // Sodalite#50: the first Select uncovers, the second expands as before. One reveal
@@ -420,26 +528,18 @@ struct EpisodeRowAim: Equatable {
 
 // MARK: - Episode Card Stroke
 
-/// What the ring around an episode card says, and how thick it is saying it.
-///
-/// It used to carry three meanings, two of which always landed on the same card: the page resolves
-/// its play target from the selected episode first, so "selected" and "what Play does" were one
-/// answer drawn twice, in two colours. Focus wins over the play target, because a ring answers "you
-/// are here" before it answers "this is where Play goes".
+/// Keeps the focus ring's size and reserved artwork margin together.
 enum EpisodeCardStroke: CaseIterable {
     case none
-    case playTarget
     case focused
 
-    static func role(isFocused: Bool, isPlayTarget: Bool) -> EpisodeCardStroke {
-        if isFocused { return .focused }
-        return isPlayTarget ? .playTarget : .none
+    static func role(isFocused: Bool) -> EpisodeCardStroke {
+        isFocused ? .focused : .none
     }
 
     var lineWidth: CGFloat {
         switch self {
         case .none: return 0
-        case .playTarget: return 3
         case .focused: return 4
         }
     }

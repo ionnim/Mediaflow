@@ -12,13 +12,55 @@ struct SeerrImageURLTests {
     }
 
     @Test func profileURLUsesChosenRendition() {
-        let url = SeerrImageURL.profile(path: "/abc.jpg", size: .h632)
+        let url = SeerrImageURL.direct.profile(path: "/abc.jpg", size: .h632)
         #expect(url?.absoluteString == "https://image.tmdb.org/t/p/h632/abc.jpg")
     }
 
     @Test func profileURLIsNilWithoutPath() {
-        #expect(SeerrImageURL.profile(path: nil) == nil)
-        #expect(SeerrImageURL.profile(path: "") == nil)
+        #expect(SeerrImageURL.direct.profile(path: nil) == nil)
+        #expect(SeerrImageURL.direct.profile(path: "") == nil)
+    }
+
+    @Test(arguments: [#"{"cacheImages":true}"#, #"{"cacheImages":false}"#, "{}"])
+    func publicSettingsDecodeImageCaching(_ json: String) throws {
+        let settings = try JSONDecoder().decode(SeerrPublicSettings.self, from: Data(json.utf8))
+        #expect(settings.imageCachingEnabled == (json == #"{"cacheImages":true}"#))
+    }
+
+    @Test func proxyPreservesServerPrefixAndRenditions() throws {
+        let base = try #require(URL(string: "https://example.test:8443/home%20apps/seerr/?ignore=value#fragment"))
+        let images = SeerrImageURL.proxy(base)
+        let urls = [
+            images.poster(path: "/poster.jpg", size: .w342),
+            images.backdrop(path: "/backdrop.jpg", size: .original),
+            images.profile(path: "/portrait.jpg", size: .h632),
+            images.logo(path: "/logo.png"),
+            images.duotoneLogo(path: "/logo.png")
+        ]
+        let prefix = "https://example.test:8443/home%20apps/seerr/imageproxy/tmdb/t/p/"
+        #expect(urls.compactMap { $0?.absoluteString } == [
+            prefix + "w342/poster.jpg",
+            prefix + "original/backdrop.jpg",
+            prefix + "h632/portrait.jpg",
+            prefix + "w92/logo.png",
+            prefix + "w780_filter(duotone,ffffff,bababa)/logo.png"
+        ])
+        #expect(urls.compactMap { $0 }.allSatisfy(SeerrImageURL.isProxyURL))
+        #expect(images.poster(path: nil) == nil)
+        #expect(SeerrImageURL.unavailable.poster(path: "/poster.jpg") == nil)
+        #expect(images.poster(path: "/poster.jpg") != SeerrImageURL.proxy(
+            URL(string: "https://example.test:8443/other-seerr")!
+        ).poster(path: "/poster.jpg"))
+    }
+
+    @Test func proxyRequestsOmitJellyfinCredentialsAndRefuseCDNRedirects() throws {
+        let base = try #require(URL(string: "https://example.test"))
+        let url = try #require(SeerrImageURL.proxy(base).poster(path: "/poster.jpg"))
+        let request = ImageCache.request(for: url, auth: ImageAuth(bases: [(base, "jellyfin-token")]))
+        #expect(request.value(forHTTPHeaderField: "X-Emby-Token") == nil)
+        #expect(!request.httpShouldHandleCookies)
+        let cdn = try #require(SeerrImageURL.direct.poster(path: "/poster.jpg"))
+        #expect(RedirectPolicy.refusal(URLRequest(url: cdn), from: request) == .seerrImageProxy)
     }
 }
 

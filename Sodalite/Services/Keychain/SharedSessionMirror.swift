@@ -4,7 +4,7 @@ import Security
 
 /// Mirrors active Jellyfin credentials into the shared keychain access group the TopShelf extension reads. One JSON `Payload` in a single slot, re-mirrored on every login/profile-switch/logout; the keychain itself is per tvOS user under the user-management entitlement. Own service bucket (`…Sodalite.shared`) to keep it separate from the app's primary entries.
 enum SharedSessionMirror {
-    static let service = "de.superuser404.Sodalite.shared"
+    static let service = "\(KeychainKeys.service).shared"
 
     /// JSON shape per slot; keep in sync with the decoder in `SodaliteTopShelf/SharedSession.swift`.
     struct Payload: Codable {
@@ -139,7 +139,7 @@ enum SharedSessionMirror {
             log.notice("SharedSessionMirror could not probe team prefix; falling back to default group")
             return nil
         }
-        let resolved = prefix + "de.superuser404.Sodalite.shared"
+        let resolved = prefix + service
         cachedAccessGroup = resolved
         return resolved
     }

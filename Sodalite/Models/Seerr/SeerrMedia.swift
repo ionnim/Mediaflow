@@ -14,6 +14,7 @@ struct SeerrMedia: Codable, Sendable, Identifiable, Equatable, Hashable {
     let firstAirDate: String?
     let voteAverage: Double?
     let mediaInfo: SeerrMediaInfo?
+    var genreIds: [Int]?
 
     var displayTitle: String {
         title ?? name ?? originalTitle ?? originalName ?? ""
@@ -38,17 +39,18 @@ struct SeerrMedia: Codable, Sendable, Identifiable, Equatable, Hashable {
     }
 
     /// Stub for navigating to CatalogDetailView with only a TMDB id; its load() issues `/movie/{id}` or `/tv/{id}` and fills the rest.
-    static func stub(tmdbID: Int, mediaType: SeerrMediaType) -> SeerrMedia {
+    static func stub(tmdbID: Int, mediaType: SeerrMediaType, title: String? = nil,
+                     mediaInfo: SeerrMediaInfo? = nil) -> SeerrMedia {
         SeerrMedia(
             id: tmdbID,
             mediaType: mediaType,
-            title: nil, name: nil,
+            title: title, name: nil,
             originalTitle: nil, originalName: nil,
             overview: nil,
             posterPath: nil, backdropPath: nil,
             releaseDate: nil, firstAirDate: nil,
             voteAverage: nil,
-            mediaInfo: nil
+            mediaInfo: mediaInfo
         )
     }
 }
@@ -62,6 +64,13 @@ struct SeerrMediaInfo: Codable, Sendable, Equatable {
     let seasons: [SeerrMediaSeason]?
     /// Jellyfin item id, written by Jellyseerr's own library scan. The only exact Seerr-to-Jellyfin link there is: Jellyfin cannot filter by provider id, so resolving the title any other way is a title search plus verification. Absent on Overseerr and on titles Jellyseerr has not matched.
     let jellyfinMediaId: String?
+}
+
+extension SeerrMediaInfo {
+    init(requestMedia: SeerrRequestMedia) {
+        self.init(id: requestMedia.id, tmdbId: requestMedia.tmdbId, status: requestMedia.status,
+                  requests: nil, seasons: nil, jellyfinMediaId: requestMedia.jellyfinMediaId)
+    }
 }
 
 struct SeerrMediaSeason: Codable, Sendable, Equatable, Identifiable {

@@ -15,6 +15,7 @@ final class GuideGridViewController: UIViewController,
 
     struct Row {
         let channel: JellyfinChannel
+        let libraryChannel: LibraryChannel?
         let programs: [JellyfinProgram]
         /// Content-space geometry per program, computed once per rebuild with overlaps resolved.
         /// The layout asks for this per cell, so deriving it from dates on every call would be the
@@ -367,6 +368,7 @@ final class GuideGridViewController: UIViewController,
     }
 
     private func refreshNow() {
+        model.refreshLibraryFilters()
         refreshAxisIfNeeded()
         gridLayout.nowX = max(0, model.axis.x(for: Date()))
         let context = UICollectionViewLayoutInvalidationContext()
@@ -525,9 +527,18 @@ final class GuideGridViewController: UIViewController,
             return
         }
         var changed = IndexSet()
-        for section in 0..<old.count where signature(old[section]) != signature(rows[section]) {
-            changed.insert(section)
+        var columnsChanged = false
+        for section in 0..<old.count {
+            let previous = old[section]
+            let current = rows[section]
+            let programsChanged = current.libraryChannel == nil
+                ? signature(previous) != signature(current) : previous.programs != current.programs
+            if programsChanged { changed.insert(section) }
+            if previous.channel != current.channel || previous.libraryChannel != current.libraryChannel {
+                columnsChanged = true
+            }
         }
+        if columnsChanged { reloadVisibleColumnCells() }
         let appended = rows.count > old.count ? IndexSet(integersIn: old.count..<rows.count) : IndexSet()
         guard !changed.isEmpty || !appended.isEmpty else { return }
         noteFocusedRowReloading(changed)
@@ -547,7 +558,7 @@ final class GuideGridViewController: UIViewController,
     private func rebuildRows() {
         rows = model.channels.map { channel in
             let programs = withGapPlaceholders(model.programs(for: channel.id), channel: channel)
-            return Row(channel: channel, programs: programs,
+            return Row(channel: channel, libraryChannel: model.libraryChannel(for: channel.id), programs: programs,
                        spans: GuideRowMath.spans(programs.map(\.guideTimeRange), axis: model.axis))
         }
     }
@@ -684,7 +695,7 @@ final class GuideGridViewController: UIViewController,
         }
         guard indexPath.item < row.programs.count else { return }
         let program = row.programs[indexPath.item]
-        cell.configure(title: program.name,
+        cell.configure(title: program.guideTitle,
                        isAiring: program.isAiring(at: Date()),
                        hasTimer: model.timers.hasTimer(programID: program.id),
                        isDimmed: model.genres.isOutside(program),
@@ -693,13 +704,16 @@ final class GuideGridViewController: UIViewController,
 
     private func configure(_ cell: GuideChannelCell, at indexPath: IndexPath) {
         guard indexPath.item < rows.count else { return }
-        let channel = rows[indexPath.item].channel
-        let logoURL = dependencies.jellyfinImageService.imageURL(
+        let row = rows[indexPath.item]
+        let channel = row.channel
+        let logoURL = channel.isLibraryChannel ? nil : dependencies.jellyfinImageService.imageURL(
             itemID: channel.id, serverID: channel.serverID, imageType: .primary,
             tag: channel.primaryImageTag, maxHeight: Int(metrics.channelLogoSize * 2))
+        cell.accessibilityIdentifier = "liveTV.guide.channel." + channel.id
         cell.configure(name: channel.name, number: channel.channelNumber, logoURL: logoURL,
                        isFavorite: model.timers.isFavorite(channel.id), tint: tint,
-                       metrics: metrics, dependencies: dependencies, theme: theme)
+                       metrics: metrics, dependencies: dependencies, theme: theme,
+                       libraryChannel: row.libraryChannel)
     }
 
     private func configure(_ cell: GuideRulerCell, at indexPath: IndexPath) {

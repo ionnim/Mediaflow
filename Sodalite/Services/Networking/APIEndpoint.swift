@@ -6,6 +6,8 @@ protocol APIEndpoint: Sendable {
     var queryItems: [URLQueryItem]? { get }
     var body: (any Encodable & Sendable)? { get }
     var requiresAuth: Bool { get }
+    /// A fresh response is required, including after a write or a profile change.
+    var bypassesResponseCache: Bool { get }
     /// Non-nil = already-percent-encoded path used verbatim, bypassing `appendingPathComponent` which double-encodes `%` (e.g. subtitle id containing `/`). Must start with "/" and exclude the base URL path prefix.
     var percentEncodedPath: String? { get }
     /// Per-endpoint timeout override; nil = HTTPClient default (30s). Raise for fire-and-forget writes surviving a slow CDN hiccup.
@@ -17,5 +19,6 @@ extension APIEndpoint {
     var percentEncodedPath: String? { nil }
     var body: (any Encodable & Sendable)? { nil }
     var requiresAuth: Bool { true }
+    var bypassesResponseCache: Bool { false }
     var timeoutInterval: TimeInterval? { nil }
 }

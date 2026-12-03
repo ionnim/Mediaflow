@@ -36,6 +36,7 @@ struct ContentLogoTitle<Fallback: View>: View {
     /// right away; the other two have a request in flight whose mark would replace it (Sodalite#97,
     /// Sodalite#125). No default on purpose, so a new surface has to answer the question.
     let logo: ContentLogoAvailability
+    var maximumLogoHeight: CGFloat?
     @ViewBuilder let fallback: () -> Fallback
 
     @Environment(\.dependencies) private var dependencies
@@ -106,8 +107,17 @@ struct ContentLogoTitle<Fallback: View>: View {
         logo.reservesSlot && logoURL != nil && !loadFailed
     }
 
+    private var logoBudget: ContentLogoBudget {
+        var budget = tier.budget(columnWidth: columnWidth)
+        if let maximumLogoHeight {
+            let nominalCeiling = maximumLogoHeight / ContentLogoSizing.ceiling(nominal: 1)
+            budget.nominalHeight = min(budget.nominalHeight, nominalCeiling)
+        }
+        return budget
+    }
+
     var body: some View {
-        let budget = tier.budget(columnWidth: columnWidth)
+        let budget = logoBudget
         // Always an AsyncCachedImage, never a branch: the fallback is its placeholder, so the stable per-id URL never swaps the subtree or resets `.id` to disturb the enclosing ScrollView.
         AsyncCachedImage(
             url: logoURL,
@@ -185,9 +195,7 @@ struct DetailHeroLogo: View {
                 hasFullDetail: viewModel.hasFullDetail
             )
         ) {
-            Text(dependencies.spoilerPolicy(userID: appState.activeUser?.id).displayName(of: viewModel.item))
-                .font(.largeTitle)
-                .fontWeight(.bold)
+            TitleDetailName(name: dependencies.spoilerPolicy(userID: appState.activeUser?.id).displayName(of: viewModel.item))
         }
     }
 }

@@ -14,7 +14,7 @@ struct PlayerDetailEnrichmentTests {
 
     private var detailJSON: String {
         """
-        {"Id":"e1","Name":"E1","Type":"Episode",
+        {"Id":"e1","Name":"E1","Type":"Episode","Overview":"Episode synopsis",
          "Chapters":[{"StartPositionTicks":0,"Name":"Cold Open"},
                      {"StartPositionTicks":600000000,"Name":"Main Titles"}],
          "Trickplay":{"src1":{"320":{"Width":320,"Height":180,"TileWidth":10,"TileHeight":10,
@@ -55,10 +55,11 @@ struct PlayerDetailEnrichmentTests {
 
     // MARK: - The merge
 
-    @Test("the merge fills chapters and the trickplay manifest")
+    @Test("the merge fills the synopsis, chapters and the trickplay manifest")
     func mergeFillsMissingFields() throws {
         var item = try decodeItem(#"{"Id":"e1","Name":"E1","Type":"Episode"}"#)
         item.applyDetailFields(from: try decodeItem(detailJSON))
+        #expect(item.overview == "Episode synopsis")
         #expect(item.chapters?.count == 2)
         #expect(item.chapters?.first?.name == "Cold Open")
         #expect(item.trickplay?["src1"]?["320"]?.thumbnailCount == 120)
@@ -82,12 +83,14 @@ struct PlayerDetailEnrichmentTests {
         item.applyDetailFields(from: try decodeItem(detailJSON))
         #expect(item.chapters == nil)
         #expect(item.trickplay == nil)
+        #expect(item.overview == nil)
     }
 
     @Test("the merge does not overwrite fields the item already has")
     func mergeIsAdditive() throws {
-        var item = try decodeItem(#"{"Id":"e1","Name":"E1","Type":"Episode","Chapters":[]}"#)
+        var item = try decodeItem(#"{"Id":"e1","Name":"E1","Type":"Episode","Overview":"Known synopsis","Chapters":[]}"#)
         item.applyDetailFields(from: try decodeItem(detailJSON))
+        #expect(item.overview == "Known synopsis")
         #expect(item.chapters?.isEmpty == true)
         #expect(item.trickplay?["src1"]?["320"] != nil)
     }

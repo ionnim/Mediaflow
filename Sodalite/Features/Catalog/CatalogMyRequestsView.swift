@@ -2,56 +2,117 @@ import SwiftUI
 
 struct CatalogMyRequestsView: View {
     @Environment(\.appState) private var appState
+    @Environment(\.dependencies) private var dependencies
     @Environment(\.horizontalSizeClass) private var hSizeClass
     @Environment(\.shellPaysLeadingInset) private var shellPaysLeading
     private var metrics: LayoutMetrics { LayoutMetrics.current(hSizeClass) }
     @Bindable var viewModel: CatalogViewModel
+    var showsArtworkGrid = false
+    var artworkTitle: LocalizedStringKey = "catalog.tab.myRequests"
+    var offersAdministrativeQueue = false
+    var opensLibraryDetail = false
     @State private var selectedMedia: SeerrMedia?
+    #if os(iOS)
+    @State private var showsAllRequests = false
+    #endif
 
     var body: some View {
         Group {
-            if viewModel.isLoadingRequests && viewModel.myRequests.isEmpty {
-                ProgressView()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let error = viewModel.errorMessage, viewModel.myRequests.isEmpty {
-                errorState(message: error)
-            } else if viewModel.myRequests.isEmpty {
-                emptyState
+            #if os(iOS)
+            if showsArtworkGrid {
+                mobileContent
+                    .mobileLoadingTransition(viewModel.isLoadingRequests && viewModel.myRequests.isEmpty)
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 12) {
-                        ForEach(Array(viewModel.myRequests.enumerated()), id: \.element.id) { index, request in
-                            SeerrRequestRow(
-                                request: request,
-                                title: viewModel.title(for: request),
-                                year: viewModel.year(for: request),
-                                posterURL: viewModel.posterURL(for: request),
-                                onSelect: { handleSelect(request) }
-                            )
-                            .onAppear {
-                                if index >= viewModel.myRequests.count - 5 {
-                                    Task { await viewModel.loadMoreMyRequests() }
-                                }
-                            }
-                        }
-                    }
-                    .padding(.leading, metrics.rowLeading(shellPaysLeading: shellPaysLeading))
-                    .padding(.trailing, 50)
-                    .padding(.vertical, 40)
-                }
+                classicContent
             }
+            #else
+            classicContent
+            #endif
         }
         // Full-screen cover (over the tab bar) instead of a push: the bar is never hidden/removed, so it is never re-templated gray on return (tvOS 26). See detailCover.
         .detailCover(item: $selectedMedia) { media in
-            CatalogDetailView(media: media)
+            CatalogDetailView(media: media, opensLibraryDetail: opensLibraryDetail)
+        }
+        #if os(iOS)
+        .navigationDestination(isPresented: $showsAllRequests) {
+            CatalogAllRequestsView(viewModel: viewModel)
+                .navigationTitle("catalog.tab.allRequests")
+                .navigationBarTitleDisplayMode(.inline)
+            .detailCoverPush(hidesTabBar: false)
+            .task {
+                await viewModel.loadAllRequests()
+                await viewModel.refreshAllRequestsCounts()
+            }
+        }
+        #endif
+    }
+
+    @ViewBuilder
+    private var classicContent: some View {
+        if viewModel.myRequests.isEmpty {
+            requestStatus
+        } else {
+            requestList
         }
     }
 
-    /// Navigates back to the catalog detail via a minimal SeerrMedia stub (CatalogDetailView re-fetches on appear); skips when there's no media id so we never push an empty detail.
+    @ViewBuilder
+    private var requestStatus: some View {
+        if viewModel.isLoadingRequests {
+            ProgressView().frame(maxWidth: .infinity, minHeight: 120)
+        } else if let error = viewModel.myRequestsError {
+            errorState(message: error)
+        } else {
+            emptyState
+        }
+    }
+
+    #if os(iOS)
+    @ViewBuilder
+    private var mobileContent: some View {
+        let title = Text(artworkTitle)
+        let action = offersAdministrativeQueue && appState.activeSeerrUser?.canManageRequests == true
+            ? MobileBrowseAction(title: "catalog.tab.allRequests", symbol: "tray.full", perform: { showsAllRequests = true })
+            : nil
+        if viewModel.myRequests.isEmpty && viewModel.isLoadingRequests {
+            MobileHomeArtworkGrid(title: title, style: .poster, action: action, isLoading: true) { _ in
+                EmptyView()
+            }
+        } else if viewModel.myRequests.isEmpty {
+            MobileBrowsePage(title: title, action: action) { requestStatus.padding(.top, 32) }
+        } else {
+            MobileHomeRequestsGrid(viewModel: viewModel, title: title, action: action, onSelect: handleSelect)
+        }
+    }
+    #endif
+
+    private var requestList: some View {
+        ScrollView {
+            LazyVStack(spacing: 12) {
+                ForEach(Array(viewModel.myRequests.enumerated()), id: \.element.id) { index, request in
+                    SeerrRequestRow(
+                        request: request, title: viewModel.title(for: request), year: viewModel.year(for: request),
+                        posterURL: viewModel.posterURL(for: request, using: dependencies.seerrImageURLs),
+                        onSelect: { handleSelect(request) }
+                    )
+                    .onAppear {
+                        if index >= viewModel.myRequests.count - 5 {
+                            Task { await viewModel.loadMoreMyRequests() }
+                        }
+                    }
+                }
+            }
+            .padding(.leading, metrics.rowLeading(shellPaysLeading: shellPaysLeading))
+            .padding(.trailing, 50)
+            .padding(.vertical, 40)
+        }
+    }
+
     private func handleSelect(_ request: SeerrRequest) {
-        guard let tmdbID = request.media?.tmdbId else { return }
+        guard let media = request.media, let tmdbID = media.tmdbId else { return }
         let mediaType: SeerrMediaType = (request.type == .tv) ? .tv : .movie
-        selectedMedia = SeerrMedia.stub(tmdbID: tmdbID, mediaType: mediaType)
+        selectedMedia = SeerrMedia.stub(tmdbID: tmdbID, mediaType: mediaType, title: viewModel.title(for: request),
+                                       mediaInfo: SeerrMediaInfo(requestMedia: media))
     }
 
     private var emptyState: some View {

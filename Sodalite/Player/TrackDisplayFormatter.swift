@@ -131,19 +131,38 @@ enum TrackDisplayFormatter {
     /// ISO code for undetermined, i.e. the container stating it does not know, and Locale turns that
     /// into "Unknown language", which reads like a language and is worse on a chip than the format.
     /// Live channels tag their streams that way routinely.
-    private static func languageName(forCode code: String?) -> String? {
-        guard let code, !code.isEmpty else { return nil }
+    static func languageName(forCode code: String?) -> String? {
+        guard let code = code?.trimmingCharacters(in: .whitespacesAndNewlines), !code.isEmpty else { return nil }
         let normalized = code.lowercased()
         guard normalized != "und", normalized != "unknown" else { return nil }
-        if let name = Locale.current.localizedString(forLanguageCode: code) {
+        let locale = Locale.current
+        let languageName = code.contains("-") || code.contains("_")
+            ? locale.localizedString(forIdentifier: code)
+            : locale.localizedString(forLanguageCode: code)
+        if let name = languageName {
             return name.prefix(1).uppercased() + name.dropFirst()
         }
         return code.uppercased()
     }
 
     private static func audioQuality(for track: TrackInfo) -> String {
-        let codecDisplay = isDTS(track.codec) ? dtsDisplayName(profile: track.profile) : codecDisplayName(track.codec)
-        let channelDisplay = channelLayout(track.channels)
+        audioQuality(codec: track.codec, profile: track.profile, channels: track.channels)
+    }
+
+    static func audioQuality(for stream: MediaStream) -> String {
+        let description = [stream.profile, stream.title, stream.displayTitle].compactMap { $0 }
+        if description.contains(where: { $0.localizedCaseInsensitiveContains("Atmos") }) {
+            return "Dolby Atmos"
+        }
+        if description.contains(where: { $0.localizedCaseInsensitiveContains("DTS:X") }) {
+            return "DTS:X"
+        }
+        return audioQuality(codec: stream.codec ?? "", profile: stream.profile, channels: stream.channels ?? 0)
+    }
+
+    private static func audioQuality(codec: String, profile: String?, channels: Int) -> String {
+        let codecDisplay = isDTS(codec) ? dtsDisplayName(profile: profile) : codecDisplayName(codec)
+        let channelDisplay = channelLayout(channels)
 
         if !codecDisplay.isEmpty && !channelDisplay.isEmpty {
             return "\(codecDisplay) \(channelDisplay)"

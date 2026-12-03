@@ -26,7 +26,8 @@ final class GuideViewModel {
     var channels: [JellyfinChannel] { lineup.channels }
     var programsByChannel: [String: [JellyfinProgram]] { lineup.programsByChannel }
     var isLoadingChannels: Bool { lineup.isLoadingChannels }
-    var channelsComplete: Bool { lineup.channelsComplete }
+    var channelsComplete: Bool { lineup.channelsComplete && !lineup.isLoadingChannels }
+    var hasExternalChannels: Bool { lineup.hasExternalChannels }
     var loadError: String? { lineup.loadError }
     /// Drives whether the Radio chip is offered at all. Latched: a favourites-only list without a
     /// radio channel must not take the chip away again.
@@ -69,18 +70,21 @@ final class GuideViewModel {
          userID: String,
          timers: LiveTimerStore,
          metrics: GuideMetrics = .current,
-         now: Date = Date()) {
+         now: Date = Date(),
+         library: LibraryChannelStore? = nil,
+         hasExternalChannels: Bool = true) {
         self.service = service
         self.timers = timers
         self.metrics = metrics
         let axis = GuideAxis(now: now, pointsPerMinute: metrics.pointsPerMinute)
         self.axis = axis
         self.lineup = LiveLineup(service: service, userID: userID, timers: timers,
-                                 windowStart: axis.start, windowEnd: axis.end)
+                                 windowStart: axis.start, windowEnd: axis.end, library: library,
+                                 hasExternalChannels: hasExternalChannels, now: now)
         lineup.genres.onSnapToNow = { [unowned self] in jumpToNow() }
     }
 
-    var allLoadedPrograms: [JellyfinProgram] { programsByChannel.values.flatMap { $0 } }
+    var allLoadedServerPrograms: [JellyfinProgram] { programsByChannel.values.flatMap { $0 } }
 
     // MARK: - Loading
 
@@ -96,7 +100,7 @@ final class GuideViewModel {
     private func performLoad() async {
         // The axis is rebuilt once the server's horizon is known, BEFORE any program fetch: a 12h
         // guide should not render 36h of empty canvas, and the ruler's chip count comes off the axis.
-        if let end = (try? await service.getGuideInfo())?.endDate {
+        if hasExternalChannels, let end = (try? await service.getGuideInfo())?.endDate {
             guideEnd = end
             refreshAxis()
         }
@@ -171,8 +175,12 @@ final class GuideViewModel {
     }
 
     func programs(for channelID: String) -> [JellyfinProgram] {
-        programsByChannel[channelID] ?? []
+        lineup.programs(for: channelID)
     }
+
+    func libraryChannel(for guideID: String) -> LibraryChannel? { lineup.libraryChannel(for: guideID) }
+
+    func refreshLibraryFilters() { lineup.refreshLibraryFilters() }
 
     // MARK: - Anchor
 

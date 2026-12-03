@@ -34,6 +34,9 @@ enum PlayerModalPresence {
     static var isPlayerCoverUp: Bool { claims > 0 }
     #else
     static var isPlayerActive: Bool {
+        #if os(iOS)
+        if MobilePlayerCoordinator.shared.hasActiveSession { return true }
+        #endif
         #if os(tvOS)
         if PiPSessionCoordinator.shared.hasActiveSession { return true }
         #endif
@@ -41,7 +44,12 @@ enum PlayerModalPresence {
     }
 
     /// A player modal is up, PiP alone does not count (Home stays usable next to a PiP window).
-    static var isPlayerCoverUp: Bool { presentedPlayer() != nil }
+    static var isPlayerCoverUp: Bool {
+        #if os(iOS)
+        if MobilePlayerCoordinator.shared.hasActiveSession { return MobilePlayerCoordinator.shared.coversApp }
+        #endif
+        return presentedPlayer() != nil
+    }
 
     private static func presentedPlayer() -> UIViewController? {
         guard let scene = UIApplication.shared.connectedScenes

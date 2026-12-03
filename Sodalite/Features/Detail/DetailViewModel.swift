@@ -45,6 +45,8 @@ final class DetailViewModel {
     var catalogSimilar: [SeerrMedia] = []
     /// TMDB, IMDb and RT scores from Jellyseerr for a movie or series; nil until they land or when there is no ratings service.
     var externalRatings: ExternalRatings?
+    private(set) var originalLanguage: String?
+    private(set) var movieFinances: TechFacts.MovieFinances?
     /// A ratings fetch is out, so the metadata line holds the server's star back. Capped by a deadline so a slow Seerr cannot keep it hidden.
     var isAwaitingExternalRatings = false
     var selectedSeasonID: String? {
@@ -106,9 +108,9 @@ final class DetailViewModel {
     private let imageService: JellyfinImageService
     /// nil when Seerr is not connected, or when the caller does not want a catalog row (collections, playlists).
     private let seerrMediaService: SeerrMediaServiceProtocol?
-    /// Jellyseerr for the named scores; nil without a connection or with both rating switches off. Separate from
-    /// `seerrMediaService` because hiding the Catalog tab removes catalog content, and a score is not catalog content.
+    /// Seerr for title metadata and named scores, independent of the Catalog suggestions row.
     private let ratingsService: SeerrMediaServiceProtocol?
+    private let fetchExternalScores: Bool
     private let userID: String
     /// Episode the detail was opened from (vs the series tile); loadSeasons lands on its season instead of running next-up logic.
     private let initialEpisode: JellyfinItem?
@@ -128,10 +130,6 @@ final class DetailViewModel {
         playbackInfoPrefetchTask?.cancel()
     }
 
-    /// Set by the detail view when Trakt is connected, so watched and rating changes reach Trakt
-    /// the moment they are made.
-    @ObservationIgnored var trakt: TraktService?
-
     init(
         item: JellyfinItem,
         itemService: JellyfinItemServiceProtocol,
@@ -141,6 +139,7 @@ final class DetailViewModel {
         playbackService: JellyfinPlaybackServiceProtocol? = nil,
         seerrMediaService: SeerrMediaServiceProtocol? = nil,
         ratingsService: SeerrMediaServiceProtocol? = nil,
+        fetchExternalScores: Bool = true,
         initialEpisode: JellyfinItem? = nil,
         streamingQuality: @escaping @MainActor () -> StreamingQuality = { .original }
     ) {
@@ -155,6 +154,7 @@ final class DetailViewModel {
         self.imageService = imageService
         self.seerrMediaService = seerrMediaService
         self.ratingsService = ratingsService
+        self.fetchExternalScores = fetchExternalScores
         self.userID = userID
         self.initialEpisode = initialEpisode
     }
@@ -196,7 +196,7 @@ final class DetailViewModel {
             // With "external content in suggestions" on, the server mixes guide programs and channel trailers
             // into this list; neither is a library item, so the tap lands on a page whose Play fails with 400.
             let similar = try? await itemService.getSimilarItems(itemID: itemID, userID: userID, limit: 20)
-            let libraryItems = Array((similar?.items ?? []).filter { $0.type != .unknown }.prefix(12))
+            let libraryItems = (similar?.items ?? []).filter { $0.type != .unknown }
             if similar != nil {
                 await MainActor.run { self.similarItems = libraryItems }
             }
@@ -212,11 +212,11 @@ final class DetailViewModel {
         }
 
         if let mediaType = Self.seerrMediaType(for: itemType), ratingsService != nil {
-            isAwaitingExternalRatings = true
+            isAwaitingExternalRatings = fetchExternalScores
             Task { [weak self] in
                 // Same reason as the catalog row: the TMDB id comes off the fetched detail.
                 let detail = await detailTask.value
-                await self?.loadExternalRatings(tmdbID: detail?.tmdbID ?? snapshotTmdbID, mediaType: mediaType)
+                await self?.loadSeerrMetadata(tmdbID: detail?.tmdbID ?? snapshotTmdbID, mediaType: mediaType)
             }
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(2))
@@ -234,7 +234,7 @@ final class DetailViewModel {
         if let detail = await detailTask.value {
             item = detail
             applyFetchedUserState(detail, favoriteWrites: favoriteWritesAtStart, playedWrites: playedWritesAtStart)
-            if (detail.localTrailerCount ?? 0) > 0 {
+            if (detail.localTrailerCount ?? (itemType == .movie ? 1 : 0)) > 0 {
                 loadLocalTrailers(for: itemID)
             }
             if (detail.specialFeatureCount ?? 0) > 0 {
@@ -289,22 +289,31 @@ final class DetailViewModel {
         }
     }
 
-    /// TMDB score from the title's Seerr detail, RT and IMDb from the ratings endpoint, both best-effort.
-    private func loadExternalRatings(tmdbID: Int?, mediaType: SeerrMediaType) async {
+    private func loadSeerrMetadata(tmdbID: Int?, mediaType: SeerrMediaType) async {
         defer { isAwaitingExternalRatings = false }
         guard let ratingsService, let tmdbID else { return }
-        let voteTask = Task { () -> Double? in
+        let detailTask = Task { () -> (voteAverage: Double?, originalLanguage: String?, finances: TechFacts.MovieFinances?)? in
             switch mediaType {
-            case .movie: try? await ratingsService.movieDetail(tmdbID: tmdbID).voteAverage
-            case .tv: try? await ratingsService.tvDetail(tmdbID: tmdbID).voteAverage
-            case .person, .unknown: nil
+            case .movie:
+                guard let detail = try? await ratingsService.movieDetail(tmdbID: tmdbID) else { return nil }
+                return (detail.voteAverage, detail.originalLanguage,
+                        TechFacts.MovieFinances(budget: detail.budget, revenue: detail.revenue))
+            case .tv:
+                guard let detail = try? await ratingsService.tvDetail(tmdbID: tmdbID) else { return nil }
+                return (detail.voteAverage, detail.originalLanguage, nil)
+            case .person, .unknown: return nil
             }
         }
-        let ratingsTask = Task { try? await ratingsService.ratings(mediaType: mediaType, tmdbID: tmdbID) }
-        let vote = await voteTask.value
+        let ratingsTask = Task {
+            fetchExternalScores ? try? await ratingsService.ratings(mediaType: mediaType, tmdbID: tmdbID) : nil
+        }
+        let detail = await detailTask.value
+        originalLanguage = detail?.originalLanguage
+        movieFinances = detail?.finances
+        guard fetchExternalScores else { return }
         let ratings = await ratingsTask.value
         let result = ExternalRatings(
-            tmdb: vote,
+            tmdb: detail?.voteAverage,
             imdb: ratings?.imdb?.criticsScore,
             rottenTomatoes: ratings?.rt?.criticsScore
         )
@@ -765,7 +774,6 @@ final class DetailViewModel {
         defer { isWritingRating = false }
         do {
             try await itemService.setRating(userID: userID, itemID: item.id, rating: newValue)
-            trakt?.ratingChanged(for: item, rating: newValue)
         } catch {
             rating = oldValue
         }
@@ -784,7 +792,6 @@ final class DetailViewModel {
         ratingOverrides[episode.id] = .some(newValue)
         do {
             try await itemService.setRating(userID: userID, itemID: episode.id, rating: newValue)
-            trakt?.ratingChanged(for: episode, rating: newValue)
         } catch {
             ratingOverrides[episode.id] = oldValue
         }
@@ -886,7 +893,6 @@ final class DetailViewModel {
                 item = Self.marked(item, played: target)
                 confirmed = target
                 confirmedOverride = target
-                trakt?.playedChanged(for: item, played: target)
                 NotificationCenter.default.post(name: .homePlayedDidChange, object: nil)
                 // Marking watched drops the item out of Resume and advances Next Up, so both
                 // shelf sections are stale.
@@ -911,7 +917,6 @@ final class DetailViewModel {
 
         do {
             try await itemService.setPlayed(userID: userID, itemID: episode.id, isPlayed: isPlayed)
-            trakt?.playedChanged(for: episode, played: isPlayed)
             NotificationCenter.default.post(name: .homePlayedDidChange, object: nil)
             // Marking watched drops the item out of Resume and advances Next Up, so both
             // shelf sections are stale.
@@ -935,9 +940,6 @@ final class DetailViewModel {
 
         do {
             try await itemService.setPlayed(userID: userID, itemID: seasonID, isPlayed: isPlayed)
-            if item.type == .series, let number = seasons.first(where: { $0.id == seasonID })?.indexNumber {
-                trakt?.playedChanged(for: item, played: isPlayed, seasonNumber: number)
-            }
             NotificationCenter.default.post(name: .homePlayedDidChange, object: nil)
             // Marking watched drops the item out of Resume and advances Next Up, so both
             // shelf sections are stale.

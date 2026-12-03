@@ -19,15 +19,17 @@ struct PersonDetailViewModelTests {
             mediaService: media,
             searchService: search,
             isSeerrConnected: seerrConnected,
-            userID: userID
+            userID: userID,
+            russian: false
         )
     }
 
-    private func item(_ id: String, name: String, type: String, overview: String? = nil) throws -> JellyfinItem {
+    private func item(_ id: String, name: String, type: String, overview: String? = nil, tmdbID: Int? = nil) throws -> JellyfinItem {
         let extra = overview.map { #","Overview":"\#($0)""# } ?? ""
+        let providerIDs = tmdbID.map { #","ProviderIds":{"Tmdb":"\#($0)"}"# } ?? ""
         return try JSONDecoder().decode(
             JellyfinItem.self,
-            from: Data(#"{"Id":"\#(id)","Name":"\#(name)","Type":"\#(type)"\#(extra)}"#.utf8)
+            from: Data(#"{"Id":"\#(id)","Name":"\#(name)","Type":"\#(type)"\#(extra)\#(providerIDs)}"#.utf8)
         )
     }
 
@@ -47,6 +49,26 @@ struct PersonDetailViewModelTests {
         // No Seerr means no filmography to report as empty, so the section goes without a word.
         #expect(vm.filmographyState == .hidden)
         #expect(vm.filmography.isEmpty)
+    }
+
+    @Test func bothLocalizedCreditsOpenTheSameWorksWithoutSeerr() async throws {
+        let spy = PersonLibraryTests.ItemsSpy()
+        let english = try item("p-en", name: "Johnny Depp", type: "Person", tmdbID: 85)
+        let russian = try item("p-ru", name: "Джонни Депп", type: "Person", tmdbID: 85)
+        spy.details = [english.id: english, russian.id: russian]
+        spy.directory = PersonDirectory(.init(fetchedAt: .now, people: [english, russian].map(LibraryPerson.init)))
+        spy.itemsByPerson = [
+            english.id: [.movie: [try item("m-en", name: "Film from the English credit", type: "Movie")]],
+            russian.id: [.series: [try item("s-ru", name: "Series from the Russian credit", type: "Series")]],
+        ]
+        for credit in [english, russian] {
+            let vm = PersonDetailViewModel(itemService: spy, mediaService: MediaSpy(), searchService: SearchSpy(),
+                                           isSeerrConnected: false, userID: "u", serverID: "s", russian: true)
+            await vm.load(tmdbID: nil, jellyfinPersonID: credit.id, name: credit.name)
+            #expect(vm.profile?.name == "Джонни Депп")
+            #expect(vm.library.movies.map(\.id) == ["m-en"])
+            #expect(vm.library.series.map(\.id) == ["s-ru"])
+        }
     }
 
     /// Nothing from either side is the only case that still deserves the error screen.
@@ -81,7 +103,7 @@ struct PersonDetailViewModelTests {
 
     @Test func withSeerrTheProfileAndFilmographyComeFromTMDB() async throws {
         let spy = PersonLibraryTests.ItemsSpy()
-        spy.itemsByType = [.movie: [try item("m1", name: "Late Night", type: "Movie")]]
+        spy.itemsByType = [.movie: [try item("m1", name: "Late Night", type: "Movie", tmdbID: 1)]]
         spy.persons = [try JSONDecoder().decode(
             JellyfinItem.self,
             from: Data(#"{"Id":"p1","Name":"Mindy Kaling","Type":"Person","ProviderIds":{"Tmdb":"55638"}}"#.utf8)
@@ -101,7 +123,12 @@ struct PersonDetailViewModelTests {
 
         #expect(vm.profile?.biography == "From TMDB")
         #expect(vm.profile?.tmdbProfilePath == "/mk.jpg")
-        #expect(vm.filmography.map(\.id) == [1])
+        #expect(vm.filmography.map(\.id) == ["movie-1"])
+        guard case .library(let localTitle) = vm.filmography.first else {
+            Issue.record("The filmography should open the Jellyfin copy of an available credit")
+            return
+        }
+        #expect(localTitle.id == "m1")
         #expect(vm.filmographyState == .loaded)
         // The page came from Seerr, so the library rows had to resolve the person by name.
         #expect(vm.library.movies.map(\.id) == ["m1"])
@@ -125,7 +152,7 @@ struct PersonDetailViewModelTests {
         #expect(vm.errorMessage == nil)
     }
 
-    @Test func filmographyDedupesCastAndCrewAndDropsPosterlessCredits() throws {
+    @Test func filmographyDedupesCastAndCrewAndKeepsPosterlessCredits() throws {
         let credits = try JSONDecoder().decode(
             SeerrPersonCredits.self,
             from: Data(#"""
@@ -138,8 +165,7 @@ struct PersonDetailViewModelTests {
 
         let result = PersonDetailViewModel.computeFilmography(from: credits)
 
-        // Same numeric id across types stays two entries; newest first; the posterless one is gone.
-        #expect(result.map(\.stableKey) == ["tv-1", "movie-1"])
+        #expect(result.map(\.id) == ["tv-1", "movie-1", "movie-2"])
     }
 
     /// A library built from local metadata holds people with no provider id at all. Before
@@ -163,7 +189,7 @@ struct PersonDetailViewModelTests {
         await vm.load(tmdbID: nil, jellyfinPersonID: "p1", name: "Mindy Kaling")
 
         #expect(search.queries == ["Mindy Kaling"])
-        #expect(vm.filmography.map(\.id) == [1])
+        #expect(vm.filmography.map(\.id) == ["movie-1"])
         #expect(vm.filmographyState == .loaded)
     }
 

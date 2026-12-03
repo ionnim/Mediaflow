@@ -4,7 +4,7 @@ import Foundation
 struct CatalogProvider: Identifiable, Hashable, Sendable {
     let id: Int
     let name: String
-    /// TMDB logo path; rendered via `SeerrImageURL.duotoneLogo` for Jellyseerr's monochrome treatment.
+    /// TMDB logo path for the provider tile's monochrome artwork.
     let logoPath: String
     /// Jellyfin-side studio aliases for local-library filtering; cover the metadata variants different scrapers stamped (Disney+ as "Disney+"/"Walt Disney Pictures"/…). OR'd via `|` in Jellyfin's Studios query param.
     let jellyfinStudioNames: [String]

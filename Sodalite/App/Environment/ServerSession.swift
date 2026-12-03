@@ -19,6 +19,166 @@ final class ServerSession {
     /// loaded, and always on the active session, whose user lives in `AppState`.
     private(set) var user: JellyfinUser?
 
+    #if os(iOS)
+    private struct RecentReviewRatings {
+        let profile: ProfileKey
+        let token: String
+        let entry: FilterCache.ReviewRatingsEntry
+    }
+
+    private struct ReviewRatingChange {
+        let key: JellyfinEnhancedReviewKey
+        let rating: JellyfinEnhancedPersonalRating?
+
+        func apply(to entry: inout FilterCache.ReviewRatingsEntry) {
+            entry.ratings?.removeAll { $0.key == key }
+            if let rating { entry.ratings?.insert(rating, at: 0) }
+        }
+    }
+
+    private struct ReviewRatingsRequest {
+        let id: UUID
+        let profile: ProfileKey
+        let token: String
+        let task: Task<FilterCache.ReviewRatingsEntry, Error>
+        var changes: [ReviewRatingChange] = []
+    }
+
+    private struct RecentActivityReviews {
+        let profile: ProfileKey
+        let token: String
+        let fetchedAt: ContinuousClock.Instant
+        let reviews: [JellyfinEnhancedActivityReview]
+    }
+
+    private struct ActivityReviewsRequest {
+        let id: UUID
+        let profile: ProfileKey
+        let token: String
+        let task: Task<[JellyfinEnhancedActivityReview]?, Error>
+    }
+
+    @ObservationIgnored private var recentReviewRatings: RecentReviewRatings?
+    @ObservationIgnored private var reviewRatingsRequest: ReviewRatingsRequest?
+    @ObservationIgnored private var recentActivityReviews: RecentActivityReviews?
+    @ObservationIgnored private var activityReviewsRequest: ActivityReviewsRequest?
+
+    func loadActivityReviews(for profile: ProfileKey, refresh: Bool) async throws -> [JellyfinEnhancedActivityReview]? {
+        try Task.checkCancellation()
+        guard let token = reviewToken(for: profile), !token.isEmpty else { throw APIError.unauthorized(message: nil) }
+        if !refresh {
+            if let snapshot = recentActivityReviews, snapshot.profile == profile, snapshot.token == token,
+               snapshot.fetchedAt.duration(to: .now) < .seconds(60) {
+                return snapshot.reviews
+            }
+            if let request = activityReviewsRequest, request.profile == profile, request.token == token {
+                return try await request.task.value
+            }
+        }
+
+        activityReviewsRequest?.task.cancel()
+        let requestID = UUID()
+        let service = JellyfinEnhancedReviewsService(client: client, viewerID: profile.userID) { [weak self] in
+            self?.reviewToken(for: profile) == token
+        }
+        // Keep the expensive request alive when the sheet closes. Bound the total wait, including
+        // route admission and the connection queue, which are outside the HTTP timeout.
+        let task = Task { [weak self] in
+            defer {
+                if self?.activityReviewsRequest?.id == requestID { self?.activityReviewsRequest = nil }
+            }
+            let response: Result<[JellyfinEnhancedActivityReview]?, Error>? = await Deadline.race(.seconds(60)) { @MainActor in
+                do {
+                    return .success(try await service.activityReviews())
+                } catch {
+                    return .failure(error)
+                }
+            }
+            try Task.checkCancellation()
+            guard let self, self.reviewToken(for: profile) == token,
+                  self.activityReviewsRequest?.id == requestID else { throw CancellationError() }
+            let reviews = try (response ?? .failure(APIError.timeout)).get()
+            self.recentActivityReviews = reviews.map {
+                RecentActivityReviews(profile: profile, token: token, fetchedAt: .now, reviews: $0)
+            }
+            return reviews
+        }
+        activityReviewsRequest = ActivityReviewsRequest(id: requestID, profile: profile, token: token, task: task)
+        return try await task.value
+    }
+
+    func cachedReviewRatings(for profile: ProfileKey) -> FilterCache.ReviewRatingsEntry? {
+        guard let token = reviewToken(for: profile) else { return nil }
+        if let snapshot = recentReviewRatings, snapshot.profile == profile, snapshot.token == token {
+            return snapshot.entry.canDisplay ? snapshot.entry : nil
+        }
+        let identity = CacheIdentity(serverID: profile.serverID, userID: profile.userID)
+        guard let entry = FilterCache.shared.reviewRatings(identity: identity), entry.canDisplay else { return nil }
+        recentReviewRatings = RecentReviewRatings(profile: profile, token: token, entry: entry)
+        return entry
+    }
+
+    func loadReviewRatings(for profile: ProfileKey, using service: JellyfinEnhancedReviewsService,
+                           refresh: Bool) async throws -> FilterCache.ReviewRatingsEntry {
+        guard let token = reviewToken(for: profile) else { throw CancellationError() }
+        if let request = reviewRatingsRequest, request.profile == profile, request.token == token {
+            return try await request.task.value
+        }
+        if !refresh, let cached = cachedReviewRatings(for: profile), cached.isFresh { return cached }
+
+        reviewRatingsRequest?.task.cancel()
+        let requestID = UUID()
+        // The slow activity request belongs to the session, so closing the sheet does not restart it.
+        let task = Task { [weak self] in
+            defer {
+                if self?.reviewRatingsRequest?.id == requestID { self?.reviewRatingsRequest = nil }
+            }
+            let ratings = try await service.recentPersonalRatings()
+            try Task.checkCancellation()
+            guard let self, self.reviewToken(for: profile) == token,
+                  let request = self.reviewRatingsRequest, request.id == requestID else { throw CancellationError() }
+            var entry = FilterCache.ReviewRatingsEntry(fetchedAt: .now, ratings: ratings)
+            for change in request.changes { change.apply(to: &entry) }
+            self.storeReviewRatings(entry, for: profile, token: token)
+            return entry
+        }
+        reviewRatingsRequest = ReviewRatingsRequest(id: requestID, profile: profile, token: token, task: task)
+        return try await task.value
+    }
+
+    func updateCachedReviewRating(for profile: ProfileKey, item: JellyfinItem, score: Double?) {
+        guard let token = reviewToken(for: profile), let key = JellyfinEnhancedReviewKey(item) else { return }
+        invalidateActivityReviews()
+        let rating = score.flatMap { value in
+            (1...10).contains(value) ? JellyfinEnhancedPersonalRating(item: item, key: key, score: value) : nil
+        }
+        let change = ReviewRatingChange(key: key, rating: rating)
+        if reviewRatingsRequest?.profile == profile, reviewRatingsRequest?.token == token {
+            reviewRatingsRequest?.changes.append(change)
+        }
+        guard var entry = cachedReviewRatings(for: profile), entry.ratings != nil else { return }
+        change.apply(to: &entry)
+        storeReviewRatings(entry, for: profile, token: token)
+    }
+
+    private func reviewToken(for profile: ProfileKey) -> String? {
+        guard server?.id == profile.serverID, userID == profile.userID else { return nil }
+        return client.accessToken
+    }
+
+    private func invalidateActivityReviews() {
+        recentActivityReviews = nil
+        activityReviewsRequest?.task.cancel()
+        activityReviewsRequest = nil
+    }
+
+    private func storeReviewRatings(_ entry: FilterCache.ReviewRatingsEntry, for profile: ProfileKey, token: String) {
+        recentReviewRatings = RecentReviewRatings(profile: profile, token: token, entry: entry)
+        FilterCache.shared.setReviewRatings(entry, identity: CacheIdentity(serverID: profile.serverID,
+                                                                            userID: profile.userID))
+    }
+    #endif
+
     init(
         client: JellyfinClient,
         libraryService: JellyfinLibraryServiceProtocol,
@@ -79,6 +239,14 @@ final class ServerSession {
     }
 
     func updateActive(server: JellyfinServer?, userID: String) {
+        #if os(iOS)
+        if self.server?.id != server?.id || self.userID != userID {
+            invalidateActivityReviews()
+            recentReviewRatings = nil
+            reviewRatingsRequest?.task.cancel()
+            reviewRatingsRequest = nil
+        }
+        #endif
         self.server = server
         self.userID = userID
     }

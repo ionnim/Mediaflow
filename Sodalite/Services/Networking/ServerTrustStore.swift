@@ -252,6 +252,7 @@ nonisolated enum RedirectPolicy {
     /// Why a hop is refused.
     enum Refusal: Equatable {
         case downgrade
+        case seerrImageProxy
         /// The next URL would still carry the token after the items that hold it are dropped, for
         /// example a forward-auth SSO page that wraps the whole URL in `?rd=` (audit NET-209).
         case tokenInURL
@@ -282,8 +283,16 @@ nonisolated enum RedirectPolicy {
             return .follow(proposed, leftURLTokenBehind: false)
         }
         if from.scheme?.lowercased() == "https", to.scheme?.lowercased() == "http" { return .refuse(.downgrade) }
-
         var request = proposed
+        let origin = original?.url ?? from
+        if SeerrImageURL.isProxyURL(origin) {
+            guard credentialsAllowed(from: origin, to: to), origin.path == to.path
+            else { return .refuse(.seerrImageProxy) }
+            request.httpShouldHandleCookies = false
+            for name in credentialHeaders { request.setValue(nil, forHTTPHeaderField: name) }
+            return .follow(request, leftURLTokenBehind: false)
+        }
+
         if credentialsAllowed(from: from, to: to) {
             for name in credentialHeaders {
                 if let value = previous.value(forHTTPHeaderField: name) {
@@ -431,6 +440,8 @@ extension ServerTrustDelegate {
         switch RedirectPolicy.decide(request, from: previous, original: task.originalRequest) {
         case .refuse(.downgrade):
             LogTap.shared.note("[http] refused a redirect from https to http at \(toHost)")
+            completionHandler(nil)
+        case .refuse(.seerrImageProxy):
             completionHandler(nil)
         case .refuse(.tokenInURL):
             LogTap.shared.note("[http] refused to carry a token in the URL from \(fromHost) to \(toHost)")

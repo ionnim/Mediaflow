@@ -2,12 +2,9 @@ import Foundation
 import Observation
 import SwiftUI
 
-/// Supporter-gated cosmetics preserve stored values across refund and repurchase.
 @Observable
 @MainActor
 final class AppearancePreferences {
-
-    typealias AccentChoice = AccentPreset
 
     // MARK: - Continue Watching image
 
@@ -110,7 +107,7 @@ final class AppearancePreferences {
 
     // MARK: - State
 
-    var accentChoice: AccentChoice {
+    var accentChoice: AccentPreset {
         didSet { store.set(accentChoice.rawValue, forKey: Keys.accentChoice) }
     }
 
@@ -118,7 +115,7 @@ final class AppearancePreferences {
         didSet { store.set(backgroundStyle.rawValue, forKey: Keys.backgroundStyle) }
     }
 
-    /// Logo image instead of text title on detail screens; free for everyone, falls back to text when no logo or off. Default on.
+    /// Shows the logo on detail screens when enabled and artwork is available. Defaults to on.
     var showContentLogos: Bool {
         didSet { store.set(showContentLogos, forKey: Keys.showContentLogos) }
     }
@@ -301,13 +298,13 @@ final class AppearancePreferences {
     }
 
     var storedAccentRawValue: String {
-        let fallback = accentChoice.rawValue
-        return store.string(forKey: Keys.accentChoice) ?? fallback
+        guard let rawValue = store.string(forKey: Keys.accentChoice) else { return accentChoice.rawValue }
+        return AccentPreset.fromStoredRawValue(rawValue)?.rawValue ?? rawValue
     }
 
     var storedBackgroundRawValue: String {
-        let fallback = backgroundStyle.rawValue
-        return store.string(forKey: Keys.backgroundStyle) ?? fallback
+        guard let rawValue = store.string(forKey: Keys.backgroundStyle) else { return backgroundStyle.rawValue }
+        return BackgroundStyle.fromStoredRawValue(rawValue)?.rawValue ?? rawValue
     }
 
     // MARK: - Init
@@ -318,11 +315,10 @@ final class AppearancePreferences {
     init(keyspace store: PreferenceKeyspace, device: DevicePreferences) {
         self.store = store
         self.device = device
-        let rawAccent = store.string(forKey: Keys.accentChoice) ?? AccentPreset.systemBlue.rawValue
-        self.accentChoice = AccentPreset(rawValue: rawAccent) ?? .systemBlue
-        let rawBackground = store.string(forKey: Keys.backgroundStyle)
-        self.backgroundStyle = rawBackground.flatMap(BackgroundStyle.init(rawValue:))
-            ?? .graphiteGlass
+        self.accentChoice = store.string(forKey: Keys.accentChoice)
+            .flatMap(AccentPreset.fromStoredRawValue) ?? .systemBlue
+        self.backgroundStyle = store.string(forKey: Keys.backgroundStyle)
+            .flatMap(BackgroundStyle.fromStoredRawValue) ?? .graphiteGlass
         self.showContentLogos = store.object(forKey: Keys.showContentLogos) as? Bool ?? true
         self.continueWatchingImage = store.string(forKey: Keys.continueWatchingImage)
             .flatMap(ContinueWatchingImage.init(rawValue:)) ?? .still
@@ -369,22 +365,11 @@ final class AppearancePreferences {
         )
     }
 
-    func resolvedTheme(isSupporter: Bool) -> ResolvedAppearanceTheme {
-        AppearanceThemeResolver.resolve(
-            storedAccent: accentChoice,
-            storedBackground: backgroundStyle,
-            isSupporter: isSupporter
-        )
+    var resolvedTheme: ResolvedAppearanceTheme {
+        ResolvedAppearanceTheme(accent: accentChoice, background: backgroundStyle)
     }
 
-    func effectiveAccent(isSupporter: Bool) -> AccentChoice {
-        resolvedTheme(isSupporter: isSupporter).accent
-    }
-
-    /// Never nil: it is the resolved theme's own control colour, and the resolver always lands on a
-    /// theme. It used to be Optional, and every consumer's `?? .accentColor` branch stood for a case
-    /// that cannot happen while naming the one colour that must not be drawn.
-    func effectiveTint(isSupporter: Bool) -> Color {
-        resolvedTheme(isSupporter: isSupporter).palette.control.color
+    var effectiveTint: Color {
+        accentChoice.palette.control.color
     }
 }

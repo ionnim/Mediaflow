@@ -3,6 +3,7 @@ import SwiftUI
 struct MovieDetailView: View {
     @Environment(\.appState) private var appState
     @Environment(\.dependencies) private var dependencies
+    @Environment(\.pageBackground) private var pageBackground
     @Environment(\.serverSession) private var serverSessionOverride
     /// The item's own server in a combined Home, the active one otherwise (Sodalite#85).
     private var session: ServerSession { .forDetail(serverSessionOverride, dependencies) }
@@ -14,6 +15,7 @@ struct MovieDetailView: View {
     @State private var navigateToSeries: JellyfinItem?
     @State private var navigateToItem: JellyfinItem?
     @State private var navigateToPerson: PersonRoute?
+    @State private var castDirectory: PersonDirectory?
     /// Catalog similar row target; the series page has carried the same destination since the Seerr request button.
     @State private var navigateToSeerrRequest: SeerrMedia?
     @State private var popAfterSheetDismiss = false
@@ -27,9 +29,13 @@ struct MovieDetailView: View {
     /// Audio and subtitles picked for Play (Sodalite#250), read against the version Play starts.
     @State private var trackPick = TrackPickSelection()
     @State private var trackChoice: TrackPickerChoice?
-    @State private var ratingPrompt: RatingPrompt?
     /// The film just played to its end unrated; the prompt goes up once the player has closed.
     @State private var ratingPromptAfterPlayer: RatingPrompt?
+    #if os(iOS)
+    @State private var reviewPromptAfterPlayback: RatingPrompt?
+    #else
+    @State private var ratingPrompt: RatingPrompt?
+    #endif
     /// Which version the page describes and Play starts; the viewer sets it from the version button (Sodalite#139).
     @State private var versionPick = VersionSelection()
     /// The pick under the profile's version order, read fresh so a changed setting applies at once.
@@ -39,10 +45,6 @@ struct MovieDetailView: View {
     @State private var showExtra = false
     /// The local trailer or an Extras card (Sodalite#179); both are distinct server items played from the start.
     @State private var extraItem: JellyfinItem?
-    #if !os(tvOS)
-    /// Sodalite#195: the remote trailer playing in YouTube's embedded player.
-    @State private var youTubeTrailer: YouTubeTrailer?
-    #endif
     @State private var isPresentingDeleteSheet: Bool = false
     @State private var isPresentingMoreDetails = false
     @FocusState private var playButtonFocused: Bool
@@ -69,7 +71,7 @@ struct MovieDetailView: View {
     @State private var didAutoPlay = false
     /// The same film on the other combined servers, listed in the version menu (Sodalite#240).
     @State private var twins: [ServerTwin] = []
-    @Environment(\.switchToServerTwin) private var switchToServerTwin
+    var onSwitchToServerTwin: ((ServerTwin, MediaSource) -> Void)? = nil
 
     /// Whether this page offers deletion at all, and the item's own `CanDelete` is the whole answer
     /// wherever the server sent it (Sodalite#146). Jellyfin computes that field for THIS user from
@@ -89,18 +91,15 @@ struct MovieDetailView: View {
         dependencies.appearancePreferences.isTabHidden(.catalog) ? nil : dependencies.seerrMediaService
     }
 
-    /// Seerr service for the TMDB / IMDb / RT scores, nil without a Seerr connection or with both rating switches off.
-    private var ratingsService: SeerrMediaServiceProtocol? {
-        let prefs = dependencies.appearancePreferences
-        guard appState.isSeerrConnected, prefs.showCommunityRating || prefs.showCriticRating else { return nil }
-        return dependencies.seerrMediaService
+    private var titleMetadataService: SeerrMediaServiceProtocol? {
+        appState.isSeerrConnected ? dependencies.seerrMediaService : nil
     }
 
     private var metrics: LayoutMetrics { LayoutMetrics.current(hSizeClass) }
-    /// iPhone portrait: stacked, poster-hero detail with a full-width primary action over a collapsed secondary row.
+    /// Center the transport controls on a portrait iPhone.
     private var isPhonePortrait: Bool {
         #if os(iOS)
-        hSizeClass == .compact && vSizeClass == .regular
+        hSizeClass == .compact && vSizeClass != .compact
         #else
         false
         #endif
@@ -108,8 +107,7 @@ struct MovieDetailView: View {
 
     var body: some View {
         ZStack {
-            // Solid black under the loading state (contentView paints its own backdrop), see SeriesDetailView.
-            Color.black.ignoresSafeArea()
+            pageBackground.ignoresSafeArea()
 
             if let vm = viewModel, !vm.isLoading {
                 contentView(vm: vm)
@@ -127,10 +125,8 @@ struct MovieDetailView: View {
             }
         }
         .animation(didSettleIn ? .easeInOut(duration: 0.25) : nil, value: viewModel?.isLoading)
-        // iPhone portrait respects the safe area so detail content is not clipped under the status
-        // bar; the backdrop keeps its own .ignoresSafeArea() to stay full-bleed. tvOS/iPad full-bleed.
-        .ignoresSafeArea(when: !isPhonePortrait)
-        .hidesToolbarBackground()
+        .titleDetailChrome(title: dependencies.spoilerPolicy(userID: appState.activeUser?.id).displayName(of: viewModel?.item ?? item),
+                           tmdbID: (viewModel?.item ?? item).tmdbID, isSeries: false)
         .downloadRungDialog(target: $downloadTarget)
         .onChange(of: showPlayer) { _, isShowing in
             guard !isShowing else { return }
@@ -202,9 +198,6 @@ struct MovieDetailView: View {
                 item: item,
                 sourceID: versionSelection.preferredSourceID(for: item))
         }
-        #if !os(tvOS)
-        .sheet(item: $youTubeTrailer) { YouTubeTrailerSheet(trailer: $0) }
-        #endif
         .task(id: twinLookupKey) {
             guard let item = viewModel?.item, viewModel?.hasFullDetail == true else { return }
             twins = await ServerTwins.find(for: item, pageServerID: session.server?.id, on: twinSources)
@@ -212,24 +205,20 @@ struct MovieDetailView: View {
         .menuPresentation(item: $trackChoice) { choice in
             TrackPickerSheet(
                 choice: choice,
-                tintColor: dependencies.appearancePreferences.effectiveTint(
-                    isSupporter: dependencies.storeKitService.isSupporter
-                )
+                tintColor: dependencies.appearancePreferences.effectiveTint
             ) { trackPick = $0 }
         }
         .menuPresentation(item: $versionChoice) { choice in
             VersionPickerSheet(
                 sources: choice.sources,
-                tintColor: dependencies.appearancePreferences.effectiveTint(
-                    isSupporter: dependencies.storeKitService.isSupporter
-                ),
+                tintColor: dependencies.appearancePreferences.effectiveTint,
                 selectedID: choice.selectedID,
                 order: dependencies.playbackPreferences.versionOrder,
                 serverName: choice.serverName,
                 twins: choice.twins,
                 onSelectTwin: { twin, source in
                     versionChoice = nil
-                    switchToServerTwin?(twin, source)
+                    onSwitchToServerTwin?(twin, source)
                 }
             ) { source in
                 versionPick.choose(source, for: choice.item)
@@ -247,21 +236,25 @@ struct MovieDetailView: View {
                 deferOnMain(by: 0.1) {
                     playButtonFocused = true
                 }
-                if let prompt = ratingPromptAfterPlayer {
-                    ratingPromptAfterPlayer = nil
-                    // After the cover's dismissal has run, or the panel presents on a page still covered.
-                    deferOnMain(by: 0.6) { ratingPrompt = prompt }
-                }
+                presentRatingAfterPlayback()
             }
         }
         // Sodalite#48: a film played to its end, not stopped early, is the moment to ask.
         .onReceive(NotificationCenter.default.publisher(for: .playbackDidReachEnd)) { note in
             guard let itemID = note.userInfo?[PlaybackEndKey.itemID] as? String,
                   let vm = viewModel, itemID == vm.item.id, vm.item.type == .movie,
-                  vm.rating == nil,
                   dependencies.playbackPreferences.askForRatingAfterMovie else { return }
+            #if !os(iOS)
+            guard vm.rating == nil else { return }
+            #endif
             ratingPromptAfterPlayer = RatingPrompt(itemID: itemID, title: vm.item.name)
         }
+        #if os(iOS)
+        // Mobile launch bindings are consumed at acceptance; a rating follows actual session end.
+        .onReceive(NotificationCenter.default.publisher(for: .mobilePlayerDidClose)) { _ in
+            presentRatingAfterPlayback()
+        }
+        #endif
         // The player continued on the item that replaced this one (a Radarr upgrade rewrote the file, so
         // the library minted a new id). Swap it in, else this screen keeps describing the file that is
         // gone and its Play button keeps launching into the dead id.
@@ -331,27 +324,28 @@ struct MovieDetailView: View {
                     libraryService: session.libraryService,
                     playbackService: session.playbackService,
                     seerrMediaService: catalogSimilarService,
-                    ratingsService: ratingsService,
+                    ratingsService: titleMetadataService,
+                    fetchExternalScores: dependencies.appearancePreferences.showCommunityRating
+                        || dependencies.appearancePreferences.showCriticRating,
                     streamingQuality: { [dependencies] in dependencies.playbackPreferences.defaultStreamingQuality() }
                 )
-                viewModel?.trakt = dependencies.trakt
                 Task { await viewModel?.loadFullDetail() }
             }
             // Open the animation gate once the cover's present transition has settled.
             deferOnMain(by: 0.35) { didSettleIn = true }
         }
+        #if !os(iOS)
         .menuPresentation(item: $ratingPrompt) { prompt in
             RatingPickerSheet(
                 rating: viewModel?.rating,
-                tintColor: dependencies.appearancePreferences.effectiveTint(
-                    isSupporter: dependencies.storeKitService.isSupporter
-                ),
+                tintColor: dependencies.appearancePreferences.effectiveTint,
                 title: prompt.title
             ) { value in
                 ratingPrompt = nil
                 Task { await viewModel?.setRating(value) }
             }
         }
+        #endif
         .menuPresentation(isPresented: $isPresentingMoreDetails, panel: .plain) {
             if let vm = viewModel {
                 DetailMoreOverlay(
@@ -361,6 +355,8 @@ struct MovieDetailView: View {
                     synopsis: SpoilerReveal.isHidden(vm.item, dependencies: dependencies, appState: appState)
                         ? nil : vm.item.overview,
                     facts: techFacts(vm: vm),
+                    genres: vm.item.displayGenres,
+                    summary: titleDetailSummary(for: vm.item),
                     versionLabel: TechFacts.versionSubtitle(
                         for: vm.item,
                         sourceID: versionSelection.preferredSourceID(for: vm.item)
@@ -406,211 +402,91 @@ struct MovieDetailView: View {
     }
 
     private func contentView(vm: DetailViewModel) -> some View {
-        ZStack {
-            DetailBackdrop(
-                imageURL: vm.backdropURL(for: vm.item),
-                posterFallbackURL: vm.heroPosterURL(for: vm.item)
-            )
-                .id(vm.item.backdropImageTags?.first ?? "empty")
-                .ignoresSafeArea()
-
-            DetailContentOverlay(
-                heroImageURL: vm.backdropURL(for: vm.item),
-                heroPosterURL: vm.heroPosterURL(for: vm.item),
-                heroTallImageURL: vm.backdropURL(for: vm.item, maxWidth: ImageWidth.tallHero),
-                portraitHero: vm.item.type == .movie,
-                hero: {
-                DetailHeroLogo(viewModel: vm)
-            }, primary: {
-                // Glass panel + action buttons as the bottom-aligned first-page block (Sodalite#15 round 6), mirroring SeriesDetailView.
-                VStack(alignment: .leading, spacing: 24) {
-                    glassPanel(vm: vm)
-                    actionButtonRow(vm: vm)
-                    if isPhonePortrait { heroSynopsis(vm: vm) }
-                // Sodalite#146 round 2. A page whose ONLY content below the fold is this one
-                // non-focusable line has no business having a fold at all, and the difference is not
-                // cosmetic. With the line down there the block measures ~30 pt, the trailing chrome
-                // adds 200, and tvOS scrolls the page 116 pt to park the focused Play button where
-                // it wants it. With the line up here the block measures zero, the chrome is
-                // suppressed with it, the content is exactly one viewport and the page cannot be
-                // scrolled at all. Measured: that is the last shape that still moved once the
-                // chrome stopped being offered to pages that have real rows.
-                    if !hasBelowFoldSections(vm: vm), let caption = techFacts(vm: vm).caption {
-                        DetailFileCaption(caption: caption)
-                            .padding(.horizontal, -metrics.rowInset)
+        let title = dependencies.spoilerPolicy(userID: appState.activeUser?.id).displayName(of: vm.item)
+        let showsExtras = !vm.localTrailers.isEmpty || !vm.specialFeatures.isEmpty
+        return TitleDetailPage(
+            backdrop: vm.backdropURL(for: vm.item),
+            portraitBackdrop: vm.item.type == .movie ? vm.backdropURL(for: vm.item, maxWidth: ImageWidth.tallHero) : nil,
+            poster: vm.heroPosterURL(for: vm.item),
+            genres: vm.item.displayGenres,
+            certification: vm.item.officialRating,
+            synopsis: vm.item.overview,
+            synopsisIsPending: !vm.hasFullDetail,
+            spoilerItem: vm.item,
+            onMore: { openMoreDetails(vm: vm) }
+        ) {
+            DetailHeroLogo(viewModel: vm)
+                #if os(iOS)
+                .contextMenu {
+                    if canDelete(vm.item), vm.item.type != .episode {
+                        Button(role: .destructive) { isPresentingDeleteSheet = true } label: {
+                            Label("detail.delete.button", systemImage: "trash")
+                        }
                     }
                 }
-                .padding(.horizontal, metrics.rowInset)
-            }) {
-                // No synopsis block here any more (Sodalite#146). Three lines of it sit in the
-                // first viewport and the whole of it is behind More Details, so a third copy under
-                // the fold was the page saying the same thing twice with a focus stop between.
-                // Up out of the FIRST section below the fold has to be REDIRECTED, not merely
-                // resolved. With the secondaries out of the focus engine Play is the only candidate
-                // left, and from a card far to the right it is too far sideways for the engine to
-                // reach at all, so the move simply does not happen (reported on the Apple TV,
-                // 2026-09-14). Sections further down move up into their predecessor, which is a
-                // full-width row, and must NOT redirect or an up-move from Related would skip the
-                // cast row. Hence `active:` rather than a modifier on one row.
-                let hasCast = !(vm.item.people?.isEmpty ?? true)
-
-                if let people = vm.item.people, !people.isEmpty {
-                    let cast = jellyfinCastMembers(
-                        from: people,
-                        imageService: dependencies.jellyfinImageService,
-                        imageWidth: metrics.castImageWidth,
-                        serverID: vm.item.serverID
-                    )
-                    MediaCastRow(
-                        members: cast,
-                        focusedID: $focusedCastID,
-                        onSelect: { handlePersonTap($0) }
-                    )
+                #endif
+        } actions: {
+            TitleDetailActions(centered: isPhonePortrait) {
+                primaryActionButton(vm: vm)
+            } secondary: {
+                secondaryActionButtons(vm: vm)
+            } trailing: {
+                #if os(iOS)
+                DetailReviewsButton(item: vm.item, session: session, hasFullDetail: vm.hasFullDetail,
+                                    afterPlayback: $reviewPromptAfterPlayback, artworkGlass: .icon)
+                #endif
+            }
+        } metadata: {
+            ItemMetadataRow(item: vm.item, externalRatings: vm.externalRatings,
+                            awaitingExternalRatings: vm.isAwaitingExternalRatings, compact: isPhonePortrait)
+        } sections: {
+            if showsExtras {
+                extrasRow(vm: vm)
                     .onFocusMoveUp(active: true) { playButtonFocused = true }
-                    .onChange(of: focusedCastID) { _, newID in
-                        aimFirstCastEntry(at: newID, in: cast)
-                    }
-                }
+            }
 
-                if vm.hasTrailersOrExtras {
-                    extrasRow(vm: vm)
-                        .onFocusMoveUp(active: !hasCast) { playButtonFocused = true }
-                }
+            if !vm.similarItems.isEmpty {
+                HorizontalMediaRow(
+                    title: "detail.similar",
+                    items: vm.similarItems,
+                    imageURLProvider: { vm.posterURL(for: $0) },
+                    onItemSelected: { navigateToItem = $0 },
+                    cardStyle: .poster,
+                    presentation: .artworkOnly,
+                    subtitle: "detail.title.similar.subtitle"
+                )
+                .onFocusMoveUp(active: !showsExtras) { playButtonFocused = true }
+            }
 
-                if !vm.similarItems.isEmpty {
-                    HorizontalMediaRow(
-                        title: "detail.similar",
-                        items: vm.similarItems,
-                        imageURLProvider: { vm.posterURL(for: $0) },
-                        onItemSelected: { navigateToItem = $0 },
-                        cardStyle: .poster
-                    )
-                    .onFocusMoveUp(active: !hasCast && !vm.hasTrailersOrExtras) { playButtonFocused = true }
-                }
-
-                // Same split the search screen teaches: what the server has on top, what it would have
-                // to fetch below, under the header the catalog already uses.
-                if !vm.catalogSimilar.isEmpty {
-                    SeerrHorizontalMediaRow(
-                        title: "search.section.catalog",
-                        items: vm.catalogSimilar,
-                        onItemSelected: { navigateToSeerrRequest = $0 }
-                    )
-                    .onFocusMoveUp(active: !hasCast && !vm.hasTrailersOrExtras && vm.similarItems.isEmpty) {
+            if !vm.catalogSimilar.isEmpty {
+                SeerrHorizontalMediaRow(title: "search.section.catalog", items: vm.catalogSimilar,
+                                        onItemSelected: { navigateToSeerrRequest = $0 }, presentation: .artworkOnly,
+                                        subtitle: "detail.title.catalogSimilar.subtitle")
+                    .onFocusMoveUp(active: !showsExtras && vm.similarItems.isEmpty) {
                         playButtonFocused = true
                     }
-                }
-
-                // Sodalite#146, after Infuse: one non-focusable line closing the page with what the
-                // file actually is. The tech strip that used to carry these facts is gone; this is
-                // the part of it worth keeping in sight, and it costs a line instead of a third of
-                // a screen. On a page with no rows at all it moves into the first viewport instead,
-                // see `hasBelowFoldSections`.
-                if hasBelowFoldSections(vm: vm), let caption = techFacts(vm: vm).caption {
-                    DetailFileCaption(caption: caption)
-                }
-            }
-        }
-    }
-
-    // MARK: - Glass Panel
-
-    private func glassPanel(vm: DetailViewModel) -> some View {
-        // Centred on the upright iPhone, like the logo above it and the buttons below.
-        VStack(alignment: isPhonePortrait ? .center : .leading, spacing: 16) {
-            // Title/logo lives in the hero slot (see DetailContentOverlay); panel opens into the metadata row.
-            if vm.item.type == .episode, let series = vm.item.seriesName {
-                Text(episodeSubtitle(vm: vm, seriesName: series))
-                    .font(.headline)
-                    .foregroundStyle(.secondary)
             }
 
-            // Metadata line with the tagline set against it; genres and studios moved into More
-            // Details (Sodalite#146 round 2).
-            DetailInfoRows(
-                item: vm.item,
-                hasFullDetail: vm.hasFullDetail
-            ) {
-                // Portrait puts the pills on a line of their own: the panel is one narrow column
-                // there, and four of them on the metadata line pushed it past the screen edge and
-                // dragged the studios line out with it (measured on the iPhone, 2026-09-14).
-                if isPhonePortrait {
-                    VStack(spacing: 8) {
-                        ItemMetadataRow(item: vm.item, externalRatings: vm.externalRatings, awaitingExternalRatings: vm.isAwaitingExternalRatings)
-                        let pills = formatBadgePills(vm: vm)
-                        if !pills.isEmpty {
-                            FormatBadgeRow(pills: pills)
-                        }
+            if let people = vm.item.people, !people.isEmpty {
+                let cast = jellyfinCastMembers(from: people, imageService: dependencies.jellyfinImageService,
+                                               imageWidth: metrics.castImageWidth, serverID: vm.item.serverID,
+                                               directory: castDirectory)
+                MediaCastRow(members: cast, focusedID: $focusedCastID, subtitle: "detail.title.cast.subtitle",
+                             onSelect: { handlePersonTap($0) })
+                    .onFocusMoveUp(active: !showsExtras && vm.similarItems.isEmpty && vm.catalogSimilar.isEmpty) {
+                        playButtonFocused = true
                     }
-                } else {
-                    // One line where it fits. Where it does not (the iPhone Duo's inner display
-                    // upright, 669 pt) the pills were squeezed to slivers with their letters stacked,
-                    // so they move to a line of their own, as in portrait.
-                    ViewThatFits(in: .horizontal) {
-                        ItemMetadataRow(
-                            item: vm.item,
-                            badges: formatBadges(vm: vm),
-                            externalRatings: vm.externalRatings,
-                            awaitingExternalRatings: vm.isAwaitingExternalRatings
-                        )
-                        VStack(alignment: .leading, spacing: 8) {
-                            ItemMetadataRow(item: vm.item, externalRatings: vm.externalRatings, awaitingExternalRatings: vm.isAwaitingExternalRatings)
-                            let pills = formatBadgePills(vm: vm)
-                            if !pills.isEmpty {
-                                FormatBadgeRow(pills: pills)
-                            }
-                        }
-                    }
-                }
+                    .onChange(of: focusedCastID) { _, newID in aimFirstCastEntry(at: newID, in: cast) }
+                    .readsPersonDirectory(session: session, userID: sessionUserID) { castDirectory = $0 }
             }
 
-            // Sodalite#146: the plot belongs in the viewport the viewer actually meets. The box
-            // below the fold keeps the full text; this is the teaser that decides whether they
-            // scroll to it. The upright iPhone has it under the buttons instead.
-            if !isPhonePortrait { heroSynopsis(vm: vm) }
+            TitleDetailAbout(title: title, isSeries: false, genres: vm.item.displayGenres,
+                             synopsis: isSynopsisVeiled(vm: vm) ? nil : vm.item.overview,
+                             facts: techFacts(vm: vm), ratings: RatingDisplay.resolve(
+                                item: vm.item, external: vm.externalRatings, awaitingExternal: vm.isAwaitingExternalRatings
+                             ), onOpen: { openMoreDetails(vm: vm) })
         }
-        .frame(maxWidth: .infinity, alignment: isPhonePortrait ? .center : .leading)
-        // The upright iPhone draws no panel (Blexbi): its column sits on the page's own ground
-        // under the poster, not over the backdrop, so the glass only boxed the text in.
-        .padding(isPhonePortrait ? 0 : 30)
-        .background {
-            if !isPhonePortrait {
-                RoundedRectangle(cornerRadius: 20)
-                    .fill(.ultraThinMaterial)
-            }
-        }
-    }
-
-    private func heroSynopsis(vm: DetailViewModel) -> some View {
-        DetailHeroSynopsis(
-            text: vm.item.overview,
-            isPending: !vm.hasFullDetail,
-            spoilerItem: vm.item,
-            onTap: { openMoreDetails(vm: vm) },
-            expandsInPlace: isPhonePortrait
-        )
-    }
-
-    /// Sodalite#145. Reads the version the page is showing, the same source id the tech strip below
-    /// uses, so the pills cannot describe a copy the viewer did not pick.
-    private func formatBadges(vm: DetailViewModel) -> [AnyView] {
-        FormatBadgeRow.extras(
-            for: vm.item,
-            sourceID: versionSelection.preferredSourceID(for: vm.item),
-            enabled: dependencies.appearancePreferences.showDetailBadges,
-            carriesHDR10Plus: carriesHDR10Plus(vm: vm)
-        )
-    }
-
-    /// The same pills for the portrait layout, which places the row itself instead of handing it to
-    /// the metadata line as a segment.
-    private func formatBadgePills(vm: DetailViewModel) -> [String] {
-        FormatBadgeRow.pills(
-            for: vm.item,
-            sourceID: versionSelection.preferredSourceID(for: vm.item),
-            enabled: dependencies.appearancePreferences.showDetailBadges,
-            carriesHDR10Plus: carriesHDR10Plus(vm: vm)
-        )
+        .modifier(TitleDetailLocalRating(item: vm.item, session: session))
     }
 
     /// The file the probe would open. Keyed on the resolved source rather than on `hasFullDetail`,
@@ -679,20 +555,11 @@ struct MovieDetailView: View {
         SpoilerReveal.isHidden(vm.item, dependencies: dependencies, appState: appState)
     }
 
-    /// Everything the page can say about the copy it is describing. Read once per body pass and
-    /// handed to both the reader and the caption line, so the two cannot describe different files.
-    /// Whether anything below the fold is a section rather than the closing caption line. It decides
-    /// where that line is drawn, and through it whether the page is scrollable at all.
-    private func hasBelowFoldSections(vm: DetailViewModel) -> Bool {
-        !(vm.item.people?.isEmpty ?? true) || vm.hasTrailersOrExtras
-            || !vm.similarItems.isEmpty || !vm.catalogSimilar.isEmpty
-    }
-
-    /// Sodalite#179 and #195. Frame grabs are 16:9; an extra without one borrows the page's own backdrop.
+    /// Frame grabs are 16:9. An extra without one borrows the page's own backdrop.
     private func extrasRow(vm: DetailViewModel) -> some View {
         TrailersAndExtrasRow(
             localTrailers: vm.localTrailers,
-            youTubeTrailers: vm.remoteTrailers,
+            youTubeTrailers: [],
             extras: vm.specialFeatures,
             imageURLProvider: { dependencies.jellyfinImageService.episodeThumbnailURL(for: $0) },
             fallbackURLProvider: { _ in vm.backdropURL(for: vm.item) },
@@ -700,16 +567,14 @@ struct MovieDetailView: View {
                 extraItem = extra
                 showExtra = true
             },
-            onYouTubeSelected: { trailer in
-                #if !os(tvOS)
-                youTubeTrailer = trailer
-                #endif
-            }
+            onYouTubeSelected: { _ in }
         )
     }
 
     private func techFacts(vm: DetailViewModel) -> TechFacts {
-        TechFacts.resolve(item: vm.item, sourceID: versionSelection.preferredSourceID(for: vm.item))
+        TechFacts.resolve(item: vm.item, sourceID: versionSelection.preferredSourceID(for: vm.item),
+                          carriesHDR10Plus: carriesHDR10Plus(vm: vm),
+                          originalLanguageFallback: vm.originalLanguage, movieFinances: vm.movieFinances)
     }
 
     /// Play starts the version the page shows. It used to open the picker instead, which put a
@@ -721,37 +586,14 @@ struct MovieDetailView: View {
 
     // MARK: - Action Buttons
 
-    /// Button row below the glass panel, outside it (Sodalite#15 round 6); each GlassActionButton carries its own material so the row needs no plate.
-    /// iPhone portrait stacks a full-width primary action over a collapsed secondary row; other layouts keep the single scrollable row.
-    private func actionButtonRow(vm: DetailViewModel) -> some View {
-        Group {
-            if isPhonePortrait {
-                VStack(spacing: 12) {
-                    primaryActionButton(vm: vm)
-                        .frame(maxWidth: .infinity)
-                    // Centered, and wrapping to a second line rather than scrolling.
-                    DetailActionRow(alignment: .center, balanced: true) {
-                        secondaryActionButtons(vm: vm)
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-            } else {
-                DetailActionRow {
-                    primaryActionButton(vm: vm)
-                    secondaryActionButtons(vm: vm)
-                        .focusSuppressed(focusedAction == nil)
-                }
-            }
-        }
-    }
-
     private func primaryActionButton(vm: DetailViewModel) -> some View {
         GlassActionButton(
             title: playButtonTitle(vm: vm),
             systemImage: "play.fill",
             isProminent: true,
             subtitle: resumeRemaining(vm: vm),
-            progressFraction: playProgressFraction(vm: vm),
+            usesNeutralFill: true,
+            artworkGlass: .play,
             action: {
                 requestPlay(fromBeginning: false)
             }
@@ -760,6 +602,11 @@ struct MovieDetailView: View {
         .focused($playButtonFocused)
         #if os(iOS)
         .contextMenu {
+            if hasProgress(vm: vm) {
+                Button("detail.replay", systemImage: "arrow.counterclockwise") {
+                    requestPlay(fromBeginning: true)
+                }
+            }
             if dependencies.downloadStore.completedItem(vm.item.id) != nil {
                 Button("downloads.action.streamFromServer", systemImage: "network") {
                     streamFromServer = true
@@ -811,6 +658,7 @@ struct MovieDetailView: View {
                 .focused($focusedAction, equals: .tracks)
             }
 
+            #if !os(iOS)
             if hasProgress(vm: vm) {
                 GlassActionButton(
                     title: "detail.replay",
@@ -821,24 +669,15 @@ struct MovieDetailView: View {
                 )
                 .focused($focusedAction, equals: .replay)
             }
+            #endif
 
-            if vm.hasTrailer {
+            if let trailer = vm.localTrailers.first {
                 GlassActionButton(
                     title: "detail.trailer",
                     systemImage: "play.rectangle",
                     action: {
-                        #if !os(tvOS)
-                        if let remote = vm.remoteTrailer {
-                            youTubeTrailer = remote
-                            return
-                        }
-                        #endif
-                        Task {
-                            if let trailer = await vm.loadTrailer() {
-                                extraItem = trailer
-                                showExtra = true
-                            }
-                        }
+                        extraItem = trailer
+                        showExtra = true
                     }
                 )
                 .focused($focusedAction, equals: .trailer)
@@ -876,24 +715,23 @@ struct MovieDetailView: View {
             )
             .focused($focusedAction, equals: .watched)
 
+            #if !os(iOS)
             // Sodalite#48: the viewer's own score, Jellyfin's UserData.Rating, so Scrob and the like see it.
             GlassActionButton(
                 title: vm.rating == nil ? "detail.rate" : "detail.rating",
                 systemImage: vm.rating == nil ? "star" : "star.fill",
                 subtitle: vm.rating.map(RatingPickerSheet.label),
+                symbolColor: vm.rating != nil ? .yellow : nil,
                 action: { ratingPrompt = RatingPrompt(itemID: vm.item.id) }
             )
             .focused($focusedAction, equals: .rating)
-
-            if vm.item.type == .movie, dependencies.trakt.isConnected {
-                TraktWatchlistButton(item: vm.item)
-                    .focused($focusedAction, equals: .traktWatchlist)
-            }
+            #endif
 
             #if os(iOS)
             DownloadActionButton(item: vm.item, sourceID: versionSelection.preferredSourceID(for: vm.item), target: $downloadTarget)
             #endif
 
+            #if !os(iOS)
             // Last of the informational controls, and the page's only route to the full synopsis
             // and the technical detail (Sodalite#146).
             GlassActionButton(
@@ -923,9 +761,24 @@ struct MovieDetailView: View {
                 )
                 .focused($focusedAction, equals: .delete)
             }
+            #endif
     }
 
     // MARK: - Helpers
+
+    private func presentRatingAfterPlayback() {
+        guard let prompt = ratingPromptAfterPlayer else { return }
+        ratingPromptAfterPlayer = nil
+        // Give the player dismissal time to uncover the detail before presenting the rating.
+        deferOnMain(by: 0.6) {
+            guard viewModel?.item.id == prompt.itemID else { return }
+            #if os(iOS)
+            reviewPromptAfterPlayback = prompt
+            #else
+            ratingPrompt = prompt
+            #endif
+        }
+    }
 
     private func hasProgress(vm: DetailViewModel) -> Bool {
         vm.effectiveState(of: vm.item).positionTicks > 0
@@ -943,22 +796,10 @@ struct MovieDetailView: View {
         }
     }
 
-    /// Time left, not the position reached (Sodalite#146). The button draws a progress bar and so
-    /// does every card in the app, and the card's label beside it has read "42 min" since
-    /// Sodalite#99, so a timestamp here was the one place answering a different question. No "left"
-    /// wrapper for the same reason the cards carry none: the bar says what the number counts.
+    /// Remaining runtime shown next to Continue, matching the resume card's label.
     private func resumeRemaining(vm: DetailViewModel) -> String? {
         guard vm.effectiveState(of: vm.item).positionTicks > 0 else { return nil }
         return vm.item.resumeRemainingTicks?.ticksToDurationDisplay
-    }
-
-    /// 0…1 progress for the play button's overlay; nil when fresh or no run-time metadata.
-    private func playProgressFraction(vm: DetailViewModel) -> Double? {
-        let ticks = vm.effectiveState(of: vm.item).positionTicks
-        guard ticks > 0, let total = vm.item.runTimeTicks, total > 0 else {
-            return nil
-        }
-        return min(1.0, max(0.0, Double(ticks) / Double(total)))
     }
 
     private func episodeSubtitle(vm: DetailViewModel, seriesName: String) -> String {

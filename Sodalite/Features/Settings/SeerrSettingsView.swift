@@ -642,6 +642,10 @@ struct SeerrSettingsView: View {
                 cachedJellyfinPassword = password
             }
 
+            // Discover settings can be stale when the server was edited before sign-in.
+            guard dependencies.isActiveProfile(profile) else { return }
+            let imageCachingEnabled = try? await auth.publicSettings().imageCachingEnabled
+            guard dependencies.isActiveProfile(profile) else { return }
             passwordText = ""
             showSuccess = true
 
@@ -650,7 +654,9 @@ struct SeerrSettingsView: View {
                 showSuccess = false
                 return
             }
-            appState.setSeerrConnected(server: connected, user: user, for: profile)
+            appState.setSeerrConnected(
+                server: connected, user: user, imageCachingEnabled: imageCachingEnabled, for: profile
+            )
             dependencies.scheduleRouteResolve()
             showSuccess = false
         } catch {

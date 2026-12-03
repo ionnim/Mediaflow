@@ -1,20 +1,8 @@
 import SwiftUI
 
-/// Everything a detail page can say about the copy it is describing, as data rather than as a view
-/// (Sodalite#146).
-///
-/// It replaces the four-card `TechInfoBox` strip, which cost about a third of a screen and four
-/// focus stops on the page itself, for facts most viewers want once. Since Sodalite#145 the ones
-/// they want at a glance (resolution, dynamic range, audio) are badges in the hero, so what is left
-/// here is the long tail: framerate, codec profile, per-track audio and the full subtitle list. That
-/// belongs behind More Details.
-///
-/// A value type because two surfaces read it now, the overlay and the one-line file caption at the
-/// bottom of the page, and because the extraction is the part worth testing.
+/// Title metadata and the technical details of the selected file, shared by the page and its details sheet.
 struct TechFacts: Equatable {
 
-    /// A fixed label comes from the catalog; a track's own name comes from the file and is already
-    /// in whatever language the muxer wrote, so it is never looked up.
     enum RowLabel: Equatable {
         case key(LocalizedStringKey)
         case verbatim(String)
@@ -28,9 +16,25 @@ struct TechFacts: Equatable {
 
     struct Section: Equatable, Identifiable {
         let id: String
-        let icon: String
         let title: LocalizedStringKey
         let rows: [Row]
+    }
+
+    struct MovieFinances: Sendable {
+        let budget: Double?
+        let revenue: Double?
+
+        var rows: [Row] {
+            let amounts: [(String, LocalizedStringKey, Double?)] = [
+                ("budget", "catalog.title.budget", budget),
+                ("revenue", "catalog.title.revenue", revenue)
+            ]
+            return amounts.compactMap { id, label, amount in
+                guard let amount, amount.isFinite, amount > 0 else { return nil }
+                return Row(id: id, label: .key(label),
+                           value: amount.formatted(.currency(code: "USD").precision(.fractionLength(0))))
+            }
+        }
     }
 
     let sections: [Section]
@@ -45,7 +49,8 @@ struct TechFacts: Equatable {
 
     /// `sourceID` is the version the page is showing. Without it a multi-version item describes its
     /// first source while the viewer is looking at the one they picked, which is Sodalite#139 again.
-    static func resolve(item: JellyfinItem, sourceID: String?) -> TechFacts {
+    static func resolve(item: JellyfinItem, sourceID: String?, carriesHDR10Plus: Bool = false,
+                        originalLanguageFallback: String? = nil, movieFinances: MovieFinances? = nil) -> TechFacts {
         let streams = item.effectiveMediaStreams(id: sourceID) ?? []
         let video = streams.first { $0.type == .video }
         let audioStreams = streams.filter { $0.type == .audio }
@@ -54,19 +59,21 @@ struct TechFacts: Equatable {
 
         var sections: [Section] = []
 
-        // What the TITLE is, ahead of what the file is. Genres and studios used to sit in the glass
-        // panel on the first viewport, where a page that already carries three lines of synopsis had
-        // no room for them (Sodalite#146 round 2). They are also what gives a series root something
-        // to say here: a series carries no media streams, so every section below this one is empty
-        // for it and the reader was the synopsis over again, which is the "redundant with the show
-        // screen" in that report.
+        // The title can have information even when it has no playable media source.
         var about: [Row] = []
+        if let premiere = premiereText(item.premiereDate) ?? item.productionYear.map(String.init) {
+            about.append(Row(id: "premiere", label: .key("detail.tech.premiere"), value: premiere))
+        }
+        if let certification = item.officialRating, !certification.isEmpty {
+            about.append(Row(id: "certification", label: .key("detail.title.certification"), value: certification))
+        }
+        if let locations = item.productionLocations, !locations.isEmpty {
+            about.append(Row(id: "countries", label: .key("detail.title.originRegion"),
+                             value: locations.joined(separator: ", ")))
+        }
         if item.type == .series {
             if let status = seriesStatus(item.status) {
                 about.append(Row(id: "status", label: .key("detail.tech.status"), value: status))
-            }
-            if let premiere = premiereText(item.premiereDate) {
-                about.append(Row(id: "premiere", label: .key("detail.tech.premiere"), value: premiere))
             }
             // Jellyfin's ChildCount on a series is its season count. Absent on a slim item, and zero
             // on a series whose seasons have not been scanned, so both fall out.
@@ -74,7 +81,8 @@ struct TechFacts: Equatable {
                 about.append(Row(id: "seasons", label: .key("detail.tech.seasons"), value: "\(seasons)"))
             }
         }
-        if let genres = item.genres, !genres.isEmpty {
+        let genres = item.displayGenres
+        if !genres.isEmpty {
             about.append(Row(id: "genres", label: .key("detail.tech.genres"),
                              value: genres.joined(separator: ", ")))
         }
@@ -84,8 +92,35 @@ struct TechFacts: Equatable {
             about.append(Row(id: "studios", label: .key("detail.studios"),
                              value: studios.prefix(3).map(\.name).joined(separator: ", ")))
         }
+        if let runtime = item.runTimeTicks, runtime > 0 {
+            about.append(Row(id: "runtime", label: .key("detail.title.runtime"), value: runtime.ticksToDurationDisplay))
+        }
+        if item.type == .movie, let movieFinances {
+            about += movieFinances.rows
+        }
         if !about.isEmpty {
-            sections.append(Section(id: "about", icon: "info.circle", title: "detail.tech.about", rows: about))
+            sections.append(Section(id: "about", title: "detail.title.information", rows: about))
+        }
+
+        if let languages = languages(
+            originalLanguage: item.originalLanguage, fallback: originalLanguageFallback,
+            audio: audioStreams, subtitles: subtitleStreams
+        ) {
+            sections.append(languages)
+        }
+        var accessibility: [Row] = []
+        if subtitleStreams.contains(where: isSDH) {
+            accessibility.append(Row(id: "sdh", label: .verbatim("SDH"),
+                                     value: String(localized: "detail.title.accessibility.sdh",
+                                                   defaultValue: "Subtitles that include dialogue and relevant sounds.")))
+        }
+        if audioStreams.contains(where: isDescriptiveAudio) {
+            accessibility.append(Row(id: "ad", label: .verbatim("AD"),
+                                     value: String(localized: "detail.title.accessibility.ad",
+                                                   defaultValue: "An audio track that describes what is happening on screen.")))
+        }
+        if !accessibility.isEmpty {
+            sections.append(Section(id: "accessibility", title: "detail.title.accessibility", rows: accessibility))
         }
 
         if let video {
@@ -102,29 +137,12 @@ struct TechFacts: Equatable {
                 rows.append(Row(id: "framerate", label: .key("detail.tech.framerate"),
                                 value: FrameRateFormat.fps(fps)))
             }
-            if let range = dynamicRangeLabel(video) {
+            if let range = carriesHDR10Plus ? "HDR10+" : dynamicRangeLabel(video) {
                 rows.append(Row(id: "dynamicRange", label: .key("detail.tech.dynamicRange"), value: range))
             }
             if !rows.isEmpty {
-                sections.append(Section(id: "video", icon: "film", title: "detail.tech.video", rows: rows))
+                sections.append(Section(id: "video", title: "detail.tech.video", rows: rows))
             }
-        }
-
-        // Every audio track, not just the first: which languages a file carries is the question a
-        // track list answers, and the strip could only ever show one of them.
-        if !audioStreams.isEmpty {
-            var rows: [Row] = []
-            for (index, audio) in audioStreams.enumerated() {
-                var parts: [String] = []
-                if let codec = audio.codec?.uppercased() { parts.append(codec) }
-                if let channels = audio.channels { parts.append(channelLayout(channels)) }
-                let value = parts.joined(separator: " · ")
-                let name = audio.displayTitle ?? audio.language
-                rows.append(Row(id: "audio-\(index)",
-                                label: name.map { RowLabel.verbatim($0) } ?? .key("detail.tech.audio"),
-                                value: value))
-            }
-            sections.append(Section(id: "audio", icon: "speaker.wave.2", title: "detail.tech.audio", rows: rows))
         }
 
         if let source {
@@ -142,26 +160,80 @@ struct TechFacts: Equatable {
                 rows.append(Row(id: "filename", label: .key("detail.tech.filename"), value: name))
             }
             if !rows.isEmpty {
-                sections.append(Section(id: "file", icon: "doc", title: "detail.tech.file", rows: rows))
+                sections.append(Section(id: "file", title: "detail.tech.file", rows: rows))
             }
-        }
-
-        // The full list, where the strip stopped at four. This is the one place in the app that can
-        // answer "does this file carry a forced Danish track" before playback starts.
-        if !subtitleStreams.isEmpty {
-            let rows = subtitleStreams.enumerated().map { index, sub in
-                Row(id: "subtitle-\(index)",
-                    label: .verbatim(sub.displayTitle ?? sub.language ?? "—"),
-                    value: sub.isForced == true
-                        ? String(localized: "tech.subtitles.forced", defaultValue: "F")
-                        : "")
-            }
-            sections.append(Section(id: "subtitles", icon: "captions.bubble",
-                                    title: "detail.tech.subtitles", rows: rows))
         }
 
         return TechFacts(sections: sections,
                          caption: captionLine(source: source, video: video, audio: audioStreams.first))
+    }
+
+    static func languages(originalLanguage: String?, fallback: String? = nil,
+                          audio: [MediaStream] = [], subtitles: [MediaStream] = []) -> Section? {
+        var rows: [Row] = []
+        if let language = TrackDisplayFormatter.languageName(forCode: originalLanguage)
+            ?? TrackDisplayFormatter.languageName(forCode: fallback) {
+            rows.append(Row(id: "original", label: .key("detail.title.originalLanguage"), value: language))
+        }
+        if !audio.isEmpty {
+            rows.append(Row(id: "audio", label: .key("detail.tech.audio"), value: languageSummary(audio)))
+        }
+        if !subtitles.isEmpty {
+            rows.append(Row(id: "subtitles", label: .key("detail.tech.subtitles"), value: languageSummary(subtitles)))
+        }
+        return rows.isEmpty ? nil : Section(id: "languages", title: "detail.title.languages", rows: rows)
+    }
+
+    private static func languageSummary(_ streams: [MediaStream]) -> String {
+        let tracks = streams.map { stream in
+            let name = TrackDisplayFormatter.languageName(forCode: stream.language)
+                ?? [stream.title, stream.displayTitle]
+                    .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .first { !$0.isEmpty }
+                ?? String(localized: "player.track.unknown", defaultValue: "Unknown")
+            return (name: name, attributes: trackAttributes(stream, name: name))
+        }
+        let byName = Dictionary(grouping: tracks, by: \.name)
+        var seen = Set<String>()
+        return tracks.compactMap { track in
+            guard seen.insert(track.name).inserted, let variants = byName[track.name] else { return nil }
+            var seenAttributes = Set<String>()
+            let attributes = variants.flatMap(\.attributes).filter { seenAttributes.insert($0).inserted }
+            return attributes.isEmpty ? track.name : "\(track.name) (\(attributes.joined(separator: ", ")))"
+        }.joined(separator: ", ")
+    }
+
+    private static func trackAttributes(_ stream: MediaStream, name: String) -> [String] {
+        if stream.type == .audio {
+            let quality = TrackDisplayFormatter.audioQuality(for: stream)
+            var attributes = quality.isEmpty || name.localizedCaseInsensitiveContains(quality) ? [] : [quality]
+            if isDescriptiveAudio(stream) { attributes.append("AD") }
+            return attributes
+        }
+        var attributes: [String] = []
+        if isSDH(stream) { attributes.append("SDH") }
+        if hasTrackWord(stream, "cc") { attributes.append("CC") }
+        if stream.isForced == true {
+            attributes.append(String(localized: "detail.title.forcedSubtitles", defaultValue: "Forced"))
+        }
+        return attributes
+    }
+
+    private static func isSDH(_ stream: MediaStream) -> Bool {
+        stream.isHearingImpaired == true || hasTrackWord(stream, "sdh")
+    }
+
+    private static func isDescriptiveAudio(_ stream: MediaStream) -> Bool {
+        hasTrackWord(stream, "ad") || [stream.title, stream.displayTitle].compactMap { $0 }.contains { title in
+            ["audio description", "descriptive audio", "аудиодескрипция", "тифлокомментарий"].contains {
+                title.localizedCaseInsensitiveContains($0)
+            }
+        }
+    }
+
+    private static func hasTrackWord(_ stream: MediaStream, _ word: String) -> Bool {
+        TrackDisplayFormatter.title(stream.title, hasAnyWordOf: [word])
+            || TrackDisplayFormatter.title(stream.displayTitle, hasAnyWordOf: [word])
     }
 
     /// filename · size · video codec · audio codec and layout · bitrate. Whatever the server holds,
@@ -197,14 +269,16 @@ struct TechFacts: Equatable {
     /// The premiere as a date in the viewer's locale. Only the day is parsed: Jellyfin writes seven
     /// fractional digits ("2005-02-21T00:00:00.0000000Z"), which `ISO8601DateFormatter` rejects at
     /// any setting of `.withFractionalSeconds`, and a premiere has no time of day worth printing.
-    private static func premiereText(_ raw: String?) -> String? {
+    static func premiereText(_ raw: String?) -> String? {
         guard let raw, raw.count >= 10 else { return nil }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
         formatter.dateFormat = "yyyy-MM-dd"
         guard let date = formatter.date(from: String(raw.prefix(10))) else { return nil }
-        return date.formatted(date: .abbreviated, time: .omitted)
+        var format = Date.FormatStyle(date: .abbreviated, time: .omitted)
+        format.timeZone = formatter.timeZone
+        return date.formatted(format)
     }
 
     private static func filename(of source: MediaSource) -> String? {

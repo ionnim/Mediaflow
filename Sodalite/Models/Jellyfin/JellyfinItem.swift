@@ -5,7 +5,8 @@ struct JellyfinItem: Codable, Sendable, Identifiable, Equatable, Hashable {
     let name: String
     let sortName: String?
     let originalTitle: String?
-    let overview: String?
+    var originalLanguage: String?
+    private(set) var overview: String?
     let type: ItemType
     let seriesName: String?
     let seriesId: String?
@@ -22,6 +23,11 @@ struct JellyfinItem: Codable, Sendable, Identifiable, Equatable, Hashable {
     let endDate: String?
     let status: String?
     let genres: [String]?
+    var displayGenres: [String] {
+        GenreFilter.displayNames(genres ?? [], tags: type == .movie || type == .series ? tags : nil)
+    }
+    var tags: [String]?
+    var productionLocations: [String]?
     let taglines: [String]?
     let imageTags: ImageTags?
     let backdropImageTags: [String]?
@@ -101,9 +107,13 @@ struct JellyfinItem: Codable, Sendable, Identifiable, Equatable, Hashable {
 
     /// TMDB id (correlates with Seerr). Key is case-sensitive ("Tmdb"); older scanners wrote "tmdb", so check both.
     nonisolated var tmdbID: Int? {
+        tmdbProviderID.flatMap(Int.init)
+    }
+
+    /// Enhanced stores the provider key verbatim, including any leading zeros.
+    nonisolated var tmdbProviderID: String? {
         guard let ids = providerIds else { return nil }
-        let raw = ids["Tmdb"] ?? ids["tmdb"] ?? ids["TMDB"]
-        return raw.flatMap(Int.init)
+        return ids["Tmdb"] ?? ids["tmdb"] ?? ids["TMDB"]
     }
 
     /// IMDb id ("tt0133093"). Case-insensitive for the same reason `tmdbID` checks three spellings:
@@ -162,6 +172,7 @@ struct JellyfinItem: Codable, Sendable, Identifiable, Equatable, Hashable {
         case name = "Name"
         case sortName = "SortName"
         case originalTitle = "OriginalTitle"
+        case originalLanguage = "OriginalLanguage"
         case overview = "Overview"
         case type = "Type"
         case seriesName = "SeriesName"
@@ -178,6 +189,8 @@ struct JellyfinItem: Codable, Sendable, Identifiable, Equatable, Hashable {
         case endDate = "EndDate"
         case status = "Status"
         case genres = "Genres"
+        case tags = "Tags"
+        case productionLocations = "ProductionLocations"
         case taglines = "Taglines"
         case imageTags = "ImageTags"
         case backdropImageTags = "BackdropImageTags"
@@ -214,30 +227,40 @@ struct JellyfinItem: Codable, Sendable, Identifiable, Equatable, Hashable {
     }
 
     init(seriesStub id: String, name: String) {
+        self.init(id: id, name: name, type: .series)
+    }
+
+    /// A lightweight item with the metadata needed to paint a guide or identify a programme to Jellyfin.
+    init(id: String, name: String, type: ItemType, overview: String? = nil,
+         seriesName: String? = nil, seriesId: String? = nil, seasonId: String? = nil,
+         parentIndexNumber: Int? = nil, indexNumber: Int? = nil, productionYear: Int? = nil,
+         runTimeTicks: Int64? = nil, genres: [String]? = nil, primaryImageTag: String? = nil,
+         backdropImageTags: [String]? = nil, parentBackdropImageTags: [String]? = nil,
+         seriesPrimaryImageTag: String? = nil, serverID: String? = nil) {
         self.id = id
         self.name = name
         self.sortName = nil
         self.originalTitle = nil
-        self.overview = nil
-        self.type = .series
-        self.seriesName = nil
-        self.seriesId = nil
-        self.seasonId = nil
-        self.parentIndexNumber = nil
-        self.indexNumber = nil
-        self.productionYear = nil
+        self.overview = overview
+        self.type = type
+        self.seriesName = seriesName
+        self.seriesId = seriesId
+        self.seasonId = seasonId
+        self.parentIndexNumber = parentIndexNumber
+        self.indexNumber = indexNumber
+        self.productionYear = productionYear
         self.communityRating = nil
         self.criticRating = nil
         self.officialRating = nil
-        self.runTimeTicks = nil
+        self.runTimeTicks = runTimeTicks
         self.premiereDate = nil
         self.endDate = nil
         self.status = nil
-        self.genres = nil
+        self.genres = genres
         self.taglines = nil
-        self.imageTags = nil
-        self.backdropImageTags = nil
-        self.parentBackdropImageTags = nil
+        self.imageTags = primaryImageTag.map { ImageTags(primary: $0, backdrop: nil, thumb: nil, logo: nil, banner: nil) }
+        self.backdropImageTags = backdropImageTags
+        self.parentBackdropImageTags = parentBackdropImageTags
         self.userData = nil
         self.mediaStreams = nil
         self.mediaSources = nil
@@ -247,7 +270,7 @@ struct JellyfinItem: Codable, Sendable, Identifiable, Equatable, Hashable {
         self.childCount = nil
         self.localTrailerCount = nil
         self.specialFeatureCount = nil
-        self.seriesPrimaryImageTag = nil
+        self.seriesPrimaryImageTag = seriesPrimaryImageTag
         self.providerIds = nil
         self.chapters = nil
         self.trickplay = nil
@@ -255,6 +278,7 @@ struct JellyfinItem: Codable, Sendable, Identifiable, Equatable, Hashable {
         self.artists = nil
         self.albumId = nil
         self.albumPrimaryImageTag = nil
+        self.serverID = serverID
     }
 
     /// An announced episode the library does not list, built from Seerr's `nextEpisodeToAir` for the
@@ -413,6 +437,7 @@ struct JellyfinItem: Codable, Sendable, Identifiable, Equatable, Hashable {
         // An auto-advance swaps the player's item while the previous episode's fetch is still in
         // flight, so a detail that names another item is not ours to apply.
         guard detail.id == id else { return }
+        if overview == nil { overview = detail.overview }
         if chapters == nil { chapters = detail.chapters }
         if trickplay == nil { trickplay = detail.trickplay }
     }
@@ -439,6 +464,7 @@ enum ItemType: String, Codable, Sendable {
     case series = "Series"
     case season = "Season"
     case episode = "Episode"
+    case person = "Person"
     case musicAlbum = "MusicAlbum"
     case audio = "Audio"
     case boxSet = "BoxSet"

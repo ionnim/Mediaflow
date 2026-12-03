@@ -1,7 +1,207 @@
 import Foundation
 
-/// What the Jellyfin library itself holds for a person, split into the three rows the person page
-/// shows above the TMDB filmography (Sodalite#57).
+nonisolated struct LibraryPerson: Codable, Hashable, Sendable {
+    let id: String
+    let name: String
+    let originalName: String?
+    let birthDate: String?
+    let providers: [String: String]?
+    let imageTag: String?
+
+    init(_ item: JellyfinItem) {
+        id = item.id
+        name = item.name
+        originalName = item.originalTitle
+        birthDate = item.premiereDate.map { String($0.prefix(10)) }
+        providers = item.providerIds
+        imageTag = item.imageTags?.primary
+    }
+
+    var names: [String] { [name] + (originalName.map { [$0] } ?? []) }
+    var identity: PersonProviderIDs { PersonProviderIDs(providers) }
+}
+
+nonisolated struct PersonProviderIDs: Hashable, Sendable {
+    private let values: [String: String]
+
+    init(_ providers: [String: String]?) {
+        var ids: [String: String] = [:]
+        for (provider, id) in (providers ?? [:]).sorted(by: { $0.key < $1.key }) {
+            let key = provider.lowercased()
+            let value = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            switch key {
+            case "tmdb":
+                if let number = Int(value), number > 0 { ids[key] = String(number) }
+            case "imdb":
+                if value.hasPrefix("nm"), let number = Int(value.dropFirst(2)), number > 0 {
+                    ids[key] = String(number)
+                }
+            default: break
+            }
+        }
+        values = ids
+    }
+
+    init(tmdbID: Int?, imdbID: String? = nil) {
+        self.init(["Tmdb": tmdbID.map(String.init) ?? "", "Imdb": imdbID ?? ""])
+    }
+
+    var tmdbID: Int? { values["tmdb"].flatMap(Int.init) }
+    var keys: Set<String> { Set(values.map { "\($0.key):\($0.value)" }) }
+
+    func conflicts(with other: Self) -> Bool {
+        values.contains { key, value in other.values[key].map { $0 != value } == true }
+    }
+
+    func identifies(_ other: Self) -> Bool {
+        !conflicts(with: other) && !keys.isDisjoint(with: other.keys)
+    }
+}
+
+nonisolated enum PersonName {
+    static var usesRussian: Bool {
+        let language = Bundle.main.preferredLocalizations.first ?? ""
+        return Locale(identifier: language).language.languageCode?.identifier == "ru"
+    }
+
+    static func isRussian(_ name: String) -> Bool {
+        name.range(of: #"\p{Cyrillic}"#, options: .regularExpression) != nil
+            && name.range(of: #"\p{Latin}"#, options: .regularExpression) == nil
+    }
+
+    static func key(_ name: String) -> String {
+        PersonLibrary.normalized(name)
+            .split(whereSeparator: { !$0.isLetter && !$0.isNumber }).joined(separator: " ")
+    }
+
+    static func romanKey(_ name: String) -> String {
+        key(isRussian(name) ? (name.applyingTransform(.toLatin, reverse: false) ?? name) : name)
+    }
+
+    static func display(_ names: [String], russian: Bool = usesRussian) -> String {
+        let choices = names.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        guard let first = choices.first else { return "" }
+        guard russian else { return choices.first { !isRussian($0) } ?? first }
+        return choices.first(where: isRussian)
+            ?? first.applyingTransform(.latinToCyrillic, reverse: false)
+            ?? first
+    }
+}
+
+/// A library's people identities only. Credits and user data are fetched live when the page opens.
+nonisolated struct PersonDirectory: Sendable {
+    nonisolated struct Snapshot: Codable, Sendable {
+        let fetchedAt: Date
+        let people: [LibraryPerson]
+    }
+
+    let snapshot: Snapshot
+    let byID: [String: LibraryPerson]
+    private let byProvider: [String: [LibraryPerson]]
+    private let byName: [String: [LibraryPerson]]
+    private let orderedNames: [String]
+
+    init(_ snapshot: Snapshot) {
+        self.snapshot = snapshot
+        byID = Dictionary(snapshot.people.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var providers: [String: [LibraryPerson]] = [:]
+        var names: [String: [LibraryPerson]] = [:]
+        for person in snapshot.people {
+            for key in person.identity.keys { providers[key, default: []].append(person) }
+            for name in person.names { names[PersonName.key(name), default: []].append(person) }
+        }
+        byProvider = providers
+        byName = names
+        orderedNames = names.keys.sorted()
+    }
+
+    var isFresh: Bool { Date.now.timeIntervalSince(snapshot.fetchedAt) < 24 * 60 * 60 }
+
+    func candidates(ids: PersonProviderIDs, names: [String]) -> [LibraryPerson] {
+        let providers = ids.keys.sorted().flatMap { byProvider[$0] ?? [] }
+        let named = names.flatMap { byName[PersonName.key($0)] ?? [] }
+        return PersonLibrary.uniquePeople(providers + named)
+    }
+
+    func search(_ term: String, limit: Int) -> [LibraryPerson] {
+        let query = PersonName.key(term)
+        guard !query.isEmpty, limit > 0 else { return [] }
+        var matches = Array(PersonLibrary.uniquePeople(byName[query] ?? []).prefix(limit))
+        if matches.count == limit { return matches }
+        var seen = Set(matches.map(\.id))
+        for key in orderedNames where key != query && key.contains(query) {
+            for person in byName[key] ?? [] where seen.insert(person.id).inserted {
+                matches.append(person)
+                if matches.count == limit { return matches }
+            }
+        }
+        return matches
+    }
+
+    @concurrent static func prepare(_ snapshot: Snapshot) async -> Self { Self(snapshot) }
+}
+
+nonisolated struct PersonSearchHit: Identifiable, Sendable {
+    let people: [LibraryPerson]
+    var catalog: SeerrPersonSearchResult?
+    private let russian: Bool
+
+    init(people: [LibraryPerson], catalog: SeerrPersonSearchResult? = nil, russian: Bool) {
+        self.people = people
+        self.catalog = catalog
+        self.russian = russian
+    }
+
+    var person: LibraryPerson? { PersonLibrary.preferred(people, russian: russian) }
+    var photo: LibraryPerson? {
+        if let person, person.imageTag != nil { return person }
+        return people.first { $0.imageTag != nil }
+    }
+    var tmdbID: Int? { catalog?.id ?? people.lazy.compactMap { $0.identity.tmdbID }.first }
+    var id: String { person.map { "jellyfin-\($0.id)" } ?? "tmdb-\(tmdbID ?? 0)" }
+    var name: String {
+        PersonName.display((person?.names ?? []) + people.flatMap(\.names) + (catalog.map { [$0.name] } ?? []), russian: russian)
+    }
+
+    static func merge(local: [LibraryPerson], catalog: [SeerrPersonSearchResult], directory: PersonDirectory?,
+                      russian: Bool = PersonName.usesRussian) -> [Self] {
+        let people = PersonLibrary.uniquePeople(local)
+        var covered = Set<String>()
+        var hits: [Self] = []
+        for person in people where !covered.contains(person.id) {
+            let candidates = people + (directory?.candidates(ids: person.identity, names: person.names) ?? [])
+            let matches = PersonLibrary.aliases(of: person, in: candidates, catalogID: person.identity,
+                                               names: person.originalName.map { [$0] } ?? [])
+            covered.formUnion(matches.map(\.id))
+            hits.append(Self(people: matches, russian: russian))
+        }
+
+        var catalogIDs = Set<Int>()
+        for person in catalog where catalogIDs.insert(person.id).inserted {
+            if let index = hits.firstIndex(where: { $0.tmdbID == person.id }) {
+                hits[index].catalog = person
+                continue
+            }
+            let target = PersonName.key(person.name)
+            let named = hits.indices.filter { index in
+                let hit = hits[index]
+                return hit.people.contains { $0.names.map(PersonName.key).contains(target) }
+            }
+            if named.count == 1, let index = named.first, hits[index].tmdbID == nil,
+               catalog.filter({ PersonName.key($0.name) == target }).count == 1 {
+                hits[index].catalog = person
+                continue
+            }
+            let provider = PersonProviderIDs(tmdbID: person.id)
+            let candidates = directory?.candidates(ids: provider, names: []) ?? []
+            let matches = PersonLibrary.aliases(of: nil, in: candidates, catalogID: provider, names: [])
+            hits.append(Self(people: matches, catalog: person, russian: russian))
+        }
+        return hits
+    }
+}
+
+/// A person's titles and episode appearances in the Jellyfin library.
 struct PersonLibraryResults: Equatable, Sendable {
     var movies: [JellyfinItem] = []
     var series: [JellyfinItem] = []
@@ -15,8 +215,7 @@ struct PersonLibraryResults: Equatable, Sendable {
 /// Resolving a person page onto the local library. Kept out of the view so the matching rules,
 /// which are the part that can silently pick the wrong person, are testable on their own.
 enum PersonLibrary {
-    /// Enough for a prolific actor's shelf without turning three rows into a full library sweep.
-    static let rowLimit = 60
+    static let pageSize = 60
     /// Name searches are narrow already; this only has to survive a handful of same-named people.
     static let personCandidateLimit = 12
 
@@ -63,50 +262,89 @@ enum PersonLibrary {
         return matchPerson(in: candidates, name: trimmed, tmdbID: tmdbID)?.id
     }
 
-    /// The three rows in parallel. Each type gets its own sort, and a failing row degrades to empty
-    /// instead of taking the other two with it.
+    /// Fetch each type independently so a failing query leaves the other results usable.
     static func load(
         itemService: JellyfinItemServiceProtocol,
         userID: String,
         personID: String
     ) async -> PersonLibraryResults {
+        await load(itemService: itemService, userID: userID, personIDs: [personID])
+    }
+
+    static func load(
+        itemService: JellyfinItemServiceProtocol,
+        userID: String,
+        personIDs: [String]
+    ) async -> PersonLibraryResults {
+        let ids = Set(personIDs.filter { !$0.isEmpty }).sorted()
+        guard !ids.isEmpty else { return .empty }
         async let movies = items(
-            itemService: itemService, userID: userID, personID: personID,
-            type: .movie, sortBy: "PremiereDate", sortOrder: "Descending"
+            itemService: itemService, userID: userID, personIDs: ids,
+            type: .movie, sortBy: "PremiereDate,SortName", sortOrder: "Descending"
         )
         async let series = items(
-            itemService: itemService, userID: userID, personID: personID,
-            type: .series, sortBy: "PremiereDate", sortOrder: "Descending"
+            itemService: itemService, userID: userID, personIDs: ids,
+            type: .series, sortBy: "PremiereDate,SortName", sortOrder: "Descending"
         )
         // Guest spots scatter across shows, so episodes read best grouped by series and in order.
         async let episodes = items(
-            itemService: itemService, userID: userID, personID: personID,
+            itemService: itemService, userID: userID, personIDs: ids,
             type: .episode, sortBy: "SeriesSortName,ParentIndexNumber,IndexNumber", sortOrder: "Ascending"
         )
-        return await PersonLibraryResults(movies: movies, series: series, episodes: episodes)
+        let (films, shows, appearances) = await (movies, series, episodes)
+        // Guest performers can be credited on the episode only. Resolve its real series in one request.
+        let guestIDs = Set(appearances.compactMap(\.seriesId)).subtracting(shows.map(\.id))
+        guard !guestIDs.isEmpty else {
+            return PersonLibraryResults(movies: films, series: shows, episodes: appearances)
+        }
+        let sortedGuestIDs = guestIDs.sorted()
+        var parents: [JellyfinItem] = []
+        for start in stride(from: 0, to: sortedGuestIDs.count, by: pageSize) {
+            guard !Task.isCancelled else { break }
+            let ids = Array(sortedGuestIDs[start..<min(start + pageSize, sortedGuestIDs.count)])
+            let query = ItemQuery(ids: ids, includeItemTypes: [.series], fields: JellyfinEndpoint.homeRowFields)
+            parents += (try? await itemService.getCollectionItems(userID: userID, query: query).items) ?? []
+        }
+        var seen = Set(shows.map(\.id))
+        let allShows = (shows + presentable(parents).filter {
+            $0.type == .series && guestIDs.contains($0.id) && seen.insert($0.id).inserted
+        })
+            .sorted { ($0.premiereDate ?? "") > ($1.premiereDate ?? "") }
+        return PersonLibraryResults(movies: films, series: allShows, episodes: appearances)
     }
 
     private static func items(
         itemService: JellyfinItemServiceProtocol,
         userID: String,
-        personID: String,
+        personIDs: [String],
         type: ItemType,
         sortBy: String,
         sortOrder: String
     ) async -> [JellyfinItem] {
-        let query = ItemQuery(
+        var query = ItemQuery(
             includeItemTypes: [type],
             sortBy: sortBy,
             sortOrder: sortOrder,
-            limit: rowLimit,
-            personIDs: [personID],
+            limit: pageSize,
+            startIndex: 0,
+            personIDs: personIDs,
             // Asked for on the wire so the row limit is spent on titles the library actually holds.
             isMissing: type == .episode ? false : nil,
             // Card rows need image tags only; a tap re-fetches full fields in the detail view.
             fields: JellyfinEndpoint.homeRowFields
         )
-        let response = try? await itemService.getCollectionItems(userID: userID, query: query)
-        return presentable(response?.items ?? [])
+        var items: [JellyfinItem] = []
+        var seen = Set<String>()
+        while !Task.isCancelled,
+              let response = try? await itemService.getCollectionItems(userID: userID, query: query) {
+            let nextPage = response.items.filter { seen.insert($0.id).inserted }
+            guard !nextPage.isEmpty else { break }
+            items += nextPage
+            let offset = (query.startIndex ?? 0) + response.items.count
+            guard offset < response.totalRecordCount else { break }
+            query.startIndex = offset
+        }
+        return presentable(items)
     }
 
     /// "In Your Library" has to mean it. A server with "display missing episodes" on lists episodes
@@ -117,9 +355,76 @@ enum PersonLibrary {
     }
 
     /// Shared with PersonTMDBMatch so a Jellyfin person and a TMDB one are compared by the same rule.
-    static func normalized(_ value: String) -> String {
+    nonisolated static func normalized(_ value: String) -> String {
         value
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .folding(options: [.diacriticInsensitive, .caseInsensitive, .widthInsensitive], locale: nil)
+    }
+
+    nonisolated static func uniquePeople(_ people: [LibraryPerson]) -> [LibraryPerson] {
+        var seen = Set<String>()
+        return people.filter { !$0.id.isEmpty && seen.insert($0.id).inserted }
+    }
+
+    nonisolated static func preferred(_ people: [LibraryPerson], russian: Bool = PersonName.usesRussian) -> LibraryPerson? {
+        people.min { left, right in
+            let leftMatches = PersonName.isRussian(left.name) == russian
+            let rightMatches = PersonName.isRussian(right.name) == russian
+            if leftMatches != rightMatches { return leftMatches }
+            return (PersonName.key(left.name), left.id) < (PersonName.key(right.name), right.id)
+        }
+    }
+
+    static func searchAliasNames(itemService: JellyfinItemServiceProtocol, userID: String,
+                                 names: [String], excluding: [LibraryPerson]) async -> [LibraryPerson] {
+        var known = Set(excluding.flatMap(\.names).map(PersonName.key))
+        let terms = names.filter { name in
+            let key = PersonName.key(name)
+            return !key.isEmpty && known.insert(key).inserted
+        }.prefix(4)
+        return await withTaskGroup(of: [LibraryPerson].self) { group in
+            for name in terms {
+                let fetch: @MainActor @Sendable () async -> [LibraryPerson] = {
+                    let items = (try? await itemService.searchPersons(userID: userID, name: name,
+                                                                     limit: personCandidateLimit)) ?? []
+                    return items.map(LibraryPerson.init)
+                }
+                group.addTask { await fetch() }
+            }
+            var matches: [LibraryPerson] = []
+            for await people in group { matches += people }
+            return matches
+        }
+    }
+
+    /// External IDs outrank spelling. Birth dates plus equivalent spellings and exact, published
+    /// aliases can account for an unindexed local record when the candidate name is unambiguous.
+    nonisolated static func aliases(of seed: LibraryPerson?, in people: [LibraryPerson],
+                                   catalogID: PersonProviderIDs, names: [String],
+                                   birthDate: String? = nil) -> [LibraryPerson] {
+        let candidates = uniquePeople(people)
+        var matched = seed.map { [$0] } ?? []
+        let knownNames = Set(names.map(PersonName.key)).subtracting([""])
+        let knownDate = birthDate.map { String($0.prefix(10)) } ?? seed?.birthDate
+        for candidate in candidates where candidate.id != seed?.id {
+            let provider = candidate.identity
+            guard !provider.conflicts(with: catalogID),
+                  matched.allSatisfy({ !provider.conflicts(with: $0.identity) }) else { continue }
+            if provider.identifies(catalogID) || matched.contains(where: { provider.identifies($0.identity) }) {
+                matched.append(candidate)
+                continue
+            }
+            if let date = candidate.birthDate, let knownDate, date != knownDate { continue }
+            let exact = candidate.names.map(PersonName.key).first { knownNames.contains($0) }
+            if let exact, candidates.filter({ $0.names.map(PersonName.key).contains(exact) }).count == 1 {
+                matched.append(candidate)
+                continue
+            }
+            if let knownDate, knownDate == candidate.birthDate, let seed,
+               PersonName.romanKey(seed.name) == PersonName.romanKey(candidate.name) {
+                matched.append(candidate)
+            }
+        }
+        return matched
     }
 }

@@ -563,7 +563,7 @@ struct SettingsStores {
     /// domain is cleared on the way in as well as being throwaway: a previous reset may have left the
     /// migrations these inits run behind in it.
     static func factoryDefaults() -> SettingsStores? {
-        let name = "de.superuser404.Sodalite.factoryDefaults"
+        let name = "\(Bundle.main.bundleIdentifier ?? "de.superuser404.Sodalite").factoryDefaults"
         guard let scratch = UserDefaults(suiteName: name) else { return nil }
         scratch.removePersistentDomain(forName: name)
         return SettingsStores(store: scratch)

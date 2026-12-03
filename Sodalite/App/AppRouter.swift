@@ -144,7 +144,12 @@ struct AppRouter: View {
     var body: some View {
         ZStack {
             if appState.isAuthenticated {
+                #if os(iOS)
+                TabRootView(isPresentingAppCover: appState.isLoading || appState.isResolvingDeepLink
+                            || showWhatsNew || profileCover != nil || deepLinkPresentation != nil || nowPlaying.isPresented)
+                #else
                 TabRootView()
+                #endif
             } else {
                 Group {
                     if let server = launchPickerServer {
@@ -154,6 +159,9 @@ struct AppRouter: View {
                     }
                 }
                 .themedRootBackground()
+                #if os(iOS)
+                .environment(\.colorScheme, .dark)
+                #endif
             }
 
             // Now-Playing is surfaced in the Music tab + track tap (not a global bar, which covered detail action buttons); both bump the coordinator's presentation request, observed below.
@@ -162,6 +170,10 @@ struct AppRouter: View {
             if appState.isLoading {
                 SplashView()
                     .transition(.opacity)
+                    #if os(iOS)
+                    // Keep the outgoing splash above the destination until its opacity reaches zero.
+                    .zIndex(1)
+                    #endif
             }
 
             // Masks the stale detail view (~1-2s) between deep-link player dismiss and the new fullScreenCover sliding in.
@@ -173,6 +185,9 @@ struct AppRouter: View {
                             .tint(.white)
                     }
                     .transition(.opacity)
+                    #if os(iOS)
+                    .zIndex(2)
+                    #endif
             }
 
             // Topmost, splash included: with Local Network access off, every screen underneath is
@@ -184,20 +199,19 @@ struct AppRouter: View {
                     await recheckLocalNetworkAccess()
                 }
                 .transition(.opacity)
+                .zIndex(3)
             }
             #endif
         }
+        #if os(iOS)
+        .animation(.easeInOut(duration: 0.55), value: appState.isLoading)
+        #else
         .animation(.easeOut(duration: 0.4), value: appState.isLoading)
+        #endif
         .animation(.easeInOut(duration: 0.2), value: appState.isResolvingDeepLink)
         .animation(.easeInOut(duration: 0.2), value: appState.isLocalNetworkDenied)
-        // Trakt follows the active profile; a connected one syncs right away (rate-limited inside).
-        // onChange, not .task(id:): a task restarts whenever the router reappears under the player.
-        .onChange(of: appState.profileKey, initial: true) { _, key in
-            dependencies.trakt.activate(profile: key)
-            dependencies.trakt.sync()
-        }
         // Keyed on who is connected, not on the flag: a switch between two Seerr profiles keeps the flag true.
-        // onChange, not .task(id:), for the same reason as the Trakt hook above.
+        // A task would restart whenever the router reappears under the player.
         .onChange(of: seerrIdentityKey, initial: true) { _, identity in
             if identity != nil, appState.isSeerrConnected {
                 Task { await refreshPending() }
@@ -372,7 +386,6 @@ struct AppRouter: View {
             set: { if !$0 { nowPlaying.dismiss() } }
         )) {
             NowPlayingView(onClose: { nowPlaying.dismiss() })
-                .pausesAppBackgroundMotion()
         }
         // Background music is scoped to the active (server, user) session; stop it whenever that identity
         // changes (server switch, profile switch, active-server removal, logout). No-op when nothing is playing.
@@ -404,7 +417,6 @@ struct AppRouter: View {
             PINEntryView(mode: .unlock(reason: request.reason)) { unlocked in
                 dependencies.parentalGate.resolve(unlocked)
             }
-            .pausesAppBackgroundMotion()
         }
         .fullScreenCoverCompat(item: $profileCover) { cover in
             LaunchProfilePickerView(
@@ -429,7 +441,6 @@ struct AppRouter: View {
                 PINEntryView(mode: .unlock(reason: request.reason)) { unlocked in
                     dependencies.parentalGate.resolve(unlocked)
                 }
-                .pausesAppBackgroundMotion()
             }
         }
         // iOS profile badge: the picker as a cover, opened on purpose (context .chooser). Never over
@@ -608,7 +619,7 @@ struct AppRouter: View {
         #endif
     }
 
-    /// What a return to the front refreshes: the Catalog badge, Trakt, CloudKit, the live-stream sweep and
+    /// What a return to the front refreshes: the Catalog badge, CloudKit, the live-stream sweep and
     /// (iOS) the route. It runs off the UIApplication notification like the rest of `handleLifecycle`.
     /// A `.task(id: scenePhase)` re-ran all of it on every player dismissal and stayed silent for a
     /// foreground with the player up (SHELL-204).
@@ -618,7 +629,6 @@ struct AppRouter: View {
             #if os(iOS)
             await recheckLocalNetworkAccess()
             #endif
-            dependencies.trakt.sync()
             await refreshPending()
             await sweepOrphanedLiveStreams()
             await dependencies.cloudSync?.fetchNow()
@@ -651,7 +661,7 @@ struct AppRouter: View {
             rememberedCount: dependencies.listRememberedUsers(serverID: server.id).count
         )
         guard possible else { return }
-        PrivacyShield.raise(isSupporter: dependencies.storeKitService.isSupporter)
+        PrivacyShield.raise()
     }
     #endif
 
@@ -794,12 +804,6 @@ struct AppRouter: View {
     }
 
     private func performRestore() async {
-        // Fire-and-forget: StoreKit is independent of the Jellyfin restore and shouldn't block the splash; isSupporter starts cached and flips live.
-        Task { @MainActor in
-            await dependencies.storeKitService.refreshSupporterStatus()
-            await dependencies.storeKitService.loadProducts()
-        }
-
         // Restore policy (pointer repair, default-server promotion, migrations, launch routing) lives in SessionRestorer; this view only maps the outcome onto AppState + picker state.
         let outcome = SessionRestorer(env: dependencies).restore()
         let syncSeerr: Bool
@@ -820,9 +824,8 @@ struct AppRouter: View {
         // AFTER the AppState flip so TabRootView mounts under the splash and loads concurrently with
         // the probe.
         //
-        // Fire-and-forget, like the StoreKit refresh above and for the same reason (Sodalite#122).
-        // It makes a live request, and a secondary service must never be able to hold the splash for
-        // a primary one's launch: a LAN-only Seerr off the home network used to park the brand
+        // The live request runs independently of the splash (Sodalite#122).
+        // A LAN-only Seerr off the home network used to park the brand
         // screen for a full thirty second timeout before the tab bar existed. Catalog already reacts
         // to the connection landing late, since it keys on `appState.isSeerrConnected`.
         Task { @MainActor in

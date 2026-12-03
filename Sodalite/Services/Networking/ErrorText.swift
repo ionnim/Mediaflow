@@ -17,7 +17,7 @@ enum ErrorText {
     /// A sentence for the viewer.
     ///
     /// Our own types answer through `LocalizedError`. Foreign ones (Foundation, AVFoundation,
-    /// StoreKit, CloudKit) carry an OS-localized `localizedDescription` and keep it, since the system
+    /// CloudKit) carry an OS-localized `localizedDescription` and keep it, since the system
     /// translates those into the device's language and describes the failure better than a generic
     /// line would. Anything that arrives with neither gets the generic line: it is the one case where
     /// saying less is saying more, because the alternative names a Swift type at the viewer.

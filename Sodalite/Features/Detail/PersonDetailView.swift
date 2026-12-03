@@ -33,11 +33,33 @@ struct PersonDetailView: View {
     @State private var viewModel: PersonDetailViewModel?
 
     @State private var navigateToJellyfinItem: JellyfinItem?
-    @State private var navigateToSeerrMedia: SeerrMedia?
+    @State private var navigateToCredit: PersonFilmographyEntry?
+
+    #if os(iOS)
+    @Environment(\.pageBackground) private var pageBackground
+    @Environment(\.verticalSizeClass) private var vSizeClass
+    @Environment(\.detailCoverStack) private var coverStack
+    @State private var showsBiography = false
+    @State private var selectedShelf: LibraryShelf?
+
+    private enum LibraryShelf: String, Identifiable {
+        case movies, series
+
+        var id: Self { self }
+        var title: LocalizedStringKey { self == .movies ? "search.mobile.movies" : "search.mobile.shows" }
+    }
+    #endif
 
     private var metrics: LayoutMetrics { LayoutMetrics.current(hSizeClass) }
-    private var contentInset: CGFloat { hSizeClass == .compact ? metrics.gridInset : 80 }
+    private var contentInset: CGFloat {
+        #if os(iOS)
+        metrics.rowInset
+        #else
+        hSizeClass == .compact ? metrics.gridInset : 80
+        #endif
+    }
 
+    #if !os(iOS)
     /// Adaptive on every tier, the same definition the catalog grid uses: five fixed 220pt columns
     /// left a third of a 4K row empty, adaptive fills it (six 233pt columns on tvOS, measured), and
     /// an iPad in portrait still wraps to what it fits.
@@ -48,24 +70,191 @@ struct PersonDetailView: View {
             spacing: metrics.gridSpacing
         )]
     }
+    #endif
 
     var body: some View {
-        content
-            .themedStaticBackground()
-            .hidesShellTabBar()
+        page
         .navigationDestination(item: $navigateToJellyfinItem) { item in
             DetailRouterView(item: item)
                 .detailCoverPush()
         }
-        .navigationDestination(item: $navigateToSeerrMedia) { media in
-            CatalogDetailView(media: media)
+        .navigationDestination(item: $navigateToCredit) { credit in
+            creditDetail(credit)
                 .detailCoverPush()
         }
+        #if os(iOS)
+        .navigationDestination(item: $selectedShelf) { shelf in
+            if let viewModel {
+                MobileJellyfinShelfPage(
+                    title: Text(shelf.title),
+                    items: shelf == .movies ? viewModel.library.movies : viewModel.library.series,
+                    imageURL: posterURL
+                )
+                .detailCoverPush(hidesTabBar: false)
+            }
+        }
+        .sheet(isPresented: $showsBiography) {
+            if let biography = viewModel?.profile?.biography {
+                PersonBiographySheet(biography: biography)
+            }
+        }
+        #endif
+        .environment(\.serverSession, session)
         .task { await bootstrap() }
     }
 
     @ViewBuilder
-    private var content: some View {
+    private var page: some View {
+        #if os(iOS)
+        mobilePage
+        #else
+        desktopPage
+            .themedStaticBackground()
+            .hidesShellTabBar()
+        #endif
+    }
+
+    #if os(iOS)
+    private var mobilePage: some View {
+        GeometryReader { geometry in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    mobileHeader(width: geometry.size.width, topInset: geometry.safeAreaInsets.top)
+
+                    if let viewModel, !viewModel.isLoading {
+                        if let errorMessage = viewModel.errorMessage {
+                            errorState(message: errorMessage)
+                                .padding(.top, 24)
+                        } else {
+                            VStack(alignment: .leading, spacing: 24) {
+                                if let biography = viewModel.profile?.biography, !biography.isEmpty {
+                                    biographyPreview(biography)
+                                }
+                                librarySections(viewModel.library)
+                                filmographyContent(viewModel)
+                            }
+                            .padding(.top, 16)
+                        }
+                    } else {
+                        ProgressView()
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 24)
+                    }
+                }
+                .padding(.bottom, 28)
+            }
+            .scrollIndicators(.hidden)
+            .scrollEdgeEffectHidden(true, for: .top)
+            .ignoresSafeArea(.container, edges: .top)
+            .overlay(alignment: .topLeading) {
+                if coverStack?.isPushed != false {
+                    Button { dismiss() } label: {
+                        TitleDetailCircle(symbol: "chevron.backward", diameter: 44, font: .title3.weight(.medium))
+                    }
+                    .detailArtworkGlass()
+                    .accessibilityLabel(Text("common.back"))
+                    .padding(.leading, contentInset)
+                    .padding(.top, 4)
+                }
+            }
+        }
+        .background { pageBackground.ignoresSafeArea() }
+        .toolbar(.hidden, for: .navigationBar)
+        .restoresEdgeSwipeBack(takesPriorityOverScrolling: true)
+        .accessibilityAction(.escape) { dismiss() }
+    }
+
+    private func mobileHeader(width: CGFloat, topInset: CGFloat) -> some View {
+        let portrait = hSizeClass == .compact && vSizeClass != .compact
+        let height = portrait ? width * 1.48 : min(450, width * 0.53)
+        let profile = viewModel?.profile
+
+        return HStack(alignment: .center, spacing: 14) {
+            Text(verbatim: displayName(profile))
+                .font(.largeTitle.bold())
+                .lineLimit(2)
+                .minimumScaleFactor(0.75)
+                .foregroundStyle(.white)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("person-detail.heading")
+
+            if let viewModel, profile?.jellyfinPersonID != nil {
+                Button { Task { await viewModel.toggleFavorite() } } label: {
+                    TitleDetailCircle(symbol: viewModel.isFavorite ? "heart.fill" : "heart", diameter: 44)
+                }
+                .detailArtworkGlass()
+                .disabled(viewModel.isUpdatingFavorite)
+                .accessibilityLabel(Text(viewModel.isFavorite ? "detail.unfavorite" : "detail.favorite"))
+                .accessibilityIdentifier("person-detail.favorite")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, contentInset)
+        .padding(.top, topInset + 54)
+        .padding(.bottom, 16)
+        .frame(minHeight: height, alignment: .bottomLeading)
+        .background {
+            GeometryReader { geometry in
+                let artworkWidth = portrait ? width : min(width * 0.58, geometry.size.height)
+                let catalogPortrait = catalogPhotoURL(profile)
+                let libraryPortrait = libraryPhotoURL(profile, maxWidth: ImageWidth.fullBleed)
+                AsyncCachedImage(
+                    url: catalogPortrait ?? libraryPortrait,
+                    fallbackURL: catalogPortrait != nil ? libraryPortrait : nil
+                ) { image in
+                    image.resizable().scaledToFill()
+                        .frame(width: artworkWidth, height: geometry.size.height, alignment: .top)
+                        .clipped()
+                } placeholder: {
+                    Color.Theme.surface.overlay {
+                        Image(systemName: "person.fill")
+                            .font(.system(size: 72))
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                .frame(width: artworkWidth, height: geometry.size.height)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .background(Color(white: 0.12))
+                .overlay {
+                    if !portrait {
+                        LinearGradient(colors: [Color(white: 0.12), .clear], startPoint: .center, endPoint: .trailing)
+                    }
+                }
+                .overlay(alignment: .bottom) {
+                    LinearGradient(colors: [.clear, .black.opacity(0.82)], startPoint: .top, endPoint: .bottom)
+                        .frame(height: min(164, geometry.size.height * 0.5))
+                }
+            }
+            .accessibilityHidden(true)
+            .allowsHitTesting(false)
+        }
+    }
+
+    private func biographyPreview(_ biography: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("person.biography")
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+            HStack(alignment: .bottom, spacing: 10) {
+                Text(verbatim: biography)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button { showsBiography = true } label: {
+                    Text("detail.title.more")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 34)
+                        .glassEffect(.regular.interactive(), in: .capsule)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("person-detail.biography")
+            }
+        }
+        .padding(.horizontal, contentInset)
+    }
+    #else
+    @ViewBuilder
+    private var desktopPage: some View {
         if let viewModel, !viewModel.isLoading {
             if let errorMessage = viewModel.errorMessage {
                 errorState(message: errorMessage)
@@ -108,18 +297,7 @@ struct PersonDetailView: View {
                 // focused card can grow into the margin instead of being clipped by it.
                 librarySections(viewModel.library)
 
-                switch viewModel.filmographyState {
-                case .loaded:
-                    filmographySection(viewModel.filmography)
-                        .padding(.horizontal, contentInset)
-                case .unavailable(let message):
-                    filmographyNotice(message)
-                        .padding(.horizontal, contentInset)
-                // With no Seerr there is no filmography to be missing, so the heading goes too
-                // rather than reporting an empty one.
-                case .hidden:
-                    EmptyView()
-                }
+                filmographyContent(viewModel)
             }
             .padding(.vertical, hSizeClass == .compact ? 24 : 60)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -129,7 +307,10 @@ struct PersonDetailView: View {
     private func header(_ profile: PersonProfile?) -> some View {
         // Compact stacks the photo above the name so neither gets squeezed on a phone; wider tiers keep the side-by-side hero.
         let photoSide: CGFloat = hSizeClass == .compact ? 140 : 200
-        let photo = AsyncCachedImage(url: photoURL(profile)) { image in
+        let catalogPortrait = catalogPhotoURL(profile)
+        let libraryPortrait = libraryPhotoURL(profile)
+        let photo = AsyncCachedImage(url: catalogPortrait ?? libraryPortrait,
+                                     fallbackURL: catalogPortrait != nil ? libraryPortrait : nil) { image in
             image
                 .resizable()
                 .aspectRatio(contentMode: .fill)
@@ -173,16 +354,21 @@ struct PersonDetailView: View {
             }
         }
     }
+    #endif
 
     /// The person's own titles, above the filmography because a title already in the library beats
     /// one that would have to be requested. Each row appears only when it has something to show.
     @ViewBuilder
     private func librarySections(_ library: PersonLibraryResults) -> some View {
+        #if os(iOS)
+        if !library.movies.isEmpty { mobileLibraryRow(.movies, items: library.movies) }
+        if !library.series.isEmpty { mobileLibraryRow(.series, items: library.series) }
+        #else
         if !library.movies.isEmpty {
             HorizontalMediaRow(
                 title: "person.library.movies",
                 items: library.movies,
-                imageURLProvider: { dependencies.jellyfinImageService.posterURL(for: $0) },
+                imageURLProvider: posterURL,
                 onItemSelected: { navigateToJellyfinItem = $0 },
                 inset: contentInset
             )
@@ -191,7 +377,7 @@ struct PersonDetailView: View {
             HorizontalMediaRow(
                 title: "person.library.series",
                 items: library.series,
-                imageURLProvider: { dependencies.jellyfinImageService.posterURL(for: $0) },
+                imageURLProvider: posterURL,
                 onItemSelected: { navigateToJellyfinItem = $0 },
                 inset: contentInset
             )
@@ -210,9 +396,76 @@ struct PersonDetailView: View {
                 inset: contentInset
             )
         }
+        #endif
     }
 
-    private func filmographySection(_ filmography: [SeerrMedia]) -> some View {
+    #if os(iOS)
+    private func mobileLibraryRow(_ shelf: LibraryShelf, items: [JellyfinItem]) -> some View {
+        HorizontalMediaRow(
+            title: shelf.title,
+            items: items,
+            imageURLProvider: posterURL,
+            onItemSelected: { navigateToJellyfinItem = $0 },
+            presentation: .artworkOnly,
+            onOpenSection: { selectedShelf = shelf }
+        )
+    }
+    #endif
+
+    @ViewBuilder
+    private func filmographyContent(_ viewModel: PersonDetailViewModel) -> some View {
+        switch viewModel.filmographyState {
+        case .loaded:
+            filmographySection(viewModel.filmography)
+        case .unavailable(let message):
+            filmographyNotice(message)
+                .padding(.horizontal, contentInset)
+        case .hidden:
+            EmptyView()
+        }
+    }
+
+    @ViewBuilder
+    private func filmographySection(_ filmography: [PersonFilmographyEntry]) -> some View {
+        #if os(iOS)
+        if filmography.isEmpty {
+            filmographyNotice(String(localized: "person.noTitles"))
+                .padding(.horizontal, contentInset)
+        } else {
+            let title = Text("person.filmography")
+            VStack(alignment: .leading, spacing: 9) {
+                NavigationLink {
+                    MobileHomeArtworkGrid(title: title, style: .poster) { size in
+                        ForEach(filmography) { credit in
+                            NavigationLink {
+                                creditDetail(credit).detailCoverPush()
+                            } label: {
+                                creditCard(credit, isFocused: false, presentation: .artworkOnly, size: size)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .detailCoverPush(hidesTabBar: false)
+                } label: {
+                    MediaRowHeading(title: title, showsChevron: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, contentInset)
+
+                RowScrollView(leading: contentInset, trailing: contentInset, vertical: 2) {
+                    LazyHStack(spacing: metrics.itemSpacing) {
+                        ForEach(filmography.prefix(MobileBrowse.posterPreviewLimit)) { credit in
+                            FocusableCard(action: { navigateToCredit = credit }, exposesButtonSemantics: true) { focused in
+                                creditCard(credit, isFocused: focused, presentation: .artworkOnly)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        #else
         VStack(alignment: .leading, spacing: 16) {
             Text("person.filmography")
                 .font(.title3)
@@ -234,18 +487,55 @@ struct PersonDetailView: View {
             } else {
                 // .leading so a short last row keeps the left edge the rows above have.
                 LazyVGrid(columns: columns, alignment: .leading, spacing: metrics.gridSpacing) {
-                    // stableKey, not Identifiable's id: a filmography mixes
-                    // movie and tv credits whose TMDB ids can collide.
-                    ForEach(filmography, id: \.stableKey) { media in
+                    ForEach(filmography) { credit in
                         FocusableCard {
-                            handleTap(media)
+                            navigateToCredit = credit
                         } content: { focused in
-                            SeerrMediaCard(media: media, isFocused: focused)
+                            creditCard(credit, isFocused: focused, presentation: .standard)
                         }
                     }
                 }
             }
         }
+        .padding(.horizontal, contentInset)
+        #endif
+    }
+
+    @ViewBuilder
+    private func creditCard(
+        _ credit: PersonFilmographyEntry,
+        isFocused: Bool,
+        presentation: MediaCardPresentation,
+        size: CGSize? = nil
+    ) -> some View {
+        switch credit {
+        case .library(let item):
+            let poster = posterURL(item)
+            MediaCard(item: item, imageURL: poster, isFocused: isFocused,
+                      presentation: presentation, artworkSize: size)
+                .overlay(alignment: .bottom) {
+                    if poster == nil, presentation == .artworkOnly {
+                        posterPlaceholderTitle(item.name)
+                    }
+                }
+        case .catalog(let media):
+            SeerrMediaCard(media: media, isFocused: isFocused, presentation: presentation, artworkWidth: size?.width)
+                .overlay(alignment: .bottom) {
+                    if media.posterPath == nil, presentation == .artworkOnly {
+                        posterPlaceholderTitle(media.displayTitle)
+                    }
+                }
+        }
+    }
+
+    private func posterPlaceholderTitle(_ name: String) -> some View {
+        Text(verbatim: name)
+            .font(.caption.weight(.medium))
+            .foregroundStyle(.white.opacity(0.9))
+            .multilineTextAlignment(.center)
+            .lineLimit(3)
+            .padding(8)
+            .accessibilityHidden(true)
     }
 
     /// Seerr is connected and still had nothing to give. Naming the reason keeps the page from
@@ -299,16 +589,20 @@ struct PersonDetailView: View {
         profile?.name ?? (personName.isEmpty ? " " : personName)
     }
 
-    /// TMDB portrait when Seerr supplied the profile, else Jellyfin's own person image. The 140pt
-    /// phone hero at 3x is the widest of the tiers, which is what `ImageWidth.avatar` is cut to.
-    private func photoURL(_ profile: PersonProfile?) -> URL? {
-        if let path = profile?.tmdbProfilePath {
-            return SeerrImageURL.profile(path: path, size: .h632)
-        }
-        guard let id = profile?.jellyfinPersonID else { return nil }
+    private func catalogPhotoURL(_ profile: PersonProfile?) -> URL? {
+        dependencies.seerrImageURLs.profile(path: profile?.tmdbProfilePath, size: .h632)
+    }
+
+    private func libraryPhotoURL(_ profile: PersonProfile?, maxWidth: Int = ImageWidth.avatar) -> URL? {
+        guard let id = profile?.jellyfinPhotoID else { return nil }
         return dependencies.jellyfinImageService.personImageURL(
-            personID: id, tag: profile?.jellyfinImageTag, maxWidth: ImageWidth.avatar, serverID: session.server?.id
+            personID: id, tag: profile?.jellyfinImageTag, maxWidth: maxWidth, serverID: session.server?.id
         )
+    }
+
+    private func posterURL(_ item: JellyfinItem) -> URL? {
+        let sourced = session.server.map { item.stamped(serverID: $0.id) } ?? item
+        return dependencies.jellyfinImageService.posterURL(for: sourced)
     }
 
     private func initials(_ profile: PersonProfile?) -> String { displayName(profile).profileInitials }
@@ -323,7 +617,8 @@ struct PersonDetailView: View {
             searchService: dependencies.seerrSearchService,
             // Deliberately not tied to the Catalog tab: hiding it silently dropped the filmography, which read as a missing feature (Sodalite#143).
             isSeerrConnected: appState.isSeerrConnected,
-            userID: sessionUserID
+            userID: sessionUserID,
+            serverID: session.server?.id ?? ""
         )
         viewModel = vm
         await reload()
@@ -338,19 +633,60 @@ struct PersonDetailView: View {
         )
     }
 
-    /// Owned in Jellyfin routes to play; else to Seerr request. The library lookup runs only when Seerr marks the title available, so non-owned titles skip the query.
-    private func handleTap(_ media: SeerrMedia) {
-        Task {
+    @ViewBuilder
+    private func creditDetail(_ credit: PersonFilmographyEntry) -> some View {
+        switch credit {
+        case .library(let item):
+            DetailRouterView(item: item)
+        case .catalog(let media):
             let status = media.mediaInfo?.status
-            if status == .available || status == .partiallyAvailable,
-               let userID = sessionUserID,
-               let item = try? await session.itemService.findByTmdbID(
-                   userID: userID, tmdbID: media.id, searchTerm: media.displayTitle
-               ) {
-                navigateToJellyfinItem = item
-                return
-            }
-            navigateToSeerrMedia = media
+            CatalogDetailView(media: media, opensLibraryDetail: status == .available || status == .partiallyAvailable)
         }
     }
 }
+
+#if os(iOS)
+private struct PersonBiographySheet: View {
+    let biography: String
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.horizontalSizeClass) private var hSizeClass
+
+    var body: some View {
+        let inset = LayoutMetrics.current(hSizeClass).rowInset
+        VStack(spacing: 0) {
+            Text("person.biography")
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .padding(.horizontal, 52)
+                .overlay(alignment: .trailing) {
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark")
+                            .font(.headline)
+                            .frame(width: 44, height: 44)
+                            .glassEffect(.regular.interactive(), in: .circle)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text("common.close"))
+                }
+                .padding(.horizontal, inset)
+                .padding(.top, 16)
+
+            ScrollView {
+                Text(verbatim: biography)
+                    .lineSpacing(4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, inset)
+                    .padding(.vertical, 16)
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("person-detail.full-biography")
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .presentationBackground(.ultraThinMaterial)
+    }
+}
+#endif

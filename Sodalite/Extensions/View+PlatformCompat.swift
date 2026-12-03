@@ -50,10 +50,7 @@ extension View {
         #endif
     }
 
-    /// For a tab page whose scroll view starts right under the iPhone's floating corner chrome
-    /// (TabRootView.scrollsUnderChrome): the page itself reaches the top of the screen, and only the
-    /// scroll CONTENT starts below the chrome, so rows scroll up through the band behind the badge
-    /// and buttons and blur out there instead of being cut at a line.
+    /// Inset the scroll content beneath a floating iPhone header so rows can travel behind it.
     func scrollsUnderShellChrome() -> some View {
         modifier(ScrollsUnderShellChrome())
     }
@@ -376,24 +373,13 @@ extension EnvironmentValues {
 }
 
 private struct ScrollsUnderShellChrome: ViewModifier {
-    #if os(iOS)
-    @Environment(\.horizontalSizeClass) private var hSizeClass
-    #endif
-
     func body(content: Content) -> some View {
         #if os(iOS)
-        if hSizeClass == .compact {
-            // An empty bar the height of the chrome: it insets the content, and it is what the
-            // system's own scroll edge effect blurs under, which stays invisible while nothing is
-            // beneath it (a material band of our own showed as a grey strip at rest).
-            content
-                .safeAreaBar(edge: .top) {
-                    Color.clear.frame(height: TabRootView.gearChromeHeight)
-                }
-                .scrollEdgeEffectStyle(.soft, for: .top)
-        } else {
-            content
-        }
+        content
+            .safeAreaBar(edge: .top) {
+                Color.clear.frame(height: TabRootView.profileChromeHeight)
+            }
+            .scrollEdgeEffectStyle(.soft, for: .top)
         #else
         content
         #endif

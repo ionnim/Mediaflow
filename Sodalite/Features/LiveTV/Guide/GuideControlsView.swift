@@ -11,45 +11,71 @@ struct GuideControlsView: View {
     /// the focus the system restores when the player closes.
     var isFocusable: Bool = true
 
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    #else
     @State private var isSearching = false
     @State private var isPickingGenre = false
 
     /// `detailCover` takes an Identifiable item; the search cover carries no payload of its own.
     private struct SearchRequest: Identifiable { let id = "guide.search" }
+    #endif
 
     var body: some View {
+        #if os(iOS)
+        let inset = LayoutMetrics.current(sizeClass).gridInset
+        GeometryReader { area in
+            ScrollView(.horizontal) {
+                controls
+                    .frame(minWidth: max(0, area.size.width - 2 * inset))
+                    .padding(.horizontal, inset)
+                    .frame(height: metrics.controlsHeight)
+            }
+            .scrollIndicators(.hidden)
+        }
+        .frame(height: metrics.controlsHeight)
+        #else
+        controls
+            .padding(.horizontal, 40)
+            .frame(height: metrics.controlsHeight)
+            .detailCover(item: searchBinding) { _ in
+                GuideSearchCover(model: model, tint: tint)
+            }
+            .menuPresentation(isPresented: $isPickingGenre) {
+                GuideGenrePicker(genres: model.genres, tint: tint)
+            }
+        #endif
+    }
+
+    private var controls: some View {
         HStack(spacing: 12) {
             filterChips
             Spacer(minLength: 20)
             timeTargets
         }
-        .padding(.horizontal, 40)
-        .frame(height: metrics.controlsHeight)
-        .detailCover(item: searchBinding) { _ in
-            GuideSearchCover(model: model, tint: tint)
-        }
-        .menuPresentation(isPresented: $isPickingGenre) {
-            GuideGenrePicker(genres: model.genres, tint: tint)
-        }
     }
 
+    #if !os(iOS)
     private var searchBinding: Binding<SearchRequest?> {
         Binding(
             get: { isSearching ? SearchRequest() : nil },
             set: { isSearching = $0 != nil })
     }
+    #endif
 
     @ViewBuilder
     private var filterChips: some View {
-        GuideChip(title: Text("livetv.guide.filter.favorites"),
-                  isOn: model.filter.favoritesOnly,
-                  tint: tint, isFocusable: isFocusable) {
-            var next = model.filter
-            next.favoritesOnly.toggle()
-            Task { await model.apply(filter: next) }
+        if model.hasExternalChannels {
+            GuideChip(title: Text("livetv.guide.filter.favorites"),
+                      isOn: model.filter.favoritesOnly,
+                      tint: tint, isFocusable: isFocusable) {
+                var next = model.filter
+                next.favoritesOnly.toggle()
+                Task { await model.apply(filter: next) }
+            }
         }
 
-        ForEach(GuideFilter.Category.allCases) { category in
+        ForEach(GuideFilter.Category.available(hasExternalChannels: model.hasExternalChannels)) { category in
             GuideChip(title: Text(category.titleKey),
                       isOn: model.filter.category == category,
                       tint: tint, isFocusable: isFocusable) {
@@ -61,6 +87,7 @@ struct GuideControlsView: View {
             }
         }
 
+        #if !os(iOS)
         // Verbatim for the same reason as the search chip: an EPG genre is server data (#182).
         GuideChip(title: model.genres.filter.chipLabel.map { Text(verbatim: $0) }
                     ?? Text("livetv.guide.filter.genre"),
@@ -68,6 +95,7 @@ struct GuideControlsView: View {
                   tint: tint, isFocusable: isFocusable) {
             isPickingGenre = true
         }
+        #endif
 
         if model.hasRadioChannels {
             GuideChip(title: Text("livetv.guide.filter.radio"),
@@ -79,6 +107,7 @@ struct GuideControlsView: View {
             }
         }
 
+        #if !os(iOS)
         // Text(verbatim:), NOT LocalizedStringKey(model.searchText): a runtime string wrapped in a
         // key is looked up in the catalog, so a search for "ARD" would render whatever "ARD"
         // happens to translate to, or the raw key when it misses.
@@ -89,6 +118,7 @@ struct GuideControlsView: View {
                   tint: tint, isFocusable: isFocusable) {
             isSearching = true
         }
+        #endif
     }
 
     @ViewBuilder
@@ -146,13 +176,13 @@ private struct GuideChip: View {
             .font(.caption)
             .fontWeight(.semibold)
             .lineLimit(1)
-            .foregroundStyle(focused ? Color.black : .white)
+            .foregroundStyle(focused ? Color.black : .primary)
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
             .background(
                 Capsule().fill(focused
                     ? AnyShapeStyle(tint)
-                    : AnyShapeStyle(isOn ? tint.opacity(0.24) : Color.white.opacity(0.10)))
+                    : AnyShapeStyle(isOn ? tint.opacity(0.24) : Color.primary.opacity(0.10)))
             )
             .overlay(
                 Capsule().strokeBorder(isOn ? tint : Color.clear, lineWidth: focused ? 0 : 2)
@@ -164,6 +194,7 @@ private struct GuideChip: View {
     }
 }
 
+#if !os(iOS)
 /// Channel search. Typing narrows the grid live, so dismissing leaves the filter in place and the
 /// chip shows the active query.
 private struct GuideSearchCover: View {
@@ -183,7 +214,7 @@ private struct GuideSearchCover: View {
                 .font(.title3)
                 .verbatimTextEntry()
                 .padding(16)
-                .background(RoundedRectangle(cornerRadius: 12).fill(Color.Theme.surfaceElevated))
+                .background(Color.primary.opacity(0.10), in: .rect(cornerRadius: 12))
                 .focused($fieldFocused)
                 .onChange(of: text) { _, newValue in
                     model.apply(searchText: newValue)
@@ -211,3 +242,4 @@ private struct GuideSearchCover: View {
         }
     }
 }
+#endif

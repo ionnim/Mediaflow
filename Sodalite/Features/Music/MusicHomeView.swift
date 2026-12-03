@@ -107,8 +107,15 @@ struct MusicHomeView: View {
     }
 
     private var tint: Color {
-        dependencies.appearancePreferences.effectiveTint(
-            isSupporter: dependencies.storeKitService.isSupporter)
+        dependencies.appearancePreferences.effectiveTint
+    }
+
+    private var showsLoadingAlbums: Bool {
+        #if os(iOS)
+        viewModel.isLoading || (source != nil && rememberedLoadedFor != appState.profileKey)
+        #else
+        viewModel.isLoading
+        #endif
     }
 
     private func load() async {
@@ -137,6 +144,9 @@ struct MusicHomeView: View {
                                        value: dependencies.musicPlaybackCoordinator.currentItem?.id)
                     }
                     gridContent
+                    #if os(iOS)
+                        .mobileLoadingTransition(showsLoadingAlbums)
+                    #endif
                 }
             }
             .drivesShellBar()
@@ -173,11 +183,27 @@ struct MusicHomeView: View {
 
     @ViewBuilder
     private var gridContent: some View {
-        if viewModel.isLoading {
+        let metrics = LayoutMetrics.current(hSizeClass)
+        let columns = [GridItem(.adaptive(minimum: metrics.gridColumnMinimum(
+            cardScale: dependencies.appearancePreferences.cardScale)), spacing: metrics.gridSpacing)]
+        if showsLoadingAlbums {
+            #if os(iOS)
+            LazyVGrid(columns: columns, spacing: gridRowSpacing) {
+                ForEach(0..<15, id: \.self) { _ in
+                    PlaceholderCard(style: .square, isFocused: false)
+                }
+            }
+            .padding(.horizontal, metrics.gridInset)
+            .padding(.vertical, hSizeClass == .compact ? 24 : 40)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text("catalog.request.loadingTitle"))
+            .transition(.asymmetric(insertion: .identity, removal: .opacity))
+            #else
             // .focusable so the tab keeps a focus target while loading; without one tvOS bounces focus to the previous tab.
             ProgressView()
                 .frame(maxWidth: .infinity, minHeight: 400)
                 .focusableSurface()
+            #endif
         } else if let error = viewModel.displayedError {
             VStack(spacing: 12) {
                 Image(systemName: "exclamationmark.triangle")
@@ -211,14 +237,7 @@ struct MusicHomeView: View {
             .frame(maxWidth: .infinity, minHeight: 400)
             .focusableSurface()
         } else {
-            let metrics = LayoutMetrics.current(hSizeClass)
-            LazyVGrid(columns: [
-                GridItem(
-                    .adaptive(minimum: metrics.gridColumnMinimum(
-                        cardScale: dependencies.appearancePreferences.cardScale)),
-                    spacing: metrics.gridSpacing
-                )
-            ], spacing: gridRowSpacing) {
+            LazyVGrid(columns: columns, spacing: gridRowSpacing) {
                 ForEach(viewModel.albums) { album in
                     Button {
                         selectedAlbum = album
@@ -236,6 +255,9 @@ struct MusicHomeView: View {
             }
             .padding(.horizontal, metrics.gridInset)
             .padding(.vertical, hSizeClass == .compact ? 24 : 40)
+            #if os(iOS)
+            .transition(.asymmetric(insertion: .opacity, removal: .identity))
+            #endif
         }
     }
 

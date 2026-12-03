@@ -69,6 +69,7 @@ struct MediaCastRow: View {
     /// (Sodalite#146 round 2). Left nil the row behaves exactly as it did, which is what every
     /// caller outside the detail pages wants.
     var focusedID: FocusState<String?>.Binding? = nil
+    var subtitle: LocalizedStringKey? = nil
     var onSelect: ((CastMember) -> Void)? = nil
 
     @Environment(\.horizontalSizeClass) private var hSizeClass
@@ -78,9 +79,7 @@ struct MediaCastRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let title {
-                Text(title)
-                    .font(.title3)
-                    .fontWeight(.semibold)
+                MediaRowHeading(title: Text(title), subtitle: subtitle)
                     .padding(.horizontal, rowInset)
             }
 
@@ -123,7 +122,7 @@ struct MediaCastRow: View {
     }
 }
 
-private struct MediaCastCard: View {
+struct MediaCastCard: View {
     let member: CastMember
     let portrait: CGFloat
     let labelWidth: CGFloat

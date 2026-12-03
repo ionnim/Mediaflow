@@ -132,6 +132,10 @@ final class MusicPlaybackCoordinator {
         // An empty queue would present a stuck "Nothing Playing" player (dismiss onChange never fires
         // since currentItem never changes). Reachable via album views whose getSongs failed into [].
         guard !items.isEmpty else { return }
+        #if os(iOS)
+        // The mini-player owns the same engine. Finish its reporting before music replaces it.
+        MobilePlayerCoordinator.shared.close()
+        #endif
         reportStopped()
         self.contextTitle = contextTitle
         queue = items

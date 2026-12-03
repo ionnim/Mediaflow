@@ -95,9 +95,14 @@ struct HomeCustomizeView: View {
     // MARK: - Header
 
     private var header: some View {
-        HStack(alignment: .top) {
+        #if os(iOS)
+        let title: LocalizedStringKey = "settings.mobile.library.customize"
+        #else
+        let title: LocalizedStringKey = "home.customize.title"
+        #endif
+        return HStack(alignment: .top) {
             VStack(alignment: .leading, spacing: 8) {
-                Text("home.customize.title")
+                Text(title)
                     .font(.title3)
                     .fontWeight(.semibold)
 
@@ -353,12 +358,10 @@ struct HomeCustomizeView: View {
                 rowBody(config, isFocused: isFocused, isEnabled: true)
             }
 
-            if config.isRenamable {
-                RowRenameButton {
-                    movingID = nil
-                    movingLibrary = nil
-                    renaming = HomeRowRenameTarget(id: config.id)
-                }
+            RowRenameButton {
+                movingID = nil
+                movingLibrary = nil
+                renaming = HomeRowRenameTarget(id: config.id)
             }
 
             RowToggleButton(isOn: true) {
@@ -442,20 +445,14 @@ struct HomeCustomizeView: View {
         configs
             .filter(\.isEnabled)
             .filter { !(mergeCWNextUp && $0.type == .nextUp) }
-            .filter { !hidesWithItsLibrary($0) && !hidesWithoutTrakt($0) }
+            .filter { !hidesWithItsLibrary($0) }
             .sorted { $0.sortOrder < $1.sortOrder }
     }
 
     private var disabledRows: [HomeRowConfig] {
         configs.filter {
             !$0.isEnabled && !(mergeCWNextUp && $0.type == .nextUp) && !hidesWithItsLibrary($0)
-                && !hidesWithoutTrakt($0)
         }
-    }
-
-    /// A build without a Trakt app has no way to fill these rows, so they are not offered.
-    private func hidesWithoutTrakt(_ config: HomeRowConfig) -> Bool {
-        config.type.isTraktRow && !TraktConfig.isAvailable
     }
 
     /// A "Latest in X" row leaves the list while its library is hidden, and comes back as it was.
@@ -864,9 +861,11 @@ extension HomeRowConfig {
             )
         }
         // Backfill newly-added static row types (never libraryLatest).
+        var nextOrder = (result.map(\.sortOrder).max() ?? -1) + 1
         for type in HomeRowType.allCases where type != .libraryLatest
             && !result.contains(where: { $0.type == type }) {
-            result.append(HomeRowConfig(type: type, isEnabled: type.defaultEnabled, sortOrder: result.count))
+            result.append(HomeRowConfig(type: type, isEnabled: type.defaultEnabled, sortOrder: nextOrder))
+            nextOrder += 1
         }
         return result
     }

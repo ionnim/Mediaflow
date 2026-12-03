@@ -7,6 +7,27 @@ enum MediaCardStyle: Sendable {
 
 }
 
+enum MediaCardPresentation: Sendable {
+    case standard, artworkWithBadges, artworkOnly, imageOnly
+
+    func scale(for style: MediaCardStyle, cardScale: CGFloat) -> CGFloat {
+        switch self {
+        case .artworkOnly, .artworkWithBadges:
+            #if os(iOS)
+            if style == .poster { return 1 }
+            #endif
+            return cardScale * 1.25
+        case .standard, .imageOnly:
+            return cardScale
+        }
+    }
+    var showsOverlays: Bool { self == .standard || self == .artworkWithBadges }
+
+    func cornerRadius(for style: MediaCardStyle) -> CGFloat {
+        self != .standard && style == .poster ? 16 : ArtworkCorner.radius
+    }
+}
+
 struct MediaCard: View {
     let item: JellyfinItem
     let imageURL: URL?
@@ -22,15 +43,19 @@ struct MediaCard: View {
     let showsSeriesArtwork: Bool
     /// Server name for a same-name collection or playlist from another server (Sodalite#85).
     let serverLabel: String?
+    let presentation: MediaCardPresentation
+    let artworkSize: CGSize?
 
     @Environment(\.dependencies) private var dependencies
     @Environment(\.appState) private var appState
     @Environment(\.horizontalSizeClass) private var hSizeClass
 
-    /// Enlarge factor from Appearance settings (1.0 normal), applied to every style so rows stay proportional.
-    private var scale: CGFloat { dependencies.appearancePreferences.cardScale }
+    private var scale: CGFloat {
+        presentation.scale(for: style, cardScale: dependencies.appearancePreferences.cardScale)
+    }
 
     private var cardSize: CGSize {
+        if let artworkSize { return artworkSize }
         let base = LayoutMetrics.current(hSizeClass).size(for: style)
         return CGSize(width: base.width * scale, height: base.height * scale)
     }
@@ -52,7 +77,9 @@ struct MediaCard: View {
         style: MediaCardStyle = .poster,
         isFocused: Bool = false,
         showsSeriesArtwork: Bool = false,
-        serverLabel: String? = nil
+        serverLabel: String? = nil,
+        presentation: MediaCardPresentation = .standard,
+        artworkSize: CGSize? = nil
     ) {
         self.item = item
         self.imageURL = imageURL
@@ -61,20 +88,23 @@ struct MediaCard: View {
         self.isFocused = isFocused
         self.showsSeriesArtwork = showsSeriesArtwork
         self.serverLabel = serverLabel
+        self.presentation = presentation
+        self.artworkSize = artworkSize
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             posterImage
-            itemInfo
+            if presentation == .standard { itemInfo }
         }
         .frame(width: cardWidth)
         .accessibilityElement(children: .combine)
+        .accessibilityLabel(Text(verbatim: displayTitle), isEnabled: presentation != .standard)
         .accessibilityValue(accessibilityProgress)
     }
 
     private var posterImage: some View {
-        AsyncCachedImage(url: imageURL, fallbackURL: fallbackURL) { image in
+        AsyncCachedImage(url: imageURL, fallbackURL: fallbackURL, showsLoadingArtwork: true) { image in
             image
                 .resizable()
                 .aspectRatio(contentMode: .fill)
@@ -91,7 +121,7 @@ struct MediaCard: View {
         // Sodalite#50: before the clip so the blur cannot bleed past the tile edge. No type check
         // here, the policy already passes everything that is not an unseen episode or movie.
         .spoilerVeil(for: item, style: .image, veils: !showsSeriesArtwork)
-        .clipShape(RoundedRectangle(cornerRadius: ArtworkCorner.radius))
+        .clipShape(RoundedRectangle(cornerRadius: presentation.cornerRadius(for: style)))
         // The clip is visual only, so without this the artwork stays TAPPABLE where it is invisible.
         // A fill-scaled image overflows the card on one axis by design: a 16:9 still in a 2:3 card
         // draws 320pt wide inside a 120pt frame, so it reached 100pt past both edges and, being a
@@ -99,26 +129,28 @@ struct MediaCard: View {
         // (measured on device, discussion #98: a tap at x=89 fired the card whose frame is 148..268).
         // Only cards whose artwork aspect matches their style were ever safe, which is why it showed
         // up on one row and not the rest.
-        .contentShape(RoundedRectangle(cornerRadius: ArtworkCorner.radius))
+        .contentShape(RoundedRectangle(cornerRadius: presentation.cornerRadius(for: style)))
         .overlay(alignment: .bottom) {
             progressOverlay
         }
         .overlay(alignment: .topLeading) {
             // Music cards are excluded: an album has no picture to describe (Sodalite#79).
-            if style != .square {
+            if presentation.showsOverlays, style != .square {
                 PosterBadgeOverlay(item: item, fontSize: badgeFontSize)
             }
         }
         .overlay(alignment: .topTrailing) {
-            ArtworkStateBadges(
-                isPlayed: item.userData?.played == true,
-                posterWidth: tierPosterWidth,
-                scale: scale
-            )
+            if presentation.showsOverlays {
+                ArtworkStateBadges(
+                    isPlayed: item.userData?.played == true,
+                    posterWidth: tierPosterWidth,
+                    scale: scale
+                )
+            }
         }
         .overlay(
             MediaFocusRing(
-                cornerRadius: ArtworkCorner.radius,
+                cornerRadius: presentation.cornerRadius(for: style),
                 isFocused: isFocused
             )
         )
@@ -173,7 +205,8 @@ struct MediaCard: View {
     /// nil means this card shows no progress at all, which is both the bar and what VoiceOver
     /// reads: one source, so the spoken description cannot describe something that is not drawn.
     private var resumeFraction: Double? {
-        ResumeIndicator.cardFraction(
+        guard presentation.showsOverlays else { return nil }
+        return ResumeIndicator.cardFraction(
             style: style,
             posterProgressEnabled: dependencies.appearancePreferences.showPosterProgress,
             playedPercentage: item.userData?.playedPercentage,
@@ -203,5 +236,20 @@ struct MediaCard: View {
         case .folder: "folder"
         default: "photo"
         }
+    }
+}
+
+struct MediaCardSelectionMark: View {
+    @Environment(\.colorScheme) private var colorScheme
+    var isNeutral = false
+
+    var body: some View {
+        Image(systemName: "checkmark.circle.fill")
+            .font(.title2.weight(.semibold))
+            .foregroundStyle(isNeutral && colorScheme == .dark ? Color.black : .white,
+                             isNeutral ? Color.primary : .accentColor)
+            .padding(6)
+            .accessibilityHidden(true)
+            .allowsHitTesting(false)
     }
 }

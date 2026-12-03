@@ -2,10 +2,25 @@ import SwiftUI
 
 @Observable
 final class HomeViewModel {
+    enum Surface {
+        case standard, mobileHome, mobileLibrary
+    }
+
+    let surface: Surface
+    private var feedKey: String? {
+        switch surface {
+        case .standard: nil
+        case .mobileHome: "mobileHome"
+        case .mobileLibrary: "mobileLibrary"
+        }
+    }
+    #if os(iOS)
+    var recentlyWatched: [JellyfinItem] = []
+    var recommendedMovies: [JellyfinItem]?
+    #endif
+
     var rows: [HomeRowData] = []
     var tagRows: [HomeTagRowData] = []
-    /// Built from the Trakt snapshot by HomeView, outside the Jellyfin fan-out.
-    var traktRows: [TraktHomeRowData] = []
     /// The banner at the top of Home, in the profile's HomeHeroMode (see loadHero).
     var heroItems: [JellyfinItem] = []
     @ObservationIgnored var heroTask: Task<Void, Never>?
@@ -193,8 +208,10 @@ final class HomeViewModel {
         discoverService: SeerrDiscoverServiceProtocol? = nil,
         userID: String,
         serverID: String,
-        sources: [HomeSource]? = nil
+        sources: [HomeSource]? = nil,
+        surface: Surface = .standard
     ) {
+        self.surface = surface
         self.libraryService = libraryService
         self.imageService = imageService
         self.discoverService = discoverService
@@ -207,7 +224,7 @@ final class HomeViewModel {
         self.rowConfigs = HomeRowConfig.loadFromStorage(scope: ProfileKey(serverID: serverID, userID: userID).storageScope)
         self.libraryLayout = LibraryLayout.load(scope: ProfileKey(serverID: serverID, userID: userID).storageScope)
         hydrateFeedFromCache()
-        recallHero()
+        if surface != .mobileLibrary { recallHero() }
     }
 
     /// Paints the last feed this identity saw before the first request goes out (Sodalite#117).
@@ -225,6 +242,10 @@ final class HomeViewModel {
         // cache). It is not evidence of anything: a list alone paints nothing, because Home is
         // still behind the spinner until a row lands.
         applyMyMedia(cached.libraries)
+        #if os(iOS)
+        recallRecentlyWatched()
+        recallRecommendedMovies()
+        #endif
         guard !cached.rows.isEmpty else { return }
         rows = cached.rows
         isShowingCachedFeed = true
@@ -234,7 +255,9 @@ final class HomeViewModel {
     /// The persisted feed, minus rows the stored config no longer plans. Empty when there is
     /// nothing to paint, which both callers read as "behave the way this did before the cache".
     private func cachedFeed() -> FilterCache.HomeFeed {
-        guard let cached = FilterCache.shared.homeFeed(identity: feedIdentity) else {
+        let cache = FilterCache.shared
+        guard let cached = cache.homeFeed(identity: feedIdentity, key: feedKey)
+                ?? cache.homeFeed(identity: feedIdentity) else {
             return FilterCache.HomeFeed(rows: [], libraries: [])
         }
         let planned = Set(plannedRows(from: rowConfigs).map(\.id))
@@ -322,6 +345,10 @@ final class HomeViewModel {
     enum RowResult: Sendable {
         case media(HomeRowData)
         case tag(HomeTagRowData)
+        #if os(iOS)
+        case recentlyWatched([JellyfinItem])
+        case recommendedMovies([JellyfinItem])
+        #endif
         /// Fetch succeeded and returned nothing: the row has to go, else it keeps showing what it held before (unfavoriting the last item left the stale card on screen until relaunch).
         case emptied(id: String, isTag: Bool)
         /// Fetch failed (loadRow/loadTagRow swallow errors and return nil): leave the on-screen row alone so a transient hiccup doesn't blank Home.
@@ -366,11 +393,18 @@ final class HomeViewModel {
     /// not produce, and in merged mode Next Up rides inside Continue Watching (see loadRow), so its
     /// standalone row goes while its config stays enabled and the toggle still restores it.
     func plannedRows(from configs: [HomeRowConfig]) -> [RowFetch] {
-        configs
+        if surface == .mobileLibrary { return [] }
+        if surface == .mobileHome {
+            return [HomeRowType.continueWatching, .recentlyAdded].enumerated().map { index, type in
+                let config = HomeRowConfig(type: type, isEnabled: true, sortOrder: index)
+                return RowFetch(config: config, isTag: false, type: type, id: config.id)
+            }
+        }
+        return configs
             .filter(\.isEnabled)
             .sorted { $0.sortOrder < $1.sortOrder }
             .compactMap { config in
-                if config.type.isDiscoverProviderRow || config.type.isTraktRow { return nil }
+                if config.type.isDiscoverProviderRow { return nil }
                 if config.type == .myMedia { return nil }
                 if config.type == .libraryLatest, let id = config.libraryID,
                    libraryLayout.hidesLatestRow(libraryID: id) {
@@ -428,7 +462,7 @@ final class HomeViewModel {
         providerCountsTask = nil
         genreCachesTask = nil
 
-        reloadHero()
+        if surface != .mobileLibrary { reloadHero() }
 
         let isFirstLoad = rows.isEmpty && tagRows.isEmpty
         if isFirstLoad {
@@ -484,6 +518,18 @@ final class HomeViewModel {
             for entry in plan {
                 group.addTask { [weak self] in await self?.fetch(entry) ?? .empty }
             }
+            #if os(iOS)
+            if surface == .mobileHome {
+                group.addTask { [weak self] in
+                    guard let watched = await self?.loadRecentlyWatched() else { return .empty }
+                    return .recentlyWatched(watched)
+                }
+                group.addTask { [weak self] in
+                    guard let recommended = await self?.loadRecommendedMovies() else { return .empty }
+                    return .recommendedMovies(recommended)
+                }
+            }
+            #endif
             for await result in group {
                 // Stale guard: a newer loadContent superseded this; drop the rest so we don't fight it for the rows array. A `withTaskGroup` body returning does not cancel the remaining children on its own, so without cancelAll() every row fetch of the superseded generation keeps running to completion on the shared limiter (Audit 2026-09-25 BROWSE-2).
                 guard loadGeneration == myGen else {
@@ -500,11 +546,24 @@ final class HomeViewModel {
                     serverAnswered()
                 case .tag(let row):
                     if let idx = tagRows.firstIndex(where: { $0.id == row.id }) {
+                        if tagRows[idx].tags.map(\.genre) != row.tags.map(\.genre) { genreCachesComputedAt = nil }
                         tagRows[idx] = row
                     } else {
                         tagRows.append(row)
                     }
                     serverAnswered()
+                #if os(iOS)
+                case .recentlyWatched(let items):
+                    recentlyWatched = items
+                    FilterCache.shared.setHomeFilterItems(items, filterKey: Self.watchedCacheKey, identity: feedIdentity)
+                    serverAnswered()
+                case .recommendedMovies(let items):
+                    recommendedMovies = items
+                    FilterCache.shared.setHomeFilterItems(
+                        items, filterKey: Self.recommendationCacheKey, identity: feedIdentity
+                    )
+                    serverAnswered()
+                #endif
                 case .emptied(let id, let isTag):
                     if isTag {
                         tagRows.removeAll { $0.id == id }
@@ -523,9 +582,10 @@ final class HomeViewModel {
                     }
                     // Reconciliation is additive (keeps user toggles/order); persist only on success so a transient failure can't wipe the dynamic rows.
                     applyMyMedia(libraries)
+                    if surface == .mobileLibrary { serverAnswered() }
                     // A server missing from the list would read as a server whose libraries are
                     // gone, and retire its per-library rows for good (Sodalite#85).
-                    guard complete else { break }
+                    guard complete, surface != .mobileHome else { break }
                     let reconciled = HomeRowConfig.reconciled(
                         stored: rowConfigs,
                         libraries: libraries,
@@ -569,7 +629,7 @@ final class HomeViewModel {
         // A feed painted from disk is not an answer, so `isShowingCachedFeed` keeps this branch
         // reachable on a launch that hydrated one (Sodalite#117). Without it Home would sit on last
         // week's shelf with every poster failing to load and no sentence saying why.
-        let hadConfiguredFetchableRows = !plan.isEmpty
+        let hadConfiguredFetchableRows = !plan.isEmpty || surface == .mobileLibrary
         if hadConfiguredFetchableRows && !sawAnyResult && (isFirstLoad || isShowingCachedFeed) {
             loadFailedEntirely = true
             isLoading = false
@@ -587,8 +647,10 @@ final class HomeViewModel {
             // `myMediaLibraries` is whatever is on screen: the list this load fetched, or the
             // hydrated one where the library fetch alone failed. So a degraded load writes the
             // shelf back unchanged rather than emptying it.
-            FilterCache.shared.setHomeFeed(rows, libraries: myMediaLibraries, identity: feedIdentity)
+            FilterCache.shared.setHomeFeed(rows, libraries: myMediaLibraries, identity: feedIdentity, key: feedKey)
         }
+
+        guard surface == .standard else { return }
 
         // Gate each background pass on its consuming row being enabled: the provider precompute is the heaviest query (one 10 000-item all-library scan + 33 per-provider resolves) and only the Discover row reads it, so hiding that row in Customize genuinely stops the scan (Sodalite#12 backend contention), not just the tiles.
         let providersEnabled = enabledRows.contains { $0.type.isDiscoverProviderRow }
@@ -721,6 +783,10 @@ final class HomeViewModel {
         // libraries on screen and tappable under the new session, which is the exact thing the
         // blanking was there to prevent.
         applyMyMedia(cached.libraries)
+        #if os(iOS)
+        recallRecentlyWatched()
+        recallRecommendedMovies()
+        #endif
         isShowingCachedFeed = !cached.rows.isEmpty
         isLoading = cached.rows.isEmpty
         tagRows = []
@@ -739,12 +805,7 @@ final class HomeViewModel {
             .filter(\.isEnabled)
             .sorted { $0.sortOrder < $1.sortOrder }
 
-        return enabledConfigs.flatMap { config -> [HomeSection] in
-            if config.type.isTraktRow {
-                return traktRows.filter { $0.type == config.type }.map(HomeSection.trakt)
-            }
-            return section(for: config).map { [$0] } ?? []
-        }
+        return enabledConfigs.compactMap { section(for: $0) }
     }
 
     private func section(for config: HomeRowConfig) -> HomeSection? {

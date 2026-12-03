@@ -10,14 +10,15 @@ import Observation
 final class LiveLineup {
 
     /// What the screens render: the fetched set narrowed by kind, category, genre and search.
-    private(set) var channels: [JellyfinChannel] = []
+    var channels: [JellyfinChannel] { libraryChannels + visibleServerChannels }
+    /// Only fetched server rows. Use programs(for:) for either source.
     private(set) var programsByChannel: [String: [JellyfinProgram]] = [:]
-    var isLoadingChannels: Bool { fetchingGeneration != nil }
+    var isLoadingChannels: Bool { fetchingGeneration != nil || library?.isLoadingSchedule == true }
     private(set) var channelsComplete = false
     private(set) var loadError: String?
     /// Latched: a favourites-only list without a radio channel must not take the chip away again.
     private(set) var hasRadioChannels = false
-    private(set) var filter: GuideFilter = .default
+    private(set) var filter: GuideFilter
     private(set) var searchText = ""
     /// Bumped whenever the program rows are re-opened for fetching, so a list row that is already
     /// on screen can ask again (LTM-206).
@@ -26,6 +27,7 @@ final class LiveLineup {
     let timers: LiveTimerStore
     let genres: GuideGenreController
     let categories: GuideCategoryController
+    let hasExternalChannels: Bool
 
     /// The window the program rows are fetched for.
     private(set) var windowStart: Date
@@ -33,7 +35,12 @@ final class LiveLineup {
 
     private let service: JellyfinLiveTvServiceProtocol
     private let userID: String
+    private let library: LibraryChannelStore?
+    private var libraryFilterDate: Date
+    private var visibleServerChannels: [JellyfinChannel] = []
     private var fetchedChannels: [JellyfinChannel] = []
+    private var providerGenres: [String: String]?
+    @ObservationIgnored private var librarySchedules: [String: LibraryScheduleRow] = [:]
     private var requestedProgramChannelIDs: Set<String> = []
     private var loadGeneration = 0
     /// The generation whose fetch loop is running. Re-entry is refused per generation only: a filter
@@ -41,21 +48,109 @@ final class LiveLineup {
     /// which then finds itself outdated and quits.
     private var fetchingGeneration: Int?
 
+    private struct LibraryScheduleRow {
+        let channelName: String
+        let scheduleRevision: UUID
+        let programs: [JellyfinProgram]
+    }
+
     init(service: JellyfinLiveTvServiceProtocol, userID: String, timers: LiveTimerStore,
-         windowStart: Date, windowEnd: Date) {
+         windowStart: Date, windowEnd: Date, library: LibraryChannelStore? = nil,
+         hasExternalChannels: Bool = true, now: Date = .now, initialFilter: GuideFilter = .default) {
         self.service = service
         self.userID = userID
         self.timers = timers
         self.windowStart = windowStart
         self.windowEnd = windowEnd
-        self.genres = GuideGenreController(service: service, userID: userID)
+        self.library = library
+        self.hasExternalChannels = hasExternalChannels
+        self.libraryFilterDate = now
+        self.filter = initialFilter
+        self.genres = GuideGenreController(service: service, userID: userID, hasExternalChannels: hasExternalChannels)
         self.categories = GuideCategoryController(service: service, userID: userID)
         genres.guideWindow = { [unowned self] in (self.windowStart, self.windowEnd) }
-        genres.onChannelsChanged = { [unowned self] in recomputeVisibleChannels() }
+        genres.libraryGenreNames = { [unowned self] scope in libraryGenreNames(for: scope) }
+        genres.onChannelsChanged = { [unowned self] in
+            refreshLibraryFilters()
+            recomputeVisibleChannels()
+        }
         categories.onChannelsChanged = { [unowned self] in recomputeVisibleChannels() }
     }
 
     var hasFetchedChannels: Bool { !fetchedChannels.isEmpty }
+
+    func libraryChannel(for guideID: String) -> LibraryChannel? { library?.channel(forGuideID: guideID) }
+
+    func genre(for channel: JellyfinChannel) -> String {
+        if let library, let local = libraryChannel(for: channel.id) { return library.genre(for: local) }
+        if let declared = LiveTVChannelGenre.declared(on: channel) { return declared }
+        if let sampled = providerGenres?[channel.id] { return sampled }
+        return channel.currentProgram.flatMap {
+            LiveTVChannelGenre.russianNames(LiveTVChannelGenre.programmeGenres($0)).first
+        } ?? LiveTVChannelGenre.unspecified
+    }
+
+    /// Browsing groups by the channel's own genre first. For the other channels, use a short
+    /// programme sample so one show on air does not decide the group.
+    func loadProviderGenres(now: Date = .now) async {
+        guard hasExternalChannels, providerGenres == nil else { return }
+        let channelIDs = Set(fetchedChannels.lazy.filter { LiveTVChannelGenre.declared(on: $0) == nil }.map(\.id))
+        guard !channelIDs.isEmpty else { return }
+        let generation = loadGeneration
+        let window = GuideProgramWindow.range(start: now, end: now.addingTimeInterval(6 * 3600))
+        guard let programs = try? await service.getProgramIndex(
+            userID: userID, window: window, genres: nil, category: nil, cap: GuideViewModel.channelHardCap),
+            generation == loadGeneration, !Task.isCancelled else { return }
+
+        var votes: [String: [[String]]] = [:]
+        for program in programs {
+            guard let id = program.channelId, channelIDs.contains(id) else { continue }
+            votes[id, default: []].append(LiveTVChannelGenre.programmeGenres(program))
+        }
+        providerGenres = votes.compactMapValues { LiveTVChannelGenre.mostCommon(in: $0) }
+    }
+
+    private var libraryChannels: [JellyfinChannel] {
+        guard let library, filter.kind != .radio else { return [] }
+        let genre = genres.filter
+        return library.playableChannels.compactMap { channel in
+            let entry = channel.guideChannel
+            guard !filter.favoritesOnly || library.favoriteChannelIDs.contains(entry.id),
+                  GuideViewModel.matches(channel: entry, query: searchText) else { return nil }
+            if filter.category == nil && !genre.isActive { return entry }
+            let airing = airingLibraryProgram(for: channel, in: library, at: libraryFilterDate)
+            if let category = filter.category, !category.matches(airing) { return nil }
+            if genre.isActive {
+                let programs = genre.scope == .guide
+                    ? libraryPrograms(for: channel, in: library) : [airing].compactMap { $0 }
+                guard programs.contains(where: genre.matches) else { return nil }
+            }
+            return entry
+        }
+    }
+
+    func refreshLibraryFilters(now: Date = .now) {
+        guard library != nil, filter.category != nil || (genres.filter.isActive && genres.filter.scope == .now) else { return }
+        libraryFilterDate = now
+    }
+
+    private func libraryGenreNames(for scope: GuideGenreFilter.Scope) -> [String] {
+        guard let library else { return [] }
+        let now = Date()
+        let programs = library.playableChannels.flatMap { channel in
+            switch scope {
+            case .now: [airingLibraryProgram(for: channel, in: library, at: now)].compactMap { $0 }
+            case .guide: libraryPrograms(for: channel, in: library)
+            }
+        }
+        return GuideGenreFilter.genreNames(in: programs)
+    }
+
+    private func airingLibraryProgram(for channel: LibraryChannel, in library: LibraryChannelStore,
+                                      at date: Date) -> JellyfinProgram? {
+        library.schedule(for: channel).currentProgram(at: date)?
+            .guideProgram(channel: channel, serverID: library.profile.serverID)
+    }
 
     // MARK: - Window
 
@@ -65,6 +160,7 @@ final class LiveLineup {
     func setWindow(start: Date, end: Date) {
         windowStart = start
         windowEnd = end
+        librarySchedules.removeAll()
         programsByChannel = programsByChannel.mapValues { programs in
             programs.filter { ($0.endDate ?? .distantFuture) > start }
         }
@@ -88,6 +184,7 @@ final class LiveLineup {
     func refresh() async {
         loadGeneration += 1
         fetchedChannels = []
+        providerGenres = nil
         channelsComplete = false
         reopenProgramRows()
         genres.invalidate()
@@ -98,7 +195,8 @@ final class LiveLineup {
     func reload() async {
         loadGeneration += 1
         fetchedChannels = []
-        channels = []
+        visibleServerChannels = []
+        providerGenres = nil
         programsByChannel = [:]
         requestedProgramChannelIDs = []
         channelsComplete = false
@@ -109,6 +207,8 @@ final class LiveLineup {
         guard newFilter != filter else { return }
         let refetch = newFilter.queryItems != filter.queryItems
         filter = newFilter
+        refreshLibraryFilters()
+        guard hasExternalChannels else { return }
         if refetch {
             async let resolved: Void = categories.apply(newFilter.category)
             await reload()
@@ -129,6 +229,10 @@ final class LiveLineup {
     /// Fetch every page for the active filter, appending progressively so the first page renders
     /// while the rest arrives.
     func fetchChannels() async {
+        guard hasExternalChannels else {
+            channelsComplete = true
+            return
+        }
         let generation = loadGeneration
         guard fetchingGeneration != generation else { return }
         fetchingGeneration = generation
@@ -136,12 +240,13 @@ final class LiveLineup {
         var startIndex = fetchedChannels.count
         while !channelsComplete, startIndex < GuideViewModel.channelHardCap {
             do {
+                let favoriteRevision = timers.favoriteRevision
                 let response = try await service.getChannels(
                     userID: userID, startIndex: startIndex, limit: GuideViewModel.pageSize, filter: filter)
                 // A filter switch during the loop invalidates everything fetched after it.
                 guard generation == loadGeneration else { return }
                 fetchedChannels.append(contentsOf: response.items)
-                timers.seedFavorites(from: response.items)
+                timers.seedFavorites(from: response.items, requestedAt: favoriteRevision)
                 // Read off the channels themselves: Jellyfin drops a Type=Radio filter, so a probe
                 // for one answered yes on every server with Live TV (#201).
                 if response.items.contains(where: { $0.kind == .radio }) { hasRadioChannels = true }
@@ -162,7 +267,7 @@ final class LiveLineup {
 
     private func recomputeVisibleChannels() {
         let query = searchText
-        channels = fetchedChannels.filter { channel in
+        visibleServerChannels = fetchedChannels.filter { channel in
             filter.admits(kindOf: channel) && categories.admits(channel) && genres.admits(channel)
                 && (query.isEmpty || GuideViewModel.matches(channel: channel, query: query))
         }
@@ -170,9 +275,33 @@ final class LiveLineup {
 
     // MARK: - Programs
 
+    func programs(for guideID: String) -> [JellyfinProgram] {
+        if let library, let channel = libraryChannel(for: guideID) {
+            return libraryPrograms(for: channel, in: library)
+        }
+        return programsByChannel[guideID] ?? []
+    }
+
+    private func libraryPrograms(for channel: LibraryChannel, in library: LibraryChannelStore) -> [JellyfinProgram] {
+        let schedule = library.schedule(for: channel)
+        if let cached = librarySchedules[channel.id],
+           cached.scheduleRevision == schedule.revision, cached.channelName == channel.name {
+            return cached.programs
+        }
+        let programs = schedule.programs(in: windowStart..<windowEnd).map {
+            $0.guideProgram(channel: channel, serverID: library.profile.serverID)
+        }
+        librarySchedules[channel.id] = LibraryScheduleRow(channelName: channel.name,
+                                                          scheduleRevision: schedule.revision, programs: programs)
+        return programs
+    }
+
     /// Fetch programs for not-yet-requested channels as their rows come into view.
     func ensurePrograms(for channelIDs: [String]) async {
-        let missing = channelIDs.filter { !requestedProgramChannelIDs.contains($0) }
+        guard hasExternalChannels else { return }
+        let missing = channelIDs.filter {
+            LibraryChannel.id(fromGuideID: $0) == nil && !requestedProgramChannelIDs.contains($0)
+        }
         guard !missing.isEmpty else { return }
         missing.forEach { requestedProgramChannelIDs.insert($0) }
         do {

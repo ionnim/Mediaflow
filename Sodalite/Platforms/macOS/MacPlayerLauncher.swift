@@ -23,6 +23,7 @@ struct PlayerLauncher: View {
     /// Sodalite#250: the tracks picked on the detail page; nil leaves them to the automatic path.
     var launchTrackPick: LaunchTrackPick?
     var playQueue: [JellyfinItem] = []
+    var libraryPlayback: LibraryChannelPlaybackContext?
     var localDownload: DownloadedItem?
     var downloadStore: DownloadStore?
 
@@ -62,6 +63,7 @@ struct PlayerLauncher: View {
             preferredMediaSourceID: preferredMediaSourceID,
             launchTrackPick: launchTrackPick,
             playQueue: playQueue,
+            libraryPlayback: libraryPlayback,
             serverName: serverName,
             // Handed over as a reader, not a value: a server that dies forty minutes in is exactly
             // the case the player needs it for.

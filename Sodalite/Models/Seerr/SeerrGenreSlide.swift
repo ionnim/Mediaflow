@@ -4,6 +4,7 @@ import Foundation
 struct SeerrGenreSlide: Codable, Sendable, Identifiable, Equatable, Hashable {
     let id: Int
     let name: String
+    var displayName: String { GenreFilter.displayName(name) }
     let backdrops: [String]?
 
     /// First backdrop for the tile hero; nil callers fall back to a solid-tint card.

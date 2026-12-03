@@ -19,9 +19,8 @@ fi
 
 xcodegen generate --spec project.yml
 
-# XcodeGen cannot express package traits, so the `traits:` list under a package in project.yml is
-# written into its package reference here, the way Xcode itself stores it. Without this every
-# opt-in trait of AetherEngine (object audio) would silently be off after a generate.
+# Preserve the package traits from project.yml in the format Xcode reads.
+# Older XcodeGen versions need the project file updated after generation.
 python3 - <<'PY'
 import re
 pbx_path = "Sodalite.xcodeproj/project.pbxproj"
@@ -40,7 +39,17 @@ for name, names in traits.items():
     block = re.compile(r'(/\* XCRemoteSwiftPackageReference "' + re.escape(name)
                        + r'" \*/ = \{\n(?:\t\t\t.*\n)*?)(\t\t\};)')
     entry = "\t\t\ttraits = (\n" + "".join(f"\t\t\t\t{t},\n" for t in names) + "\t\t\t);\n"
-    pbx, count = block.subn(lambda m: m.group(1) + entry + m.group(2), pbx, count=1)
+    def preserve_traits(match):
+        body, closing = match.groups()
+        existing = re.search(r"\btraits\s*=\s*\(([^)]*)\)\s*;", body)
+        if existing is None:
+            return body + entry + closing
+        actual = [name.strip().strip('"') for name in existing.group(1).split(",") if name.strip()]
+        if sorted(actual) != sorted(names):
+            raise SystemExit(f"generate-project.sh: generated traits for {name} differ from project.yml")
+        return body + closing
+
+    pbx, count = block.subn(preserve_traits, pbx, count=1)
     if count != 1:
         raise SystemExit(f"generate-project.sh: no package reference {name} to give its traits")
     print(f"Package {name}: traits {', '.join(names)}")

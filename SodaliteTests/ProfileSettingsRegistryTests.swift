@@ -85,11 +85,11 @@ struct ProfileSettingsRegistryTests {
         let registry = ProfileSettingsRegistry(defaults: defaults)
         registry.migrateIfNeeded(profiles: [alice, bob])
 
-        registry.settings(for: alice).appearance.accentChoice = .gold
+        registry.settings(for: alice).appearance.accentChoice = .violet
         registry.settings(for: alice).playback.networkBufferDepth = .maximum
 
-        #expect(registry.settings(for: bob).appearance.accentChoice != .gold)
-        #expect(registry.legacy.appearance.accentChoice != .gold)
+        #expect(registry.settings(for: bob).appearance.accentChoice != .violet)
+        #expect(registry.legacy.appearance.accentChoice != .violet)
         #expect(registry.settings(for: bob).playback.networkBufferDepth == .maximum)
     }
 
@@ -152,12 +152,12 @@ struct ProfileSettingsRegistryTests {
         let first = ProfileSettingsRegistry(defaults: defaults)
         first.migrateIfNeeded(profiles: [alice])
         first.activeKey = { alice }
-        first.current.appearance.accentChoice = .gold
+        first.current.appearance.accentChoice = .violet
 
         let relaunch = ProfileSettingsRegistry(defaults: defaults)
 
         #expect(relaunch.lastActiveKey == alice)
-        #expect(relaunch.current.appearance.accentChoice == .gold)
+        #expect(relaunch.current.appearance.accentChoice == .violet)
     }
 
     @Test func aHomeChangeOnTheActiveProfileIsAnEdit() {

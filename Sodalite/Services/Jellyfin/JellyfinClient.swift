@@ -45,9 +45,12 @@ final class JellyfinClient {
 
     func request<T: Decodable>(
         endpoint: APIEndpoint,
-        responseType: T.Type
+        responseType: T.Type,
+        sessionIsCurrent: (() -> Bool)? = nil
     ) async throws -> T {
         let baseURL = try await admittedBaseURL()
+        // Route admission can suspend while a profile switch replaces the live token.
+        if let sessionIsCurrent, !sessionIsCurrent() { throw CancellationError() }
         let headers = buildHeaders(requiresAuth: endpoint.requiresAuth)
         return try await httpClient.request(
             baseURL: baseURL,

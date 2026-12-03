@@ -23,6 +23,9 @@ struct PlayerLockOverlay: View {
                 .contentShape(Rectangle())
                 .ignoresSafeArea()
                 .onTapGesture { revealHint() }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text("player.lock.confirmation"))
+                .accessibilityAction { revealHint() }
 
             if showBanner {
                 banner
@@ -60,7 +63,8 @@ struct PlayerLockOverlay: View {
         .foregroundStyle(.white)
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .background(.ultraThinMaterial, in: Capsule())
+        .glassEffect(.regular, in: .capsule)
+        .environment(\.colorScheme, .dark)
         .allowsHitTesting(false)
     }
 
@@ -86,10 +90,15 @@ struct PlayerLockOverlay: View {
         }
         .padding(.vertical, 7)
         .padding(.horizontal, 12)
-        .background(.ultraThinMaterial, in: Capsule())
+        .glassEffect(.regular.interactive(), in: .capsule)
+        .environment(\.colorScheme, .dark)
         // Hold anywhere on the pill (not just the icon) to drive the ring and release the lock.
         .contentShape(Capsule())
         .gesture(holdGesture)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text("player.lock.hint"))
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { viewModel.unlockInput() }
     }
 
     /// Press starts a linear fill to 1 over the remaining hold time; release before completion

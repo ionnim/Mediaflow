@@ -19,6 +19,7 @@ enum JellyfinEndpoint: APIEndpoint {
     case quickConnectInitiate
     case quickConnectCheck(secret: String)
     case quickConnectAuthenticate(secret: String)
+    case quickConnectAuthorize(code: String)
 
     // Libraries
     case userViews(userID: String)
@@ -39,6 +40,7 @@ enum JellyfinEndpoint: APIEndpoint {
     case resumeItems(userID: String, mediaType: String, limit: Int)
     case nextUp(userID: String, seriesID: String?, limit: Int, rewatching: Bool)
     case latestMedia(userID: String, parentID: String?, includeItemTypes: [ItemType]?, limit: Int)
+    case movieRecommendations(userID: String, limit: Int)
     case upcoming(userID: String, limit: Int)
     case seasons(seriesID: String, userID: String)
     case episodes(seriesID: String, seasonID: String, userID: String)
@@ -46,9 +48,8 @@ enum JellyfinEndpoint: APIEndpoint {
     /// GET /Playlists/{id}/Items: the playlist in its stored (manual) order. /Items?ParentId= gives
     /// no ordering guarantee for a playlist.
     case playlistItems(playlistID: String, userID: String, startIndex: Int, limit: Int)
-    /// GET /Persons by name. People are their own item namespace, so a person is not reachable
-    /// through the /Items search; this is the only way to a Jellyfin person id from a name.
-    case persons(userID: String, searchTerm: String, limit: Int)
+    /// `/Items` on newer servers can expose localized people skipped by the `/Persons` index.
+    case persons(userID: String, searchTerm: String?, startIndex: Int? = nil, limit: Int, useItems: Bool = false)
     /// DELETE /Items/{itemID}; Jellyfin cascades series→seasons→episodes server-side, called once per item.
     case deleteItem(itemID: String)
 
@@ -134,6 +135,8 @@ enum JellyfinEndpoint: APIEndpoint {
             "/QuickConnect/Connect"
         case .quickConnectAuthenticate:
             "/Users/AuthenticateWithQuickConnect"
+        case .quickConnectAuthorize:
+            "/QuickConnect/Authorize"
         case .userViews(let userID):
             "/Users/\(userID)/Views"
         case .items(let userID, let query):
@@ -156,6 +159,8 @@ enum JellyfinEndpoint: APIEndpoint {
             "/Shows/NextUp"
         case .latestMedia(let userID, _, _, _):
             "/Users/\(userID)/Items/Latest"
+        case .movieRecommendations:
+            "/Movies/Recommendations"
         case .upcoming:
             "/Shows/Upcoming"
         case .seasons(let seriesID, _):
@@ -166,8 +171,8 @@ enum JellyfinEndpoint: APIEndpoint {
             "/Items/\(itemID)/Similar"
         case .playlistItems(let playlistID, _, _, _):
             "/Playlists/\(playlistID)/Items"
-        case .persons:
-            "/Persons"
+        case .persons(_, _, _, _, let useItems):
+            useItems ? "/Items" : "/Persons"
         case .deleteItem(let itemID):
             "/Items/\(itemID)"
         case .genres:
@@ -251,7 +256,7 @@ enum JellyfinEndpoint: APIEndpoint {
 
     var method: HTTPMethod {
         switch self {
-        case .authenticateByName, .quickConnectInitiate, .quickConnectAuthenticate, .markFavorite,
+        case .authenticateByName, .quickConnectInitiate, .quickConnectAuthenticate, .quickConnectAuthorize, .markFavorite,
              .markPlayed, .sessionLogout, .updateUserItemData,
              .playbackInfo, .livePlaybackInfo,
              .sessionPlaying, .sessionProgress, .sessionStopped,
@@ -289,6 +294,9 @@ enum JellyfinEndpoint: APIEndpoint {
 
         case .quickConnectCheck(let secret):
             return [URLQueryItem(name: "secret", value: secret)]
+
+        case .quickConnectAuthorize(let code):
+            return [URLQueryItem(name: "code", value: code)]
 
         case .playbackInfo(_, let userID, _):
             return [URLQueryItem(name: "UserId", value: userID)]
@@ -392,6 +400,14 @@ enum JellyfinEndpoint: APIEndpoint {
             }
             return items
 
+        case .movieRecommendations(let userID, let limit):
+            return [
+                URLQueryItem(name: "UserId", value: userID),
+                URLQueryItem(name: "CategoryLimit", value: "5"),
+                URLQueryItem(name: "ItemLimit", value: String(limit)),
+                URLQueryItem(name: "Fields", value: Self.homeRowFields)
+            ]
+
         case .seasons(_, let userID):
             return [
                 URLQueryItem(name: "UserId", value: userID),
@@ -422,18 +438,32 @@ enum JellyfinEndpoint: APIEndpoint {
                 URLQueryItem(name: "Limit", value: String(limit)),
             ]
 
-        case .persons(let userID, let searchTerm, let limit):
-            // ProviderIds is what decides which candidate is the right person; the name search only narrows.
-            return [
+        case .persons(let userID, let searchTerm, let startIndex, let limit, let useItems):
+            var items = [
                 URLQueryItem(name: "UserId", value: userID),
-                URLQueryItem(name: "SearchTerm", value: searchTerm),
                 URLQueryItem(name: "Limit", value: String(limit)),
-                URLQueryItem(name: "Fields", value: "ProviderIds"),
+                URLQueryItem(name: "Fields", value: "ProviderIds,OriginalTitle"),
+                URLQueryItem(name: "EnableUserData", value: "false"),
             ]
+            if let searchTerm { items.append(URLQueryItem(name: "SearchTerm", value: searchTerm)) }
+            if let startIndex {
+                items.append(URLQueryItem(name: "StartIndex", value: String(startIndex)))
+                items.append(URLQueryItem(name: "EnableImages", value: "false"))
+            }
+            if useItems {
+                items.append(URLQueryItem(name: "IncludeItemTypes", value: "Person"))
+                items.append(URLQueryItem(name: "Recursive", value: "true"))
+                if startIndex != nil {
+                    items.append(URLQueryItem(name: "SortBy", value: "SortName"))
+                    items.append(URLQueryItem(name: "EnableTotalRecordCount", value: "true"))
+                }
+            }
+            return items
 
         case .genres(let userID):
             return [
                 URLQueryItem(name: "UserId", value: userID),
+                URLQueryItem(name: "IncludeItemTypes", value: "Movie,Series"),
                 URLQueryItem(name: "SortBy", value: "SortName"),
                 URLQueryItem(name: "SortOrder", value: "Ascending"),
             ]
@@ -454,6 +484,7 @@ enum JellyfinEndpoint: APIEndpoint {
                 URLQueryItem(name: "Limit", value: String(limit)),
                 URLQueryItem(name: "EnableImages", value: "true"),
                 URLQueryItem(name: "AddCurrentProgram", value: "true"),
+                URLQueryItem(name: "Fields", value: "Genres"),
                 // Server-side favorite sorting (via UserData IsFavorite) keeps StartIndex pagination + incremental diffing intact, which a client re-sort would break.
                 URLQueryItem(name: "EnableUserData", value: "true"),
                 URLQueryItem(name: "EnableFavoriteSorting", value: "true"),
@@ -597,7 +628,7 @@ enum JellyfinEndpoint: APIEndpoint {
     /// `ItemQuery` fell back to for any caller that left `fields` nil, which is how four grid queries
     /// ended up asking a large library for cast lists and chapter arrays no cell renders. There is no
     /// fallback any more: `ItemQuery.fields` has no default and every call site picks its set.
-    nonisolated static let detailFields = "Overview,Genres,People,Studios,MediaStreams,MediaSources,CommunityRating,CriticRating,OfficialRating,ImageTags,BackdropImageTags,ParentBackdropImageTags,SeriesPrimaryImageTag,ProviderIds,Chapters,LocalTrailerCount,SpecialFeatureCount,RemoteTrailers,Trickplay,PrimaryImageAspectRatio"
+    nonisolated static let detailFields = "Overview,Genres,Tags,ProductionLocations,People,Studios,MediaStreams,MediaSources,CommunityRating,CriticRating,OfficialRating,ImageTags,BackdropImageTags,ParentBackdropImageTags,SeriesPrimaryImageTag,ProviderIds,Chapters,LocalTrailerCount,SpecialFeatureCount,RemoteTrailers,Trickplay,PrimaryImageAspectRatio"
 
     /// Season bar: ChildCount (episode count per season) without defaultFields' heavy arrays. Name/index/watched are base/UserData fields.
     /// It must be `ChildCount`, NOT `ItemCounts`: Jellyfin's DtoService fills a Season's ChildCount only under `ItemFields.ChildCount`; `ItemCounts` sets it on the ItemsByName path (people/genres/studios) and leaves a Season's nil. With the wrong field every season read as zero episodes, which the catalog's Jellyfin ground-truth reconcile scores as "deleted".
@@ -635,6 +666,10 @@ struct ItemQuery: Sendable {
     var sortOrder: String?
     var limit: Int?
     var startIndex: Int?
+    /// Restrict results to media that has the requested artwork before applying `Limit`.
+    var imageTypes: [ImageType]?
+    /// Omit to keep Jellyfin's default. A scan that pages until empty can skip counting matches.
+    var enableTotalRecordCount: Bool?
     var searchTerm: String?
     var genres: [String]?
     var studioNames: [String]?
@@ -683,6 +718,8 @@ struct ItemQuery: Sendable {
     /// `GenreIds`, next to `genres`: the two are separate constraints on the server, so a genre
     /// tile's own genre and a genre picked in its menu narrow together instead of widening.
     var genreIDs: [String]?
+    /// App-side genre union, expanded by JellyfinLibraryService before encoding the request.
+    var genreTagFilter: GenreTagFilter?
     /// `StudioIds`. Careful: when `Studios` names are also sent, the server takes the names and
     /// ignores these, so a studio tile hides the menu's studio group.
     var studioIDs: [String]?
@@ -727,6 +764,8 @@ struct ItemQuery: Sendable {
         if let sortOrder { items.append(URLQueryItem(name: "SortOrder", value: sortOrder)) }
         if let limit { items.append(URLQueryItem(name: "Limit", value: String(limit))) }
         if let startIndex { items.append(URLQueryItem(name: "StartIndex", value: String(startIndex))) }
+        appendList("ImageTypes", imageTypes?.map(\.rawValue), separator: ",", to: &items)
+        appendFlag("EnableTotalRecordCount", enableTotalRecordCount, to: &items)
         if let searchTerm { items.append(URLQueryItem(name: "SearchTerm", value: searchTerm)) }
         if let nameLessThan { items.append(URLQueryItem(name: "NameLessThan", value: nameLessThan)) }
         if let nameStartsWithOrGreater {
@@ -760,7 +799,8 @@ struct ItemQuery: Sendable {
             )
         }
 
-        appendList("GenreIds", genreIDs, separator: "|", to: &items)
+        // Unlike Genres, the GUID list uses Jellyfin's comma-delimited binder.
+        appendList("GenreIds", genreIDs, separator: ",", to: &items)
         appendList("StudioIds", studioIDs, separator: "|", to: &items)
         appendList("OfficialRatings", officialRatings, separator: "|", to: &items)
         appendList("Tags", tags, separator: "|", to: &items)

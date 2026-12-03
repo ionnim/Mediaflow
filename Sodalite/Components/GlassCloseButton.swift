@@ -1,9 +1,7 @@
 #if !os(tvOS)
 import SwiftUI
 
-/// The close button of covers and sheets that draw their own: a glass circle with the cross in
-/// the accent, the way the system's toolbar close button (the profile picker's) renders it, so every
-/// "close" in the app looks the same.
+/// A circular glass close button for covers and sheets with their own navigation chrome.
 struct GlassCloseButton: View {
     let action: () -> Void
 
@@ -11,7 +9,11 @@ struct GlassCloseButton: View {
         Button(action: action) {
             Image(systemName: "xmark")
                 .font(.title3.weight(.semibold))
+                #if os(iOS)
+                .foregroundStyle(.primary)
+                #else
                 .foregroundStyle(.tint)
+                #endif
                 .padding(12)
                 .glassEffect(.regular, in: Circle())
                 .contentShape(Circle())

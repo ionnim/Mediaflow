@@ -9,10 +9,12 @@ struct LibraryFilterSheet: View {
     let facets: LibraryFacets?
     let isLoadingFacets: Bool
     let tintColor: Color
+    var fixedHeight = false
 
     @State private var openGroup: LibraryFilterGroup?
     @FocusState private var focusedRow: String?
     @Environment(\.horizontalSizeClass) private var hSizeClass
+    @Environment(\.dismiss) private var dismiss
     private var isCompact: Bool { hSizeClass == .compact }
 
     var body: some View {
@@ -34,8 +36,17 @@ struct LibraryFilterSheet: View {
                             groupRow(group)
                         }
                         if isLoadingFacets {
+                            #if os(iOS)
+                            MobileLoadingArtwork()
+                                .frame(width: 94, height: 7)
+                                .clipShape(Capsule())
+                                .accessibilityElement(children: .ignore)
+                                .accessibilityLabel(Text("catalog.request.loadingTitle"))
+                                .padding(.top, 8)
+                            #else
                             ProgressView()
                                 .padding(.top, 8)
+                            #endif
                         }
                     }
                 }
@@ -58,7 +69,8 @@ struct LibraryFilterSheet: View {
             if let group = openGroup { close(group) }
         }
         #if os(iOS)
-        .presentationDetents([.medium, .large])
+        .presentationDetents(fixedHeight ? [.large] : [.medium, .large])
+        .presentationContentInteraction(fixedHeight ? .scrolls : .automatic)
         #endif
     }
 
@@ -84,6 +96,13 @@ struct LibraryFilterSheet: View {
             }
             .font(isCompact ? .title3 : .title2)
             .fontWeight(.semibold)
+            #if os(iOS)
+            if fixedHeight {
+                Spacer(minLength: 8)
+                Button("common.done") { dismiss() }
+                    .font(.body.weight(.semibold))
+            }
+            #endif
         }
     }
 

@@ -10,6 +10,10 @@ struct SeerrPersonDetail: Codable, Sendable, Equatable {
     let birthday: String?
     let deathday: String?
     let placeOfBirth: String?
+    let alsoKnownAs: [String]?
+    let imdbId: String?
+
+    var names: [String] { [name] + (alsoKnownAs ?? []) }
 }
 
 /// `/api/v1/person/{id}/combined_credits`. Entries are a superset of `SeerrMedia` (extra character/job ignored), decoded as `SeerrMedia` to reuse the catalog card.

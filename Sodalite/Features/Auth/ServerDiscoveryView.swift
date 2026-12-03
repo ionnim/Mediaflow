@@ -149,7 +149,7 @@ struct ServerDiscoveryView: View {
     #if os(iOS)
     private var touchScreen: some View {
         OnboardingScaffold(
-            title: Text("auth.welcome.title"),
+            title: Text(verbatim: AppBrand.welcomeTitle),
             subtitle: Text("auth.welcome.subtitle")
         ) {
             if let vm = viewModel {

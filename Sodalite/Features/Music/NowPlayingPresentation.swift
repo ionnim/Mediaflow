@@ -77,7 +77,6 @@ private struct NowPlayingCoverHost: ViewModifier {
                 set: { if !$0 { presentation.dismiss() } }
             )) {
                 NowPlayingView(onClose: { presentation.dismiss() })
-                    .pausesAppBackgroundMotion()
             }
             // On appear rather than in init: a host that never reached the screen cannot present,
             // and claiming from it would swallow the request the way the router's cover did.

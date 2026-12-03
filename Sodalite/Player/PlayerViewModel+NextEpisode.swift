@@ -10,7 +10,7 @@ extension PlayerViewModel {
     /// closing the player instead of advancing (Sodalite#67). One small item query per episode buys a
     /// successor that is ready however the playhead reaches the end.
     func resolveNextEpisode() {
-        guard !hasFetchedNextEpisode else { return }
+        guard libraryChannel == nil, !hasFetchedNextEpisode else { return }
 
         // Shuffle/play queue: next item is the next queue entry, resolved synchronously. Must run before the seriesId guard (queue items are often movies, no seriesId). Queue exhausted -> nextEpisode stays nil and the engine's .idle handler dismisses.
         if isQueuePlayback {
@@ -226,7 +226,7 @@ extension PlayerViewModel {
         stopProgressReporting()
         cancellables.removeAll()
 
-        // The shared close: Trakt stop, notification, shelf refresh and encode kill, fire-and-forget so a slow server cannot stall the switch (DrHurt #12).
+        // Close the session asynchronously so a slow server cannot stall the switch (DrHurt #12).
         makeServerSessionClose(positionTicks: completionAwarePositionTicks, refreshesShelf: false)()
 
         // Do NOT call player.stop(): a full stop tears down the native AVPlayer, and AVKit fails to re-register its Now-Playing session against a swapped player, blanking the CC widget (issue #15). engine.load(newURL) reloads in place, preserving the AVPlayer across the seam.
@@ -263,11 +263,13 @@ extension PlayerViewModel {
         // Single choke point for every in-session item switch (auto-advance, queue, season picker), so
         // the detail view behind the player can follow along and backing out lands on the episode that
         // was actually watched instead of the one that was started.
-        NotificationCenter.default.post(
-            name: .playerDidSwitchItem,
-            object: nil,
-            userInfo: [PlayerItemSwitchKey.item: newItem]
-        )
+        if libraryChannel == nil {
+            NotificationCenter.default.post(
+                name: .playerDidSwitchItem,
+                object: nil,
+                userInfo: [PlayerItemSwitchKey.item: newItem]
+            )
+        }
         advanceSessionGeneration()
         startFromBeginning = true
         // A response the successor warm fetched for THIS item is the one thing worth carrying across
@@ -377,7 +379,7 @@ extension PlayerViewModel {
 
     /// Loads the current season's episodes (sorted by indexNumber) into `seasonEpisodes` for the transport-bar picker. No-ops for items without a series + season.
     func loadSeasonEpisodes() async {
-        guard let seriesID = item.seriesId,
+        guard libraryChannel == nil, let seriesID = item.seriesId,
               let seasonID = item.seasonId else {
             seasonEpisodes = []
             return
@@ -412,7 +414,7 @@ extension PlayerViewModel {
         stopProgressReporting()
         cancellables.removeAll()
 
-        // The shared close: Trakt stop, notification, shelf refresh and encode kill, fire-and-forget so a slow server cannot stall the switch (DrHurt #12).
+        // Close the session asynchronously so a slow server cannot stall the switch (DrHurt #12).
         makeServerSessionClose(positionTicks: completionAwarePositionTicks, refreshesShelf: false)()
 
         // No player.stop() (mirrors playNextEpisode): engine.load(newURL) reloads in place so AVKit's Now-Playing session survives the seam (issue #15).

@@ -5,6 +5,7 @@ protocol JellyfinAuthServiceProtocol: Sendable {
     func initiateQuickConnect() async throws -> QuickConnectInitResponse
     func checkQuickConnect(secret: String) async throws -> Bool
     func authenticateWithQuickConnect(secret: String) async throws -> JellyfinAuthResponse
+    func authorizeQuickConnect(code: String, sessionIsCurrent: @escaping @MainActor () -> Bool) async throws -> Bool
     func getPublicUsers() async throws -> [JellyfinUser]
     func getCurrentUser() async throws -> JellyfinUser
     func getAllUsers() async throws -> [JellyfinUser]
@@ -44,6 +45,13 @@ final class JellyfinAuthService: JellyfinAuthServiceProtocol {
             endpoint: JellyfinEndpoint.quickConnectAuthenticate(secret: secret),
             responseType: JellyfinAuthResponse.self
         )
+    }
+
+    func authorizeQuickConnect(code: String, sessionIsCurrent: @escaping @MainActor () -> Bool) async throws -> Bool {
+        LogRedaction.register(code)
+        defer { LogRedaction.unregister(code) }
+        return try await client.request(endpoint: JellyfinEndpoint.quickConnectAuthorize(code: code),
+                                        responseType: Bool.self, sessionIsCurrent: sessionIsCurrent)
     }
 
     /// Login-screen user list; empty when "Show users on login screen" is off (or pre-10.x), callers fall back to a manual username field.

@@ -9,7 +9,7 @@ struct DeepLinkRoute: Equatable {
     var serverID: String? = nil
 
     static func parse(_ url: URL) -> DeepLinkRoute? {
-        guard url.scheme == "sodalite" else { return nil }
+        guard url.scheme == registeredScheme else { return nil }
         let autoPlay: Bool
         switch url.host {
         case "item": autoPlay = false
@@ -25,6 +25,16 @@ struct DeepLinkRoute: Equatable {
         if let server, !isItemID(server) { return nil }
         return DeepLinkRoute(itemID: id, autoPlay: autoPlay, serverID: server)
     }
+
+    private static let registeredScheme: String = {
+        #if os(macOS) || MEDIAFLOW_IOS_LOCAL
+        let urlTypes = Bundle.main.object(forInfoDictionaryKey: "CFBundleURLTypes") as? [[String: Any]]
+        let schemes = urlTypes?.first?["CFBundleURLSchemes"] as? [String]
+        return schemes?.first ?? "sodalite"
+        #else
+        return "sodalite"
+        #endif
+    }()
 
     /// A Jellyfin item id is a GUID: 32 hex digits, dashed or not. Checked here rather than left to
     /// the fetch, because the id is interpolated into a request path and `pathComponents` hands back

@@ -2,7 +2,7 @@ import Foundation
 
 /// The two lines every player title surface draws: the header, and the identity line under it.
 ///
-/// Three surfaces derived this separately (the tvOS title overlay, the iOS touch controls' top bar
+/// Three surfaces derived this separately (the tvOS title overlay, the iOS touch controls
 /// and the AirPlay backdrop), and two of them took `item.name` raw as the second line while only
 /// the tvOS one ran it through `EpisodeMetadataFormatter`. A header and a subtitle carrying the
 /// same string were therefore drawn twice on iOS, which Sodalite#159 makes reachable on every live
@@ -13,7 +13,15 @@ nonisolated struct PlayerTitleLines: Equatable, Sendable {
     let subtitle: String?
 
     /// `spoilerPolicy` is the player's own, read once at launch like the synopsis it already drops.
-    init(item: JellyfinItem, spoilerPolicy: SpoilerPolicy = .disabled) {
+    init(item: JellyfinItem, spoilerPolicy: SpoilerPolicy = .disabled, includesMetadata: Bool = true) {
+        if !includesMetadata {
+            let name = spoilerPolicy.visibleTitle(of: item)
+            let series = item.seriesName.flatMap { $0.isEmpty ? nil : $0 }
+            let title = series ?? name ?? String(localized: "spoiler.episode")
+            header = title
+            subtitle = name.flatMap { !$0.isEmpty && $0 != title ? $0 : nil }
+            return
+        }
         header = item.seriesName ?? spoilerPolicy.displayName(of: item)
         guard item.seriesName != nil else {
             // A movie, stored or live (Sodalite#159): its name over its year.

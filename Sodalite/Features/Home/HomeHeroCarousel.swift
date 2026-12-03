@@ -21,6 +21,10 @@ struct HomeHeroCarousel: View {
     @Environment(\.horizontalSizeClass) private var hSizeClass
     #if os(iOS)
     @Environment(\.verticalSizeClass) private var vSizeClass
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var playerIsActive = PlayerModalPresence.isPlayerActive
+    private var mobileLayout = MobileHeroLayout()
     #endif
 
     @State private var index: Int
@@ -80,7 +84,12 @@ struct HomeHeroCarousel: View {
 
     /// Paging and the dwell line stop while nobody can see them or someone is reading. Home stays
     /// mounted under the other tabs and under the player, and a running dwell line redraws every frame.
-    private var isHeld: Bool { isHovering || isCovered || !pageIsShown || !isOnScreen }
+    private var isHeld: Bool {
+        #if os(iOS)
+        if scenePhase != .active || reduceMotion || playerIsActive { return true }
+        #endif
+        return isHovering || isCovered || !pageIsShown || !isOnScreen
+    }
     /// How far below the window's top edge the banner starts: the toolbar's inset plus the stack
     /// spacing above it, and more while the page is pulled past its top. The art grows upward by
     /// exactly that. Measured in window space because every scroll-relative reading falls short:
@@ -95,6 +104,39 @@ struct HomeHeroCarousel: View {
     @State private var dwellSpent: TimeInterval = 0
     /// When the running stretch of the dwell began; nil while paused or with a single page.
     @State private var dwellRunningSince: Date?
+
+    #if os(iOS)
+    private struct TrailerProgress: Equatable {
+        let page: UUID
+        let started: Date
+        var finished = false
+    }
+
+    @State private var trailerProgress: TrailerProgress?
+
+    private var frontLayerID: UUID { layers.last?.id ?? baseLayerID }
+
+    private var currentTrailer: TrailerProgress? {
+        trailerProgress?.page == frontLayerID ? trailerProgress : nil
+    }
+    #endif
+
+    private var posterDwell: TimeInterval {
+        #if os(iOS)
+        if (current?.localTrailerCount ?? 0) > 0 { return 12 }
+        #endif
+        return Self.dwell
+    }
+
+    private var pageAdvanceID: String {
+        let page = "\(index)|\(isHeld)|\(items.count)|\(current?.originKey ?? "")"
+        #if os(iOS)
+        let trailer = currentTrailer.map { $0.finished ? "ended" : "playing" } ?? "poster"
+        return page + "|\(trailer)|\(posterDwell)"
+        #else
+        return page
+        #endif
+    }
 
     /// Pages whose artwork is decoded in `ImageCache` and whose colour has been read. A page is drawn
     /// from here, never through `AsyncCachedImage`: that view starts every new URL empty and fades the
@@ -127,7 +169,7 @@ struct HomeHeroCarousel: View {
     /// iPad windows keep the wide banner.
     private var isPortrait: Bool {
         #if os(iOS)
-        isCompact && vSizeClass == .regular
+        mobileLayout.isPortrait
         #else
         false
         #endif
@@ -136,6 +178,8 @@ struct HomeHeroCarousel: View {
     private var titleSize: CGFloat {
         #if os(tvOS)
         64
+        #elseif os(iOS)
+        mobileLayout.titleSize
         #else
         isCompact ? 28 : 40
         #endif
@@ -143,6 +187,15 @@ struct HomeHeroCarousel: View {
 
     private var current: JellyfinItem? {
         items.indices.contains(index) ? items[index] : items.first
+    }
+
+    private var logoHeightLimit: CGFloat? {
+        #if os(iOS)
+        if isPortrait { return 86 }
+        return vSizeClass == .compact ? 66 : 112
+        #else
+        return nil
+        #endif
     }
 
     var body: some View {
@@ -174,6 +227,10 @@ struct HomeHeroCarousel: View {
                 // top edge. Pinned to the bottom: `ignoresSafeArea` inside a scroll view let the art
                 // hang below the banner as well.
                 .background(alignment: .bottom) {
+                    #if os(iOS)
+                    heroLayers(current: current)
+                        .clipped()
+                    #else
                     ZStack {
                         ForEach(layers.isEmpty ? [HeroLayer(id: baseLayerID, item: current)] : layers) { layer in
                             // The top layer always draws the page on screen, the one whose text and
@@ -202,16 +259,24 @@ struct HomeHeroCarousel: View {
                     // with the sidebar it runs on under the rail.
                     .padding(.leading, -leadingSlot)
                     .ignoresSafeArea(edges: .horizontal)
+                    #endif
                 }
+                #if !os(iOS)
                 .onGeometryChange(for: CGFloat.self) { max(0, $0.frame(in: .global).minY) } action: {
                     topExtension = $0
                 }
+                #endif
                 .overlay(alignment: isPortrait ? .bottom : .bottomLeading) {
+                    #if os(iOS)
+                    let bottomInset = MobileHeroLayout.detailsBottomInset
+                    #else
+                    let bottomInset: CGFloat = 52
+                    #endif
                     Group {
                         if isPortrait {
                             portraitDetails(for: current)
                                 .padding(.horizontal, LayoutMetrics.current(hSizeClass).rowInset)
-                                .padding(.bottom, 36)
+                                .padding(.bottom, bottomInset)
                         } else {
                             details(for: current)
                                 // Lined up with the rows' titles below it.
@@ -219,7 +284,7 @@ struct HomeHeroCarousel: View {
                                 .padding(.trailing, isCompact ? LayoutMetrics.current(hSizeClass).rowInset : 160)
                                 // Lower by part of the art's shift, so the text keeps its place
                                 // on the picture rather than floating up into it.
-                                .padding(.bottom, 52 - artShift * 0.375)
+                                .padding(.bottom, bottomInset - artShift * 0.375)
                         }
                     }
                     #if !os(tvOS)
@@ -227,13 +292,16 @@ struct HomeHeroCarousel: View {
                     .transition(.opacity)
                     #endif
                 }
+                #if os(iOS)
                 .overlay(alignment: .bottom) {
-                    // Upright iPhone only: in the wide banner the dots sit under the buttons (see
-                    // `details`), where the floating tab bar of an iPad cannot cover them.
-                    // Below the box's edge, in the dissolve: the glass pill made the row tall enough
-                    // to touch Play from where the bare dots used to sit.
-                    if isPortrait { pager.padding(.bottom, -12) }
+                    if isPortrait { pager.padding(.bottom, mobileLayout.pagerBottomInset) }
                 }
+                .environment(\.colorScheme, .dark)
+                .onScrollVisibilityChange(threshold: 0.5) { isOnScreen = $0 }
+                .onReceive(NotificationCenter.default.publisher(for: .playerModalPresenceDidChange)) { _ in
+                    playerIsActive = PlayerModalPresence.isPlayerActive
+                }
+                #endif
                 #if os(tvOS)
                 // Focus stands in for the pointer: a page change rebuilds the buttons, which would
                 // throw focus off the one the viewer is on.
@@ -279,13 +347,19 @@ struct HomeHeroCarousel: View {
                 // banner moves on by itself. Paused while the pointer is over it, so nothing slides
                 // away from under someone reading it, and while Home is out of sight (`isHeld`),
                 // and resumed with what was left.
-                .task(id: "\(index)|\(isHeld)|\(items.count)") {
+                .task(id: pageAdvanceID) {
                     guard !isHeld, items.count > 1 else {
                         dwellRunningSince = nil
                         return
                     }
+                    #if os(iOS)
+                    if currentTrailer?.finished == false { return }
+                    let delay = currentTrailer == nil ? max(0, posterDwell - dwellSpent) : 0.55
+                    #else
+                    let delay = max(0, posterDwell - dwellSpent)
+                    #endif
                     dwellRunningSince = .now
-                    try? await Task.sleep(for: .seconds(max(0, Self.dwell - dwellSpent)))
+                    try? await Task.sleep(for: .seconds(delay))
                     guard !Task.isCancelled else { return }
                     // A page whose art is still on its way would fade in as a dark slab first.
                     await prepare(items[(index + 1) % items.count])
@@ -293,21 +367,39 @@ struct HomeHeroCarousel: View {
                     step(1)
                 }
                 .onChange(of: isHeld) { _, paused in
-                    guard paused, let since = dwellRunningSince else { return }
-                    dwellSpent += Date.now.timeIntervalSince(since)
+                    guard paused else { return }
+                    if let since = dwellRunningSince {
+                        dwellSpent += Date.now.timeIntervalSince(since)
+                    }
+                    #if os(iOS)
+                    if currentTrailer != nil {
+                        trailerProgress = nil
+                        dwellSpent = 0
+                    }
+                    #endif
                     dwellRunningSince = nil
                 }
                 // A refreshed list keeps the title on screen where it is, so coming back from a
                 // detail page does not land on another title with focus moved to its Play button.
                 .onChange(of: items.map(\.originKey)) { old, new in
-                    layers = []
                     let page = Self.pageKeepingTitle(onScreen: index, of: old, in: new)
+                    #if os(iOS)
+                    if old.indices.contains(index), new.indices.contains(page), old[index] == new[page] {
+                        baseLayerID = frontLayerID
+                    } else {
+                        baseLayerID = UUID()
+                        trailerProgress = nil
+                    }
+                    #endif
+                    layers = []
                     index = page
                     show(page)
                 }
                 // Every page is made ready as soon as the banner knows its titles, the one on screen
                 // first, so paging never waits on the network or on a colour still being read.
+                #if !os(iOS)
                 .onAppear { isOnScreen = true }
+                #endif
                 .onDisappear { isOnScreen = false }
                 // A joined string, not the array interpolated: `"\(array)"` goes through
                 // `description` and the runtime's conformance lookups on every body pass.
@@ -329,21 +421,63 @@ struct HomeHeroCarousel: View {
 
     // MARK: - Layers
 
+    #if os(iOS)
+    private func heroLayers(current: JellyfinItem) -> some View {
+        ZStack {
+            ForEach(layers.isEmpty ? [HeroLayer(id: baseLayerID, item: current)] : layers) { layer in
+                let isFront = layer.id == frontLayerID
+                let item = isFront ? current : layer.item
+                mobileArtwork(for: item, layerID: layer.id)
+                    .transition(.asymmetric(insertion: .opacity, removal: .identity))
+            }
+        }
+    }
+
+    private func mobileArtwork(for item: JellyfinItem, layerID: UUID) -> some View {
+        let poster = held[item.originKey] ?? artworkURL(for: item).flatMap { ImageCache.shared.image(for: $0) }
+        return backdrop(for: item)
+            .overlay {
+                if layerID == frontLayerID, !isHeld, let poster, item.localTrailerCount != 0 {
+                    MobileHeroTrailer(
+                        item: item,
+                        poster: poster,
+                        color: palette(for: item).near,
+                        fillsPortraitBanner: isPortrait && UIDevice.current.userInterfaceIdiom == .phone,
+                        onStart: { startTrailer(for: layerID) },
+                        onFinish: { finishTrailer(for: layerID) }
+                    )
+                    .id(item.originKey)
+                }
+            }
+            .overlay { MobileHeroLayout.artworkShade }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
+    private func startTrailer(for layerID: UUID) {
+        guard layerID == frontLayerID, !isHeld else { return }
+        dwellRunningSince = nil
+        trailerProgress = TrailerProgress(page: layerID, started: .now)
+    }
+
+    private func finishTrailer(for layerID: UUID) {
+        guard currentTrailer?.page == layerID else { return }
+        trailerProgress?.finished = true
+    }
+    #endif
+
     /// A placeholder sized off the window, or upright off the width on an iPhone held that way.
     @ViewBuilder
     private var bannerBox: some View {
-        if isPortrait {
-            // 4:5 leaves the first row in view and still holds a 2:3 poster, the fallback, with little lost.
-            Color.clear
-                .aspectRatio(4.0 / 5.0, contentMode: .fit)
-                .frame(maxWidth: .infinity)
-        } else {
-            Color.clear
-                .containerRelativeFrame(.vertical) { height, _ in
-                    isCompact ? max(320, height * 0.5) : max(440, height * 0.66)
-                }
-                .frame(maxWidth: .infinity)
-        }
+        #if os(iOS)
+        mobileLayout.bannerBox
+        #else
+        Color.clear
+            .containerRelativeFrame(.vertical) { height, _ in
+                isCompact ? max(320, height * 0.5) : max(440, height * 0.66)
+            }
+            .frame(maxWidth: .infinity)
+        #endif
     }
 
     private func artworkURL(for item: JellyfinItem) -> URL? {
@@ -473,6 +607,8 @@ struct HomeHeroCarousel: View {
         guard !isPortrait else { return 0 }
         #if os(tvOS)
         return 160
+        #elseif os(iOS)
+        return 0
         #else
         return 80
         #endif
@@ -484,7 +620,8 @@ struct HomeHeroCarousel: View {
         VStack(spacing: 12) {
             ContentLogoTitle(
                 itemID: item.id,
-                logo: .from(imageTags: item.imageTags, hasFullDetail: true)
+                logo: .from(imageTags: item.imageTags, hasFullDetail: true),
+                maximumLogoHeight: logoHeightLimit
             ) {
                 Text(item.name)
                     .font(.system(size: titleSize, weight: .bold))
@@ -531,7 +668,11 @@ struct HomeHeroCarousel: View {
                 .padding(.top, 8)
             #else
             pager
+                #if os(iOS)
+                .padding(.leading, MobileHeroLayout.widePagerInset)
+                #else
                 .padding(.leading, 8)
+                #endif
                 .padding(.top, 4)
             #endif
         }
@@ -548,7 +689,8 @@ struct HomeHeroCarousel: View {
             // would make the banner's mark as big as the page's own.
             ContentLogoTitle(
                 itemID: item.id,
-                logo: .from(imageTags: item.imageTags, hasFullDetail: true)
+                logo: .from(imageTags: item.imageTags, hasFullDetail: true),
+                maximumLogoHeight: logoHeightLimit
             ) {
                 Text(item.name)
                     .font(.system(size: titleSize, weight: .bold))
@@ -643,6 +785,11 @@ struct HomeHeroCarousel: View {
 
     @ViewBuilder
     private var pager: some View {
+        #if os(iOS)
+        MobileHeroPager(count: items.count, index: index, isTiming: timingIsRunning, progress: dwellProgress(at:),
+                        pageTitle: { items[$0].name }, onSelect: { show($0) }, onHover: { isHovering = $0 })
+            .accessibilityIdentifier("home.hero.pages")
+        #else
         if items.count > 1 {
             HStack(spacing: Self.dot * 8 / 7) {
                 ForEach(items.indices, id: \.self) { page in
@@ -683,8 +830,10 @@ struct HomeHeroCarousel: View {
             #endif
             .animation(.easeInOut(duration: 0.2), value: pagerFocused)
         }
+        #endif
     }
 
+    #if !os(iOS)
     private var pagerFocused: Bool {
         #if os(tvOS)
         isOnDots
@@ -709,7 +858,7 @@ struct HomeHeroCarousel: View {
             .frame(width: isCurrent ? Self.dot * 26 / 7 : Self.dot, height: Self.dot)
             .overlay(alignment: .leading) {
                 if isCurrent {
-                    TimelineView(.animation(paused: dwellRunningSince == nil)) { context in
+                    TimelineView(.animation(paused: !timingIsRunning)) { context in
                         Capsule()
                             .fill(.white)
                             .frame(width: max(Self.dot, Self.dot * 26 / 7 * dwellProgress(at: context.date)))
@@ -718,10 +867,23 @@ struct HomeHeroCarousel: View {
             }
             .animation(.easeInOut(duration: 0.3), value: isCurrent)
     }
+    #endif
+
+    private var timingIsRunning: Bool {
+        #if os(iOS)
+        if currentTrailer?.finished == false { return true }
+        #endif
+        return dwellRunningSince != nil
+    }
 
     private func dwellProgress(at date: Date) -> CGFloat {
+        #if os(iOS)
+        if let trailer = currentTrailer {
+            return trailer.finished ? 1 : CGFloat(min(1, date.timeIntervalSince(trailer.started) / MobileHeroTrailer.previewDuration))
+        }
+        #endif
         let running = dwellRunningSince.map { date.timeIntervalSince($0) } ?? 0
-        return CGFloat(min(1, (dwellSpent + running) / Self.dwell))
+        return CGFloat(min(1, (dwellSpent + running) / posterDwell))
     }
 
     /// The upright iPhone's artwork. The backdrop, cropped to the box's middle, hangs from just under
@@ -851,6 +1013,9 @@ struct HomeHeroCarousel: View {
             index = page
             return
         }
+        #if os(iOS)
+        trailerProgress = nil
+        #endif
         // The page at rest becomes the bottom layer under its own identity, so it does not redraw.
         if layers.isEmpty { layers = [HeroLayer(id: baseLayerID, item: leaving)] }
         changeGeneration += 1
@@ -874,7 +1039,7 @@ struct HomeHeroCarousel: View {
     private func facts(for item: JellyfinItem) -> String? {
         var parts: [String] = []
         if let year = item.productionYear { parts.append(String(year)) }
-        parts += (item.genres ?? []).prefix(2)
+        parts += item.displayGenres.prefix(2)
         if let rating = item.officialRating, !rating.isEmpty { parts.append(rating) }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }

@@ -4,28 +4,33 @@ struct SeerrMediaCard: View {
     let media: SeerrMedia
     /// Passed by the caller (same pattern as `MediaCard`); drives the focus stroke.
     var isFocused: Bool = false
-    /// A poster from elsewhere (a Trakt list entry carries its own), used instead of the TMDB path.
+    /// An artwork URL resolved by the caller, used instead of the media's TMDB path.
     var posterURL: URL? = nil
+    var presentation: MediaCardPresentation = .standard
+    var artworkWidth: CGFloat? = nil
 
     @Environment(\.dependencies) private var dependencies
     @Environment(\.horizontalSizeClass) private var hSizeClass
-    /// Same enlargement as `MediaCard`: the two stand in the same rows on Search and read as one
-    /// family, so a setting that moved only the Jellyfin half would be the misalignment it fixes.
-    private var scale: CGFloat { dependencies.appearancePreferences.cardScale }
-    private var cardWidth: CGFloat { LayoutMetrics.current(hSizeClass).posterSize.width * scale }
-    private var cardHeight: CGFloat { LayoutMetrics.current(hSizeClass).posterSize.height * scale }
+    private var scale: CGFloat {
+        presentation.scale(for: .poster, cardScale: dependencies.appearancePreferences.cardScale)
+    }
+    private var cardWidth: CGFloat { artworkWidth ?? LayoutMetrics.current(hSizeClass).posterSize.width * scale }
+    private var cardHeight: CGFloat { cardWidth * 1.5 }
+    private var cornerRadius: CGFloat { presentation.cornerRadius(for: .poster) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             posterImage
-            itemInfo
+            if presentation == .standard { itemInfo }
         }
         .frame(width: cardWidth)
+        .accessibilityLabel(Text(verbatim: media.displayTitle), isEnabled: presentation != .standard)
     }
 
     private var posterImage: some View {
         AsyncCachedImage(
-            url: posterURL ?? SeerrImageURL.poster(path: media.posterPath, size: .covering(ImageWidth.card))
+            url: posterURL ?? dependencies.seerrImageURLs.poster(path: media.posterPath, size: .covering(ImageWidth.card)),
+            showsLoadingArtwork: true
         ) { image in
             image
                 .resizable()
@@ -40,20 +45,20 @@ struct SeerrMediaCard: View {
             }
         }
         .frame(width: cardWidth, height: cardHeight)
-        .clipShape(RoundedRectangle(cornerRadius: ArtworkCorner.radius))
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
         // Bounded for the same reason as MediaCard's poster: a fill-scaled image overflows its
         // frame, and the clip above is visual only, so the invisible part stays tappable and
         // covers the neighbour drawn before it (discussion #98).
-        .contentShape(RoundedRectangle(cornerRadius: ArtworkCorner.radius))
+        .contentShape(RoundedRectangle(cornerRadius: cornerRadius))
         .overlay(alignment: .topTrailing) {
-            if let status = media.mediaInfo?.displayStatus, status != .unknown {
+            if presentation.showsOverlays, let status = media.mediaInfo?.displayStatus, status != .unknown {
                 SeerrStatusBadge(status: status, compact: true)
                     .padding(8)
             }
         }
         .overlay(
             MediaFocusRing(
-                cornerRadius: ArtworkCorner.radius,
+                cornerRadius: cornerRadius,
                 isFocused: isFocused
             )
         )

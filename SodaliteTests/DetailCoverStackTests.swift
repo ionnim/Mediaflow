@@ -6,7 +6,7 @@ import Testing
 /// page reached from a library grid it jumps past the grid to Home (Sodalite discussion #98, point 5).
 /// The X is therefore hidden while anything is pushed, which turns on knowing whether anything is.
 ///
-/// Depth is a SET of tokens rather than a counter because the two events that bracket a push do not
+/// Depth is tracked by token because the two events that bracket a push do not
 /// arrive in one order. A NavigationStack raises the incoming page's appear before the covered page's
 /// disappear on a push, and the reappearing page's appear before the popped page's disappear on a
 /// pop. A counter survives both, but only as long as every increment is matched; a token cannot
@@ -28,6 +28,25 @@ struct DetailCoverStackTests {
         #expect(stack.isPushed)
         stack.leave(page)
         #expect(stack.isPushed == false)
+    }
+
+    @Test("A browse section keeps the tab bar until a title is opened and restores it on back")
+    func browseSectionTabBar() {
+        let stack = DetailCoverStack()
+        let browse = DetailCoverStack.Token()
+        let detail = DetailCoverStack.Token()
+        stack.enter(browse, hidesTabBar: false)
+        #expect(stack.isPushed)
+        #expect(!stack.hidesTabBar)
+
+        stack.enter(detail)
+        stack.leave(browse)
+        #expect(stack.hidesTabBar)
+
+        stack.enter(browse, hidesTabBar: false)
+        stack.leave(detail)
+        #expect(stack.isPushed)
+        #expect(!stack.hidesTabBar)
     }
 
     /// Push: the incoming page appears before the covered one disappears.

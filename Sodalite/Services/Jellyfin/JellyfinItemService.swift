@@ -21,13 +21,23 @@ protocol JellyfinItemServiceProtocol: MovieCatalogQuerying {
     func clearPlaybackPosition(userID: String, itemID: String) async throws
     /// Resolves a library item by TMDB id; first verified match or nil. `searchTerm` narrows the candidate set (see findByProviderIDs).
     func findByTmdbID(userID: String, tmdbID: Int, searchTerm: String?) async throws -> JellyfinItem?
-    /// People matching a name, carrying ProviderIds so the caller can tell same-named people apart. People live in their own namespace, so an /Items search never returns them.
+    /// People matching a name, including metadata-provider IDs for identity checks.
     func searchPersons(userID: String, name: String, limit: Int) async throws -> [JellyfinItem]
+    func peopleDirectory(userID: String, serverID: String, refresh: Bool) async -> PersonDirectory?
     func deleteItem(itemID: String) async throws
+}
+
+extension JellyfinItemServiceProtocol {
+    func peopleDirectory(userID: String, serverID: String, refresh: Bool) async -> PersonDirectory? { nil }
 }
 
 final class JellyfinItemService: JellyfinItemServiceProtocol {
     private let client: JellyfinClient
+    private var peopleScope: CacheIdentity?
+    private var peopleToken: String?
+    private var peopleCache: Task<PersonDirectory?, Never>?
+    private var peopleRefresh: Task<PersonDirectory?, Never>?
+    private var retryPeopleAfter = Date.distantPast
 
     init(client: JellyfinClient) {
         self.client = client
@@ -134,11 +144,86 @@ final class JellyfinItemService: JellyfinItemServiceProtocol {
     }
 
     func searchPersons(userID: String, name: String, limit: Int) async throws -> [JellyfinItem] {
+        let token = client.accessToken
+        let current = { [client] in client.accessToken == token }
+        if let result = try? await client.request(
+            endpoint: JellyfinEndpoint.persons(userID: userID, searchTerm: name, limit: limit, useItems: true),
+            responseType: JellyfinItemsResponse.self, sessionIsCurrent: current
+        ) {
+            let people = result.items.filter { $0.type == .person }
+            guard current(), !Task.isCancelled else { throw CancellationError() }
+            if !people.isEmpty { return people }
+        }
         let response: JellyfinItemsResponse = try await client.request(
             endpoint: JellyfinEndpoint.persons(userID: userID, searchTerm: name, limit: limit),
-            responseType: JellyfinItemsResponse.self
+            responseType: JellyfinItemsResponse.self, sessionIsCurrent: current
         )
+        guard current(), !Task.isCancelled else { throw CancellationError() }
         return response.items
+    }
+
+    /// Alias lookup needs provider IDs, which `/Persons` can return but can't filter by. Refresh the
+    /// scoped directory in pages, off the first paint, with one job shared by search and detail pages.
+    func peopleDirectory(userID: String, serverID: String, refresh: Bool) async -> PersonDirectory? {
+        guard !serverID.isEmpty, !userID.isEmpty, let token = client.accessToken else { return nil }
+        let scope = CacheIdentity(serverID: serverID, userID: userID)
+        if peopleScope != scope || peopleToken != token || peopleCache == nil {
+            peopleRefresh?.cancel()
+            peopleRefresh = nil
+            peopleScope = scope
+            peopleToken = token
+            retryPeopleAfter = .distantPast
+            peopleCache = Task(priority: .utility) { await Self.readPeopleSnapshot(scope) }
+        }
+        let cached = await peopleCache?.value
+        guard peopleScope == scope, client.accessToken == token, !Task.isCancelled else { return nil }
+        guard refresh, cached?.isFresh != true, Date.now >= retryPeopleAfter else { return cached }
+        if let peopleRefresh { return await peopleRefresh.value ?? cached }
+
+        let task = Task(priority: .utility) { await fetchPeopleDirectory(scope, token: token) }
+        peopleRefresh = task
+        let directory = await task.value
+        if peopleScope == scope, client.accessToken == token {
+            peopleRefresh = nil
+            if let directory {
+                peopleCache = Task { directory }
+                FilterCache.shared.setPeopleSnapshot(directory.snapshot, identity: scope)
+            } else {
+                retryPeopleAfter = Date.now.addingTimeInterval(60)
+            }
+        }
+        return directory ?? cached
+    }
+
+    @concurrent private static func readPeopleSnapshot(_ scope: CacheIdentity) async -> PersonDirectory? {
+        FilterCache.shared.peopleSnapshot(identity: scope).map(PersonDirectory.init)
+    }
+
+    private func fetchPeopleDirectory(_ scope: CacheIdentity, token: String) async -> PersonDirectory? {
+        var people: [LibraryPerson] = []
+        var seen = Set<String>()
+        var startIndex = 0
+        var useItems = true
+        while !Task.isCancelled, client.accessToken == token {
+            let endpoint = JellyfinEndpoint.persons(userID: scope.userID, searchTerm: nil,
+                                                     startIndex: startIndex, limit: 2_500, useItems: useItems)
+            let response = try? await client.request(endpoint: endpoint, responseType: JellyfinItemsResponse.self,
+                                                      sessionIsCurrent: { [client] in client.accessToken == token })
+            guard !Task.isCancelled, client.accessToken == token else { return nil }
+            if useItems, startIndex == 0, response?.items.contains(where: { $0.type == .person }) != true {
+                useItems = false
+                continue
+            }
+            guard let page = response else { return nil }
+            let newPeople = page.items.filter { seen.insert($0.id).inserted }
+            startIndex += page.items.count
+            people += newPeople.filter { !useItems || $0.type == .person }.map(LibraryPerson.init)
+            if startIndex >= page.totalRecordCount {
+                return await PersonDirectory.prepare(.init(fetchedAt: .now, people: people))
+            }
+            guard !newPeople.isEmpty else { return nil }
+        }
+        return nil
     }
 
     /// Title search only narrows, it never decides: the provider-id check does. Wide enough to survive

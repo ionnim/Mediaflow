@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct CatalogDiscoverView: View {
+    @Environment(\.dependencies) private var dependencies
     @Bindable var viewModel: CatalogViewModel
     var onSelect: (SeerrMedia) -> Void
     var onSelectFilter: (CatalogFilter) -> Void
@@ -108,10 +109,11 @@ struct CatalogDiscoverView: View {
                                     }
                                 },
                                 backdropFor: { provider in
-                                    SeerrImageURL.backdrop(
+                                    dependencies.seerrImageURLs.backdrop(
                                         path: viewModel.networkBackdrops[provider.id],
                                         size: .covering(ImageWidth.wideCard))
-                                }
+                                },
+                                imageURLs: dependencies.seerrImageURLs
                             )
                         }
                         let visibleStudios = CatalogProviders.studios.filter {
@@ -125,10 +127,11 @@ struct CatalogDiscoverView: View {
                                     onSelectFilter(.movieStudio(id: provider.id, name: provider.name))
                                 },
                                 backdropFor: { provider in
-                                    SeerrImageURL.backdrop(
+                                    dependencies.seerrImageURLs.backdrop(
                                         path: viewModel.studioBackdrops[provider.id],
                                         size: .covering(ImageWidth.wideCard))
-                                }
+                                },
+                                imageURLs: dependencies.seerrImageURLs
                             )
                         }
                     }

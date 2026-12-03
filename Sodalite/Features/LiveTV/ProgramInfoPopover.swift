@@ -84,7 +84,8 @@ struct ProgramInfoPopover: View {
                 .foregroundStyle(.secondary)
         }
         if let start = program.startDate, let end = program.endDate {
-            Text("\(channel.name) · \(start.formatted(date: .omitted, time: .shortened)) - \(end.formatted(date: .omitted, time: .shortened))")
+            let source = channel.isLibraryChannel ? " · \(String(localized: "Медиатека"))" : ""
+            Text("\(channel.name)\(source) · \(start.formatted(date: .omitted, time: .shortened)) - \(end.formatted(date: .omitted, time: .shortened))")
                 .font(.headline).foregroundStyle(.secondary)
         }
         if let genres = program.genres, !genres.isEmpty {
@@ -107,17 +108,19 @@ struct ProgramInfoPopover: View {
                 onWatchLive?(LivePlaybackContext(channel: channel, program: program))
             }
         }
-        PopoverActionButton(
-            title: isFavorite ? "livetv.unfavorite" : "livetv.favorite",
-            systemImage: isFavorite ? "star.fill" : "star",
-            accent: isFavorite ? .yellow : tint
-        ) {
-            isFavorite.toggle()
-            onToggleFavorite?()
+        if !channel.isLibraryChannel {
+            PopoverActionButton(
+                title: isFavorite ? "livetv.unfavorite" : "livetv.favorite",
+                systemImage: isFavorite ? "star.fill" : "star",
+                accent: isFavorite ? .yellow : tint
+            ) {
+                isFavorite.toggle()
+                onToggleFavorite?()
+            }
         }
         // Record affordances only for future / currently airing programs, and only for a profile the
         // server lets manage recordings (it refuses the rest, after the button already flipped).
-        if let end = program.endDate, end > now, !program.isSynthesized,
+        if let end = program.endDate, end > now, !program.isSynthesized, !channel.isLibraryChannel,
            (liveTVPolicy?.canManageLiveTv ?? (appState.activeUser?.canManageLiveTv == true)) {
             PopoverActionButton(
                 title: isRecording ? "livetv.cancelRecording" : "livetv.record",

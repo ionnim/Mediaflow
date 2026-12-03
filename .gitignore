@@ -36,3 +36,8 @@ Tools/appstore-shots/node_modules/
 Tools/appstore-shots/input/
 Tools/appstore-shots/out/
 AGENTS.md
+# Share the fork's root instructions across Mediaflow checkouts.
+!/AGENTS.md
+
+# Per-Mac Apple signing settings for the iOS Debug build.
+/SupportingFiles/Mediaflow-iOS-Local.xcconfig

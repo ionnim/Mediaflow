@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 import AetherEngine
 
-/// Sodalite > About Sodalite. Replaces the standard panel, which can show only a name, a version and
+/// Mediaflow > About Mediaflow. Replaces the standard panel, which can show only a name, a version and
 /// a credits blob: this one also carries the engine version a playback report is read against, the
 /// TMDB attribution their API terms require wherever their data is shown, and the way to the
 /// changelog, the licenses and the community.
@@ -63,7 +63,7 @@ private struct MacAboutView: View {
                 .frame(width: 128, height: 128)
                 .accessibilityHidden(true)
 
-            Text(verbatim: "Sodalite")
+            Text(verbatim: AppBrand.displayName)
                 .font(.system(size: 30, weight: .bold, design: .rounded))
                 .padding(.top, 8)
 

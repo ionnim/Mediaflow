@@ -3,19 +3,46 @@
 import SwiftUI
 import UIKit
 
+struct MobileGlassSearchField: View {
+    @Binding var text: String
+    @Binding var isEditing: Bool
+    let placeholder: String
+    let accessibilityID: String
+
+    var body: some View {
+        HStack(spacing: 9) {
+            HStack(spacing: 9) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                SearchTextField(text: $text, isEditing: $isEditing, placeholder: placeholder, fontSize: 17)
+                    .frame(height: 44)
+                    .accessibilityIdentifier(accessibilityID)
+            }
+            .padding(.horizontal, 14)
+            .glassEffect(.regular, in: .capsule)
+            if isEditing {
+                Button("common.cancel") { isEditing = false }
+                    .buttonStyle(.plain)
+            }
+        }
+    }
+}
+
 /// UIKit UITextField wrapper with UIKit's own clear button.
 struct SearchTextField: UIViewRepresentable {
     @Binding var text: String
     @Binding var isEditing: Bool
     var placeholder: String
+    var fontSize: CGFloat = 26
 
     func makeUIView(context: Context) -> UITextField {
         let field = UITextField()
         field.placeholder = placeholder
         field.autocorrectionType = .no
         field.autocapitalizationType = .none
-        // 26pt keeps the inline bar slim.
-        field.font = UIFont.systemFont(ofSize: 26, weight: .regular)
+        field.font = UIFont.systemFont(ofSize: fontSize)
+        field.returnKeyType = .search
         field.delegate = context.coordinator
         field.addTarget(
             context.coordinator,

@@ -76,7 +76,10 @@ extension PlayerHostController: AVPlayerViewControllerDelegate {
     nonisolated func playerViewControllerWillStartPictureInPicture(_ playerViewController: AVPlayerViewController) {
         LogTap.shared.note("[PiP] willStart")
         self.pipActive = true
-        Task { @MainActor [weak self] in self?.viewModel.player.pictureInPictureActive = true }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            MobilePlayerCoordinator.shared.pipWillStart(self)
+        }
     }
 
     // Diagnostic: AVKit reports the concrete reason when PiP cannot start (#93 recovery-reload
@@ -86,6 +89,10 @@ extension PlayerHostController: AVPlayerViewControllerDelegate {
         failedToStartPictureInPictureWithError error: Error
     ) {
         LogTap.shared.note("[PiP] failedToStart: \(error.localizedDescription)")
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            MobilePlayerCoordinator.shared.pipDidStop(self, failed: true)
+        }
     }
 
     // #32: the on-frame overlay isn't in the PiP layer, so PiP needs a real legible track. Select the native
@@ -96,7 +103,20 @@ extension PlayerHostController: AVPlayerViewControllerDelegate {
         LogTap.shared.note("[PiP] didStart")
         // pipActive was set true in willStart; funnel through the combined switch so a concurrent external
         // screen (Sodalite#34) doesn't get its native-subtitle-rendering state clobbered.
-        Task { @MainActor [weak self] in self?.syncNativeSubtitleRendering() }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            MobilePlayerCoordinator.shared.pipDidStart(self)
+        }
+    }
+
+    nonisolated func playerViewController(
+        _ playerViewController: AVPlayerViewController,
+        restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping @Sendable (Bool) -> Void
+    ) {
+        Task { @MainActor [weak self] in
+            guard let self else { completionHandler(false); return }
+            MobilePlayerCoordinator.shared.restore(self, completion: completionHandler)
+        }
     }
 
     nonisolated func playerViewControllerWillStopPictureInPicture(_ playerViewController: AVPlayerViewController) {
@@ -107,8 +127,8 @@ extension PlayerHostController: AVPlayerViewControllerDelegate {
         LogTap.shared.note("[PiP] didStop")
         self.pipActive = false
         Task { @MainActor [weak self] in
-            self?.viewModel.player.pictureInPictureActive = false
-            self?.syncNativeSubtitleRendering()
+            guard let self else { return }
+            MobilePlayerCoordinator.shared.pipDidStop(self)
         }
     }
     #endif

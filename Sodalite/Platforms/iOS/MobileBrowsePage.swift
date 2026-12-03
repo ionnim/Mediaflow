@@ -1,0 +1,251 @@
+import SwiftUI
+
+enum MobileBrowse {
+    static let posterPreviewLimit = 15
+    static let widePreviewLimit = 10
+    static let rankedPreviewLimit = 10
+    static let genrePreviewLimit = 8
+}
+
+struct MobileLoadingArtwork: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.shellPageIsShown) private var isShown
+
+    var body: some View {
+        let artwork = Rectangle().fill(Color.primary.opacity(0.13))
+        Group {
+            if !reduceMotion && isShown && scenePhase == .active {
+                artwork.phaseAnimator([false, true]) { tile, highlight in
+                    tile.opacity(highlight ? 1 : 0.62)
+                } animation: { _ in
+                    .easeInOut(duration: 0.92)
+                }
+            } else {
+                artwork.opacity(0.62)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+struct MobileLoadingGrid: View {
+    var style: MediaCardStyle = .poster
+    var columns: [GridItem]? = nil
+    var spacing: CGFloat = 12
+    var rowSpacing: CGFloat? = nil
+    var rows = 3
+    var reservesCaptionSpace = false
+
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    var body: some View {
+        let compact = sizeClass == .compact
+        let columnCount = style == .landscape ? (compact ? 2 : 3) : (compact ? 3 : 5)
+        let columns = columns ?? Array(repeating: GridItem(.flexible(), spacing: spacing), count: columnCount)
+        let size = LayoutMetrics.current(sizeClass).size(for: style)
+        LazyVGrid(columns: columns, spacing: rowSpacing ?? spacing) {
+            ForEach(0..<(columns.count * rows), id: \.self) { _ in
+                VStack(alignment: .leading, spacing: 6) {
+                    MobileLoadingArtwork()
+                        .aspectRatio(size.width / size.height, contentMode: .fit)
+                        .clipShape(RoundedRectangle(cornerRadius: MediaCardPresentation.artworkOnly.cornerRadius(for: style)))
+                    if reservesCaptionSpace {
+                        Text(verbatim: " ").font(.caption.weight(.medium)).hidden()
+                    }
+                }
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text("catalog.request.loadingTitle"))
+        .transition(.asymmetric(insertion: .identity, removal: .opacity))
+    }
+}
+
+struct MobileLoadingRows: View {
+    var rows = 6
+
+    var body: some View {
+        VStack(spacing: 18) {
+            ForEach(0..<rows, id: \.self) { _ in
+                HStack(spacing: 12) {
+                    MobileLoadingArtwork()
+                        .frame(width: 40, height: 40)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    VStack(alignment: .leading, spacing: 7) {
+                        MobileLoadingArtwork().frame(width: 108, height: 10).clipShape(Capsule())
+                        MobileLoadingArtwork().frame(width: 160, height: 8).clipShape(Capsule())
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text("catalog.request.loadingTitle"))
+        .transition(.asymmetric(insertion: .identity, removal: .opacity))
+    }
+}
+
+private struct MobileLoadingTransition: ViewModifier {
+    let isLoading: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        ZStack(alignment: .top) { content }
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: isLoading)
+    }
+}
+
+extension View {
+    func mobileLoadingTransition(_ isLoading: Bool) -> some View {
+        modifier(MobileLoadingTransition(isLoading: isLoading))
+    }
+}
+
+struct MobileBrowsePage<Content: View>: View {
+    let title: Text
+    var search: Binding<String>? = nil
+    var action: MobileBrowseAction? = nil
+    @ViewBuilder let content: () -> Content
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.pageBackground) private var pageBackground
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    var body: some View {
+        let inset = LayoutMetrics.current(sizeClass).rowInset
+        GeometryReader { geometry in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    MobileBrowseHeader(title: title, action: action)
+                        .padding(.horizontal, inset)
+
+                    if let search {
+                        MobileBrowseSearchField(text: search, prompt: "tab.search")
+                            .padding(.horizontal, inset)
+                    }
+
+                    content()
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, geometry.safeAreaInsets.top + 8)
+                .padding(.bottom, 24)
+            }
+            .ignoresSafeArea(.container, edges: .top)
+            .scrollEdgeEffectHidden(true, for: .top)
+            .scrollDismissesKeyboard(.interactively)
+        }
+        .background { pageBackground.ignoresSafeArea() }
+        .toolbar(.hidden, for: .navigationBar)
+        .restoresEdgeSwipeBack()
+        .accessibilityAction(.escape) { dismiss() }
+    }
+}
+
+struct MobileBrowseHeader: View {
+    let title: Text
+    var action: MobileBrowseAction? = nil
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        HStack(spacing: 12) {
+            button("chevron.backward", label: "common.back") { dismiss() }
+            title.font(.title2.bold()).accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 0)
+            if let action {
+                button(action.symbol, label: action.title, perform: action.perform)
+            }
+        }
+    }
+
+    private func button(_ symbol: String, label: LocalizedStringKey, perform: @escaping () -> Void) -> some View {
+        Button(action: perform) {
+            Image(systemName: symbol).font(.headline)
+                .frame(width: 44, height: 44)
+                .glassEffect(.regular.interactive(), in: .circle)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(label))
+    }
+}
+
+struct MobileBrowseAction {
+    let title: LocalizedStringKey
+    let symbol: String
+    let perform: () -> Void
+}
+
+struct MobileBrowseSearchField: View {
+    @Binding var text: String
+    let prompt: LocalizedStringKey
+    var focus: FocusState<Bool>.Binding? = nil
+
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        let editing = focus ?? $isFocused
+        HStack(spacing: 10) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            TextField(prompt, text: $text)
+                .focused(editing)
+                .submitLabel(.search)
+                .onSubmit { editing.wrappedValue = false }
+                .autocorrectionDisabled()
+            if !text.isEmpty {
+                Button { text = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                        .frame(minWidth: 28, minHeight: 36)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text("search.clear"))
+            }
+        }
+        .padding(.horizontal, 16)
+        .frame(minHeight: 46)
+        .glassEffect(.regular, in: .capsule)
+    }
+}
+
+struct MobileJellyfinShelfPage: View {
+    let title: Text
+    let items: [JellyfinItem]
+    var style: MediaCardStyle = .poster
+    let imageURL: (JellyfinItem) -> URL?
+    var fallbackURL: ((JellyfinItem) -> URL?)? = nil
+    var showsSeriesArtwork = false
+    @State private var selection: JellyfinItem?
+
+    var body: some View {
+        MobileHomeArtworkGrid(title: title, style: style) { size in
+            ForEach(items, id: \.originKey) { item in
+                FocusableCard(opensMenuOnHold: true, action: { selection = item }, exposesButtonSemantics: true) { focused in
+                    MediaCard(item: item, imageURL: imageURL(item), fallbackURL: fallbackURL?(item), style: style,
+                              isFocused: focused, showsSeriesArtwork: showsSeriesArtwork,
+                              presentation: .artworkOnly, artworkSize: size)
+                }
+                .mediaContextMenu(for: item) { selection = $0 }
+            }
+        }
+        .detailCover(item: $selection) { DetailRouterView(item: $0) }
+    }
+}
+
+struct MobileSeerrShelfPage: View {
+    let title: Text
+    let items: [SeerrMedia]
+    @State private var selection: SeerrMedia?
+
+    var body: some View {
+        MobileHomeArtworkGrid(title: title, style: .poster) { size in
+            ForEach(items, id: \.stableKey) { media in
+                FocusableCard(action: { selection = media }, exposesButtonSemantics: true) { focused in
+                    SeerrMediaCard(media: media, isFocused: focused, presentation: .artworkOnly, artworkWidth: size.width)
+                }
+            }
+        }
+        .detailCover(item: $selection) { CatalogDetailView(media: $0) }
+    }
+}

@@ -18,13 +18,9 @@
 		<true/>
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Sodalite reaches Jellyfin and AetherEngine media servers on your local network. Required for direct play of media from a server in your home.</string>
+	<string>Mediaflow reaches Jellyfin and AetherEngine media servers on your local network. Required for direct play of media from a server in your home.</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
-	<!-- Trakt app id, from the TRAKT_CLIENT_ID build setting in project.yml. Public by design (the
-	     device sign-in takes no client secret). Empty hides Trakt in the app. -->
-	<key>TraktClientID</key>
-	<string>$(TRAKT_CLIENT_ID)</string>
 	<!-- Sodalite#232: lets AVKit use the full wide area when the Apple TV is set to a wide
 	     system aspect ratio (constant-image-height / anamorphic projectors) instead of a centered
 	     16:9 region. Undocumented key, no API or entitlement behind it; no effect on iOS. -->
@@ -47,18 +43,18 @@
 	</array>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
-		<string>de.superuser404.Sodalite.pendingRequestsRefresh</string>
-		<string>de.superuser404.Sodalite.myRequestsRefresh</string>
-		<string>de.superuser404.Sodalite.downloads.progress</string>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER).pendingRequestsRefresh</string>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER).myRequestsRefresh</string>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER).downloads.progress</string>
 	</array>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
 			<key>CFBundleURLName</key>
-			<string>de.superuser404.Sodalite</string>
+			<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>sodalite</string>
+				<string>$(APP_URL_SCHEME)</string>
 			</array>
 		</dict>
 	</array>

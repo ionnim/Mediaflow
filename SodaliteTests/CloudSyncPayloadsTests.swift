@@ -41,7 +41,7 @@ struct CloudSyncPayloadsTests {
         let payload = SettingsSyncPayload.appearance(AppearanceSettingsPayload(
             updatedAt: Date(timeIntervalSince1970: 42),
             accentChoice: "ocean",
-            backgroundStyle: BackgroundStyle.cinemaNoir.rawValue,
+            backgroundStyle: "cinemaNoir",
             showContentLogos: false,
             continueWatchingImage: "backdrop",
             largeCards: true,

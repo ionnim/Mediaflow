@@ -68,17 +68,26 @@ struct TabVisibilitySettingsView: View {
 
                 tabsHeader
 
+                #if os(iOS)
+                Text("settings.mobile.tabs.description")
+                    .font(.body)
+                    .foregroundStyle(.secondary)
+                    .padding(.bottom, 16)
+                #else
                 Text(moving != nil ? "home.customize.moveTip" : "settings.tabs.order.description")
                     .font(.body)
                     .foregroundStyle(.secondary)
                     .padding(.bottom, 16)
+                #endif
 
                 tabList
 
+                #if !os(iOS)
                 Text("settings.tabs.footer")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .padding(.top, 24)
+                #endif
             }
             .screenContentInset()
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -121,11 +130,19 @@ struct TabVisibilitySettingsView: View {
     /// The shown tabs in bar order, then the hidden ones. Shown pins come first in the default
     /// arrangement, as they do in the bar, so both arrange the same list the same way.
     private var arrangedTabs: (shown: [ShellTab], hidden: [ShellTab]) {
+        #if os(iOS)
+        let apps = TabRootView.mobileTabs.filter(\.isHideable)
+        #else
         let apps = AppTab.hideableCases
+        #endif
         let pins = libraryCandidates.map(ShellTab.library)
         let shown = pins.filter(isShown) + apps.map(ShellTab.app).filter(isShown)
         let hidden = apps.map(ShellTab.app).filter { !isShown($0) } + pins.filter { !isShown($0) }
+        #if os(iOS)
+        return (shown, hidden)
+        #else
         return (TabOrder.arrange(shown, by: editedOrder), hidden)
+        #endif
     }
 
     /// Every library that can be pinned, in My Media order once the list is in. Until then, and for
@@ -187,10 +204,12 @@ struct TabVisibilitySettingsView: View {
         moving = nil
         let show = !isShown(tab)
         withAnimation(.easeInOut(duration: 0.25)) {
+            #if !os(iOS)
             if !editedOrder.isEmpty, let key = TabOrder.key(for: tab) {
                 let shownKeys = arrangedTabs.shown.compactMap(TabOrder.key(for:)).filter { $0 != key }
                 draftOrder = show ? shownKeys + [key] : shownKeys
             }
+            #endif
             switch tab {
             case .app(let app):
                 var next = editedTabs
@@ -291,6 +310,7 @@ struct TabVisibilitySettingsView: View {
         HStack(alignment: .bottom) {
             sectionHeader("settings.tabs.section.visibility")
             Spacer()
+            #if !os(iOS)
             FocusableTile(action: restoreDefaultOrder) { isFocused in
                 Label("home.customize.resetDefaults", systemImage: "arrow.counterclockwise")
                     .font(.subheadline)
@@ -302,6 +322,7 @@ struct TabVisibilitySettingsView: View {
                     )
             }
             .padding(.bottom, 4)
+            #endif
         }
     }
 
@@ -341,11 +362,15 @@ struct TabVisibilitySettingsView: View {
         let isMoving = moving != nil && moving == TabOrder.key(for: tab)
         return HStack(spacing: 16) {
             FocusableTile(isHighlighted: isMoving, action: {
+                #if os(iOS)
+                toggle(tab)
+                #else
                 if isShown {
                     handleTap(tab)
                 } else {
                     toggle(tab)
                 }
+                #endif
             }) { isFocused in
                 tile(tab, isFocused: isFocused, isMoving: isMoving, isShown: isShown)
             }
@@ -402,7 +427,12 @@ struct TabVisibilitySettingsView: View {
 
     private func subtitleKey(for tab: ShellTab) -> LocalizedStringKey {
         switch tab {
-        case .library: "settings.tabs.library.opensGrid"
+        case .library:
+            #if os(iOS)
+            "settings.mobile.tabs.library"
+            #else
+            "settings.tabs.library.opensGrid"
+            #endif
         case .app(let app):
             switch app {
             case .liveTV: "settings.tabs.liveTV.subtitle"
@@ -410,7 +440,7 @@ struct TabVisibilitySettingsView: View {
             case .search: "settings.tabs.search.subtitle"
             case .music: "settings.tabs.music.subtitle"
             case .downloads: "settings.tabs.downloads.subtitle"
-            case .home, .settings, .profiles: ""
+            case .home, .mediaLibrary, .settings, .profiles: ""
             }
         }
     }

@@ -10,17 +10,19 @@ struct SeerrMetadataRow: View {
     var rtCriticsScore: Int? = nil
     /// IMDb rating (0-10), movies only.
     var imdbRating: Double? = nil
+    var compact = false
 
     @Environment(\.dependencies) private var dependencies
+    @Environment(\.titleDetailLocalScore) private var localScore
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: compact ? 6 : 12) {
             ForEach(Array(segments.enumerated()), id: \.offset) { index, segment in
                 if index > 0 { separator }
                 segment.view
             }
         }
-        .font(.subheadline)
+        .font(compact ? .caption : .subheadline)
         .foregroundStyle(.primary)
     }
 
@@ -30,6 +32,18 @@ struct SeerrMetadataRow: View {
 
     private var segments: [Segment] {
         var out: [Segment] = []
+        if let year {
+            out.append(Segment(view: AnyView(Text(verbatim: year))))
+        }
+        if let runtimeMinutes, runtimeMinutes > 0 {
+            out.append(Segment(view: AnyView(Text(runtimeLabel(runtimeMinutes)))))
+        }
+        if let certification, !certification.isEmpty {
+            out.append(Segment(view: AnyView(Text(certification).metadataBox())))
+        }
+        if let rtCriticsScore, dependencies.appearancePreferences.showCriticRating {
+            out.append(Segment(view: AnyView(RottenTomatoesLabel(score: rtCriticsScore, iconHeight: 18))))
+        }
         if dependencies.appearancePreferences.showCommunityRating {
             if let rating, rating > 0 {
                 out.append(Segment(view: AnyView(NamedScoreLabel(source: "TMDB", score: rating))))
@@ -37,21 +51,9 @@ struct SeerrMetadataRow: View {
             if let imdbRating, imdbRating > 0 {
                 out.append(Segment(view: AnyView(NamedScoreLabel(source: "IMDb", score: imdbRating))))
             }
-        }
-        if let rtCriticsScore, dependencies.appearancePreferences.showCriticRating {
-            out.append(Segment(view: AnyView(RottenTomatoesLabel(score: rtCriticsScore, iconHeight: 18))))
-        }
-        if let runtimeMinutes, runtimeMinutes > 0 {
-            out.append(Segment(view: AnyView(Text(runtimeLabel(runtimeMinutes)))))
-        }
-        if let year {
-            out.append(Segment(view: AnyView(Text(year))))
-        }
-        if let certification, !certification.isEmpty {
-            out.append(Segment(view: AnyView(
-                Text(certification)
-                    .metadataBox()
-            )))
+            if let localScore {
+                out.append(Segment(view: AnyView(TitleLocalScoreLabel(score: localScore))))
+            }
         }
         return out
     }
@@ -62,6 +64,6 @@ struct SeerrMetadataRow: View {
 
     /// TMDB runtime is in minutes.
     private func runtimeLabel(_ minutes: Int) -> String {
-        TimeInterval(minutes * 60).durationDisplay
+        (TimeInterval(minutes) * 60).durationDisplay
     }
 }

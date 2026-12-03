@@ -125,6 +125,23 @@ struct DownloadStoreTests {
         #expect(store.completedItem("a") != nil)
     }
 
+    @Test func requestUsesItsJellyfinLinkForADownloadWithoutProviderIDs() throws {
+        let (store, root) = makeStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        store.activate(profile)
+        var saved = manifest("a", state: .complete)
+        saved.mediaFileName = "media.mkv"
+        let download = try store.create(saved, snapshot: DownloadSnapshot(item: item("a"), series: nil, season: nil, source: source("a")))
+
+        #expect(store.completedMovie(tmdbID: 42, jellyfinItemID: "a") == nil)
+        try Data(count: 1).write(to: download.directory.appendingPathComponent("media.mkv"))
+        #expect(store.completedMovie(tmdbID: 42, jellyfinItemID: "a")?.id == "a")
+        #expect(store.completedMovie(tmdbID: 42, jellyfinItemID: nil) == nil)
+
+        store.activate(ProfileKey(serverID: profile.serverID, userID: "other"))
+        #expect(store.completedMovie(tmdbID: 42, jellyfinItemID: "a") == nil)
+    }
+
     @Test func deleteProfileRemovesOnlyThatProfile() throws {
         let (store, root) = makeStore()
         let other = ProfileKey(serverID: "srv", userID: "kid")

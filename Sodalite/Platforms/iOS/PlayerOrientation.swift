@@ -41,6 +41,31 @@ enum PlayerOrientation {
         if locked { lock() } else { follow() }
     }
 
+    /// Temporary placement change; unlike unlock this does not retire the playback session.
+    struct FullscreenState {
+        let mask: UIInterfaceOrientationMask?
+        let following: Bool
+    }
+
+    static func suspendFullscreen() -> FullscreenState {
+        let state = FullscreenState(mask: playerMask, following: isFollowing)
+        guard isPhone else { return state }
+        stopAttitudeTracking()
+        isFollowing = false
+        endRestore()
+        releaseToSystem()
+        return state
+    }
+
+    static func resumeFullscreen(_ state: FullscreenState, session: Int) {
+        guard isPhone, session > exitedSession else { return }
+        if state.following { follow() }
+        else if let mask = state.mask {
+            playerMask = mask
+            apply(mask)
+        }
+    }
+
     static func lock() {
         guard isPhone else { return }
         isFollowing = false
@@ -237,6 +262,7 @@ enum PlayerOrientation {
         guard let root = scene?.keyWindow?.rootViewController else { return }
         var top = root
         while let presented = top.presentedViewController { top = presented }
+        MobilePlayerCoordinator.shared.refreshOrientations()
         top.setNeedsUpdateOfSupportedInterfaceOrientations()
         if top !== root { root.setNeedsUpdateOfSupportedInterfaceOrientations() }
     }

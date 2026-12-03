@@ -8,14 +8,15 @@ enum PrerollEnd: Sendable {
 }
 
 /// Sodalite#244: the pre-rolls an intro provider (Local Intros plugin) hands out, played before the
-/// movie on the same engine. Deliberately not the play queue: an intro sends no progress, no Trakt
-/// scrobble, no next-episode countdown and no `.playerDidSwitchItem`, so it never shows up in
+/// movie on the same engine. An intro skips progress reports, the next-episode countdown and
+/// `.playerDidSwitchItem`, so it never shows up in
 /// Continue Watching and never moves the detail page behind the player.
 extension PlayerViewModel {
 
     /// Plays whatever pre-rolls are due for this start. False only when the session was torn down or
     /// cancelled on the way, so the caller must not load the movie.
     func playPrerollsIfDue() async -> Bool {
+        guard libraryChannel == nil else { return true }
         let due = PrerollPolicy.shouldFetch(
             enabled: preferences.playPrerolls, itemType: item.type, isLive: isLiveSession,
             isLocal: isLocalSession, isMultiviewTile: isMultiviewTile, isQueuePlayback: isQueuePlayback,

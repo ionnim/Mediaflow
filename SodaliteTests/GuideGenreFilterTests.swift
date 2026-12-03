@@ -37,7 +37,7 @@ struct GuideGenreFilterTests {
 
     @Test func severalGenresCombineAsOr() {
         let filter = GuideGenreFilter(genres: ["NFL", "NBA"])
-        #expect(filter.queryValue == "NBA|NFL")
+        #expect(filter.queryValue() == "NBA|NFL")
         #expect(filter.matches(program("p", channel: "c", genres: ["NBA"])))
     }
 
@@ -52,8 +52,8 @@ struct GuideGenreFilterTests {
 
     @Test func theChipNamesTheFirstGenreAndCountsTheRest() {
         #expect(GuideGenreFilter().chipLabel == nil)
-        #expect(GuideGenreFilter(genres: ["NFL"]).chipLabel == "NFL")
-        #expect(GuideGenreFilter(genres: ["NFL", "NBA", "MLB"]).chipLabel == "MLB +2")
+        #expect(GuideGenreFilter(genres: ["NFL"]).chipLabel == "НФЛ")
+        #expect(GuideGenreFilter(genres: ["NFL", "NBA", "MLB"]).chipLabel == "МЛБ +2")
     }
 
     @Test func doublyEscapedEPGTextIsDecodedForDisplayOnly() {
@@ -63,8 +63,29 @@ struct GuideGenreFilterTests {
         #expect("Tom & Jerry".epgDisplayText == "Tom & Jerry")
         #expect("A &bogus; B".epgDisplayText == "A &bogus; B")
         let filter = GuideGenreFilter(genres: ["Food &amp; Cooking"])
-        #expect(filter.chipLabel == "Food & Cooking")
-        #expect(filter.queryValue == "Food &amp; Cooking")
+        #expect(filter.chipLabel == "Кулинария")
+        #expect(filter.queryValue().split(separator: "|").contains("Food &amp; Cooking"))
+    }
+
+    @Test func localizedChoicesCombineBilingualGenreNamesAndKeepWireSpellings() throws {
+        let choices = GuideGenreFilter.choices(from: ["Comedy", "Комедии", "Action &amp; Adventure",
+            "Боевик и приключения", "Суспенс", "Suspense", "NFL"])
+        #expect(choices.map(\.name) == ["Боевик и приключения", "Комедия", "НФЛ"])
+        let action = try #require(choices.first)
+        #expect(Set(action.sourceNames) == ["Action &amp; Adventure", "Боевик и приключения"])
+        var filter = GuideGenreFilter()
+        filter.toggle(action)
+        #expect(filter.chipLabel == "Боевик и приключе…")
+        #expect(filter.matches(program("en", channel: "c", genres: ["Action and Adventure"])))
+        #expect(filter.matches(program("ru", channel: "c", genres: ["Боевик и приключения"])))
+        #expect(!filter.matches(program("other", channel: "c", genres: ["Приключения"])))
+        let names = Set(filter.queryValue(availableNames: ["Action &amp;amp; Adventure", "Comedy"]).split(separator: "|"))
+        #expect(names.isSuperset(of: ["Action &amp; Adventure", "Action &amp;amp; Adventure", "Боевик и приключения"]))
+        #expect(!names.contains("Comedy"))
+        let fromOtherScope = try #require(GuideGenreFilter.choices(from: ["Action/Adventure"]).first)
+        #expect(filter.isSelected(fromOtherScope))
+        filter.toggle(fromOtherScope)
+        #expect(!filter.isActive)
     }
 
     // MARK: - Query
@@ -151,7 +172,7 @@ struct GuideGenreFilterTests {
                                          timers: LiveTimerStore(service: service, userID: "u"))
         await model.load()
         #expect(model.channels.map(\.id) == ["c0", "c1", "c2"])
-        await model.genres.apply(GuideGenreFilter(genres: ["Comedy"], scope: .guide))
+        await model.genres.apply(GuideGenreFilter(genres: ["Комедия"], scope: .guide))
         #expect(model.channels.map(\.id) == ["c2"])
         #expect(service.lastWindowWasAiring == false)
         await model.genres.apply(GuideGenreFilter(scope: .guide))
@@ -165,6 +186,25 @@ struct GuideGenreFilterTests {
         await model.genres.loadNames(for: .now)
         #expect(model.genres.names[.now] == ["Comedy", "NFL", "Sports"])
         #expect(service.lastGenres == nil)
+    }
+
+    @Test func localAndExternalComedyShareOneChoiceAndOneSelection() async throws {
+        let service = GenreStub()
+        let model = GuideViewModel(service: service, userID: "u",
+                                   timers: LiveTimerStore(service: service, userID: "u"), metrics: .tv)
+        model.genres.libraryGenreNames = { _ in ["Комедии"] }
+        await model.load()
+        await model.genres.loadNames(for: .now)
+        let choices = try #require(model.genres.availableGenres(for: .now))
+        #expect(choices.map(\.name) == ["Комедия", "НФЛ", "Спорт"])
+        let comedy = try #require(choices.first)
+        #expect(Set(comedy.sourceNames) == ["Comedy", "Комедии"])
+        var filter = model.genres.filter
+        filter.toggle(comedy)
+        await model.genres.apply(filter)
+        #expect(model.channels.map(\.id) == ["c2"])
+        #expect(service.lastGenres?.split(separator: "|").contains("Comedy") == true)
+        #expect(!model.genres.isOutside(program("local", channel: "c", genres: ["Комедия"])))
     }
 }
 

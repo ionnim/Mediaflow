@@ -64,21 +64,9 @@ final class DependencyContainer {
     let liveDirectStreamMemory: LiveDirectStreamMemory
     let spoilerRevealMemory: SpoilerRevealMemory
     let spoilerSeriesRules: SpoilerSeriesRules
-    let storeKitService: StoreKitServiceProtocol
     /// Sodalite#79. One store for the whole app so a title enriched in a Home row is already known
     /// when the same title shows up in a grid.
     let posterBadgeStore: PosterBadgeStore
-    /// The active profile's Trakt connection. Lazy because it needs the finished container as its
-    /// session store.
-    @ObservationIgnored @MainActor lazy var trakt: TraktService = {
-        let service = TraktService(
-            clientID: TraktConfig.clientID, store: self,
-            libraryService: jellyfinLibraryService, itemService: jellyfinItemService)
-        service.secondaryLibrary = { [weak self] serverID in
-            self?.sessionRegistry.secondary(serverID: serverID).map { ($0.libraryService, $0.userID) }
-        }
-        return service
-    }()
     /// Re-checks the Seerr session after any 401, started from `SodaliteApp.init` (CAT-205).
     @ObservationIgnored @MainActor lazy var seerrRejectionHandler = SeerrSessionRejectionHandler(
         isConnected: { [weak self] in self?.appState?.isSeerrConnected ?? false },
@@ -103,6 +91,15 @@ final class DependencyContainer {
     var downloadSyncRunID = UUID()
 
     let seerrClient: SeerrClient
+    var seerrImageURLs: SeerrImageURL {
+        guard let appState, let server = appState.activeSeerrServer,
+              seerrClient.serverID == server.id, let cachesImages = appState.seerrImageCachingEnabled
+        else { return .unavailable }
+        guard cachesImages else { return .direct }
+        guard let baseURL = seerrClient.baseURL, seerrMayTrust(baseURL, seerrID: server.id)
+        else { return .unavailable }
+        return .proxy(baseURL)
+    }
     let seerrServerDiscoveryService: SeerrServerDiscoveryServiceProtocol
     /// `var` only so a test can hold the Seerr round trip open across a profile switch.
     var seerrAuthService: SeerrAuthServiceProtocol
@@ -155,11 +152,10 @@ final class DependencyContainer {
     /// When each server was last made active here, which orders a combined Home's secondaries.
     let serverActivation: ServerActivationStore
     let combinedServers: CombinedServersPreferences
-    /// How a Jellyfin address is asked whether it answers AS the server with this id, and whether
-    /// it is ready. Stored closures so routes can be tested without a network; the app never
-    /// replaces them. `jellyfinIdentity` is the patient identity half alone (audit review R-ROUTE-1).
-    var jellyfinAnswer: @Sendable (URL, String) async -> ServerProbe.Answer = {
-        await ServerProbe.jellyfinAnswer($0, expectedServerID: $1)
+    /// Jellyfin identity and readiness with the timeout chosen by the route pass. Tests can
+    /// replace the probe without using the network. `jellyfinIdentity` checks identity alone.
+    var jellyfinAnswer: @Sendable (URL, String, TimeInterval) async -> ServerProbe.Answer = {
+        await ServerProbe.jellyfinAnswer($0, expectedServerID: $1, timeout: $2)
     }
     var jellyfinIdentity: @Sendable (URL, String) async -> ServerProbe.Identity = {
         await ServerProbe.identity($0, expectedServerID: $1)
@@ -171,6 +167,8 @@ final class DependencyContainer {
     /// Passes started and not yet returned, so the recheck watch can wait for one instead of
     /// cancelling it (audit review R-ROUTE-21).
     var routePassesRunning = 0
+    /// The active Jellyfin leg, independent of how long Seerr and secondary servers take.
+    var isCheckingJellyfinRoute = false
     var activeJellyfinRoute: ServerRoute?
     /// Jellyfin's internal address answered its identity probe in the last resolve, which is what
     /// lets Seerr use its own internal address (`ServerRouteResolver.seerrSlots`).
@@ -259,7 +257,6 @@ final class DependencyContainer {
         self.liveDirectStreamMemory = LiveDirectStreamMemory(keychain: keychainService)
         self.spoilerRevealMemory = SpoilerRevealMemory(store: defaults)
         self.spoilerSeriesRules = SpoilerSeriesRules(store: defaults)
-        self.storeKitService = StoreKitService()
         let libraryService = self.jellyfinLibraryService
         self.posterBadgeStore = PosterBadgeStore(
             route: { [weak sessionRegistry] serverID in
@@ -411,6 +408,18 @@ final class DependencyContainer {
     /// Background music belongs to the session it started in. Every path that changes who is signed
     /// in stops it first, synchronously, so no later hop can see the new identity (audit LTM-201).
     func stopSessionScopedMusic() {
+        #if os(iOS)
+        // Video can outlive its launch screen in the mini-player or PiP; close it before identity changes.
+        MobilePlayerCoordinator.shared.close()
+        #elseif os(macOS)
+        if let player = MacPlayerWindowSession.shared.current?.viewModel, player.libraryChannel != nil {
+            MacPlayerWindowSession.shared.end(player)
+        }
+        #elseif os(tvOS)
+        if PiPSessionCoordinator.shared.activeViewModel?.libraryChannel != nil {
+            PiPSessionCoordinator.shared.endActiveSession()
+        }
+        #endif
         if musicPlaybackCoordinator.currentItem != nil {
             musicPlaybackCoordinator.stop()
         }
@@ -1041,7 +1050,6 @@ final class DependencyContainer {
     /// so a removal that arrives from another device leaves no credentials behind either.
     func purgeUserCredentials(id: String, serverID: String) {
         forgetRememberedSeerr(forJellyfinUserID: id, jellyfinServerID: serverID)
-        purgeTraktSession(for: ProfileKey(serverID: serverID, userID: id))
         try? keychainService.delete(for: KeychainKeys.jellyfinPassword(serverID: serverID, userID: id))
         // Same reason: a remembered live upstream carries the IPTV provider's credentials in its path.
         liveDirectStreamMemory.forgetAll(userID: id)
@@ -1900,7 +1908,10 @@ final class DependencyContainer {
         let askedURL = seerrClient.baseURL
 
         do {
+            async let settings = try? seerrAuthService.publicSettings()
             let user = try await seerrAuthService.currentUser()
+            let imageCachingEnabled = await settings.map(\.imageCachingEnabled)
+            guard generation == seerrSyncGeneration, !Task.isCancelled else { return .transientFailure }
             // Where a LAN Seerr answered is what lets it be trusted there later without a Jellyfin
             // LAN slot to prove home with (audit review R-ROUTE-25).
             if let askedURL, RouteGate.needsProof(askedURL), let subnets = currentPathReading()?.subnets {
@@ -1920,7 +1931,7 @@ final class DependencyContainer {
                     try? keychainService.delete(for: KeychainKeys.seerrServer)
                 }
             }
-            return .connected(server: server, user: user)
+            return .connected(server: server, user: user, imageCachingEnabled: imageCachingEnabled)
         } catch let error as APIError where error.isUnauthorized {
             // Whatever sits at a LAN address on somebody else's network is not this Seerr refusing
             // the cookie (audit NET-202).
@@ -1972,8 +1983,10 @@ final class DependencyContainer {
         )
         guard generation == seerrSyncGeneration, isActiveProfile(profile) else { return }
         switch outcome {
-        case .connected(let server, let user):
-            appState?.setSeerrConnected(server: server, user: user, for: profile)
+        case .connected(let server, let user, let imageCachingEnabled):
+            appState?.setSeerrConnected(
+                server: server, user: user, imageCachingEnabled: imageCachingEnabled, for: profile
+            )
             scheduleRouteResolve()
         case .transientFailure where keepsSessionOnTransientFailure:
             break
@@ -1988,7 +2001,7 @@ final class DependencyContainer {
 /// `disconnectSeerr()` (the keychain handling already happened
 /// inside the container).
 enum SeerrSyncOutcome {
-    case connected(server: SeerrServer, user: SeerrUser)
+    case connected(server: SeerrServer, user: SeerrUser, imageCachingEnabled: Bool?)
     /// No remembered session for this profile.
     case notConfigured
     /// Server rejected the stored cookie; entry was forgotten.

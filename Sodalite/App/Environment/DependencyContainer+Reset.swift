@@ -45,8 +45,8 @@ extension DependencyContainer {
             UserDefaults.standard.removePersistentDomain(forName: bundleID)
         }
         // The app group is its own domain: the TopShelf extension reads the accent out of it.
-        UserDefaults(suiteName: Self.appGroupSuiteName)?
-            .removePersistentDomain(forName: Self.appGroupSuiteName)
+        UserDefaults(suiteName: TopShelfCachePolicy.appGroup)?
+            .removePersistentDomain(forName: TopShelfCachePolicy.appGroup)
         // The wipe took the off switch Log Out had just written, and a missing key reads as on.
         cloudSync?.handleFactoryReset()
         // Per-profile stores are cached in memory like every other store here; without this the next
@@ -101,6 +101,4 @@ extension DependencyContainer {
         }
     }
 
-    /// Shared with the TopShelf extension; see TopShelfCachePolicy.appGroup.
-    static var appGroupSuiteName: String { "group.de.superuser404.Sodalite" }
 }

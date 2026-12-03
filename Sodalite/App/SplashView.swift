@@ -1,9 +1,12 @@
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
-/// Brand splash shown while AppRouter restores the session. Logo fades + grows 80%→100% over appearDuration, holds, fades out; minimum on-screen time is SplashView.minimumDisplayDuration (1.2s, enforced in AppRouter) so it never blinks past on a fast restore. Supporters get the crowned Premium variant.
+/// Brand splash shown while AppRouter restores the session. Mobile uses the Mediaflow intro;
+/// Mac and TV use a fading logo.
 struct SplashView: View {
 
-    @Environment(\.dependencies) private var dependencies
     @Environment(\.appState) private var appState
 
     private let appearDuration: Double = 0.6
@@ -11,25 +14,23 @@ struct SplashView: View {
     @State private var hasAppeared = false
 
     var body: some View {
+        #if os(iOS)
+        MobileSplashView()
+        #else
         ZStack {
             Color.black
                 .ignoresSafeArea()
 
             VStack(spacing: 16) {
-                logo
+                Image(AppBrand.logoName)
+                    .resizable()
                     .aspectRatio(contentMode: .fit)
                     .frame(width: 280, height: 280)
                     .scaleEffect(hasAppeared ? 1.0 : 0.8)
                     .opacity(hasAppeared ? 1.0 : 0.0)
 
                 if appState.isCloudSyncProbing {
-                    HStack(spacing: 8) {
-                        ProgressView()
-                            .tint(.white)
-                        Text("cloudSync.launch.loading", bundle: .main)
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                    }
+                    cloudSyncStatus
                 }
             }
         }
@@ -38,18 +39,25 @@ struct SplashView: View {
                 hasAppeared = true
             }
         }
+        #endif
     }
 
-    @ViewBuilder
-    private var logo: some View {
-        if dependencies.storeKitService.isSupporter {
-            Image("PremiumLogo_Hero")
-                .resizable()
-        } else {
-            Image("Logo")
-                .resizable()
+    private var cloudSyncStatus: some View {
+        HStack(spacing: 8) {
+            ProgressView()
+                .tint(.white)
+            Text("cloudSync.launch.loading", bundle: .main)
+                .font(.callout)
+                .foregroundStyle(.secondary)
         }
     }
 
-    static let minimumDisplayDuration: Double = 1.2
+    static var minimumDisplayDuration: Double {
+        #if os(iOS)
+        // The movie is 2.4s; allow a short decoding lead-in before the router's cross-fade.
+        UIAccessibility.isReduceMotionEnabled ? 1.2 : 2.8
+        #else
+        1.2
+        #endif
+    }
 }

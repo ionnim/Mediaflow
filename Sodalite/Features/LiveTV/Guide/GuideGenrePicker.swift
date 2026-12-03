@@ -1,5 +1,74 @@
 import SwiftUI
 
+#if os(iOS)
+struct MobileGuideGenreMenu: View {
+    let genres: GuideGenreController
+
+    private struct NamesRequest: Equatable {
+        let controller: ObjectIdentifier
+        let scope: GuideGenreFilter.Scope
+        let revision: Int
+    }
+
+    private var scope: GuideGenreFilter.Scope { genres.filter.scope }
+
+    var body: some View {
+        let choices = genres.availableGenres(for: scope)
+        Menu {
+            Picker("livetv.guide.genre.title", selection: Binding(
+                get: { scope }, set: { newScope in apply { $0.scope = newScope } }
+            )) {
+                ForEach(GuideGenreFilter.Scope.allCases) { option in
+                    Text(option.titleKey).tag(option)
+                }
+            }
+            .pickerStyle(.inline)
+            if let choices, !choices.isEmpty {
+                Button("livetv.guide.genre.all") { apply { $0.genres = [] } }
+                    .disabled(!genres.filter.isActive)
+                ForEach(choices) { genre in
+                    Button {
+                        apply { $0.toggle(genre) }
+                    } label: {
+                        if genres.filter.isSelected(genre) {
+                            Label { Text(verbatim: genre.name) } icon: { Image(systemName: "checkmark") }
+                        } else {
+                            Text(verbatim: genre.name)
+                        }
+                    }
+                }
+            } else if choices?.isEmpty == true {
+                Text("livetv.guide.genre.empty")
+            }
+            if genres.error != nil {
+                Button("home.retry") { Task { await genres.loadNames(for: scope) } }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Text("livetv.guide.genre.title").lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.caption2.weight(.semibold))
+                    .accessibilityHidden(true)
+            }
+            .modifier(LibraryGlassPill(isSelected: genres.filter.isActive))
+        }
+        .menuOrder(.fixed)
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("liveTV.guide.genres")
+        .accessibilityValue(Text(verbatim: genres.filter.chipLabel ?? ""))
+        .task(id: NamesRequest(controller: ObjectIdentifier(genres), scope: scope, revision: genres.namesRevision)) {
+            await genres.loadNames(for: scope)
+        }
+    }
+
+    private func apply(_ update: (inout GuideGenreFilter) -> Void) {
+        var filter = genres.filter
+        update(&filter)
+        Task { await genres.apply(filter) }
+    }
+}
+#endif
+
 /// Genre selection for the guide and the iPhone channel list (#182). Toggling a genre applies at
 /// once, so the list behind the panel is already narrowed when it closes; several genres combine as
 /// OR.
@@ -44,8 +113,8 @@ struct GuideGenrePicker: View {
 
     @ViewBuilder
     private var content: some View {
-        if let names = genres.names[scope] {
-            if names.isEmpty {
+        if let choices = genres.availableGenres(for: scope) {
+            if choices.isEmpty {
                 ContentUnavailableView("livetv.guide.genre.empty", systemImage: "tag.slash")
             } else {
                 VStack(spacing: 16) {
@@ -55,7 +124,7 @@ struct GuideGenrePicker: View {
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
-                    list(names)
+                    list(choices)
                 }
             }
         } else if let error = genres.error, genres.loadingScope == nil {
@@ -70,41 +139,30 @@ struct GuideGenrePicker: View {
         }
     }
 
-    private func list(_ names: [String]) -> some View {
+    private func list(_ choices: [JellyfinGenre]) -> some View {
         ScrollView {
             LazyVStack(spacing: isCompact ? 12 : 16) {
                 row(id: Self.allRowID, title: Text("livetv.guide.genre.all"),
                     isSelected: !genres.filter.isActive) {
-                    select([])
+                    apply { $0.genres = [] }
                 }
-                // A selected genre that is not on offer in this scope stays listed, or it could
-                // not be switched off from here.
-                ForEach(listed(names), id: \.self) { name in
-                    // Verbatim: an EPG genre is server data, not a catalog key.
-                    row(id: name, title: Text(verbatim: name.epgDisplayText),
-                        isSelected: genres.filter.genres.contains(name)) {
-                        var selection = genres.filter.genres
-                        if selection.contains(name) { selection.remove(name) } else { selection.insert(name) }
-                        select(selection)
+                ForEach(choices) { genre in
+                    row(id: genre.id, title: Text(verbatim: genre.name),
+                        isSelected: genres.filter.isSelected(genre)) {
+                        apply { $0.toggle(genre) }
                     }
                 }
             }
             .padding(.vertical, 8)
         }
         .onAppear {
-            focusedRow = genres.filter.genres.sorted().first ?? Self.allRowID
+            focusedRow = choices.first(where: genres.filter.isSelected)?.id ?? Self.allRowID
         }
     }
 
-    private func listed(_ names: [String]) -> [String] {
-        let missing = genres.filter.genres.filter { !names.contains($0) }
-        guard !missing.isEmpty else { return names }
-        return (names + missing).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-    }
-
-    private func select(_ selection: Set<String>) {
+    private func apply(_ update: (inout GuideGenreFilter) -> Void) {
         var next = genres.filter
-        next.genres = selection
+        update(&next)
         Task { await genres.apply(next) }
     }
 
@@ -127,7 +185,7 @@ struct GuideGenrePicker: View {
         .frame(maxWidth: .infinity)
         .background(
             RoundedRectangle(cornerRadius: 14)
-                .fill(isFocused ? tint : Color.Theme.surface)
+                .fill(isFocused ? tint : Color.primary.opacity(0.08))
         )
         .foregroundStyle(isFocused ? Color.black : Color.primary)
         .focusable(true)
@@ -149,7 +207,7 @@ struct GuideGenrePicker: View {
             .background(
                 Capsule().fill(isFocused
                     ? AnyShapeStyle(tint)
-                    : AnyShapeStyle(isOn ? tint.opacity(0.24) : Color.Theme.restFill))
+                    : AnyShapeStyle(isOn ? tint.opacity(0.24) : Color.primary.opacity(0.08)))
             )
             .overlay(Capsule().strokeBorder(isOn ? tint : Color.clear, lineWidth: isFocused ? 0 : 2))
             .focusable(true)
@@ -175,8 +233,7 @@ extension GuideGenreFilter.Scope {
 extension GuideGenreFilter {
     /// The chip's label: the genre itself, or the first one and how many more.
     var chipLabel: String? {
-        let sorted = genres.map(\.epgDisplayText)
-            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        let sorted = Self.choices(from: genres.sorted()).map(\.name)
         guard let first = sorted.first else { return nil }
         let head = first.count > 18 ? String(first.prefix(17)) + "\u{2026}" : first
         return sorted.count == 1 ? head : "\(head) +\(sorted.count - 1)"

@@ -34,16 +34,15 @@ settings:
     CLANG_CXX_LANGUAGE_STANDARD: "gnu++20"
     GCC_C_LANGUAGE_STANDARD: gnu17
     ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: YES
-    # The Trakt app's client id (app.trakt.tv/settings/apps), written into Info.plist as
-    # TraktClientID. Public: Trakt's device sign-in needs no client secret. Empty hides Trakt.
-    TRAKT_CLIENT_ID: "T-4DBQSnS0rRZ_tYWWqdzc6CCzRyTxgw-1alVwJoIqw"
   configs:
     Release:
       VALIDATE_PRODUCT: YES
 settingGroups:
   app:
+    APP_URL_SCHEME: sodalite
     INFOPLIST_FILE: SupportingFiles/Info.plist
     GENERATE_INFOPLIST_FILE: YES
+    INFOPLIST_KEY_CFBundleDisplayName: Mediaflow
     INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.entertainment
     PRODUCT_BUNDLE_IDENTIFIER: de.superuser404.Sodalite
     PRODUCT_NAME: Sodalite
@@ -96,25 +95,34 @@ targets:
   Sodalite-iOS:
     type: application
     platform: iOS
+    configFiles:
+      Debug: SupportingFiles/Mediaflow-iOS-Debug.xcconfig
     sources:
       - path: Sodalite
         excludes:
           - "Platforms/tvOS/**"
           - "Platforms/macOS/**"
+          - "Platforms/iOS/AppIcon.icon"
       - path: SodaliteTopShelf/Shared
     settings:
       groups:
         - app
       base:
         TARGETED_DEVICE_FAMILY: "1,2"
-        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: MediaflowAppIcon
+        INFOPLIST_KEY_UILaunchStoryboardName: MediaflowLaunchScreen
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
         INFOPLIST_KEY_UIUserInterfaceStyle: Automatic
       configs:
         Debug:
+          APP_URL_SCHEME: mediaflow
+          CODE_SIGN_ENTITLEMENTS: ""
+          CODE_SIGN_IDENTITY: Apple Development
+          DEVELOPMENT_TEAM: "$(MEDIAFLOW_IOS_DEVELOPMENT_TEAM)"
           ENABLE_PREVIEWS: YES
+          PRODUCT_BUNDLE_IDENTIFIER: com.ionnim.mediaflow
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) MEDIAFLOW_IOS_LOCAL"
         Release:
           ENABLE_PREVIEWS: NO
           ENABLE_XOJIT_PREVIEWS: NO
@@ -144,9 +152,19 @@ targets:
         # Xcode's recommended setting: lets automatic signing register the group.* app group in
         # the profile, which macOS checks and the other platforms do not.
         REGISTER_APP_GROUPS: YES
+        APP_URL_SCHEME: sodalite
       configs:
         Debug:
+          # Sign to Run Locally keeps the Mac development build independent of the upstream team.
+          APP_URL_SCHEME: mediaflow
+          CODE_SIGN_ENTITLEMENTS: SupportingFiles/Mediaflow-macOS-Debug.entitlements
+          CODE_SIGN_IDENTITY: "-"
+          CODE_SIGN_STYLE: Manual
+          DEVELOPMENT_TEAM: ""
           ENABLE_PREVIEWS: YES
+          PRODUCT_BUNDLE_IDENTIFIER: com.ionnim.mediaflow
+          PRODUCT_NAME: Mediaflow
+          REGISTER_APP_GROUPS: NO
         Release:
           ENABLE_PREVIEWS: NO
           ENABLE_XOJIT_PREVIEWS: NO
@@ -185,6 +203,23 @@ targets:
         BUNDLE_LOADER: $(TEST_HOST)
     dependencies:
       - target: Sodalite-tvOS
+  SodaliteMobileTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: SodaliteMobileTests
+      - path: SodaliteTests/MobilePlayerPresentationStateTests.swift
+      - path: SodaliteTests/PlayerTouchInputTests.swift
+      - path: SodaliteTests/LibraryChannelTests.swift
+    settings:
+      base:
+        PRODUCT_NAME: SodaliteMobileTests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_EMIT_LOC_STRINGS: NO
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Sodalite.app/Sodalite
+        BUNDLE_LOADER: $(TEST_HOST)
+    dependencies:
+      - target: Sodalite-iOS
 schemes:
   Sodalite-tvOS:
     build:
@@ -193,10 +228,13 @@ schemes:
     test:
       targets:
         - SodaliteTests
-  Sodalite-iOS:
+  Mediaflow-iOS:
     build:
       targets:
         Sodalite-iOS: all
+    test:
+      targets:
+        - SodaliteMobileTests
   Sodalite-macOS:
     build:
       targets:

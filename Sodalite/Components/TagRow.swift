@@ -33,9 +33,11 @@ struct TagRow: View {
 }
 
 struct TagCardData: Identifiable, Sendable {
-    let id: String
-    let name: String
+    let genre: JellyfinGenre
     let backdropURL: URL?
+
+    var id: String { genre.id }
+    var name: String { genre.name }
 }
 
 struct GenreCard: View {

@@ -8,8 +8,8 @@ struct CollectionDetailView: View {
     private var session: ServerSession { .forDetail(serverSessionOverride, dependencies) }
     private var sessionUserID: String? { session.detailUserID(appState: appState) }
     @Environment(\.horizontalSizeClass) private var hSizeClass
-    @Environment(\.verticalSizeClass) private var vSizeClass
     @State private var viewModel: DetailViewModel?
+    @State private var membersHaveLoaded = false
     @State private var selectedItem: JellyfinItem?
     @State private var showPlayer = false
     @State private var playItem: JellyfinItem?
@@ -34,25 +34,26 @@ struct CollectionDetailView: View {
     let item: JellyfinItem
 
     private var metrics: LayoutMetrics { LayoutMetrics.current(hSizeClass) }
-    private var isPhonePortrait: Bool {
-        #if os(iOS)
-        hSizeClass == .compact && vSizeClass != .compact
-        #else
-        false
-        #endif
-    }
 
     var body: some View {
         Group {
             if let vm = viewModel {
+                #if os(iOS)
+                mobileContent(vm: vm)
+                #else
                 contentView(vm: vm)
+                #endif
             } else {
                 ProgressView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .ignoresSafeArea(when: !isPhonePortrait)
+        #if os(iOS)
+        .titleDetailChrome()
+        #else
+        .ignoresSafeArea()
         .hidesToolbarBackground()
+        #endif
         .overlay {
             if let userID = sessionUserID {
                 PlayerLauncher(
@@ -120,11 +121,85 @@ struct CollectionDetailView: View {
                 Task {
                     // loadFullDetail loads collection items internally for .boxSet; a separate loadCollectionItems would be a redundant round trip.
                     await viewModel?.loadFullDetail()
+                    membersHaveLoaded = true
                 }
             }
         }
     }
 
+    #if os(iOS)
+    private func mobileContent(vm: DetailViewModel) -> some View {
+        let poster = vm.heroPosterURL(for: vm.item)
+        return TitleDetailPage(
+            backdrop: vm.backdropURL(for: vm.item),
+            portraitBackdrop: poster ?? vm.backdropURL(for: vm.item, maxWidth: ImageWidth.tallHero),
+            poster: poster,
+            fitsWidePortraitArtwork: true,
+            genres: [],
+            certification: nil,
+            synopsis: nil
+        ) {
+            DetailHeroLogo(viewModel: vm)
+        } actions: {
+            HStack(spacing: 10) {
+                primaryActionButton(vm: vm, artworkGlass: .play)
+                favoriteButton(vm: vm, artworkGlass: .icon)
+            }
+        } metadata: {
+            EmptyView()
+        } sections: {
+            mobileMembers(vm: vm)
+        }
+    }
+
+    private func mobileMembers(vm: DetailViewModel) -> some View {
+        let all = vm.collectionItems
+        let members = CollectionMembers.visible(all, filter: memberFilter)
+        let images = dependencies.jellyfinImageService
+        return VStack(alignment: .leading, spacing: 16) {
+            MediaRowHeading(title: Text("detail.collection.items"))
+
+            if CollectionMembers.offersFilter(all) {
+                FlowLayout(spacing: 8) {
+                    ForEach(CollectionMembers.Filter.allCases) { filter in
+                        Button { memberFilter = filter } label: {
+                            Text(filter.title)
+                                .modifier(LibraryGlassPill(isSelected: memberFilter == filter))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(memberFilter == filter ? .isSelected : [])
+                    }
+                }
+            }
+
+            if members.isEmpty {
+                Group {
+                    if membersHaveLoaded {
+                        Text("library.empty.message").foregroundStyle(.secondary)
+                    } else {
+                        ProgressView()
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: 100)
+            } else {
+                LazyVStack(alignment: .leading, spacing: 22) {
+                    ForEach(members, id: \.originKey) { member in
+                        let source = session.server.map { member.stamped(serverID: $0.id) } ?? member
+                        MobileBrowseMediaRow(
+                            item: source,
+                            imageURL: images.posterURL(for: source),
+                            layout: .expanded,
+                            onOpen: { selectedItem = $0 }
+                        )
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: 480, alignment: .leading)
+        .padding(.horizontal, metrics.rowInset)
+        .frame(maxWidth: .infinity)
+    }
+    #else
     private func contentView(vm: DetailViewModel) -> some View {
         ZStack {
             DetailBackdrop(
@@ -180,7 +255,7 @@ struct CollectionDetailView: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .padding(isPhonePortrait ? 16 : 30)
+        .padding(30)
         .background(
             RoundedRectangle(cornerRadius: 20)
                 .fill(.ultraThinMaterial)
@@ -190,48 +265,42 @@ struct CollectionDetailView: View {
     /// Button row directly below the glass panel, outside the plate,
     /// matching the movie and series detail views.
     private func actionButtonRow(vm: DetailViewModel) -> some View {
-        Group {
-            if isPhonePortrait {
-                VStack(spacing: 12) {
-                    primaryActionButton(vm: vm)
-                        .frame(maxWidth: .infinity)
-                    DetailActionRow(alignment: .center, balanced: true) {
-                        secondaryActionButtons(vm: vm)
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-            } else {
-                DetailActionRow {
-                    primaryActionButton(vm: vm)
-                    secondaryActionButtons(vm: vm)
-                        .focusSuppressed(belowFoldHasFocus)
-                }
-            }
+        DetailActionRow {
+            primaryActionButton(vm: vm)
+            secondaryActionButtons(vm: vm)
+                .focusSuppressed(belowFoldHasFocus)
         }
     }
+    #endif
 
     /// Plays the first unfinished film and queues the rest behind it. Until Sodalite#53 this
     /// navigated to the first item's detail page, duplicating its own first list row.
-    private func primaryActionButton(vm: DetailViewModel) -> some View {
+    private func primaryActionButton(vm: DetailViewModel, artworkGlass: ArtworkGlassStyle? = nil) -> some View {
         let queue = playableItems(vm: vm)
         let start = CollectionPlaybackQueue.startIndex(
             playedFlags: queue.map { vm.isPlayed($0) }
         )
+        let usesArtworkGlass = artworkGlass != nil
+        let canPlay = queue.indices.contains(start)
         return GlassActionButton(
             title: "detail.play",
             systemImage: "play.fill",
             isProminent: true,
-            subtitle: queue.indices.contains(start)
+            subtitle: !usesArtworkGlass && canPlay
                 ? dependencies.spoilerPolicy(userID: appState.activeUser?.id).displayName(of: queue[start])
                 : nil,
+            isLoading: usesArtworkGlass && !membersHaveLoaded,
+            usesNeutralFill: usesArtworkGlass,
+            artworkGlass: artworkGlass,
             action: {
-                guard queue.indices.contains(start) else { return }
+                guard canPlay else { return }
                 playItem = queue[start]
                 playQueue = Array(queue[start...])
                 playFromBeginning = false
                 showPlayer = true
             }
         )
+        .disabled(usesArtworkGlass && !canPlay)
         .focused($playButtonFocused)
     }
 
@@ -241,6 +310,16 @@ struct CollectionDetailView: View {
         vm.collectionItems.filter { CollectionPlaybackQueue.playableTypes.contains($0.type) }
     }
 
+    private func favoriteButton(vm: DetailViewModel, artworkGlass: ArtworkGlassStyle? = nil) -> some View {
+        GlassActionButton(
+            title: vm.isFavorite ? "detail.unfavorite" : "detail.favorite",
+            systemImage: vm.isFavorite ? "heart.fill" : "heart",
+            artworkGlass: artworkGlass,
+            action: { Task { await vm.toggleFavorite() } }
+        )
+    }
+
+    #if !os(iOS)
     @ViewBuilder
     private func secondaryActionButtons(vm: DetailViewModel) -> some View {
         GlassActionButton(
@@ -256,11 +335,7 @@ struct CollectionDetailView: View {
             }
         )
 
-        GlassActionButton(
-            title: vm.isFavorite ? "detail.unfavorite" : "detail.favorite",
-            systemImage: vm.isFavorite ? "heart.fill" : "heart",
-            action: { Task { await vm.toggleFavorite() } }
-        )
+        favoriteButton(vm: vm)
     }
 
     // MARK: - Collection Items
@@ -357,6 +432,7 @@ struct CollectionDetailView: View {
             .padding(.horizontal, metrics.rowInset)
         }
     }
+    #endif
 }
 
 // MARK: - Collection Item Row

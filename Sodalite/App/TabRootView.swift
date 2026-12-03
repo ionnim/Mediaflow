@@ -38,16 +38,16 @@ struct TabRootView: View {
     @Environment(\.appState) private var appState
     @Environment(\.appearanceTheme) private var appearanceTheme
     @Environment(\.horizontalSizeClass) private var hSizeClass
-    @Environment(\.verticalSizeClass) private var vSizeClass
-    @State private var showSettings = false
-    /// Sodalite#81: on a compact iPhone the downloads open from a button beside the gear instead of
-    /// a tab. A sixth tab sends the bar into iOS's "More" list, which hid Search and crashed on Music.
     @State private var showDownloads = false
     /// Profiles remembered for the active server, for ActiveUserBadge. Read here because this view is
     /// always on screen and the badge is not until it knows the count (Sodalite#169).
     @State private var rememberedProfileCount = 0
     #if os(iOS)
+    var isPresentingAppCover = false
+    @State private var profileDestination: MobileProfileDestination?
+    @State private var profileSwitchError: String?
     @State private var pushStacks = TabPushStacks()
+    static let mobileTabs: [AppTab] = [.home, .mediaLibrary, .catalog, .liveTV, .search]
     #endif
 
     private var appearance: AppearancePreferences {
@@ -66,16 +66,6 @@ struct TabRootView: View {
         }
     }
 
-    /// The iPad bar shows a pinned tab as its icon at the trailing end, which keeps every tab on the
-    /// bar in portrait (Sodalite#140). A gear needs no label.
-    private func placement(for tab: ShellTab) -> TabPlacement {
-        #if os(iOS)
-        tab == .settings && UIDevice.current.userInterfaceIdiom == .pad ? .pinned : .automatic
-        #else
-        .automatic
-        #endif
-    }
-
     /// Pending-approval count for the Catalog tab badge; nil for other tabs or a zero count (a
     /// `.badge(0)` renders nothing).
     private func catalogBadgeCount(_ tab: ShellTab) -> Int? {
@@ -85,41 +75,25 @@ struct TabRootView: View {
     }
     #endif
 
-    /// The probed tab set minus the ones the user switched off in settings (Sodalite#62).
-    ///
-    /// iPhone (compact) also drops Settings from the tab bar so the 6 tabs do not overflow into
-    /// the iOS "More" tab, whose nested navigation controller skips the Settings root on back.
-    /// Settings is reached via the gear overlay instead. tvOS + iPad keep it as a tab/sidebar item,
-    /// and the Mac moves it to the Settings window.
     private var displayedTabs: [ShellTab] {
+        #if os(iOS)
+        // Keep the profile's visibility choices, including a Catalog hidden behind the parental PIN.
+        Self.mobileTabs.filter { !$0.isHideable || !appearance.isTabHidden($0) }.map(ShellTab.app)
+        #else
         var tabs = AppTab.withDownloads(availableTabs, hasDownloads: showsDownloadsTab)
             .filter { !appearance.isTabHidden($0) }
-        #if os(iOS)
-        if hSizeClass == .compact { tabs = tabs.filter { $0 != .settings } }
-        #elseif os(tvOS)
+        #if os(tvOS)
         tabs = AppTab.withProfiles(tabs, hasProfiles: rememberedProfileCount > 1)
         #elseif os(macOS)
         // The Mac keeps Settings in its own window (Cmd-,), see MacSettingsWindowContent.
         tabs = tabs.filter { $0 != .settings }
         #endif
         var shellTabs = tabs.map(ShellTab.app)
-        #if os(tvOS) || os(iOS)
-        if showsLibraryTabs {
-            // Pinned libraries follow Home, where the viewer asked for them (Discord, 2026-10-23).
-            let libraries = appearance.pinnedLibraryTabs.filter(pinIsReachable).map(ShellTab.library)
-            shellTabs.insert(contentsOf: libraries, at: shellTabs.firstIndex(of: .home).map { $0 + 1 } ?? 0)
-        }
+        #if os(tvOS)
+        let libraries = appearance.pinnedLibraryTabs.filter(pinIsReachable).map(ShellTab.library)
+        shellTabs.insert(contentsOf: libraries, at: shellTabs.firstIndex(of: .home).map { $0 + 1 } ?? 0)
         #endif
         return TabOrder.arrange(shellTabs, by: appearance.tabOrder)
-    }
-
-    /// The iPad drops its pins where its bar turns into the iPhone's (Split View, Slide Over), the
-    /// way it drops Settings there.
-    private var showsLibraryTabs: Bool {
-        #if os(iOS)
-        ShellTab.supportsLibraryTabs && hSizeClass != .compact
-        #else
-        ShellTab.supportsLibraryTabs
         #endif
     }
 
@@ -154,6 +128,17 @@ struct TabRootView: View {
     private var tabShell: some View {
         TabView(selection: tabSelection) {
             ForEach(tabsOnScreen, id: \.self) { tab in
+                #if os(iOS)
+                Tab(value: tab) {
+                    tabContent(for: tab)
+                        .environment(\.shellPageIsShown, selectedTab == tab && !isPresentingAppCover
+                                     && profileDestination == nil && !showDownloads)
+                        .tint(appearanceTheme.palette.control.color)
+                } label: {
+                    tabLabel(tab)
+                }
+                .badge(catalogBadgeCount(tab) ?? 0)
+                #else
                 if tab == .search {
                     Tab(value: tab, role: .search) {
                         tabContent(for: tab)
@@ -169,15 +154,14 @@ struct TabRootView: View {
                         tabLabel(tab)
                     }
                     .badge(catalogBadgeCount(tab) ?? 0)
-                    .tabPlacement(placement(for: tab))
                 }
+                #endif
             }
         }
     }
     #endif
 
-    /// Sodalite#140. iOS and iPadOS are on the adaptive sidebar unconditionally. tvOS asks the
-    /// viewer, because the two styles are a different shell rather than a different skin: the
+    /// tvOS offers two shells because they are a different layout rather than a different skin: the
     /// sidebar hands its screens the full height the top bar reserves for itself. Flipping the
     /// choice changes this view's type, so the whole shell is rebuilt and every tab page starts
     /// fresh. That is why the settings screen commits the change on the way out, not under focus.
@@ -187,12 +171,16 @@ struct TabRootView: View {
     /// system top bar caps its pill at 1252pt, which cut off the last of six German tabs.
     @ViewBuilder
     private var styledTabShell: some View {
-        #if !os(tvOS)
+        #if os(iOS)
+        tabShell
+            .tint(.primary)
+            .tabViewStyle(.tabBarOnly)
+            // Keep iPad's system tab bar at the bottom. Each page still lays out in the real size class.
+            .environment(\.horizontalSizeClass, UIDevice.current.userInterfaceIdiom == .pad ? .compact : hSizeClass)
+        #elseif os(macOS)
         tabShell
             .tabViewStyle(.sidebarAdaptable)
-            #if os(macOS)
             .background(MacSidebarToggleRepair())
-            #endif
         #else
         Group {
             if appearance.navigationStyle == .sidebar {
@@ -206,7 +194,7 @@ struct TabRootView: View {
             }
         }
         .background {
-            AppBackgroundView(theme: appearanceTheme, mode: .automatic)
+            AppBackgroundView(style: appearanceTheme.background)
         }
         #endif
     }
@@ -215,63 +203,44 @@ struct TabRootView: View {
         styledTabShell
         // Fresh TabView (fresh UITabBar) when the active server changes while TabRootView stays mounted (deleting the active server auto-promotes a survivor; isAuthenticated never drops, so the view isn't recreated). A fresh bar reads the tinted appearance at creation. NOT bumped on detail return: detail immersion now alpha-hides the bar instead of removing it, so the bar is never re-templated gray and never needs a rebuild.
         .id(appState.activeServer?.id)
-        // Display-only active-profile badge; non-focusable, below the player cover, hidden unless the server has multiple profiles.
+        #if os(macOS)
         .overlay(alignment: .topTrailing) {
-            #if os(iOS)
-            if hSizeClass == .compact {
-                // Floating gear + badge in the corner; each tab page reserves space for it
-                // via .padding(.top, gearChromeHeight) so content never slides under it.
-                // 2 + the badge's own 6 pt trailing inset make the same 8 pt gap as between the
-                // circles; the inset stays in the badge, which the other layouts place on its own.
-                HStack(spacing: 2) {
-                    ActiveUserBadge(rememberedCount: rememberedProfileCount,
-                                    onTap: { appState.requestProfilePicker = true })
-                    HStack(spacing: 8) {
-                        if !dependencies.downloadStore.items.isEmpty {
-                            downloadsButton
-                        }
-                        settingsGearButton
-                    }
-                }
-                .padding(.trailing, 16)
-                .padding(.top, 6)
-                // A pushed page has its own bar up here; hidden, not removed, so the badge keeps
-                // its state for the way back.
-                .opacity(chromeIsPushedAway ? 0 : 1)
-                .allowsHitTesting(!chromeIsPushedAway)
-                .animation(.easeInOut(duration: 0.2), value: chromeIsPushedAway)
-            } else {
-                ActiveUserBadge(rememberedCount: rememberedProfileCount,
-                                onTap: { appState.requestProfilePicker = true })
-                    // The badge's own -4 lift is tuned against iPad's status-bar inset. A Pro Max in
-                    // landscape is regular width with a top inset of 0, so it sat on the screen edge.
-                    .padding(.top, vSizeClass == .compact ? 12 : 0)
-            }
-            #elseif os(macOS)
             ActiveUserBadge(rememberedCount: rememberedProfileCount,
                             onTap: { appState.requestProfilePicker = true })
-            #endif
-            // tvOS has no badge: whenever it would show, the profile tab after Settings carries the
-            // name and, unlike the badge, can be focused.
         }
+        #endif
         #if os(iOS)
         .sheet(isPresented: $showDownloads) {
             DownloadsView(onClose: { showDownloads = false })
-                .themedPresentationBackground()
+                .background { AppBackgroundView(style: appearanceTheme.background) }
         }
-        .sheet(isPresented: $showSettings) {
-            SettingsView(onClose: { showSettings = false })
-                .themedPresentationBackground()
-                .id(settingsEpoch)
-                // Settings is the one surface that raises the Guardian-PIN from above the router,
-                // and a cover cannot stack on this sheet. It hosts the prompt itself instead.
-                .parentalGateHost(Self.settingsGateHost)
+        .sheet(item: $profileDestination) { destination in
+            if destination == .quickConnect {
+                MobileQuickConnectSheet()
+            } else if destination == .reviews {
+                if let profile = dependencies.activeProfileRef() {
+                    MobileReviewsFeedSheet(profile: profile)
+                }
+            } else {
+                SettingsView(onClose: { profileDestination = nil }, initialMobilePage: settingsPage(for: destination))
+                    .id(settingsEpoch)
+                    .parentalGateHost(Self.settingsGateHost)
+                    .themedPresentationBackground()
+                    .presentationSizing(.page)
+            }
         }
         // The claim is released from the sheet's own state, not from the content's onDisappear:
         // a fullScreenCover takes the content off screen too, so that callback cannot tell a
         // closed sheet from the PIN prompt it just raised.
-        .onChange(of: showSettings) { _, presented in
-            if !presented { dependencies.parentalGate.popPresenter(Self.settingsGateHost) }
+        .onChange(of: profileDestination) { _, destination in
+            if destination == nil { dependencies.parentalGate.popPresenter(Self.settingsGateHost) }
+        }
+        .alert("profile.switch.failed.title", isPresented: Binding(
+            get: { profileSwitchError != nil }, set: { if !$0 { profileSwitchError = nil } }
+        )) {
+            Button("common.ok", role: .cancel) {}
+        } message: {
+            Text(profileSwitchError ?? "")
         }
         #endif
         // Foreground Siri Remote play/pause arrives via the responder chain (not MPRemoteCommandCenter), so toggle music here when a track is active.
@@ -288,7 +257,7 @@ struct TabRootView: View {
             refreshRememberedProfileCount()
         }
         .task(id: appState.serverDidSwitch) {
-            // TabRootView stays mounted across a switch, so recompute the optional Live TV / Music tabs per server, else the old server's Live TV lingers (wrong backend) and a new server's Music never appears until relaunch.
+            // The shell survives server switches. Refresh the external guide sources and the optional Music tab.
             let signal = appState.serverDidSwitch
             guard signal != lastProbedServerSwitch else { return }
             let isServerSwitch = lastProbedServerSwitch != -1
@@ -355,11 +324,12 @@ struct TabRootView: View {
             appState.requestedTab = nil
             if tabsOnScreen.contains(.app(requested)) {
                 selectedTab = .app(requested)
-            } else if requested == .downloads {
-                #if os(iOS)
-                showDownloads = true
-                #endif
+                return
             }
+            #if os(iOS)
+            if requested == .downloads { showDownloads = true }
+            else if requested == .settings { profileDestination = .settings }
+            #endif
         }
         .onChange(of: shellLayout) { old, new in
             let armed = switchOrigin
@@ -467,8 +437,7 @@ struct TabRootView: View {
         await probeOptionalTabs()
     }
 
-    /// The one probe behind the optional Live TV and Music tabs: asks both, then publishes the tab
-    /// set in a single assignment. Drops its answer when the task was cancelled, `isCurrent` says a
+    /// Probes external guide and music sources, then publishes the tab set in a single assignment. Drops its answer when the task was cancelled, `isCurrent` says a
     /// newer probe took over, or the profile it asked for is no longer the active one (audit SHELL-R203).
     @MainActor
     private func probeOptionalTabs(isCurrent: @escaping () -> Bool = { true }) async {
@@ -486,7 +455,6 @@ struct TabRootView: View {
         tabsProbedForServerID = appState.activeServer?.id
         if let tabs = OptionalTabPolicy.setToPublishAfterProbe(
             onScreen: availableTabs,
-            hasLiveTV: !liveIDs.isEmpty,
             hasMusic: !musicIDs.isEmpty
         ) {
             availableTabs = tabs
@@ -521,27 +489,12 @@ struct TabRootView: View {
         // has one is in Settings, and the bar is the way there.
         .serverStatusBanner()
         #if os(iOS)
-        // Room for the floating settings gear, taken by each tab's root page (`reservesShellChrome`)
-        // rather than padded around the stack: a pushed detail hides the chrome and owns the top
-        // edge. Not for the pages that scroll under the chrome: their inset is a content margin
-        // instead (`scrollsUnderShellChrome`), since a padding shrinks the page and it clips its
-        // rows at the line below the buttons.
-        .environment(\.shellChromeTopInset,
-                     hSizeClass == .compact && !Self.scrollsUnderChrome.contains(tab) ? Self.gearChromeHeight : 0)
         .environment(\.detailCoverStack, pushStacks.stack(for: tab))
-        // The iPhone's tab bar belongs to the tab pages; a pushed detail takes the whole screen, as
-        // the cover it replaced did. Owned here at the tab root, like the tvOS shells own theirs, rather
-        // than by the pushed page: a hide a page applies to itself outlives the page (Sodalite#141),
-        // and this one is recomputed from the stack that exists. .visible rather than .automatic,
-        // which is what a stranded hide survives in.
-        .toolbar(hSizeClass == .compact && pushStacks.stack(for: tab).isPushed ? .hidden : .visible, for: .tabBar)
+        .environment(\.horizontalSizeClass, hSizeClass)
         #endif
         #if !os(tvOS)
         .background {
-            AppBackgroundView(
-                theme: appearanceTheme,
-                mode: .automatic
-            )
+            AppBackgroundView(style: appearanceTheme.background)
         }
         #endif
     }
@@ -550,7 +503,17 @@ struct TabRootView: View {
     private func appTabContent(_ tab: AppTab) -> some View {
         switch tab {
         case .home:
+            #if os(iOS)
+            HomeView(profileControls: profileControls())
+            #else
             HomeView()
+            #endif
+        case .mediaLibrary:
+            #if os(iOS)
+            HomeView(showsLibrary: true)
+            #else
+            EmptyView()
+            #endif
         case .liveTV:
             // Selection is passed rather than inferred from onAppear: a tab that is not selected
             // keeps its content in the hierarchy, so its clocks have to be told (#96).
@@ -559,18 +522,27 @@ struct TabRootView: View {
             // pages were covers, and on the Mac and iOS they are pushes (see detailCover).
             ThemeNavigationStack {
                 LiveTVTabView(isTabSelected: selectedTab == .liveTV, capableServerIDs: liveTVServerIDs)
-                    .reservesShellChrome()
+                    .id(appState.profileKey)
             }
             #else
             LiveTVTabView(isTabSelected: selectedTab == .liveTV, capableServerIDs: liveTVServerIDs)
+                .id(appState.profileKey)
                 .reservesShellBar()
             #endif
         case .catalog:
+            #if os(iOS)
+            CatalogView(profileControls: profileControls())
+            #else
             CatalogView()
+            #endif
         case .search:
             SearchView()
         case .music:
+            #if os(iOS)
+            EmptyView()
+            #else
             MusicHomeView(capableServerIDs: musicServerIDs)
+            #endif
         case .downloads:
             #if !os(tvOS)
             DownloadsView()
@@ -626,11 +598,8 @@ struct TabRootView: View {
     }
     #endif
 
-    /// A tab only where the bar has room for it: the iPad sidebar. See `showDownloads`.
     private var showsDownloadsTab: Bool {
-        #if os(iOS)
-        hSizeClass != .compact && !dependencies.downloadStore.items.isEmpty
-        #elseif os(macOS)
+        #if os(macOS)
         !dependencies.downloadStore.items.isEmpty
         #else
         false
@@ -638,44 +607,113 @@ struct TabRootView: View {
     }
 
     #if os(iOS)
-    private var chromeIsPushedAway: Bool { pushStacks.stack(for: selectedTab).isPushed }
+    static let profileChromeHeight = MobileTabProfileControls.diameter + 10
 
-    static let gearChromeHeight: CGFloat = 56
-    /// The tabs whose root scroll view sits directly under the chrome (`scrollsUnderShellChrome`).
-    /// The others start with a fixed header (Live TV's and Catalog's pickers, the search field),
-    /// under which their lists end the regular way.
-    static let scrollsUnderChrome: Set<ShellTab> = [.home, .music]
-
-    private var downloadsButton: some View {
-        chromeCircleButton(systemImage: "arrow.down.circle", label: "tab.downloads") { showDownloads = true }
+    private func profileControls() -> MobileTabProfileControls {
+        MobileTabProfileControls(
+            onOpen: openProfileDestination,
+            onSwitchUser: selectProfile
+        )
     }
 
-    private var settingsGearButton: some View {
-        chromeCircleButton(systemImage: "gearshape", label: "tab.settings") { showSettings = true }
-    }
-
-    /// Dressed, sized and lifted like `ActiveUserBadge` beside it (36 pt avatar plus 6 pt insets,
-    /// the same material, edge and shadow, raised by 4 pt), so the corner reads as one strip of
-    /// controls rather than a pill next to larger, lower circles of another material.
-    private func chromeCircleButton(systemImage: String, label: LocalizedStringKey,
-                                    action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.title3)
-                // The accent, like every close button: these are the app's controls, the badge
-                // beside them is a name.
-                .foregroundStyle(.tint)
-                .frame(width: 36, height: 36)
-                .padding(6)
-                .background(Circle().fill(.ultraThinMaterial))
-                .overlay(Circle().strokeBorder(Color.Theme.panelEdge, lineWidth: 1))
-                .shadow(color: .black.opacity(0.15), radius: 6, y: 3)
-                // Make the whole circle the hit target, not just the rendered glyph.
-                .contentShape(Circle())
+    private func settingsPage(for destination: MobileProfileDestination) -> MobileSettingsPage? {
+        switch destination {
+        case .account: .account
+        case .profiles: .profiles
+        case .statistics: .statistics
+        case .settings, .quickConnect, .reviews: nil
         }
-        .buttonStyle(.plain)
-        .offset(y: -4)
-        .accessibilityLabel(Text(label))
+    }
+
+    private func openProfileDestination(_ destination: MobileProfileDestination) {
+        guard destination == .profiles || destination == .quickConnect,
+              dependencies.parentalGateRequiredForSessionAction() else {
+            profileDestination = destination
+            return
+        }
+        let profile = dependencies.activeProfileRef()
+        Task {
+            guard await dependencies.parentalGate.challenge(reason: .openParentalSettings),
+                  dependencies.isActiveProfile(profile) else { return }
+            profileDestination = destination
+        }
+    }
+
+    private func selectProfile(_ user: RememberedUser) {
+        guard let server = appState.activeServer, user.serverID == server.id else { return }
+        let current = dependencies.activeProfileRef()
+        Task {
+            if dependencies.parentalGateRequired(forActivatingUserID: user.id, serverID: server.id) {
+                let reason = dependencies.parentalGateReason(forActivatingUserID: user.id, serverID: server.id)
+                guard await dependencies.parentalGate.challenge(reason: reason) else { return }
+            }
+            guard dependencies.isActiveProfile(current) else { return }
+            do {
+                try dependencies.activateRememberedProfile(user, on: server)
+            } catch {
+                profileSwitchError = ErrorText.user(for: error)
+            }
+        }
     }
     #endif
 }
+
+#if os(iOS)
+struct MobileTabProfileControls: View {
+    let onOpen: (MobileProfileDestination) -> Void
+    let onSwitchUser: (RememberedUser) -> Void
+
+    private static let scale: CGFloat = 0.9
+    static let diameter: CGFloat = 54 * scale
+
+    @Environment(\.appState) private var appState
+    @Environment(\.dependencies) private var dependencies
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @State private var showsMenu = false
+
+    var body: some View {
+        profileButton
+            .padding(.trailing, LayoutMetrics.current(horizontalSizeClass).rowInset)
+            .padding(.top, verticalSizeClass == .compact ? 10 : 6)
+    }
+
+    private var profileButton: some View {
+        Button { showsMenu.toggle() } label: {
+            Group {
+                if let user = appState.activeUser {
+                    ProfileAvatar(
+                        name: user.name,
+                        url: dependencies.activeProfileAvatarURL(userID: user.id, tag: user.primaryImageTag),
+                        diameter: 48 * Self.scale,
+                        font: .system(size: 18 * Self.scale, weight: .semibold),
+                        fill: AnyShapeStyle(.white.opacity(0.18)),
+                        textStyle: AnyShapeStyle(.white)
+                    )
+                    .background(Color(red: 0.17, green: 0.19, blue: 0.22), in: Circle())
+                } else {
+                    Image(systemName: "person.crop.circle.fill")
+                        .font(.system(size: 38 * Self.scale))
+                        .foregroundStyle(.primary)
+                }
+            }
+            .frame(width: Self.diameter, height: Self.diameter)
+            .glassEffect(.regular.interactive(), in: .circle)
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text("settings.profile.title"))
+        .accessibilityIdentifier("mediaflow.profile")
+        .popover(isPresented: $showsMenu, arrowEdge: .top) {
+            MobileProfileMenu(onOpen: { destination in
+                showsMenu = false
+                onOpen(destination)
+            }, onSwitchUser: { user in
+                showsMenu = false
+                onSwitchUser(user)
+            })
+        }
+    }
+
+}
+#endif

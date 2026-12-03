@@ -221,3 +221,82 @@ extension LibrarySort {
         return descending ? byName == .orderedDescending : byName == .orderedAscending
     }
 }
+
+nonisolated enum RussianLibraryTitles {
+    private static let locale = Locale(identifier: "ru_RU")
+    private static let punctuation = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)
+    // Use the letters' actual alphabet positions, including Ё and Й, for comparisons within titles.
+    private static let ranks = Dictionary(uniqueKeysWithValues:
+        "абвгдеёжзийклмнопрстуфхцчшщъыьэюя".unicodeScalars.enumerated().map { offset, letter in
+            (letter, UnicodeScalar(0xE000 + offset)!)
+        }
+    )
+
+    static func sorted(_ items: [JellyfinItem], descending: Bool) -> [JellyfinItem] {
+        items.map { item in
+            let name = normalized(item.name)
+            let first = name.unicodeScalars.first
+            let group = first.map { ranks[$0] != nil ? 1 : ($0.properties.isAlphabetic ? 2 : 0) } ?? 0
+            let order = String(String.UnicodeScalarView(name.unicodeScalars.map { ranks[$0] ?? $0 }))
+            return (item: item, group: group, order: order)
+        }.sorted { lhs, rhs in
+            if lhs.group != rhs.group { return descending ? lhs.group > rhs.group : lhs.group < rhs.group }
+            let comparison = lhs.order.compare(rhs.order, options: .numeric, locale: locale)
+            return comparison == (descending ? .orderedDescending : .orderedAscending)
+        }.map(\.item)
+    }
+
+    static func letter(for title: String) -> String {
+        guard let first = normalized(title).unicodeScalars.first, first.properties.isAlphabetic else { return "#" }
+        return String(first).uppercased(with: locale)
+    }
+
+    static func cacheScope(_ scope: FilterCacheScope?) -> FilterCacheScope? {
+        scope.map { FilterCacheScope(key: "mobileRussianTitles.\($0.key)", identity: $0.identity) }
+    }
+
+    private static func normalized(_ title: String) -> String {
+        title.trimmingCharacters(in: punctuation).lowercased(with: locale).precomposedStringWithCanonicalMapping
+    }
+}
+
+/// Keeps the first page of a few recent alphabetically ordered results in the open grid.
+struct LibraryTitleResultsCache {
+    struct Key: Equatable {
+        struct Source: Equatable {
+            let identity: CacheIdentity
+            let queryItems: [URLQueryItem]?
+            var genreTagFilter: GenreTagFilter? = nil
+        }
+
+        let scope: FilterCacheScope
+        let sources: [Source]
+        let hidesAudioPlaylists: Bool
+    }
+
+    struct Result {
+        let items: [JellyfinItem]
+        let isComplete: Bool
+    }
+
+    private static let capacity = 4
+    private var entries: [(key: Key, result: Result)] = []
+    private(set) var revision = 0
+
+    subscript(key: Key) -> Result? {
+        entries.first { $0.key == key }?.result
+    }
+
+    mutating func store(_ items: [JellyfinItem], for key: Key, limit: Int) {
+        let limit = max(1, limit)
+        let result = Result(items: Array(items.prefix(limit)), isComplete: items.count <= limit)
+        entries.removeAll { $0.key == key }
+        if entries.count == Self.capacity { entries.removeFirst() }
+        entries.append((key, result))
+    }
+
+    mutating func invalidate() {
+        entries.removeAll()
+        revision &+= 1
+    }
+}

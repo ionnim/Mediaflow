@@ -23,24 +23,7 @@ struct ProfileSettingsView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 40) {
-                Text(String(localized: "settings.profile.title",
-                            defaultValue: "Profile"))
-                    .font(.largeTitle)
-                    .fontWeight(.bold)
-                    .frame(maxWidth: .infinity)
-
-                profilesGrid
-
-                addProfileButton
-
-                launchBehaviorSection
-            }
-            .screenContentInset()
-            .frame(maxWidth: 900)
-            .frame(maxWidth: .infinity)
-        }
+        content
         .hidesNavigationBarChrome()
         .navigationDestination(isPresented: $navigateToAddProfile) {
             if let server = appState.activeServer {
@@ -130,7 +113,127 @@ struct ProfileSettingsView: View {
         }
     }
 
-    // MARK: - Profiles grid
+    @ViewBuilder
+    private var content: some View {
+        #if os(iOS)
+        mobileContent
+        #else
+        ScrollView {
+            VStack(spacing: 40) {
+                Text(String(localized: "settings.profile.title", defaultValue: "Profile"))
+                    .font(.largeTitle.bold())
+                    .frame(maxWidth: .infinity)
+                profilesGrid
+                addProfileButton
+                launchBehaviorSection
+            }
+            .screenContentInset()
+            .frame(maxWidth: 900)
+            .frame(maxWidth: .infinity)
+        }
+        #endif
+    }
+
+    #if os(iOS)
+    private var mobileContent: some View {
+        Form {
+            VStack(spacing: 16) {
+                if let user = appState.activeUser {
+                    ProfileAvatar(name: user.name, url: dependencies.activeProfileAvatarURL(
+                        userID: user.id, tag: user.primaryImageTag), diameter: 64, font: .title2.bold(),
+                        fill: AnyShapeStyle(.primary.opacity(0.10)))
+                        .accessibilityHidden(true)
+                }
+                Text("settings.mobile.profile.manage")
+                    .font(.largeTitle.bold())
+                    .multilineTextAlignment(.center)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 18)
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+
+            if let server = appState.activeServer {
+                if !rememberedUsers.isEmpty {
+                    Section {
+                        ForEach(mobileProfiles) { user in
+                            profileCard(user, server: server, presentation: .settingsRow)
+                                .listRowBackground(MobileSettingsAppearance.panel)
+                        }
+                    } footer: {
+                        Text("settings.profile.switchTo.hint")
+                    }
+                }
+                Section {
+                    Button("profile.addAnother", systemImage: "plus.circle") { navigateToAddProfile = true }
+                        .listRowBackground(MobileSettingsAppearance.panel)
+                }
+            }
+
+            mobileLaunchSettings
+        }
+        .mobileSettingsForm()
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var mobileProfiles: [RememberedUser] {
+        let currentID = appState.activeUser?.id
+        return rememberedUsers.filter { $0.id == currentID } + rememberedUsers.filter { $0.id != currentID }
+    }
+
+    @ViewBuilder
+    private var mobileLaunchSettings: some View {
+        let auth = authPreferences
+        Section {
+            Picker("settings.profile.launch.title", selection: Bindable(auth).launchBehavior) {
+                ForEach(AuthPreferences.LaunchBehavior.allCases, id: \.self) { choice in
+                    Text(verbatim: choice.label).tag(choice)
+                }
+            }
+            .pickerStyle(.menu)
+            .listRowBackground(MobileSettingsAppearance.panel)
+
+            if auth.launchBehavior == .showPicker {
+                Picker("settings.profile.reprompt.title", selection: Bindable(auth).profileReprompt) {
+                    ForEach(AuthPreferences.ProfileRepromptInterval.allCases, id: \.self) { choice in
+                        Text(verbatim: choice.label).tag(choice)
+                    }
+                }
+                .pickerStyle(.menu)
+                .listRowBackground(MobileSettingsAppearance.panel)
+            }
+        } footer: {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(verbatim: auth.launchBehavior.detail)
+                if auth.launchBehavior == .showPicker { Text("settings.profile.reprompt.detail") }
+            }
+        }
+
+        if auth.launchBehavior == .useDefault, let serverID = appState.activeServer?.id, !rememberedUsers.isEmpty {
+            Section {
+                ForEach(rememberedUsers) { user in
+                    let isDefault = defaultUserID == user.id
+                    Button {
+                        auth.setDefaultUserID(user.id, serverID: serverID)
+                    } label: {
+                        HStack {
+                            Text(verbatim: user.name)
+                            Spacer(minLength: 0)
+                            if isDefault { Image(systemName: "checkmark") }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(isDefault ? .isSelected : [])
+                    .listRowBackground(MobileSettingsAppearance.panel)
+                }
+            } header: {
+                Text("settings.profile.default.title").textCase(nil)
+            }
+        }
+    }
+    #else
 
     /// All remembered profiles side-by-side with a check-badge on the active one.
     @ViewBuilder
@@ -159,32 +262,7 @@ struct ProfileSettingsView: View {
                         spacing: 32
                     ) {
                         ForEach(rememberedUsers) { user in
-                            let isCurrent = user.id == appState.activeUser?.id
-                            RememberedProfileCard(
-                                user: user,
-                                server: server,
-                                isCurrent: isCurrent,
-                                // The signed-in profile is removable here too, it just ends the
-                                // session with it. Before Sodalite#90 the only way out of a profile
-                                // you were signed in as was a full logout, which takes every server.
-                                removal: isCurrent ? .signOut : .forget,
-                                onSelect: {
-                                    guard !isCurrent else { return }
-
-                                    switchTo(user, server: server)
-                                },
-                                onLongPress: {
-                                    if isCurrent {
-                                        signOutCurrent(user)
-                                    } else {
-                                        forget(user)
-                                    }
-                                },
-                                onSignOutEverywhere: {
-                                    guard !isSigningOutEverywhere else { return }
-                                    pendingSignOutEverywhere = user
-                                }
-                            )
+                            profileCard(user, server: server)
                         }
                     }
                     Spacer(minLength: 0)
@@ -269,12 +347,6 @@ struct ProfileSettingsView: View {
         .padding(.top, 12)
     }
 
-    /// Pinned default profile of the active server (the pin is per server).
-    private var defaultUserID: String? {
-        guard let serverID = appState.activeServer?.id else { return nil }
-        return authPreferences.defaultUserID(serverID: serverID)
-    }
-
     @ViewBuilder
     private var defaultProfilePicker: some View {
         VStack(spacing: 12) {
@@ -354,6 +426,33 @@ struct ProfileSettingsView: View {
             }
         }
     }
+    #endif
+
+    /// Pinned default profile of the active server (the pin is per server).
+    private var defaultUserID: String? {
+        guard let serverID = appState.activeServer?.id else { return nil }
+        return authPreferences.defaultUserID(serverID: serverID)
+    }
+
+    private func profileCard(_ user: RememberedUser, server: JellyfinServer,
+                             presentation: RememberedProfileCard.Presentation = .tile) -> some View {
+        let isCurrent = user.id == appState.activeUser?.id
+        return RememberedProfileCard(
+            user: user, server: server, isCurrent: isCurrent,
+            removal: isCurrent ? .signOut : .forget,
+            onSelect: {
+                if !isCurrent { switchTo(user, server: server) }
+            },
+            onLongPress: {
+                if isCurrent { signOutCurrent(user) } else { forget(user) }
+            },
+            onSignOutEverywhere: {
+                guard !isSigningOutEverywhere else { return }
+                pendingSignOutEverywhere = user
+            },
+            presentation: presentation
+        )
+    }
 
     // MARK: - Actions
 
@@ -383,50 +482,11 @@ struct ProfileSettingsView: View {
 
     private func performSwitch(_ user: RememberedUser, server: JellyfinServer) {
         do {
-            // switchToUser drops the image cache itself; filter pages need no wipe, they carry the identity that fetched them.
-            try dependencies.switchToUser(user, server: server)
-            let jf = JellyfinUser(
-                id: user.id,
-                name: user.name,
-                serverID: server.id,
-                hasPassword: nil,
-                primaryImageTag: user.imageTag,
-                policy: nil
-            )
-            // Read the server back rather than reusing AppState's copy: an iCloud record applied
-            // since this screen opened may have changed its URL slots (Sodalite#45).
-            appState.setAuthenticated(server: dependencies.activeServer ?? server, user: jf)
+            try dependencies.activateRememberedProfile(user, on: server)
             refresh()
-
-            // Restore this profile's Seerr session (each Jellyfin user has a separate per-profile cookie in the keychain).
-            Task { await restoreSeerrForSwitchedProfile(userID: user.id, serverID: server.id) }
-            // Backfill a nil/stale PrimaryImageTag on older RememberedUser entries.
-            Task { await refreshUserDetails(userID: user.id, serverID: server.id) }
         } catch {
             actionError = ErrorText.user(for: error)
         }
-    }
-
-    private func refreshUserDetails(userID: String, serverID: String) async {
-        // Fetch + keychain persistence live in the container; this view only applies the result to AppState.
-        switch await dependencies.refreshActiveUserDetails(
-            expectedUserID: userID,
-            serverID: serverID
-        ) {
-        case .kept(let fresh):
-            if let fresh { appState.activeUser = fresh }
-        case .rejected:
-            // The switched-to profile's token is dead and the container dropped it; AppRouter's
-            // probe lands on this server's picker, which carries the notice (Sodalite#90).
-            dependencies.requestSessionReroute()
-        }
-    }
-
-    private func restoreSeerrForSwitchedProfile(userID: String, serverID: String) async {
-        await dependencies.applySeerrSession(
-            forJellyfinUserID: userID,
-            jellyfinServerID: serverID
-        )
     }
 
     private var signOutEverywhereTitle: String {
