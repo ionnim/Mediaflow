@@ -1,5 +1,5 @@
 <p align="center">
-  <img src=".github/sodalite-logo.png" alt="Sodalite" width="160">
+  <img src="Sodalite/Platforms/iOS/Branding.xcassets/MediaflowAppIcon.appiconset/MediaflowAppIcon.png" alt="Mediaflow app icon" width="128">
 </p>
 
 <h1 align="center">Mediaflow</h1>
@@ -11,6 +11,7 @@
 </p>
 
 <p align="center">
+  <a href="CHANGELOG.md">What’s new in Mediaflow 1.1.1</a> ·
   <a href="#build-from-source">Build Mediaflow from source</a>
 </p>
 
@@ -38,6 +39,8 @@ Mediaflow is a fork of Sodalite for watching your [Jellyfin](https://jellyfin.or
 It plays your files directly, in the quality they were made in, so your server rarely has to convert anything. And it has [Seerr](https://github.com/seerr-team/seerr) built in: when something is missing, you request it from inside the app.
 
 ## Screenshots
+
+These screenshots show views inherited from Sodalite.
 
 <table>
   <tr>
@@ -282,16 +285,19 @@ What is planned next is in [ROADMAP.md](ROADMAP.md).
 
 ## Build from source
 
+Install Xcode 27.2 and [XcodeGen](https://github.com/yonaskolb/XcodeGen) to build the public preview.
+
 ```bash
-git clone --branch mediaflow https://github.com/ionnim/Mediaflow.git
+git clone --branch codex/ci/mediaflow-2026-12-03 https://github.com/ionnim/Mediaflow.git
 cd Mediaflow
+bash Scripts/generate-project.sh
 open Sodalite.xcodeproj
 ```
 
 Pick the `Mediaflow-iOS`, `Sodalite-tvOS` or `Sodalite-macOS` scheme and a matching destination, then run. See [AGENTS.md](AGENTS.md) for local signing. AetherEngine is a Swift package pinned in `project.yml`.
 
 - To work on the engine too, clone [AetherEngine](https://github.com/superuser404notfound/AetherEngine) next to this repo and point the package reference at your local copy.
-- The Xcode project is generated from `project.yml` with [XcodeGen](https://github.com/yonaskolb/XcodeGen). The generated project is committed, so a plain checkout builds. After changing `project.yml`, run `Scripts/generate-project.sh`.
+- The Xcode project is generated from `project.yml` with [XcodeGen](https://github.com/yonaskolb/XcodeGen). The generated project is committed and the generation script creates the shared schemes. After changing `project.yml`, run `Scripts/generate-project.sh`.
 - AetherEngine has a macOS command line tool for testing playback without a device: see its [CLI docs](https://github.com/superuser404notfound/AetherEngine/blob/main/docs/cli.md).
 - The App Store screenshots are rendered by a small Node + Playwright pipeline in [`Tools/appstore-shots/`](Tools/appstore-shots/README.md).
 
