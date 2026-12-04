@@ -1,7 +1,7 @@
 import Testing
 import SwiftUI
 import UIKit
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Check the teaser against hosted SwiftUI font metrics at the wide hero's column width.
 @MainActor

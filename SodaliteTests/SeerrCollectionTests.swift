@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The collection page reads a wire contract nothing else in the app touches: `/movie/{id}` carries the
 /// `collection` stub that opens the page, and `/collection/{id}` carries the parts. Both are decoded straight into

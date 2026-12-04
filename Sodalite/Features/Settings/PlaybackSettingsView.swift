@@ -35,9 +35,7 @@ struct PlaybackSettingsView: View {
                     )
                 )
 
-                subtitleLanguageRows
-
-                boolRow(
+                SettingsToggleRow(
                     icon: "bookmark",
                     title: "settings.playback.rememberTracks",
                     subtitle: "settings.playback.rememberTracks.subtitle",
@@ -49,7 +47,7 @@ struct PlaybackSettingsView: View {
             }
 
             settingsSection("settings.playback.section.episodes") {
-                boolRow(
+                SettingsToggleRow(
                     icon: "play.square.stack",
                     title: "settings.playback.autoplayNextEp",
                     subtitle: "settings.playback.autoplayNextEp.subtitle",
@@ -61,7 +59,7 @@ struct PlaybackSettingsView: View {
 
                 // Off never shows the card: autoplay then switches at the real end, without autoplay
                 // the player closes there. The countdown below lives on the card, so it greys out too.
-                boolRow(
+                SettingsToggleRow(
                     icon: "rectangle.on.rectangle",
                     title: "settings.playback.nextEpisodeCard",
                     subtitle: "settings.playback.nextEpisodeCard.subtitle",
@@ -119,7 +117,7 @@ struct PlaybackSettingsView: View {
                 .disabled(!countdownApplies || prefs.nextEpisodeCountdownLength == 0)
                 .opacity(countdownApplies && prefs.nextEpisodeCountdownLength > 0 ? 1 : 0.4)
 
-                boolRow(
+                SettingsToggleRow(
                     icon: "film.stack",
                     title: "settings.playback.playPrerolls",
                     subtitle: "settings.playback.playPrerolls.subtitle",
@@ -129,7 +127,7 @@ struct PlaybackSettingsView: View {
                     )
                 )
 
-                boolRow(
+                SettingsToggleRow(
                     icon: "forward.end.fill",
                     title: "settings.playback.autoSkipIntro",
                     subtitle: "settings.playback.autoSkipIntro.subtitle",
@@ -139,7 +137,7 @@ struct PlaybackSettingsView: View {
                     )
                 )
 
-                boolRow(
+                SettingsToggleRow(
                     icon: "forward.frame.fill",
                     title: "settings.playback.autoSkipRecap",
                     subtitle: "settings.playback.autoSkipRecap.subtitle",
@@ -149,7 +147,7 @@ struct PlaybackSettingsView: View {
                     )
                 )
 
-                boolRow(
+                SettingsToggleRow(
                     icon: "forward.end.alt.fill",
                     title: "settings.playback.autoSkipOutro",
                     subtitle: "settings.playback.autoSkipOutro.subtitle",
@@ -159,25 +157,13 @@ struct PlaybackSettingsView: View {
                     )
                 )
 
-                boolRow(
+                SettingsToggleRow(
                     icon: "forward.fill",
                     title: "settings.playback.autoSkipCommercials",
                     subtitle: "settings.playback.autoSkipCommercials.subtitle",
                     value: Binding(
                         get: { prefs.autoSkipCommercials },
                         set: { prefs.autoSkipCommercials = $0 }
-                    )
-                )
-            }
-
-            settingsSection("settings.playback.section.movies") {
-                boolRow(
-                    icon: "star",
-                    title: "settings.playback.askForRating",
-                    subtitle: "settings.playback.askForRating.subtitle",
-                    value: Binding(
-                        get: { prefs.askForRatingAfterMovie },
-                        set: { prefs.askForRatingAfterMovie = $0 }
                     )
                 )
             }
@@ -207,18 +193,8 @@ struct PlaybackSettingsView: View {
                     label: { seconds in "\(seconds) s" }
                 )
 
-                boolRow(
-                    icon: "gobackward",
-                    title: "settings.playback.subtitlesOnSkipBack",
-                    subtitle: "settings.playback.subtitlesOnSkipBack.subtitle",
-                    value: Binding(
-                        get: { prefs.subtitlesOnSkipBack },
-                        set: { prefs.subtitlesOnSkipBack = $0 }
-                    )
-                )
-
                 #if !os(iOS)
-                boolRow(
+                SettingsToggleRow(
                     icon: "clock",
                     title: "settings.playback.showPlayerClock",
                     subtitle: "settings.playback.showPlayerClock.subtitle",
@@ -230,7 +206,7 @@ struct PlaybackSettingsView: View {
                 #endif
 
                 #if os(tvOS)
-                boolRow(
+                SettingsToggleRow(
                     icon: "hand.draw",
                     title: "settings.playback.touchpadScrubbing",
                     subtitle: "settings.playback.touchpadScrubbing.subtitle",
@@ -241,7 +217,7 @@ struct PlaybackSettingsView: View {
                 )
                 #endif
 
-                boolRow(
+                SettingsToggleRow(
                     icon: "rectangle.center.inset.filled.badge.plus",
                     title: "settings.playback.scrubPreview",
                     subtitle: "settings.playback.scrubPreview.subtitle",
@@ -252,7 +228,7 @@ struct PlaybackSettingsView: View {
                 )
 
                 if prefs.showScrubPreview {
-                    boolRow(
+                    SettingsToggleRow(
                         icon: "square.grid.3x3.fill",
                         title: "settings.playback.serverTrickplay",
                         subtitle: "settings.playback.serverTrickplay.subtitle",
@@ -263,8 +239,6 @@ struct PlaybackSettingsView: View {
                     )
                 }
             }
-
-            subtitleStyleSection
 
             settingsSection("settings.playback.section.streaming") {
                 #if os(tvOS)
@@ -407,7 +381,7 @@ struct PlaybackSettingsView: View {
                 .settingsValueScope(.device)
 
                 // The Apple TV scales 1080p to a 4K panel bilinearly; the engine's Lanczos keeps more detail.
-                boolRow(
+                SettingsToggleRow(
                     icon: "arrow.up.left.and.arrow.down.right",
                     title: "settings.playback.fullHDUpscaling",
                     subtitle: "settings.playback.fullHDUpscaling.subtitle",
@@ -420,7 +394,7 @@ struct PlaybackSettingsView: View {
             }
 
             settingsSection("settings.playback.section.audio") {
-                boolRow(
+                SettingsToggleRow(
                     icon: "hifispeaker",
                     title: "settings.playback.preferLossless",
                     subtitle: "settings.playback.preferLossless.subtitle",
@@ -459,7 +433,7 @@ struct PlaybackSettingsView: View {
                 .settingsValueScope(.device)
 
                 if prefs.speakerLayout == .stereo {
-                    boolRow(
+                    SettingsToggleRow(
                         icon: "speaker.wave.2.bubble",
                         title: "settings.playback.lfeInStereoDownmix",
                         subtitle: "settings.playback.lfeInStereoDownmix.subtitle",
@@ -539,24 +513,6 @@ struct PlaybackSettingsView: View {
                 )
                 .settingsValueScope(.device)
             }
-
-            settingsSection("settings.playback.section.music") {
-                // Sodalite#242: a track already playing follows the change at once.
-                ValuePickerRow(
-                    icon: "waveform.path",
-                    title: "settings.playback.musicNormalization",
-                    subtitle: "settings.playback.musicNormalization.subtitle",
-                    options: MusicNormalization.allCases,
-                    selection: Binding(
-                        get: { prefs.musicNormalization },
-                        set: {
-                            prefs.musicNormalization = $0
-                            dependencies.musicPlaybackCoordinator.normalizationSettingChanged()
-                        }
-                    ),
-                    label: { String(localized: String.LocalizationValue($0.titleKey)) }
-                )
-            }
         }
         .task { displayHasDolbyVision = AetherEngine.displayCapabilities.supportsDolbyVision }
         .frame(maxWidth: .infinity)
@@ -569,28 +525,38 @@ struct PlaybackSettingsView: View {
             settingsSection("settings.playback.section.languages") {
                 subtitleLanguageRows
             }
-            subtitleStyleSection
+            settingsSection("settings.playback.section.controls") {
+                SettingsToggleRow(
+                    icon: "gobackward",
+                    title: "settings.playback.subtitlesOnSkipBack",
+                    subtitle: "settings.playback.subtitlesOnSkipBack.subtitle",
+                    value: Binding(
+                        get: { prefs.subtitlesOnSkipBack },
+                        set: { prefs.subtitlesOnSkipBack = $0 }
+                    )
+                )
+            }
+            settingsSection("settings.playback.section.subtitleStyle") { subtitleStyleRows }
         }
+        #if !os(iOS)
+        .hidesShellTabBar()
+        .hidesNavigationBarChrome()
+        #endif
     }
 
     @ViewBuilder
     private func settingsPage<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         #if os(iOS)
         Form {
-            SettingsScopeCaption()
-                .listRowBackground(Color.clear)
             content()
         }
         .mobileSettingsForm()
-        .navigationTitle(subtitlesOnly ? "settings.mobile.subtitles" : "settings.playback.title")
+        .navigationTitle(subtitlesOnly ? "player.subtitles" : "settings.playback.title")
         .navigationBarTitleDisplayMode(.inline)
         #else
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
                 header
-                SettingsScopeCaption()
-                    .frame(maxWidth: .infinity)
-                    .padding(.bottom, 24)
                 content()
             }
             .screenContentInset()
@@ -627,7 +593,7 @@ struct PlaybackSettingsView: View {
             )
         )
 
-        boolRow(
+        SettingsToggleRow(
             icon: "captions.bubble.fill",
             title: "settings.playback.autoSubtitleForeign",
             subtitle: "settings.playback.autoSubtitleForeign.subtitle",
@@ -637,7 +603,7 @@ struct PlaybackSettingsView: View {
             )
         )
 
-        boolRow(
+        SettingsToggleRow(
             icon: "text.bubble.fill",
             title: "settings.playback.autoForcedSubtitles",
             subtitle: "settings.playback.autoForcedSubtitles.subtitle",
@@ -646,10 +612,6 @@ struct PlaybackSettingsView: View {
                 set: { prefs.autoForcedSubtitles = $0 }
             )
         )
-    }
-
-    private var subtitleStyleSection: some View {
-        settingsSection("settings.playback.section.subtitleStyle") { subtitleStyleRows }
     }
 
     @ViewBuilder
@@ -744,7 +706,7 @@ struct PlaybackSettingsView: View {
             label: PlaybackSettingsView.formatSubtitleDelay
         )
 
-        boolRow(
+        SettingsToggleRow(
             icon: "wand.and.stars",
             title: "settings.playback.subtitle.styledASS",
             subtitle: "settings.playback.subtitle.styledASS.subtitle",
@@ -771,7 +733,7 @@ struct PlaybackSettingsView: View {
     // MARK: - Header
 
     private var header: some View {
-        Text(subtitlesOnly ? "settings.mobile.subtitles" : "settings.playback.title")
+        Text(subtitlesOnly ? "player.subtitles" : "settings.playback.title")
             .font(.largeTitle)
             .fontWeight(.bold)
             .frame(maxWidth: .infinity)
@@ -781,36 +743,6 @@ struct PlaybackSettingsView: View {
 
     private var countdownApplies: Bool {
         prefs.autoplayNextEpisode && prefs.showNextEpisodeCard
-    }
-
-    @ViewBuilder
-    private func boolRow(
-        icon: String,
-        title: LocalizedStringKey,
-        subtitle: LocalizedStringKey,
-        value: Binding<Bool>
-    ) -> some View {
-        #if os(iOS)
-        MobileSettingsControl(subtitle: subtitle) {
-            Toggle(isOn: value) {
-                Text(title).fixedSize(horizontal: false, vertical: true)
-            }
-            .tint(.green)
-        }
-        #else
-        ValuePickerRow(
-            icon: icon,
-            title: title,
-            subtitle: subtitle,
-            options: [false, true],
-            selection: value,
-            label: { on in
-                on
-                    ? String(localized: "settings.playback.on", defaultValue: "On")
-                    : String(localized: "settings.playback.off", defaultValue: "Off")
-            }
-        )
-        #endif
     }
 
     /// Uses U+2212 minus (not hyphen) for parity with "+", and trims trailing zeroes.

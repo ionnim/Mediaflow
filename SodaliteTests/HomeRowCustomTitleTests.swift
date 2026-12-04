@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// A row's own heading (Customize Home) has to survive everything that rewrites the stored rows:
 /// the lossy load, the library reconcile and the cloud payload, which is the stored JSON verbatim.

@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#90. A profile deleted on the server kept its card in every picker forever, so the list
 /// has to be held against the server's own user table. The removal is a tombstone that travels to

@@ -1,7 +1,7 @@
 import Testing
 import Foundation
 import AetherEngine
-@testable import Sodalite
+@testable import Mediaflow
 
 /// AE#88 adoption: external Jellyfin subtitle streams become LoadOptions.externalSubtitles
 /// declarations plus a streamIndex -> engine-track-id map (the engine guarantees

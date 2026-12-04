@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#221: Up and Down in the guide aim at a time the user can predict. Live until a later
 /// time is picked, that time until the next horizontal move, and live again once back on what airs.

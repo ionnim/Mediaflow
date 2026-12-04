@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Per-series spoiler rules (Sodalite#50 follow-up). Tri-state, because "standard" has to travel
 /// as a tombstone: deleting the key would let the other device's copy resurrect it.

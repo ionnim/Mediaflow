@@ -2,7 +2,7 @@ import Testing
 import CoreGraphics
 import UIKit
 import SwiftUI
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#142: there was no way out of Now Playing on iOS.
 ///

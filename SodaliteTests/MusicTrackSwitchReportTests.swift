@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// A second Next while the next track's PlaybackInfo is still in flight used to report a stop for
 /// that track carrying the previous track's source, session and playhead, which can mark a track

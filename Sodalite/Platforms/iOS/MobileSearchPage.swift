@@ -1,72 +1,5 @@
 import SwiftUI
 
-enum MobileSearchLibrarySection {
-    case unwatched, newReleases, genre(JellyfinGenre)
-
-    var id: String {
-        switch self {
-        case .unwatched: "search-watch-next"
-        case .newReleases: "search-new-releases"
-        case .genre(let genre): "search-genre-\(genre.id)"
-        }
-    }
-
-    var title: String {
-        switch self {
-        case .unwatched: String(localized: "search.mobile.watchNext")
-        case .newReleases: String(localized: "search.mobile.newReleases")
-        case .genre(let genre): genre.name
-        }
-    }
-
-    var sort: LibrarySort {
-        switch self {
-        case .unwatched: LibrarySort(key: .rating, descending: true)
-        case .newReleases: LibrarySort(key: .releaseDate, descending: true)
-        case .genre: .default
-        }
-    }
-
-    func sortScope(profile: ProfileKey?) -> LibrarySortScope? {
-        guard case .genre(let genre) = self, let profile else { return nil }
-        return .genre(name: genre.name, scope: profile.storageScope)
-    }
-
-    func query(limit: Int, includesDescription: Bool = false) -> ItemQuery {
-        let fields = JellyfinEndpoint.homeRowFields + (includesDescription ? ",Overview,Genres" : "")
-        var query = ItemQuery(includeItemTypes: [.movie, .series], limit: limit, fields: fields)
-        switch self {
-        case .unwatched:
-            query.includeItemTypes = [.movie]
-            query.filters = ["IsUnplayed"]
-        case .newReleases:
-            query.maxPremiereDate = .now
-        case .genre(let genre):
-            genre.apply(to: &query, useIDs: true)
-        }
-        return sort.applied(to: query)
-    }
-
-    func destination(profile: ProfileKey?) -> some View {
-        let showsMediaList = switch self {
-        case .unwatched: true
-        default: false
-        }
-        let cacheScope: FilterCacheScope?
-        let isGenre: Bool
-        if case .genre = self { isGenre = true } else { isGenre = false }
-        if case .genre(let genre) = self, let profile {
-            cacheScope = FilterCacheScope(key: FilterCacheKey.Home.genre(name: genre.name),
-                                          identity: CacheIdentity(serverID: profile.serverID, userID: profile.userID))
-        } else {
-            cacheScope = nil
-        }
-        return FilteredGridView(title: title, query: query(limit: 50), cacheScope: cacheScope, sortScope: sortScope(profile: profile),
-                                usesMobileBrowseStyle: true, initialSort: sort, showsMobileMediaList: showsMediaList,
-                                usesBackdropFallback: isGenre)
-    }
-}
-
 struct MobileSearchPage: View {
     @Bindable var viewModel: SearchViewModel
     @Binding var isEditing: Bool
@@ -366,14 +299,12 @@ struct MobileSearchPage: View {
     }
 
     private var premieres: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            MediaRowHeading(title: Text("search.mobile.soon"), subtitle: "search.mobile.soon.subtitle",
-                            action: { expand(.premieres) })
-            ForEach(upcoming.prefix(2)) { premiere in
-                MobileSearchPremiereCard(premiere: premiere, onSelect: select)
-            }
-        }
-        .padding(.horizontal, metrics.rowInset)
+        MobileSearchPremieresShelf(premieres: upcoming, columnCount: premiereColumnCount,
+                                   onOpenSection: { expand(.premieres) }, onSelect: select)
+    }
+
+    private var premiereColumnCount: Int {
+        UIDevice.current.userInterfaceIdiom == .pad && sizeClass == .regular ? 2 : 1
     }
 
     private var newReleases: some View {
@@ -390,20 +321,15 @@ struct MobileSearchPage: View {
     }
 
     private func genres(profile: ProfileKey) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            MediaRowHeading(title: Text("search.mobile.genres"), subtitle: "search.mobile.genres.subtitle",
-                            action: { expand(.genres) })
-                .padding(.horizontal, metrics.rowInset)
-            MobileSearchGenreGrid(genres: Array(library.genres.prefix(MobileBrowse.genrePreviewLimit)), profile: profile,
-                                  onSelect: { open(.genre($0)) })
-        }
+        MobileSearchGenreShelf(genres: library.genres, profile: profile, onOpenSection: { expand(.genres) },
+                               onSelect: { open(.genre($0)) })
     }
 
     @ViewBuilder
     private func expandedPage(_ section: ExpandedSection) -> some View {
         switch section {
         case .premieres:
-            MobileSearchPremieresPage(premieres: upcoming)
+            MobileSearchPremieresPage(premieres: upcoming, columnCount: premiereColumnCount)
         case .genres:
             if let profile = appState.profileKey {
                 MobileSearchGenresPage(genres: library.genres, profile: profile)
@@ -625,25 +551,12 @@ struct MobileSearchPage: View {
     private func loadCatalog(_ identity: CatalogIdentity) async {
         isLoadingCatalog = true
         defer { if catalogIdentity == identity { isLoadingCatalog = false } }
-        let service = dependencies.seerrDiscoverService
-        var upcoming: [MobileSearchPremiere] = []
-        var seen = Set<String>()
-        let startToday = Calendar.current.startOfDay(for: .now)
-        var pageNumber = 1
-        let limit = 30
-        while upcoming.count < limit, !Task.isCancelled, catalogIdentity == identity {
-            guard let page = try? await service.upcomingMovies(page: pageNumber) else { break }
-            for media in page.results {
-                guard let premiere = MobileSearchPremiere(media), premiere.date >= startToday,
-                      seen.insert(premiere.id).inserted else { continue }
-                upcoming.append(premiere)
-            }
-            guard pageNumber < page.totalPages, !page.results.isEmpty else { break }
-            pageNumber += 1
+        let premieres = await MobileSearchPremiere.upcoming(using: dependencies.seerrDiscoverService) {
+            catalogIdentity == identity
         }
         guard !Task.isCancelled, catalogIdentity == identity else { return }
-        self.upcoming = Array(upcoming.sorted { $0.date < $1.date }.prefix(limit))
-        if !self.upcoming.isEmpty { loadedCatalog = identity }
+        upcoming = premieres
+        if !upcoming.isEmpty { loadedCatalog = identity }
     }
 
     private func loadPopularity(_ profile: ProfileKey, force: Bool = false) async {
@@ -692,13 +605,15 @@ struct MobileSearchPage: View {
     }
 }
 
-private struct MobileSearchPremiere: Identifiable {
+struct MobileSearchPremiere: Identifiable {
     let media: SeerrMedia
     let date: Date
     var id: String { media.stableKey }
 
     init?(_ media: SeerrMedia) {
-        guard media.mediaType == .movie, let raw = media.releaseDate, raw.count == 10,
+        guard media.mediaType == .movie, let title = media.title,
+              title.range(of: #"[А-Яа-яЁё]"#, options: .regularExpression) != nil,
+              let raw = media.releaseDate, raw.count == 10,
               let date = try? Date(raw, strategy: .iso8601.year().month().day().dateSeparator(.dash)) else { return nil }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
@@ -708,6 +623,60 @@ private struct MobileSearchPremiere: Identifiable {
         )) else { return nil }
         self.media = media
         self.date = localDate
+    }
+
+    static func upcoming(using service: SeerrDiscoverServiceProtocol, whileCurrent: () -> Bool) async -> [Self] {
+        var upcoming: [Self] = []
+        var seen = Set<String>()
+        let startToday = Calendar.current.startOfDay(for: .now)
+        let limit = 30
+        var pageNumber = 1
+        while upcoming.count < limit, !Task.isCancelled, whileCurrent() {
+            guard let page = try? await service.upcomingMovies(page: pageNumber, language: "ru") else { break }
+            for media in page.results {
+                guard let premiere = Self(media), premiere.date >= startToday,
+                      seen.insert(premiere.id).inserted else { continue }
+                upcoming.append(premiere)
+            }
+            guard pageNumber < page.totalPages, !page.results.isEmpty else { break }
+            pageNumber += 1
+        }
+        // Seerr returns the upcoming movies in descending popularity order.
+        return Array(upcoming.prefix(limit))
+    }
+}
+
+struct MobileSearchPremieresShelf: View {
+    let premieres: [MobileSearchPremiere]
+    var columnCount = 1
+    let onOpenSection: () -> Void
+    let onSelect: (SeerrMedia) -> Void
+
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            MediaRowHeading(title: Text("search.mobile.soon"), subtitle: "search.mobile.soon.subtitle", action: onOpenSection)
+            MobileSearchPremieresGrid(premieres: Array(premieres.prefix(2)), columnCount: columnCount,
+                                      rowSpacing: 12, onSelect: onSelect)
+        }
+        .padding(.horizontal, LayoutMetrics.current(sizeClass).rowInset)
+    }
+}
+
+private struct MobileSearchPremieresGrid: View {
+    let premieres: [MobileSearchPremiere]
+    let columnCount: Int
+    let rowSpacing: CGFloat
+    let onSelect: (SeerrMedia) -> Void
+
+    var body: some View {
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 16, alignment: .top), count: columnCount)
+        LazyVGrid(columns: columns, spacing: rowSpacing) {
+            ForEach(premieres) { premiere in
+                MobileSearchPremiereCard(premiere: premiere, onSelect: onSelect)
+            }
+        }
     }
 }
 
@@ -759,23 +728,44 @@ private struct MobileSearchPremiereCard: View {
     }
 }
 
-private struct MobileSearchPremieresPage: View {
+struct MobileSearchPremieresPage: View {
     let premieres: [MobileSearchPremiere]
+    var emptyMessage: LocalizedStringKey? = "home.mobile.premieres.empty"
+    var columnCount = 1
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var selection: SeerrMedia?
 
     var body: some View {
         MobileBrowsePage(title: Text("search.mobile.soon")) {
-            LazyVStack(alignment: .leading, spacing: 18) {
-                ForEach(premieres) { premiere in
-                    MobileSearchPremiereCard(premiere: premiere, onSelect: { selection = $0 })
+            if premieres.isEmpty, let emptyMessage {
+                ContentUnavailableView(emptyMessage, systemImage: "calendar")
+            } else {
+                MobileSearchPremieresGrid(premieres: premieres, columnCount: columnCount, rowSpacing: 18) {
+                    selection = $0
                 }
+                .padding(.horizontal, LayoutMetrics.current(sizeClass).rowInset)
+                .frame(maxWidth: columnCount == 1 ? 680 : .infinity)
+                .frame(maxWidth: .infinity)
             }
-            .padding(.horizontal, LayoutMetrics.current(sizeClass).rowInset)
-            .frame(maxWidth: 680)
-            .frame(maxWidth: .infinity)
         }
         .detailCover(item: $selection) { CatalogDetailView(media: $0) }
+    }
+}
+
+struct MobileSearchGenreShelf: View {
+    let genres: [JellyfinGenre]
+    let profile: ProfileKey
+    let onOpenSection: () -> Void
+    let onSelect: (JellyfinGenre) -> Void
+
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            MediaRowHeading(title: Text("search.mobile.genres"), subtitle: "search.mobile.genres.subtitle", action: onOpenSection)
+                .padding(.horizontal, LayoutMetrics.current(sizeClass).rowInset)
+            MobileSearchGenreGrid(genres: Array(genres.prefix(MobileBrowse.genrePreviewLimit)), profile: profile, onSelect: onSelect)
+        }
     }
 }
 
@@ -877,14 +867,18 @@ private struct MobileSearchGenreTile: View {
     }
 }
 
-private struct MobileSearchGenresPage: View {
+struct MobileSearchGenresPage: View {
     let genres: [JellyfinGenre]
     let profile: ProfileKey
     @State private var selection: JellyfinGenre?
 
     var body: some View {
         MobileBrowsePage(title: Text("search.mobile.genres")) {
-            MobileSearchGenreGrid(genres: genres, profile: profile, onSelect: { selection = $0 })
+            if genres.isEmpty {
+                ContentUnavailableView("home.mobile.genres.empty", systemImage: "tag")
+            } else {
+                MobileSearchGenreGrid(genres: genres, profile: profile, onSelect: { selection = $0 })
+            }
         }
         .detailCover(item: $selection) { MobileSearchLibrarySection.genre($0).destination(profile: profile) }
     }

@@ -67,15 +67,23 @@ enum AppTab: String, CaseIterable, Sendable {
 extension AppTab {
     /// The tabs every server has. The probed set is built by inserting into this.
     static var baseTabs: [AppTab] {
+        #if os(tvOS)
+        [.home, .mediaLibrary, .catalog, .liveTV, .search, .settings]
+        #else
         allCases.filter { $0 != .mediaLibrary && $0 != .music && $0 != .downloads && $0 != .profiles }
+        #endif
     }
 
-    /// Order: Home, Live TV, [Music,] Catalog, Search, [Downloads,] Settings. The media tabs sit
-    /// together after Home, so the bar keeps its order whichever server offers them (Sodalite#85).
+    /// Music sits with the other Jellyfin media tabs when the server offers it.
     static func probedTabs(hasMusic: Bool, hasDownloads: Bool = false) -> [AppTab] {
         var tabs = baseTabs
-        if hasMusic, let catalogIndex = tabs.firstIndex(of: .catalog) {
-            tabs.insert(.music, at: catalogIndex)
+        #if os(tvOS)
+        let nextTab: AppTab = .search
+        #else
+        let nextTab: AppTab = .catalog
+        #endif
+        if hasMusic, let index = tabs.firstIndex(of: nextTab) {
+            tabs.insert(.music, at: index)
         }
         return withDownloads(tabs, hasDownloads: hasDownloads)
     }

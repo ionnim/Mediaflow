@@ -11,19 +11,14 @@ struct CatalogAllRequestsView: View {
 
     @Environment(\.horizontalSizeClass) private var hSizeClass
     @Environment(\.shellPaysLeadingInset) private var shellPaysLeading
+    #if os(iOS)
+    @Environment(\.usesMobileSettingsAppearance) private var usesMobileSettingsAppearance
+    #endif
     private var metrics: LayoutMetrics { LayoutMetrics.current(hSizeClass) }
     private var leadingInset: CGFloat { metrics.rowLeading(shellPaysLeading: shellPaysLeading) }
 
     var body: some View {
-        VStack(spacing: 0) {
-            filterChips
-                .padding(.leading, leadingInset)
-                .padding(.trailing, metrics.rowInset)
-                .padding(.top, 24)
-                .padding(.bottom, 12)
-
-            content
-        }
+        page
         .overlay(alignment: .bottom) {
             if let msg = toastMessage {
                 Text(msg)
@@ -87,6 +82,49 @@ struct CatalogAllRequestsView: View {
         }
     }
 
+    @ViewBuilder
+    private var page: some View {
+        #if os(iOS)
+        if usesMobileSettingsAppearance {
+            MobileSettingsForm(title: "settings.mobile.administration") {
+                Section { filterChips.mobileSettingsRow() }
+                Section {
+                    if viewModel.isLoadingAllRequests && viewModel.allRequests.isEmpty {
+                        MobileLoadingRows().mobileSettingsRow()
+                    } else if viewModel.allRequests.isEmpty, let error = viewModel.allRequestsError {
+                        errorState(message: error).mobileSettingsRow()
+                    } else if viewModel.allRequests.isEmpty {
+                        emptyState.mobileSettingsRow()
+                    } else {
+                        ForEach(Array(viewModel.allRequests.enumerated()), id: \.element.id) { index, request in
+                            requestRow(request, at: index).mobileSettingsRow()
+                        }
+                        if viewModel.isLoadingMoreAllRequests {
+                            ProgressView().frame(maxWidth: .infinity).mobileSettingsRow()
+                        }
+                    }
+                }
+            }
+        } else {
+            catalogPage
+        }
+        #else
+        catalogPage
+        #endif
+    }
+
+    private var catalogPage: some View {
+        VStack(spacing: 0) {
+            filterChips
+                .padding(.leading, leadingInset)
+                .padding(.trailing, metrics.rowInset)
+                .padding(.top, 24)
+                .padding(.bottom, 12)
+
+            content
+        }
+    }
+
     // MARK: - Filter chips
 
     private var filterChips: some View {
@@ -144,21 +182,7 @@ struct CatalogAllRequestsView: View {
             ScrollView {
                 LazyVStack(spacing: 12) {
                     ForEach(Array(viewModel.allRequests.enumerated()), id: \.element.id) { index, request in
-                        SeerrRequestAdminRow(
-                            request: request,
-                            title: viewModel.title(for: request),
-                            year: viewModel.year(for: request),
-                            posterURL: viewModel.posterURL(for: request, using: dependencies.seerrImageURLs),
-                            onApprove: { Task { await viewModel.approveRequest(request) } },
-                            onEdit:    { requestBeingEdited = request },
-                            onDecline: { requestPendingDecline = request },
-                            onDelete:  { requestPendingDelete = request }
-                        )
-                        .onAppear {
-                            if index >= viewModel.allRequests.count - 5 {
-                                Task { await viewModel.loadMoreAllRequests() }
-                            }
-                        }
+                        requestRow(request, at: index)
                     }
 
                     if viewModel.isLoadingMoreAllRequests {
@@ -172,6 +196,24 @@ struct CatalogAllRequestsView: View {
                 .padding(.leading, leadingInset)
                 .padding(.trailing, 50)
                 .padding(.bottom, 40)
+            }
+        }
+    }
+
+    private func requestRow(_ request: SeerrRequest, at index: Int) -> some View {
+        SeerrRequestAdminRow(
+            request: request,
+            title: viewModel.title(for: request),
+            year: viewModel.year(for: request),
+            posterURL: viewModel.posterURL(for: request, using: dependencies.seerrImageURLs),
+            onApprove: { Task { await viewModel.approveRequest(request) } },
+            onEdit:    { requestBeingEdited = request },
+            onDecline: { requestPendingDecline = request },
+            onDelete:  { requestPendingDelete = request }
+        )
+        .onAppear {
+            if index >= viewModel.allRequests.count - 5 {
+                Task { await viewModel.loadMoreAllRequests() }
             }
         }
     }

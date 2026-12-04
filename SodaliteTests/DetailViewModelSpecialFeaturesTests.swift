@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#179. The Extras row reads `/SpecialFeatures`, and only for an item whose detail reports
 /// a SpecialFeatureCount, so a page without extras costs no extra round trip.

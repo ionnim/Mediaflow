@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#79, the cheap half: resolution rides along on every card query because `Width` and
 /// `Height` are two ints off the BaseItem row, no MediaSourceManager involved. The field set stays

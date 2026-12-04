@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#250: the audio and subtitle pick a detail page holds until Play. It belongs to one item
 /// and is read against the version Play will start, which can change after the pick.

@@ -143,6 +143,18 @@ enum BackgroundStyle: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+enum InterfaceAppearance: String, Sendable {
+    case automatic, light, dark
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .automatic: nil
+        case .light: .light
+        case .dark: .dark
+        }
+    }
+}
+
 struct ResolvedAppearanceTheme: Equatable, Sendable {
     let accent: AccentPreset
     let background: BackgroundStyle

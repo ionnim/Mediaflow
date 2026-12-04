@@ -1,6 +1,6 @@
 import CoreGraphics
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The touchpad pan's axis commit on the player. A diagonal used to commit to whichever axis was a
 /// hair longer, so a down swipe toward the progress bar that drifted sideways scrubbed instead.

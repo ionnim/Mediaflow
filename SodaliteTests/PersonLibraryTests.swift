@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Attaching the wrong person's library to a page is silent and looks plausible, so the matching
 /// rules get their own tests (Sodalite#57).

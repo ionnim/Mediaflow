@@ -23,17 +23,12 @@ struct GuideControlsView: View {
 
     var body: some View {
         #if os(iOS)
-        let inset = LayoutMetrics.current(sizeClass).gridInset
-        GeometryReader { area in
-            ScrollView(.horizontal) {
-                controls
-                    .frame(minWidth: max(0, area.size.width - 2 * inset))
-                    .padding(.horizontal, inset)
-                    .frame(height: metrics.controlsHeight)
-            }
-            .scrollIndicators(.hidden)
+        if model.hasRadioChannels {
+            filterChips
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, LayoutMetrics.current(sizeClass).gridInset)
+                .frame(height: metrics.controlsHeight)
         }
-        .frame(height: metrics.controlsHeight)
         #else
         controls
             .padding(.horizontal, 40)
@@ -47,6 +42,7 @@ struct GuideControlsView: View {
         #endif
     }
 
+    #if !os(iOS)
     private var controls: some View {
         HStack(spacing: 12) {
             filterChips
@@ -55,7 +51,6 @@ struct GuideControlsView: View {
         }
     }
 
-    #if !os(iOS)
     private var searchBinding: Binding<SearchRequest?> {
         Binding(
             get: { isSearching ? SearchRequest() : nil },
@@ -65,15 +60,20 @@ struct GuideControlsView: View {
 
     @ViewBuilder
     private var filterChips: some View {
+        #if !os(iOS)
+        #if os(tvOS)
+        GuideChip(title: Text("livetv.guide.filter.favorites"),
+                  isOn: model.filter.favoritesOnly, tint: tint,
+                  symbol: model.filter.favoritesOnly ? "star.fill" : "star",
+                  isFocusable: isFocusable, action: toggleFavorites)
+            .accessibilityIdentifier("liveTV.guide.favorites")
+        #else
         if model.hasExternalChannels {
             GuideChip(title: Text("livetv.guide.filter.favorites"),
                       isOn: model.filter.favoritesOnly,
-                      tint: tint, isFocusable: isFocusable) {
-                var next = model.filter
-                next.favoritesOnly.toggle()
-                Task { await model.apply(filter: next) }
-            }
+                      tint: tint, isFocusable: isFocusable, action: toggleFavorites)
         }
+        #endif
 
         ForEach(GuideFilter.Category.available(hasExternalChannels: model.hasExternalChannels)) { category in
             GuideChip(title: Text(category.titleKey),
@@ -87,7 +87,6 @@ struct GuideControlsView: View {
             }
         }
 
-        #if !os(iOS)
         // Verbatim for the same reason as the search chip: an EPG genre is server data (#182).
         GuideChip(title: model.genres.filter.chipLabel.map { Text(verbatim: $0) }
                     ?? Text("livetv.guide.filter.genre"),
@@ -95,6 +94,7 @@ struct GuideControlsView: View {
                   tint: tint, isFocusable: isFocusable) {
             isPickingGenre = true
         }
+        .accessibilityIdentifier("liveTV.guide.genres")
         #endif
 
         if model.hasRadioChannels {
@@ -118,7 +118,15 @@ struct GuideControlsView: View {
                   tint: tint, isFocusable: isFocusable) {
             isSearching = true
         }
+        .accessibilityIdentifier("liveTV.guide.search")
         #endif
+    }
+
+    #if !os(iOS)
+    private func toggleFavorites() {
+        var next = model.filter
+        next.favoritesOnly.toggle()
+        Task { await model.apply(filter: next) }
     }
 
     @ViewBuilder
@@ -142,6 +150,7 @@ struct GuideControlsView: View {
             }
         }
     }
+    #endif
 }
 
 extension GuideFilter.Category {
@@ -155,42 +164,53 @@ extension GuideFilter.Category {
     }
 }
 
-/// One control pill. Fills tinted when focused (black label, the app convention), keeps a tinted
-/// outline while merely active.
+/// A compact control pill with a dedicated focus ring on Apple TV.
 private struct GuideChip: View {
     /// Text, not LocalizedStringKey: the search chip renders the user's live query, which must not
     /// go through the string catalog.
     let title: Text
     let isOn: Bool
     let tint: Color
+    var symbol: String? = nil
     var isFocusable: Bool = true
     let action: () -> Void
 
     @FocusState private var focused: Bool
 
     var body: some View {
-        // Text only. Ten chips with their SF Symbols overflowed 1840pt of tvOS width and truncated
-        // every label ("Favo...", "Nac...", "Morge..."); the icons cost about 360pt for decoration
-        // while the words are what is actually read from the couch.
-        title
+        label
             .font(.caption)
             .fontWeight(.semibold)
             .lineLimit(1)
-            .foregroundStyle(focused ? Color.black : .primary)
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
-            .background(
-                Capsule().fill(focused
-                    ? AnyShapeStyle(tint)
-                    : AnyShapeStyle(isOn ? tint.opacity(0.24) : Color.primary.opacity(0.10)))
-            )
-            .overlay(
-                Capsule().strokeBorder(isOn ? tint : Color.clear, lineWidth: focused ? 0 : 2)
-            )
+            #if os(tvOS)
+            .foregroundStyle(.primary)
+            .glassEffect(.regular, in: .capsule)
+            .overlay { Capsule().strokeBorder(isOn ? Color.primary.opacity(0.7) : .clear, lineWidth: 2) }
+            .focusStroke(Capsule(), isFocused: focused)
+            #else
+            .foregroundStyle(focused ? Color.black : .primary)
+            .background(Capsule().fill(focused ? tint : (isOn ? tint.opacity(0.24) : Color.primary.opacity(0.10))))
+            .overlay(Capsule().strokeBorder(isOn ? tint : Color.clear, lineWidth: focused ? 0 : 2))
+            #endif
             .focusResponse(.chip, isFocused: focused)
             .focusableSurface(isFocusable)
             .focused($focused)
             .stableTap(isFocused: focused) { action() }
+            .accessibilityAddTraits(isOn ? [.isButton, .isSelected] : .isButton)
+            .accessibilityAction { action() }
+    }
+
+    @ViewBuilder
+    private var label: some View {
+        if let symbol {
+            Image(systemName: symbol)
+                .foregroundStyle(isOn ? Color.yellow : .primary)
+                .accessibilityLabel(title)
+        } else {
+            title
+        }
     }
 }
 

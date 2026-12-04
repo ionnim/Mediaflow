@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#148, classicjazz: "some way to export or copy the Diagnostic Log off the Apple TV without
 /// requiring multiple screenshots and without Sodalite transferring log files to a remote server".
@@ -205,7 +205,7 @@ struct LogExportSessionTests {
     func documentCarriesItsProvenance() {
         let document = Self.session().document
 
-        #expect(document.contains("Sodalite 1.0 (42)"))
+        #expect(document.contains("Mediaflow 1.0 (42)"))
         #expect(document.contains("tvOS 26.6"))
         #expect(document.contains("AppleTV14,1"))
         #expect(document.contains("2 lines"))
@@ -235,7 +235,7 @@ struct LogExportSessionTests {
     func emptyBufferStillHasHeader() {
         let document = Self.session(lines: []).document
 
-        #expect(document.contains("Sodalite 1.0 (42)"))
+        #expect(document.contains("Mediaflow 1.0 (42)"))
         #expect(document.contains("0 lines"))
     }
 

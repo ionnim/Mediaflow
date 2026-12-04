@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 
-@testable import Sodalite
+@testable import Mediaflow
 
 /// A refused certificate used to reach the user as "Server unreachable", which is a verdict about
 /// the network for a failure that is about identity, and it sent people looking for a fault that was

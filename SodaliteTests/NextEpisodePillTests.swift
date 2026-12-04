@@ -1,7 +1,7 @@
 import Testing
 import Foundation
 import SwiftUI
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#103 turned the next-episode card into a pill that wears the skip hint's chrome, with the
 /// countdown as a ring and the episode metadata on a line above it.

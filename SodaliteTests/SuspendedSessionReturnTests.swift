@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#184: a session woken from a suspension must not write its old position over what another
 /// client told the server in the meantime.

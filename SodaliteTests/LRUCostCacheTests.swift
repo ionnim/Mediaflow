@@ -1,5 +1,5 @@
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#212: the image cache has to keep what was drawn LAST, so scrolling back over rows just
 /// seen does not reload them.

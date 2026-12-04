@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 struct PrerollIntrosEndpointTests {
     @Test("the intros endpoint is the user-scoped one LocalTrailers also uses")

@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The library grids' sort choice (Sodalite#78): what it sends to Jellyfin, what it stores, and what
 /// it does with a value it cannot read.

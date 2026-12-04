@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#202 follow-up: downloads from another server of a combined Home, and the system activity's stop.
 @MainActor

@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Audit 2026-09-25 DIAG-8. `LogTap.lines.count` pins at 300 once the ring starts evicting from the
 /// front, so `DiagnosticLogView`'s `.onChange(of: tap.lines.count)` stopped firing (the view stopped

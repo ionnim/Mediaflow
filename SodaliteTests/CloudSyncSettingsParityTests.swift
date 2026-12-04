@@ -1,10 +1,10 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// A setting that never made it into a payload does not sync, and nothing says so: it looks exactly
 /// like sync being broken. That is what the OLED background did in 1.0.0 (Sodalite#45, the reporter
-/// spent a round on it), and `liveTeletextPage` plus `profileReprompt` had drifted out the same way.
+/// spent a round on it), and `liveTeletextPage` had drifted out the same way.
 /// So pin the two sides against each other: every stored setting of a synced store must appear in
 /// its payload, with every exemption named here on purpose.
 @Suite("CloudSync settings parity", .serialized)
@@ -62,10 +62,9 @@ struct CloudSyncSettingsParityTests {
     @Test func everyAppearanceSettingIsInThePayload() {
         let defaults = scratchDefaults("appearance")
         let device = storedSettingNames(of: DevicePreferences(store: defaults))
-        // `pinnedLibraryTabs`, `uprightArtwork`, `showPosterRating` and `tabOrder` postdate the
-        // legacy record and travel in the profile record alone.
+        // These settings postdate the legacy record and travel in the profile record alone.
         let profile = storedSettingNames(of: AppearancePreferences(store: defaults))
-            .subtracting(["pinnedLibraryTabs", "uprightArtwork", "showPosterRating", "tabOrder"])
+            .subtracting(["pinnedLibraryTabs", "uprightArtwork", "showPosterRating", "tabOrder", "interfaceAppearanceRawValue"])
         let payload = payloadFieldNames(.appearance)
         #expect(profile.isDisjoint(with: device))
         #expect(profile.union(device.intersection(payload)) == payload)

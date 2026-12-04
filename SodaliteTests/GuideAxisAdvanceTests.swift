@@ -1,7 +1,7 @@
 import Testing
 import Foundation
 import CoreGraphics
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#138: the axis is a snapshot of "now" taken once at construction, and the guide outlives
 /// it. The cells knew what time it was (they are placed by absolute time and the airing outline

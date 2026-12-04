@@ -3,18 +3,43 @@ import SwiftUI
 #if os(iOS)
 struct MobileGuideGenreMenu: View {
     let genres: GuideGenreController
+    let channelIDs: Set<String>
+    let isActive: Bool
 
     private struct NamesRequest: Equatable {
         let controller: ObjectIdentifier
         let scope: GuideGenreFilter.Scope
         let revision: Int
+        let isActive: Bool
     }
 
     private var scope: GuideGenreFilter.Scope { genres.filter.scope }
 
     var body: some View {
-        let choices = genres.availableGenres(for: scope)
-        Menu {
+        Group {
+            if isActive, scope == .now, !genres.hasExternalChannels {
+                TimelineView(.everyMinute) { _ in menu }
+            } else {
+                menu
+            }
+        }
+        .task(id: NamesRequest(controller: ObjectIdentifier(genres), scope: scope,
+                               revision: genres.namesRevision, isActive: isActive)) {
+            guard isActive, genres.hasExternalChannels else { return }
+            let requestedScope = scope
+            await genres.loadNames(for: requestedScope)
+            guard requestedScope == .now else { return }
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(60)) }
+                catch { return }
+                await genres.loadNames(for: requestedScope)
+            }
+        }
+    }
+
+    private var menu: some View {
+        let choices = genres.availableGenres(for: scope, channelIDs: channelIDs)
+        return Menu {
             Picker("livetv.guide.genre.title", selection: Binding(
                 get: { scope }, set: { newScope in apply { $0.scope = newScope } }
             )) {
@@ -23,9 +48,11 @@ struct MobileGuideGenreMenu: View {
                 }
             }
             .pickerStyle(.inline)
-            if let choices, !choices.isEmpty {
+            if genres.filter.isActive || choices?.isEmpty == false {
                 Button("livetv.guide.genre.all") { apply { $0.genres = [] } }
                     .disabled(!genres.filter.isActive)
+            }
+            if let choices, !choices.isEmpty {
                 ForEach(choices) { genre in
                     Button {
                         apply { $0.toggle(genre) }
@@ -56,9 +83,6 @@ struct MobileGuideGenreMenu: View {
         .buttonStyle(.plain)
         .accessibilityIdentifier("liveTV.guide.genres")
         .accessibilityValue(Text(verbatim: genres.filter.chipLabel ?? ""))
-        .task(id: NamesRequest(controller: ObjectIdentifier(genres), scope: scope, revision: genres.namesRevision)) {
-            await genres.loadNames(for: scope)
-        }
     }
 
     private func apply(_ update: (inout GuideGenreFilter) -> Void) {

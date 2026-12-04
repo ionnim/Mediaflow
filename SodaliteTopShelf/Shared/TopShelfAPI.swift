@@ -88,7 +88,7 @@ nonisolated struct TopShelfAPI: Sendable {
 
     private var authHeader: String {
         let parts = [
-            "Client=\"Sodalite\"",
+            "Client=\"\(AppBrand.name)\"",
             "Device=\"Apple TV\"",
             "DeviceId=\"\(Self.deviceID)\"",
             "Version=\"1.0\"",

@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Audit 2026-09-25 NETWORK-1. Seerr's request validator answers 400 to a query value holding any
 /// RFC 3986 reserved character, and `URLComponents` leaves the sub-delimiters literal, so a search for

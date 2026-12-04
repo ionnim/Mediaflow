@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Audit 2026-09-25 DIAG-2: an Xtream M3U short-form upstream carries the IPTV password as a bare
 /// path segment, which no layout rule can recognise, and Sodalite used to log the URL whole.

@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The Top Shelf's lines reach Settings > Diagnostic Log through a file the extension writes and the app
 /// drains. These pin what crosses that file: whole stamped lines, handed over once, capped without

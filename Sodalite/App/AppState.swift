@@ -21,7 +21,7 @@ final class AppState {
     /// these are compares the two.
     private(set) var activeSeerrProfile: ProfileRef?
 
-    /// `sodalite://item/{id}` id set by onOpenURL (usually TopShelf); AppRouter clears it after presenting so a repeat tap re-fires. The deep-link signal field.
+    /// `mediaflow://item/{id}` id set by onOpenURL (usually TopShelf); AppRouter clears it after presenting so a repeat tap re-fires. The deep-link signal field.
     var pendingDeepLinkItemID: String?
 
     /// Set with pendingDeepLinkItemID when the link was the TopShelf's playAction. AppRouter forwards it into DetailRouterView, which starts playback once. Cleared with the id.

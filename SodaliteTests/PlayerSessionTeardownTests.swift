@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// A Back press reaches `stopPlayback()` twice (dismissPlayer, then viewWillDisappear), and the
 /// second pass reads a playhead `player.stop()` already zeroed. Both reports reach Jellyfin, so the

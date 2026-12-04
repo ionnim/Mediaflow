@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#66. Backdrop and Thumb are show-level art by definition, so the cards drop the spoiler
 /// blur there. That is only safe while the URL chain under those two options cannot fall back to

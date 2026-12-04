@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Findings from the Phase 3 branch review (Sodalite#85).
 @MainActor

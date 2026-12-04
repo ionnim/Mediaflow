@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Audit DET-202, 203, 204, 205, 206, 207: what a detail page shows for watched, resume position and
 /// favourite after the viewer's own writes, playback stops and slow responses.

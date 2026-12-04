@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Audit 2026-09-25 BROWSE-2. `withTaskGroup` does not cancel its remaining children when the body
 /// returns early, it only awaits them; the stale-generation guard's `return` used to drop a

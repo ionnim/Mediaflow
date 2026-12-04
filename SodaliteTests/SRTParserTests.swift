@@ -1,7 +1,7 @@
 import Testing
 import Foundation
 import AetherEngine
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Characterizes SRT/WebVTT parsing, including the non-finite timestamp guard (commit 8da3bddd).
 @MainActor

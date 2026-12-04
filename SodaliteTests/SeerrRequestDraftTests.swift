@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The request draft is what the request sheet edits and submits, pulled out of CatalogDetailView so
 /// the rules (what may be submitted, what goes in the payload, what gets preselected) are checkable

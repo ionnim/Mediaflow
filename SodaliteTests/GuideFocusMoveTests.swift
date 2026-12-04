@@ -1,7 +1,7 @@
 #if os(tvOS)
 import Testing
 import UIKit
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#221 retest: only Left and Right pick a time. The redirect serving a vertical move
 /// arrives with no heading, and re-anchoring on it pulled a picked time earlier on every long block.

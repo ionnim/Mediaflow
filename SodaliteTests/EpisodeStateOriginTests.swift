@@ -1,5 +1,5 @@
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The series page swaps its header for an episode rather than pushing a screen, so Menu has to be
 /// told whether there is anything behind that swap. Getting it wrong in either direction costs a

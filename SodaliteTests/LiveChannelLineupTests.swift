@@ -1,5 +1,5 @@
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 struct LiveChannelLineupTests {
     private func lineup(_ count: Int) -> LiveChannelLineup {

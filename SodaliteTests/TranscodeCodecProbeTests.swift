@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#87: whether a server encodes HEVC is an admin setting a client cannot read, but the master
 /// playlist of a transcode names the codec Jellyfin would encode in, and building that playlist starts

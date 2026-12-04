@@ -1,5 +1,5 @@
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 @Suite("Transport auto-hide and paused visibility (Sodalite#93, #110)")
 struct TransportAutoHideTests {

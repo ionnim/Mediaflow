@@ -1,5 +1,5 @@
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 @Suite("Player controls layout")
 struct PlayerControlsLayoutTests {
@@ -8,7 +8,7 @@ struct PlayerControlsLayoutTests {
         let off = PlayerControlsLayout.defaults()
         #expect(off.visibleControls(in: .transport)
                 == [.restart, .episodes, .chapters, .audio, .subtitles, .quality, .speed, .picture, .upscaling, .pip])
-        #expect(off.visibleControls(in: .live) == [.audio, .subtitles, .upscaling, .pip, .multiview])
+        #expect(off.visibleControls(in: .live) == [.audio, .subtitles, .picture, .upscaling, .pip, .multiview])
         #expect(off.entries(in: .transport).last == .init(control: .stats, isVisible: false))
         let on = PlayerControlsLayout.defaults(showsStats: true)
         #expect(on.visibleControls(in: .transport).last == .stats)
@@ -78,7 +78,7 @@ struct PlayerControlsLayoutTests {
         let restored = layout.restoringDefaults()
         #expect(restored.isVisible(.restart, in: .transport))
         #expect(!restored.isVisible(.stats, in: .transport))
-        #expect(restored.visibleControls(in: .live) == [.audio, .subtitles, .upscaling, .pip, .multiview, .stats])
+        #expect(restored.visibleControls(in: .live) == [.audio, .subtitles, .picture, .upscaling, .pip, .multiview, .stats])
     }
 
     /// Sodalite#223: a layout stored before the upscaling chip existed picks it up, visible.
@@ -88,6 +88,13 @@ struct PlayerControlsLayoutTests {
         let layout = PlayerControlsLayout.decoded(stored)
         #expect(layout.isVisible(.upscaling, in: .transport))
         #expect(layout.isVisible(.upscaling, in: .live))
+    }
+
+    @Test func aStoredLiveLayoutGainsPictureWithoutChangingItsOrder() {
+        let stored = #"{"live":[{"control":"pip","visible":true},{"control":"audio","visible":true}]}"#
+        let layout = PlayerControlsLayout.decoded(stored)
+        #expect(Array(layout.visibleControls(in: .live).prefix(2)) == [.pip, .audio])
+        #expect(layout.isVisible(.picture, in: .live))
     }
 
     @Test("garbage falls back to the defaults")

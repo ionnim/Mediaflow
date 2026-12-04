@@ -1,7 +1,7 @@
 import Foundation
 import SwiftUI
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 @MainActor
 struct ServerSessionEnvironmentTests {

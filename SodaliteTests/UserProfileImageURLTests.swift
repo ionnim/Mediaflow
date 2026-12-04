@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#119: the server list and the launch picker draw the remembered profiles of every known
 /// server, while `JellyfinImageService` is built once around the ACTIVE client's providers. Avatars

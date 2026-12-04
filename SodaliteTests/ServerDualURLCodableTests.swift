@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 @Suite("Dual-URL model migration and round-trips")
 struct ServerDualURLCodableTests {

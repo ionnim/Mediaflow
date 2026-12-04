@@ -165,6 +165,14 @@ struct HomeHeroCarousel: View {
 
     private var isCompact: Bool { hSizeClass == .compact }
 
+    private var showsTextPanel: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom != .pad
+        #else
+        true
+        #endif
+    }
+
     /// An iPhone held upright, which crops the backdrop to a tall box. Landscape iPhones and compact
     /// iPad windows keep the wide banner.
     private var isPortrait: Bool {
@@ -635,10 +643,11 @@ struct HomeHeroCarousel: View {
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(.white.opacity(0.85))
                     .lineLimit(1)
-                    // The same glass the wide banner's panel and the detail page carry.
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(RoundedRectangle(cornerRadius: 14).fill(.ultraThinMaterial))
+                    .padding(.horizontal, showsTextPanel ? 14 : 0)
+                    .padding(.vertical, showsTextPanel ? 8 : 0)
+                    .background {
+                        if showsTextPanel { RoundedRectangle(cornerRadius: 14).fill(.ultraThinMaterial) }
+                    }
             }
 
             if let overview = item.overview, !overview.isEmpty {
@@ -651,6 +660,7 @@ struct HomeHeroCarousel: View {
         }
         .frame(maxWidth: .infinity)
         .foregroundStyle(.white)
+        .shadow(color: showsTextPanel ? .clear : .black.opacity(0.7), radius: 4, y: 2)
         .environment(\.serverSession, item.serverID.map { dependencies.sessionRegistry.session(forServerID: $0) })
     }
 
@@ -711,8 +721,6 @@ struct HomeHeroCarousel: View {
                     .background(RoundedRectangle(cornerRadius: 20).fill(.ultraThinMaterial))
             }
             #else
-            // The detail page's glass panel (MovieDetailView.glassPanel): the facts and the overview
-            // carry their own material, so the art needs no shade of its own to keep them legible.
             VStack(alignment: .leading, spacing: 10) {
                 if let facts = facts(for: item) {
                     Text(verbatim: facts)
@@ -727,8 +735,11 @@ struct HomeHeroCarousel: View {
                         .frame(maxWidth: 520, alignment: .leading)
                 }
             }
-            .padding(isCompact ? 16 : 30)
-            .background(RoundedRectangle(cornerRadius: 20).fill(.ultraThinMaterial))
+            .padding(showsTextPanel ? (isCompact ? 16 : 30) : 0)
+            .background {
+                if showsTextPanel { RoundedRectangle(cornerRadius: 20).fill(.ultraThinMaterial) }
+            }
+            .shadow(color: showsTextPanel ? .clear : .black.opacity(0.7), radius: 4, y: 2)
             #endif
         }
     }

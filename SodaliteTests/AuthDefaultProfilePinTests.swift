@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The default-profile pin is scoped per server: a profile only means anything inside one server's
 /// profile list, and the retired single slot let pinning on one server silently unpin the other.

@@ -42,15 +42,21 @@ struct PlaybackSourceFacts: Equatable {
     static func resolve(
         session: PlaybackMediaSource?,
         item: JellyfinItem,
-        selectedMediaSourceID: String?
+        selectedMediaSourceID: String?,
+        allowsPrimaryFallback: Bool = true
     ) -> PlaybackSourceFacts {
-        let itemSource = item.effectiveMediaSource(id: selectedMediaSourceID)
-        let itemStreams = item.effectiveMediaStreams(id: selectedMediaSourceID) ?? []
+        let listedSource = item.effectiveMediaSource(id: selectedMediaSourceID)
+        let matchesSelection = selectedMediaSourceID?.isEmpty != false || listedSource?.id == selectedMediaSourceID
+        let itemSource = allowsPrimaryFallback || matchesSelection ? listedSource : nil
+        // Item-level streams describe the primary version.
+        let canUseItemStreams = allowsPrimaryFallback || listedSource == nil
+            || (matchesSelection && listedSource?.id == item.mediaSources?.first?.id)
+        let itemStreams = itemSource?.mediaStreams ?? (canUseItemStreams ? item.mediaStreams : nil) ?? []
         return PlaybackSourceFacts(
             container: session?.container ?? itemSource?.container,
-            sizeBytes: session?.size ?? itemSource?.size,
+            sizeBytes: [session?.size, itemSource?.size].compactMap { $0 }.first { $0 > 0 },
             path: session?.path ?? itemSource?.path,
-            bitrate: session?.bitrate ?? itemSource?.bitrate,
-            streams: session?.mediaStreams ?? itemStreams)
+            bitrate: [session?.bitrate, itemSource?.bitrate].compactMap { $0 }.first { $0 > 0 },
+            streams: (session?.mediaStreams).flatMap { $0.isEmpty ? nil : $0 } ?? itemStreams)
     }
 }

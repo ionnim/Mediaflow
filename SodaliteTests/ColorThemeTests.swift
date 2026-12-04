@@ -1,7 +1,7 @@
 import Testing
 import SwiftUI
 import UIKit
-@testable import Sodalite
+@testable import Mediaflow
 
 /// `Color.Theme` is the app's neutral palette (Sodalite#106). Before it existed, the same scrim and
 /// the same glass fill were re-typed in dozens of views and drifted apart, so what is pinned here is

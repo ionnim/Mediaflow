@@ -1,6 +1,6 @@
 import AetherEngine
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The line that leads a handed-over log. Its whole job is to state the three facts a reader would
 /// otherwise guess, and the engine version is the one that cannot be recovered afterwards: SwiftPM
@@ -16,7 +16,7 @@ struct DiagnosticEnvironmentLineTests {
     @Test("the line names the app and the system it ran on")
     func namesTheAppAndSystem() {
         let line = LogTap.environmentLine
-        #expect(line.hasPrefix("Sodalite "))
+        #expect(line.hasPrefix("Mediaflow "))
         #expect(line.contains("Version"))
     }
 

@@ -23,7 +23,7 @@ private struct LogSnapshot: Identifiable {
 /// Deliberately not gated by `LogTap.isDiagnosticBuild`: it is read-only, and until it existed the
 /// only way to see a host line like `[CloudSync] …` was a console capture from a Mac, which put every
 /// log-based question out of reach for the people actually hitting the bug. Sodalite#45 was diagnosed
-/// twice without it. Engine lines are in here on every build including App Store, because `SodaliteApp`
+/// twice without it. Engine lines are in here on every build including App Store, because `MediaflowApp`
 /// wires `EngineLog.handler` unconditionally.
 struct DiagnosticLogView: View {
     @Environment(\.dismiss) private var dismiss
@@ -92,25 +92,7 @@ struct DiagnosticLogView: View {
 
     var body: some View {
         ScrollViewReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    header
-
-                    if lines.isEmpty {
-                        Text("settings.log.empty", bundle: .main)
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .center)
-                            .padding(.top, 40)
-                    } else {
-                        content
-                    }
-                }
-                .frame(maxWidth: Self.contentWidth, alignment: .leading)
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, hSizeClass == .compact ? 16 : 80)
-                .padding(.bottom, 60)
-            }
+            page
             // A log is read from its end. Landing at the top would mean scrolling past a full
             // session to reach the line that prompted the visit.
             .onAppear {
@@ -136,6 +118,79 @@ struct DiagnosticLogView: View {
         .menuPresentation(item: $exportedLines, panel: .plain) { snapshot in
             LogExportPanel(lines: snapshot.lines) { exportedLines = nil }
         }
+        #endif
+    }
+
+    @ViewBuilder
+    private var page: some View {
+        #if os(iOS)
+        MobileSettingsForm(title: "settings.log.title") {
+            Section {
+                Toggle("settings.log.persist.title", isOn: Binding(get: { persistsLog }, set: setFileLogging))
+                    .mobileSettingsSwitch()
+                    .mobileSettingsRow()
+                Button("settings.log.copy", systemImage: "doc.on.doc") {
+                    UIPasteboard.general.string = ([LogTap.environmentLine] + tap.lines).joined(separator: "\n")
+                }
+                .disabled(tap.lines.isEmpty)
+                .mobileSettingsRow()
+                if hasPersistedLog {
+                    ShareLink(item: PersistedLogShare(), preview: SharePreview(LogExportSession.persistedLogName)) {
+                        Label("settings.log.share", systemImage: "square.and.arrow.up")
+                    }
+                    .mobileSettingsRow()
+                }
+                Button("settings.log.clear", systemImage: "trash", role: .destructive) { tap.clear() }
+                    .disabled(tap.lines.isEmpty)
+                    .mobileSettingsRow()
+            } footer: {
+                Text("settings.log.hint")
+            }
+            Section {
+                Text(verbatim: LogTap.environmentLine)
+                    .font(.caption.monospaced()).foregroundStyle(.secondary).mobileSettingsRow()
+                if lines.isEmpty {
+                    Text("settings.log.empty").foregroundStyle(.secondary).mobileSettingsRow()
+                } else {
+                    ForEach(lines) { line in
+                        Text(verbatim: line.text)
+                            .font(.system(.caption, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .id(line.id)
+                            .mobileSettingsRow()
+                    }
+                }
+            }
+        }
+        #else
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                header
+
+                if lines.isEmpty {
+                    Text("settings.log.empty", bundle: .main)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.top, 40)
+                } else {
+                    content
+                }
+            }
+            .frame(maxWidth: Self.contentWidth, alignment: .leading)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, hSizeClass == .compact ? 16 : 80)
+            .padding(.bottom, 60)
+        }
+        #endif
+    }
+
+    private func setFileLogging(_ enabled: Bool) {
+        persistsLog = enabled
+        LogTap.setFileSinkEnabled(enabled)
+        #if os(iOS)
+        hasPersistedLog = PersistedLogShare.isAvailable
         #endif
     }
 
@@ -209,34 +264,6 @@ struct DiagnosticLogView: View {
 
     @ViewBuilder
     private func actionButtons(fillsWidth: Bool) -> some View {
-        #if os(iOS)
-        LogActionButton(
-            titleKey: "settings.log.copy",
-            systemImage: "doc.on.doc",
-            isEnabled: !tap.lines.isEmpty,
-            fillsWidth: fillsWidth
-        ) {
-            UIPasteboard.general.string = ([LogTap.environmentLine] + tap.lines).joined(separator: "\n")
-        }
-
-        // AE#597: the buffer is this launch only, the file reaches back across restarts. Copy
-        // cannot carry 32 MB, a share sheet can (Mail, Files, AirDrop to a Mac).
-        if hasPersistedLog {
-            ShareLink(
-                item: PersistedLogShare(),
-                preview: SharePreview(LogExportSession.persistedLogName)
-            ) {
-                LogActionLabel(
-                    titleKey: "settings.log.share",
-                    systemImage: "square.and.arrow.up",
-                    isFocused: false,
-                    fillsWidth: fillsWidth
-                )
-            }
-            .buttonStyle(.plain)
-        }
-        #endif
-
         #if os(tvOS)
         // Sodalite#148. An Apple TV has no clipboard and no keyboard worth the name, so the way off
         // it is a page a phone can open. iOS keeps Copy above and needs none of this.
@@ -269,11 +296,7 @@ struct DiagnosticLogView: View {
             isEnabled: true,
             fillsWidth: fillsWidth
         ) {
-            persistsLog.toggle()
-            LogTap.setFileSinkEnabled(persistsLog)
-            #if os(iOS)
-            hasPersistedLog = PersistedLogShare.isAvailable
-            #endif
+            setFileLogging(!persistsLog)
         }
     }
 

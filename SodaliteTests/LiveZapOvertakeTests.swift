@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// A zap that overtakes a tune still waiting on its PlaybackInfo must not queue behind it (Sodalite#173):
 /// Jellyfin probes the provider while answering, and a dead one holds the request for a minute.

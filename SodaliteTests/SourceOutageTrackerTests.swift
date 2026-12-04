@@ -1,5 +1,5 @@
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The state machine behind "the server is gone", i.e. the difference between a stall the engine will
 /// still recover from and one that no amount of reconnecting can fix. The probing timer around it is a

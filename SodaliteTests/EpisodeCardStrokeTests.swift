@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 struct EpisodeCardStrokeTests {
     @Test("An unfocused episode draws no ring")

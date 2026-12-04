@@ -1,5 +1,5 @@
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The one spelling of a season/episode line, `S1, E5 · Title`. Pinned here because the format is
 /// the point of the helper: every surface that used to hand-roll it drifted into its own dialect.

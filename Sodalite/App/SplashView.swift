@@ -22,12 +22,15 @@ struct SplashView: View {
                 .ignoresSafeArea()
 
             VStack(spacing: 16) {
-                Image(AppBrand.logoName)
+                Image(.mediaflowLogo)
                     .resizable()
+                    .renderingMode(.template)
+                    .foregroundStyle(.white)
                     .aspectRatio(contentMode: .fit)
                     .frame(width: 280, height: 280)
                     .scaleEffect(hasAppeared ? 1.0 : 0.8)
                     .opacity(hasAppeared ? 1.0 : 0.0)
+                    .accessibilityHidden(true)
 
                 if appState.isCloudSyncProbing {
                     cloudSyncStatus

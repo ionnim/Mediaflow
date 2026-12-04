@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Characterizes ServerDiscoveryService.buildCandidateURLs, the branchiest pure function gating connectivity.
 @MainActor

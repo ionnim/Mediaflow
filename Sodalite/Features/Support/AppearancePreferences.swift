@@ -32,21 +32,9 @@ final class AppearancePreferences {
 
     /// What the 4:5 hero on an upright iPhone shows (Home's banner, the detail pages). The backdrop
     /// by default: most posters carry the title printed at the foot, under the logo and the facts.
-    enum UprightArtwork: String, CaseIterable, Identifiable, Sendable {
+    enum UprightArtwork: String, Sendable {
         case backdrop
         case poster
-
-        var id: String { rawValue }
-
-        /// Literal keys/defaults so `String(localized:defaultValue:)` compile-time-literal requirement holds.
-        var title: String {
-            switch self {
-            case .backdrop:
-                String(localized: "settings.appearance.uprightArtwork.backdrop", defaultValue: "Backdrop")
-            case .poster:
-                String(localized: "settings.appearance.uprightArtwork.poster", defaultValue: "Poster")
-            }
-        }
     }
 
     // MARK: - Navigation style
@@ -78,6 +66,7 @@ final class AppearancePreferences {
     private enum Keys {
         static let accentChoice = "appearance.accentChoice"
         static let backgroundStyle = "appearance.backgroundStyle"
+        static let interfaceAppearance = "appearance.interfaceAppearance"
         static let showContentLogos = "appearance.showContentLogos"
         static let continueWatchingImage = "appearance.continueWatchingImage"
         static let uprightArtwork = "appearance.uprightArtwork"
@@ -113,6 +102,25 @@ final class AppearancePreferences {
 
     var backgroundStyle: BackgroundStyle {
         didSet { store.set(backgroundStyle.rawValue, forKey: Keys.backgroundStyle) }
+    }
+
+    /// Keep a newer build's value intact when forwarding it through profile sync.
+    var interfaceAppearanceRawValue: String? {
+        didSet {
+            guard oldValue != interfaceAppearanceRawValue else { return }
+            store.set(interfaceAppearanceRawValue, forKey: Keys.interfaceAppearance)
+        }
+    }
+
+    var interfaceAppearance: InterfaceAppearance {
+        get {
+            if let interfaceAppearanceRawValue {
+                return InterfaceAppearance(rawValue: interfaceAppearanceRawValue) ?? .automatic
+            }
+            // OLED used to force dark mode on iPhone and iPad. Graphite followed the device.
+            return backgroundStyle == .oledBlack ? .dark : .automatic
+        }
+        set { interfaceAppearanceRawValue = newValue.rawValue }
     }
 
     /// Shows the logo on detail screens when enabled and artwork is available. Defaults to on.
@@ -319,6 +327,7 @@ final class AppearancePreferences {
             .flatMap(AccentPreset.fromStoredRawValue) ?? .systemBlue
         self.backgroundStyle = store.string(forKey: Keys.backgroundStyle)
             .flatMap(BackgroundStyle.fromStoredRawValue) ?? .graphiteGlass
+        self.interfaceAppearanceRawValue = store.string(forKey: Keys.interfaceAppearance)
         self.showContentLogos = store.object(forKey: Keys.showContentLogos) as? Bool ?? true
         self.continueWatchingImage = store.string(forKey: Keys.continueWatchingImage)
             .flatMap(ContinueWatchingImage.init(rawValue:)) ?? .still
@@ -366,7 +375,11 @@ final class AppearancePreferences {
     }
 
     var resolvedTheme: ResolvedAppearanceTheme {
+        #if os(iOS)
+        ResolvedAppearanceTheme(accent: accentChoice, background: .graphiteGlass)
+        #else
         ResolvedAppearanceTheme(accent: accentChoice, background: backgroundStyle)
+        #endif
     }
 
     var effectiveTint: Color {

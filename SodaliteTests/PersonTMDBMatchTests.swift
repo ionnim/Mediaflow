@@ -1,5 +1,5 @@
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Seerr's person search ranks by TMDB popularity and returns partial-name hits, so the rules that
 /// pick one of its results decide whether a page shows the right filmography or a stranger's

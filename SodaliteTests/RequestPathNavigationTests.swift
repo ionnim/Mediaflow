@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Second layer under `DeepLinkRoute`'s id check: every endpoint path in this app is a literal with
 /// ids interpolated into it, so a `.` or `..` segment can only have arrived inside one of those ids.

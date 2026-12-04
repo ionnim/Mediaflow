@@ -4,7 +4,33 @@ import Foundation
 struct TranscodeSourceFacts: Equatable, Sendable {
     let bitrate: Int?
     let width: Int?
+    let height: Int?
     let frameRate: Double?
+
+    init(bitrate: Int?, width: Int?, height: Int? = nil, frameRate: Double?) {
+        self.bitrate = bitrate.flatMap { $0 > 0 ? $0 : nil }
+        self.width = width.flatMap { $0 > 0 ? $0 : nil }
+        self.height = height.flatMap { $0 > 0 ? $0 : nil }
+        self.frameRate = frameRate.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+    }
+
+    static func averageBitrate(sizeBytes: Int64?, duration: Double) -> Int? {
+        guard let sizeBytes, sizeBytes > 0, duration.isFinite, duration > 0 else { return nil }
+        return Int(exactly: (Double(sizeBytes) * 8 / duration).rounded())
+    }
+
+    func resolutionLabel(estimatedWidth: Int? = nil) -> String? {
+        let outputWidth = estimatedWidth ?? width
+        if let outputWidth, outputWidth >= 3200 { return TranscodeResolutionEstimate.label(width: outputWidth) }
+        if let height {
+            if let estimatedWidth, let width {
+                let scaledHeight = (Double(height) * Double(estimatedWidth) / Double(width)).rounded()
+                return "\(max(1, Int(exactly: scaledHeight) ?? height))p"
+            }
+            return "\(height)p"
+        }
+        return outputWidth.map(TranscodeResolutionEstimate.label(width:))
+    }
 }
 
 /// Whether a server encodes transcodes in HEVC, an admin setting a client cannot read. A probe or a
@@ -152,6 +178,17 @@ enum StreamingQuality: String, CaseIterable, Codable, Sendable, Identifiable {
         return sourceBitrate > cap
     }
 
+    /// With no usable bitrate, keep only the current cap so it can still be removed.
+    static func pickerQualities(sourceBitrate: Int?, canTranscodeVideo: Bool = true,
+                                activeCap: StreamingQuality? = nil) -> [StreamingQuality] {
+        guard canTranscodeVideo else { return [.original] }
+        guard let sourceBitrate, sourceBitrate > 0 else {
+            guard let activeCap, activeCap != .original else { return [.original] }
+            return [.original, activeCap]
+        }
+        return [.original] + allCases.filter { $0.bites(sourceBitrate: sourceBitrate) }
+    }
+
     /// Chip text on the transport bar: "Original" or "10 Mbit/s".
     var shortLabel: String {
         guard let cap = maxStreamingBitrate else {
@@ -165,18 +202,19 @@ enum StreamingQuality: String, CaseIterable, Codable, Sendable, Identifiable {
     /// resolution where it fits under the cap, the width Jellyfin will pick where it does not
     /// (`TranscodeResolutionEstimate`). A rung is a bitrate cap and never forces a resolution, so a fixed
     /// "(1080p)" in the name promised something it did not hold for a 4K file under the cap.
-    func pickerHint(source: TranscodeSourceFacts, serverEncodesHEVC: Bool, showsTranscodeLabel: Bool = true) -> String? {
-        let fileLabel = source.width.map(TranscodeResolutionEstimate.label(width:))
+    func pickerHint(source: TranscodeSourceFacts, serverEncodesHEVC: Bool, showsPlaybackStatus: Bool = true) -> String? {
+        let fileLabel = source.resolutionLabel()
         guard let cap = maxStreamingBitrate else { return fileLabel }
         guard bites(sourceBitrate: source.bitrate) else {
+            guard showsPlaybackStatus else { return fileLabel }
             let original = String(localized: "player.quality.short.original", defaultValue: "Original")
             return fileLabel.map { "\($0) · \(original)" } ?? original
         }
-        let width = TranscodeResolutionEstimate.width(
-            cap: cap, outputCodec: serverEncodesHEVC ? "hevc" : "h264",
-            frameRate: source.frameRate, sourceWidth: source.width)
-        let resolution = width.map(TranscodeResolutionEstimate.label(width:))
-        guard showsTranscodeLabel else { return resolution }
+        let resolution = source.width.flatMap { sourceWidth in
+            TranscodeResolutionEstimate.width(cap: cap, outputCodec: serverEncodesHEVC ? "hevc" : "h264",
+                                              frameRate: source.frameRate, sourceWidth: sourceWidth)
+        }.flatMap { source.resolutionLabel(estimatedWidth: $0) }
+        guard showsPlaybackStatus else { return resolution }
         let transcode = String(localized: "player.quality.reencodes", defaultValue: "Transcode")
         return resolution.map { "\($0) · \(transcode)" } ?? transcode
     }

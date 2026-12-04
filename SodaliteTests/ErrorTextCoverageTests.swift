@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The two rules that keep a Swift type name off a viewer's screen, pinned against the sources rather
 /// than against a habit.

@@ -1,7 +1,7 @@
 #if os(tvOS)
 import CoreGraphics
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#175: a tile's full screen zooms out of the tile and back into it.
 @MainActor

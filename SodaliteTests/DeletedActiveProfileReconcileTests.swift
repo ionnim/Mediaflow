@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#90, second round. The reconcile held every remembered profile against the server's own
 /// user table but abstained wherever that table did not carry the session's own user, which is

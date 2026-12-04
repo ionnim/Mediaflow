@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#88: the Music tab reported "No albums found" for a library full of albums, because
 /// `try? ... ?? []` turned every failure into an empty array. Empty and failed are different states

@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The Latest Movies row asks each movies library, not the global aggregate (Sodalite#231).
 ///

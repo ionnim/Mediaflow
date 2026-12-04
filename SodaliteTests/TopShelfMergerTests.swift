@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The combined shelf (Sodalite#218) has to show Home's rows: same order, same copy of a title on
 /// two servers. Every case decodes one JSON into both item types and asks both mergers.

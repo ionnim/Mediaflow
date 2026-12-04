@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#45. Every login path knows exactly one address: LAN discovery pins the internal slot,
 /// the address field classifies whatever was typed. A wholesale upsert therefore erased the other

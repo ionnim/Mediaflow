@@ -83,7 +83,9 @@ final class CatalogViewModel {
         let hidden = isStudio ? hiddenStudioIDs : hiddenNetworkIDs
         return providers.filter { !hidden.contains($0.id) }
     }
+    #endif
 
+    #if os(iOS) || os(tvOS)
     var mobileSections: [CatalogBrowseSection: [SeerrMedia]] = [:]
     var watchlist: [SeerrMedia] = []
     var isLoadingWatchlist = false
@@ -138,7 +140,7 @@ final class CatalogViewModel {
         return imageURLs.poster(path: path, size: .w342)
     }
 
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     func loadMobileDiscover() async {
         guard !isLoadingDiscover else { return }
         isLoadingDiscover = true
@@ -146,9 +148,12 @@ final class CatalogViewModel {
         defer { isLoadingDiscover = false }
 
         async let genres: Void = loadGenres()
-        let sections: [CatalogBrowseSection] = [
+        var sections: [CatalogBrowseSection] = [
             .trending, .hiddenGems, .upcomingMovies, .audienceFavoritesTV, .upcomingTV
         ]
+        #if os(tvOS)
+        sections += [.popularMovies, .popularTV]
+        #endif
         await withTaskGroup(of: (CatalogBrowseSection, Result<SeerrDiscoverResult, Error>).self) { group in
             for section in sections {
                 group.addTask { [discoverService] in
@@ -178,7 +183,11 @@ final class CatalogViewModel {
         }
         await genres
         guard !Task.isCancelled else { return }
+        #if os(tvOS)
+        await loadProviderBackdrops()
+        #else
         await loadProviderBackdrops(usesTVNetworks: true)
+        #endif
     }
 
     func loadWatchlist() async {
@@ -227,7 +236,9 @@ final class CatalogViewModel {
             if !Task.isCancelled { watchlistChangeError = ErrorText.user(for: error) }
         }
     }
+    #endif
 
+    #if os(iOS)
     func genrePosters(for filter: CatalogFilter) async -> [String] {
         await Self.genrePosters(for: filter, discoverService: discoverService, cacheIdentity: cacheIdentity)
     }

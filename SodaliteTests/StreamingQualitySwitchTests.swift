@@ -1,7 +1,7 @@
 import Combine
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#87: a rung switch is a new stream. The old server session must close (report + encode
 /// kill, or the server keeps an ffmpeg running), and the new one must start where the viewer was.

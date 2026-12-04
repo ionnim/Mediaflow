@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// A per-library "Latest in X" row splits one library out of the aggregated Latest row. With only
 /// one library of that type there is nothing to split: the two rows run the same query and render

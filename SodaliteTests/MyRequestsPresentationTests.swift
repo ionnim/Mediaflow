@@ -1,5 +1,5 @@
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 @MainActor
 struct MyRequestsPresentationTests {
@@ -11,8 +11,7 @@ struct MyRequestsPresentationTests {
         #expect(!MyRequestsPresentationPolicy.shouldPresent(unseen: 2, authenticated: true, loading: true, modalActive: false, profileLocked: false))
     }
 
-    /// Sodalite TestFlight feedback 2026-10-22: the panel landed ahead of the profile reprompt and
-    /// let its viewer into a PIN-locked profile.
+    /// The panel must wait while a profile picker or PIN challenge blocks the session.
     @Test func waitsForTheProfileToBeLetIn() {
         #expect(!MyRequestsPresentationPolicy.shouldPresent(unseen: 1, authenticated: true, loading: false, modalActive: false, profileLocked: true))
     }

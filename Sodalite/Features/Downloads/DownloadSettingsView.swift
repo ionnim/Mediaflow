@@ -16,44 +16,7 @@ struct DownloadSettingsView: View {
 
     var body: some View {
         let prefs = dependencies.downloadPreferences
-        ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("settings.downloads.title")
-                    .font(.largeTitle)
-                    .fontWeight(.bold)
-                    .frame(maxWidth: .infinity)
-                    .padding(.bottom, 24)
-
-                ValuePickerRow(
-                    icon: "wifi",
-                    title: "settings.downloads.wifiOnly",
-                    subtitle: "settings.downloads.wifiOnly.subtitle",
-                    options: [false, true],
-                    selection: Binding(get: { prefs.wifiOnly }, set: { prefs.wifiOnly = $0 }),
-                    label: { on in
-                        on ? String(localized: "settings.playback.on", defaultValue: "On")
-                           : String(localized: "settings.playback.off", defaultValue: "Off")
-                    }
-                )
-                .settingsValueScope(.device)
-
-                HStack {
-                    Label("settings.downloads.storage", systemImage: "internaldrive")
-                    Spacer()
-                    Text(usage.bytes.formatted(.byteCount(style: .file)))
-                        .foregroundStyle(.secondary)
-                }
-                .padding()
-
-                Button(role: .destructive) { confirmsDeleteAll = true } label: {
-                    Text("downloads.deleteAll").padding(.horizontal, 32).padding(.vertical, 12)
-                }
-                .buttonStyle(SettingsTileButtonStyle(isProminent: false))
-                .frame(maxWidth: .infinity)
-                .disabled(usage.items == 0)
-            }
-            .padding()
-        }
+        content(wifiOnly: Binding(get: { prefs.wifiOnly }, set: { prefs.wifiOnly = $0 }))
         // A running task keeps the network access it started with, so a change restarts them.
         .onChange(of: prefs.wifiOnly) { _, _ in
             Task { await dependencies.downloadManager?.applyNetworkPolicy() }
@@ -72,6 +35,62 @@ struct DownloadSettingsView: View {
         } message: {
             Text("downloads.deleteAll.confirm.body \(usage.items) \(usage.bytes.formatted(.byteCount(style: .file)))")
         }
+    }
+
+    @ViewBuilder
+    private func content(wifiOnly: Binding<Bool>) -> some View {
+        #if os(iOS)
+        MobileSettingsForm(title: "settings.downloads.title") {
+            Section {
+                networkRow(wifiOnly)
+                LabeledContent {
+                    Text(usage.bytes.formatted(.byteCount(style: .file)))
+                } label: {
+                    Label("settings.downloads.storage", systemImage: "internaldrive")
+                }
+                .mobileSettingsRow()
+            }
+            Section {
+                Button("downloads.deleteAll", role: .destructive) { confirmsDeleteAll = true }
+                    .disabled(usage.items == 0)
+                    .mobileSettingsRow()
+            }
+        }
+        #else
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("settings.downloads.title")
+                    .font(.largeTitle)
+                    .fontWeight(.bold)
+                    .frame(maxWidth: .infinity)
+                    .padding(.bottom, 24)
+
+                networkRow(wifiOnly)
+
+                HStack {
+                    Label("settings.downloads.storage", systemImage: "internaldrive")
+                    Spacer()
+                    Text(usage.bytes.formatted(.byteCount(style: .file)))
+                        .foregroundStyle(.secondary)
+                }
+                .padding()
+
+                Button(role: .destructive) { confirmsDeleteAll = true } label: {
+                    Text("downloads.deleteAll").padding(.horizontal, 32).padding(.vertical, 12)
+                }
+                .buttonStyle(SettingsTileButtonStyle(isProminent: false))
+                .frame(maxWidth: .infinity)
+                .disabled(usage.items == 0)
+            }
+            .padding()
+        }
+        #endif
+    }
+
+    private func networkRow(_ wifiOnly: Binding<Bool>) -> some View {
+        SettingsToggleRow(icon: "wifi", title: "settings.downloads.wifiOnly",
+                          subtitle: "settings.downloads.wifiOnly.subtitle", value: wifiOnly)
+            .settingsValueScope(.device)
     }
 
     private func measure() {

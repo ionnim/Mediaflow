@@ -195,7 +195,7 @@ struct LoginView: View {
             if let preSelectedUser {
                 userAvatar(for: preSelectedUser, diameter: 140)
             } else {
-                TVOnboardingLogo()
+                OnboardingLogo(size: 120)
             }
         } content: {
             if let vm = viewModel {

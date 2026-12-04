@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Audit CMP-R201: one clock formatter in place of five copies. The padded variant is the player's.
 struct TimeIntervalClockTests {

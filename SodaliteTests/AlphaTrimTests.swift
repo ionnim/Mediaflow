@@ -1,7 +1,7 @@
 import Testing
 import Foundation
 import UIKit
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#192. Scraped logo PNGs carry a transparent margin that differs from file to file, and
 /// Jellyfin stopped cropping it in 10.8, so the budget and the bottom-leading slot measured the

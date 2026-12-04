@@ -479,7 +479,7 @@ final class PlayerHostController: AVPlayerViewController {
         viewModel.onPiPContentEnded = { [weak self] in self?.dismissPlayer() }
         #endif
 
-        // Nothing of SodaliteApp's environment reaches a UIHostingController mounted from UIKit, so
+        // Nothing of MediaflowApp's environment reaches a UIHostingController mounted from UIKit, so
         // both the tint and the theme are put back here, out of ONE value. The tint alone used to be,
         // which is how the transport bar's focused chip ended up system blue on a pink accent: it
         // reads `\.appearanceTheme`, and an unset environment key answers with its default rather
@@ -1037,9 +1037,7 @@ final class PlayerHostController: AVPlayerViewController {
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        #if os(iOS)
         viewModel.endDoubleSpeedHold()
-        #endif
         // HDR/SDR display-mode switches fire viewWillDisappear without dismissing; only stop playback on a real dismiss.
         // PiP also dismisses this VC on start (isBeingDismissed) but playback must continue in the PiP window,
         // so skip the stop while PiP is active (else the engine idles and PiP closes instantly).
@@ -1153,8 +1151,8 @@ final class PlayerHostController: AVPlayerViewController {
     /// Fires for the app switcher AND for the tvOS screensaver, neither of which reaches
     /// `didEnterBackground`. The log records those interruptions even without a background event.
     @objc private func appWillResignActive() {
-        #if os(iOS)
         viewModel.endDoubleSpeedHold()
+        #if os(iOS)
         viewModel.clearVolumeFeedback()
         #endif
         guard viewModel.hasStartedPlaying else { return }
@@ -1684,46 +1682,65 @@ final class PlayerHostController: AVPlayerViewController {
 
     /// Sodalite#104 round 3: what a Select press held past the hold threshold means.
     ///
-    /// The hold exists to delete a highlighted external subtitle (Feature #4), and the short tap waits
-    /// for it to fail before it fires. So a click held a third of a second anywhere else used to do
-    /// nothing at all: over a pending scrub no seek, no pause and no log line, which a device capture
-    /// cannot tell from a press that never arrived. A hold with nothing to delete is a click.
+    /// External subtitle deletion owns its menu. An unobstructed, playing title can temporarily
+    /// accelerate. Every other hold is a click, including one made to confirm a pending scrub.
     enum SelectHold: Equatable {
         case deleteSubtitle(streamIndex: Int)
+        case doubleSpeed
         case click
     }
 
     static func selectHold(dropdown: PlayerViewModel.TrackDropdown,
                            rows: [SubtitleMenuRow],
-                           externalStreamIndices: Set<Int>) -> SelectHold {
-        guard case .subtitle(let idx) = dropdown, rows.indices.contains(idx),
-              case .track(let streamIndex) = rows[idx],
-              externalStreamIndices.contains(streamIndex) else { return .click }
-        return .deleteSubtitle(streamIndex: streamIndex)
+                           externalStreamIndices: Set<Int>,
+                           allowsDoubleSpeed: Bool = false) -> SelectHold {
+        if case .subtitle(let idx) = dropdown, rows.indices.contains(idx),
+           case .track(let streamIndex) = rows[idx], externalStreamIndices.contains(streamIndex) {
+            return .deleteSubtitle(streamIndex: streamIndex)
+        }
+        return dropdown == .none && allowsDoubleSpeed ? .doubleSpeed : .click
     }
 
-    /// Set when a hold began with nothing to delete, so its release is taken as the click it was.
-    private var selectHoldIsClick = false
+    private var heldSelectAction: SelectHold?
+
+    private var allowsRemoteDoubleSpeed: Bool {
+        #if os(tvOS)
+        guard viewModel.isPlaying, !viewModel.isLoading, !viewModel.isLiveSession,
+              viewModel.libraryPlayback == nil, !viewModel.isPlayingPreroll,
+              viewModel.errorMessage == nil, !viewModel.isScrubbing, !viewModel.isScanLatched,
+              !viewModel.subtitleSearchVisible, !viewModel.isSubtitleDeletePromptVisible,
+              !statsOverlayCapturesPresses else { return false }
+        if viewModel.showControls && viewModel.controlsFocus == .playPauseButton { return true }
+        return viewModel.controlsFocus == .progressBar && viewModel.activeSkipSegment == nil
+            && !viewModel.showNextEpisodeOverlay
+        #else
+        return false
+        #endif
+    }
 
     @objc private func selectHeld(_ gesture: UILongPressGestureRecognizer) {
         switch gesture.state {
         case .began:
             let external = Set(viewModel.displaySubtitleStreams.filter { $0.isExternal == true }.map(\.index))
-            switch Self.selectHold(dropdown: viewModel.trackDropdown, rows: viewModel.subtitleMenuRows,
-                                   externalStreamIndices: external) {
+            let action = Self.selectHold(dropdown: viewModel.trackDropdown, rows: viewModel.subtitleMenuRows,
+                                         externalStreamIndices: external, allowsDoubleSpeed: allowsRemoteDoubleSpeed)
+            heldSelectAction = action
+            switch action {
             case .deleteSubtitle(let streamIndex):
-                selectHoldIsClick = false
                 viewModel.requestSubtitleDeletion(streamIndex: streamIndex)
+            case .doubleSpeed:
+                viewModel.beginDoubleSpeedHold()
             case .click:
-                selectHoldIsClick = true
+                break
             }
         case .ended:
-            guard selectHoldIsClick else { return }
-            selectHoldIsClick = false
-            LogTap.shared.note("[Remote] Select held past the hold threshold with nothing to delete: taken as a click")
-            selectPressed()
+            let action = heldSelectAction
+            heldSelectAction = nil
+            if action == .doubleSpeed { viewModel.endDoubleSpeedHold() }
+            if action == .click { selectPressed() }
         case .cancelled, .failed:
-            selectHoldIsClick = false
+            heldSelectAction = nil
+            viewModel.endDoubleSpeedHold()
         default:
             break
         }
@@ -1745,17 +1762,28 @@ final class PlayerHostController: AVPlayerViewController {
         }
     }
 
+    private var transportOptions: [PlayerViewModel.ControlsFocus] {
+        viewModel.isLiveSession ? viewModel.liveTransportFocusOrder : viewModel.transportFocusOrder
+    }
+
+    private var transportOptionsLanding: PlayerViewModel.ControlsFocus? {
+        viewModel.isLiveSession ? transportOptions.first : PlayerViewModel.upLanding(in: transportOptions)
+    }
+
     /// Step focus through transport buttons, built dynamically so a stream missing audio/subtitle tracks has no dead stops.
     private func stepTransportFocus(direction: Int) {
-        // Live has its own control row (LiveTransportBar); the VOD list does not apply.
-        let order = viewModel.isLiveSession ? viewModel.liveTransportFocusOrder : viewModel.transportFocusOrder
+        #if os(tvOS)
+        guard viewModel.controlsFocus != .playPauseButton else { return }
+        #endif
         if let next = PlayerViewModel.steppedTransportFocus(
-            order: order, current: viewModel.controlsFocus, direction: direction) {
+            order: transportOptions, current: viewModel.controlsFocus, direction: direction) {
             viewModel.controlsFocus = next
         }
     }
 
     #if os(tvOS)
+    private var playPauseReturnFocus: PlayerViewModel.ControlsFocus?
+
     private func routeLiveZap(_ key: LiveZapInput.Key) -> Bool {
         let action = LiveZapInput.action(
             for: key, isLive: viewModel.isLiveSession, showControls: viewModel.showControls,
@@ -1796,28 +1824,22 @@ final class PlayerHostController: AVPlayerViewController {
         if viewModel.isDropdownOpen {
             moveDropdownHighlight(by: -1)
         } else if viewModel.showControls {
-            switch viewModel.controlsFocus {
-            case .progressBar:
-                // Live: Up lands on the leftmost rendered control, whichever that is for this channel.
-                // Reading the same order the bar renders from is what keeps the two in step.
-                if viewModel.isLiveSession {
-                    if let first = viewModel.liveTransportFocusOrder.first {
-                        viewModel.controlsFocus = first
-                    }
-                    viewModel.scheduleControlsHide()
-                    break
-                }
-                // Read the rendered order rather than restate its gates: this used to be a hand-written
-                // chain that had to be kept in step with two other copies, and drifting from them is
-                // how Up lands on a button that is not on screen. With every control hidden
-                // (Sodalite#194) there is nothing above the bar, so focus stays on it.
-                if let landing = PlayerViewModel.upLanding(in: viewModel.transportFocusOrder) {
-                    viewModel.controlsFocus = landing
-                }
-                viewModel.scheduleControlsHide()
-            case .restartButton, .skipSegmentButton, .nextEpisodeButton, .chapterButton, .episodeButton, .audioButton, .subtitleButton, .qualityButton, .speedButton, .pictureButton, .upscaleButton, .pipButton, .multiviewButton, .infoButton, .returnToLiveButton:
-                viewModel.scheduleControlsHide()
+            // While a preview is pending the timeline keeps Select, even if an arrow is pressed.
+            #if os(tvOS)
+            guard !viewModel.isScrubbing, !viewModel.isLoading else { return }
+            if viewModel.controlsFocus == .progressBar {
+                playPauseReturnFocus = nil
+                viewModel.controlsFocus = transportOptionsLanding ?? .playPauseButton
+            } else if viewModel.controlsFocus != .playPauseButton {
+                playPauseReturnFocus = viewModel.controlsFocus
+                viewModel.controlsFocus = .playPauseButton
             }
+            #else
+            if viewModel.controlsFocus == .progressBar, let landing = transportOptionsLanding {
+                viewModel.controlsFocus = landing
+            }
+            #endif
+            viewModel.scheduleControlsHide()
         } else {
             viewModel.showControlsTemporarily()
         }
@@ -1855,6 +1877,15 @@ final class PlayerHostController: AVPlayerViewController {
         if viewModel.isDropdownOpen {
             moveDropdownHighlight(by: 1)
         } else if viewModel.showControls {
+            #if os(tvOS)
+            guard !viewModel.isScrubbing, !viewModel.isLoading else { return }
+            if viewModel.controlsFocus == .playPauseButton {
+                let previous = playPauseReturnFocus.flatMap { transportOptions.contains($0) ? $0 : nil }
+                viewModel.controlsFocus = previous ?? transportOptionsLanding ?? .progressBar
+                viewModel.scheduleControlsHide()
+                return
+            }
+            #endif
             if viewModel.controlsFocus != .progressBar {
                 viewModel.controlsFocus = .progressBar
                 viewModel.scheduleControlsHide()
@@ -1870,6 +1901,12 @@ final class PlayerHostController: AVPlayerViewController {
 
     private func moveDropdownHighlight(by offset: Int) {
         switch viewModel.trackDropdown {
+        #if os(tvOS)
+        case .details(let page):
+            guard let page else { return }
+            let last = viewModel.playerDetailsBlocks.count - 1
+            viewModel.trackDropdown = .details(page: min(max(page + offset, 0), last))
+        #endif
         case .chapter(let idx):
             let count = viewModel.chapters.count
             guard count > 0 else { return }
@@ -1914,8 +1951,8 @@ final class PlayerHostController: AVPlayerViewController {
     }
 
     private func dismissPlayer() {
-        #if os(iOS)
         viewModel.endDoubleSpeedHold()
+        #if os(iOS)
         MobilePlayerCoordinator.shared.willClose(self)
         endKeyboardTransport()
         // End the orientation session before the dismissal starts. The mask itself stays in force until

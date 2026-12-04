@@ -1,6 +1,6 @@
 import Testing
 import AetherEngine
-@testable import Sodalite
+@testable import Mediaflow
 
 /// AetherEngine #127 host adoption: the engine's paused-background grace window (and PiP keepalive)
 /// can hold the pipeline alive across a real backgrounding. Only a torn-down session (backend .none)

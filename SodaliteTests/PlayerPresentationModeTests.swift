@@ -1,5 +1,5 @@
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 struct PlayerPresentationModeTests {
     @Test("a fresh player launches, stops on dismiss and owns the lifecycle")

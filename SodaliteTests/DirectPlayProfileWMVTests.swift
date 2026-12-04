@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The device profile is a promise to the server: every container and codec named in it is one
 /// Jellyfin will hand over untouched. Windows Media is the case where that promise is easiest to

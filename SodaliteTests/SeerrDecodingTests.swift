@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The lenient Seerr enum decoders exist so an unknown server value falls back instead of aborting the whole array decode.
 @MainActor

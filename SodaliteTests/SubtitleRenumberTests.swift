@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Jellyfin renumbers the streams when a subtitle file is added or removed. The new stream is found by
 /// what it is, not by an index that moved, and the active picks follow their streams. Audit 2026-11-17

@@ -1,6 +1,6 @@
 import Testing
 import SwiftUI
-@testable import Sodalite
+@testable import Mediaflow
 
 /// `FocusResponse` is the motion half of the focus gesture (Sodalite#130). Before it existed the
 /// scale, the shadow and the settle time were re-typed at 46 sites and drifted into nine scale

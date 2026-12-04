@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Whether a server may encode HEVC is an admin setting a client cannot read. The first transcode it
 /// delivers answers it, so the answer is kept per server (Sodalite#87).

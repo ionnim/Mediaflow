@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 @MainActor
 struct JellyfinEnhancedReviewsTests {
@@ -164,6 +164,61 @@ struct JellyfinEnhancedReviewsTests {
         await #expect(throws: CancellationError.self) { try await service.activityReviews() }
     }
 
+    @Test func activityCacheSurvivesRelaunchAndRetainsRowsUntilARefreshSucceeds() async throws {
+        let activity = """
+        {"Items":[{"ActivityType":"Reviewed","UserId":"another-user","UserName":"Another author","UserHasPrimaryImage":true,
+          "Timestamp":1764504000123,"Item":{"Id":"rated-film","Name":"Fixture","Type":"Movie",
+          "HasPrimaryImage":true,"HasThumbImage":false},
+          "Rating":4.5,"Content":"Shared review"}]}
+        """
+        let transport = StubHTTPClient([activity, "{}", #"{"items":[]}"#, "{}"], statusCodes: [200, 503, 200, 403])
+        let client = makeClient(transport)
+        let server = JellyfinServer(id: UUID().uuidString, name: "Fixture", url: try #require(client.baseURL))
+        let profile = ProfileKey(serverID: server.id, userID: viewer)
+        let identity = CacheIdentity(serverID: server.id, userID: viewer)
+        defer { FilterCache.shared.evict(identity: identity) }
+
+        let session = ServerSessionRegistry(activeClient: client, httpClient: transport).active
+        session.updateActive(server: server, userID: viewer)
+        #expect(session.cachedActivityReviews(for: profile) == nil)
+        let initial = try #require(try await session.refreshActivityReviews(for: profile))
+        FilterCache.shared.flush()
+
+        let relaunched = ServerSessionRegistry(activeClient: client, httpClient: transport).active
+        let differentUser = ProfileKey(serverID: server.id, userID: "different-user")
+        relaunched.updateActive(server: server, userID: differentUser.userID)
+        #expect(relaunched.cachedActivityReviews(for: differentUser) == nil)
+        #expect(relaunched.cachedActivityReviews(for: profile) == nil)
+        relaunched.updateActive(server: server, userID: viewer)
+        let restored = try #require(relaunched.cachedActivityReviews(for: profile))
+        #expect(restored.reviews.map(\.id) == initial.map(\.id))
+        #expect(restored.reviews.map(\.userName) == ["Another author"])
+        #expect(restored.reviews.map(\.score) == [9])
+        #expect(restored.reviews.map(\.content) == ["Shared review"])
+        #expect(restored.reviews.first?.userHasPrimaryImage == true)
+        #expect(restored.reviews.first?.title.hasPrimaryImage == true)
+        #expect(restored.reviews.first?.title.hasThumbImage == false)
+        #expect(!restored.shouldRefresh)
+        #expect(transport.requests.count == 1)
+
+        let item = try JSONDecoder().decode(JellyfinItem.self, from: Data(
+            #"{"Id":"rated-film","Name":"Fixture","Type":"Movie","ProviderIds":{"Tmdb":"603"}}"#.utf8
+        ))
+        relaunched.updateCachedReviewRating(for: profile, item: item, score: nil)
+        #expect(relaunched.cachedActivityReviews(for: profile)?.shouldRefresh == true)
+        #expect(relaunched.cachedActivityReviews(for: profile)?.reviews.count == 1)
+        await #expect(throws: APIError.self) { try await relaunched.refreshActivityReviews(for: profile) }
+        #expect(relaunched.cachedActivityReviews(for: profile)?.reviews.count == 1)
+        #expect(relaunched.cachedActivityReviews(for: profile)?.shouldRefresh == false)
+
+        let refreshed = try await relaunched.refreshActivityReviews(for: profile)
+        #expect(refreshed?.isEmpty == true)
+        #expect(relaunched.cachedActivityReviews(for: profile)?.reviews.isEmpty == true)
+        #expect(relaunched.cachedActivityReviews(for: profile)?.shouldRefresh == false)
+        await #expect(throws: APIError.self) { try await relaunched.refreshActivityReviews(for: profile) }
+        #expect(relaunched.cachedActivityReviews(for: profile) == nil)
+    }
+
     @Test func personalRatingsVerifyTheTitleScoreAndExcludeOtherAuthors() async throws {
         let activity = """
         {"items":[
@@ -189,13 +244,61 @@ struct JellyfinEnhancedReviewsTests {
                 #"{"reviews":[{"userId":"somebody-else","userName":"Another viewer","rating":5}]}"#
         ])
 
-        let ratings = try #require(try await makeService(transport).recentPersonalRatings())
+        let service = makeService(transport)
+        let candidates = try #require(try await service.activityReviews())
+        let ratings = try await service.personalRatings(from: candidates)
         #expect(ratings.map(\.id) == ["fixture-movie"])
         #expect(ratings.map(\.score) == [7])
         let url = try #require(transport.requests[1].url)
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
         #expect(query?.first { $0.name == "Ids" }?.value == "fixture-series,fixture-movie")
         #expect(transport.requests.count == 4)
+    }
+
+    @Test func firstRatingsLoadSharesActivityWithTheFeedAndWarmsTheProfile() async throws {
+        let activity = """
+        {"Items":[{"ActivityType":"Reviewed","UserId":"\(viewer)","UserName":"Fixture",
+          "Timestamp":1764504000000,"Item":{"Id":"rated-film","Name":"Fixture movie","Type":"Movie"},
+          "Rating":4.5}]}
+        """
+        let metadata = #"{"Items":[{"Id":"rated-film","Name":"Fixture movie","Type":"Movie","ProviderIds":{"Tmdb":"603"}}],"TotalRecordCount":1}"#
+        let transport = StubHTTPClient([activity, metadata], repliesByPath: [
+            "/jellyfin/JellyfinEnhanced/reviews/movie/603": list(text: "", stars: "4.5", updated: "1")
+        ])
+        let client = makeClient(transport)
+        let server = JellyfinServer(id: UUID().uuidString, name: "Fixture", url: try #require(client.baseURL))
+        let profile = ProfileKey(serverID: server.id, userID: viewer)
+        let identity = CacheIdentity(serverID: server.id, userID: viewer)
+        defer { FilterCache.shared.evict(identity: identity) }
+        let session = ServerSessionRegistry(activeClient: client, httpClient: transport).active
+        session.updateActive(server: server, userID: viewer)
+        #expect(session.cachedReviewRatings(for: profile) == nil)
+
+        let (started, announceStart) = AsyncStream<Void>.makeStream()
+        let (resume, releaseResponse) = AsyncStream<Void>.makeStream()
+        transport.willRespond = {
+            guard transport.requests.count == 1 else { return }
+            announceStart.yield(())
+            for await _ in resume { break }
+        }
+        let feed = Task { try await session.refreshActivityReviews(for: profile) }
+        for await _ in started { break }
+        let comparison = Task { try await session.loadReviewRatings(for: profile) }
+        releaseResponse.yield(())
+
+        let feedRows = try await feed.value
+        let ratings = try await comparison.value
+        #expect(feedRows?.count == 1)
+        #expect(ratings.ratings?.map(\.score) == [9])
+        #expect(transport.requests.count == 3)
+        #expect(transport.requests.filter { $0.url?.path.hasSuffix("/activity") == true }.count == 1)
+
+        FilterCache.shared.flush()
+        let relaunched = ServerSessionRegistry(activeClient: client, httpClient: transport).active
+        relaunched.updateActive(server: server, userID: viewer)
+        let restored = try await relaunched.loadReviewRatings(for: profile)
+        #expect(restored.ratings?.map(\.id) == ["rated-film"])
+        #expect(transport.requests.count == 3)
     }
 
     @Test func staleComparisonCacheSurvivesAClosedSheetAndRetainsASavedRating() async throws {
@@ -228,12 +331,11 @@ struct JellyfinEnhancedReviewsTests {
             announceStart.yield(())
             for await _ in resume { break }
         }
-        let service = JellyfinEnhancedReviewsService(client: client, viewerID: viewer) { true }
-        let closedSheet = Task { try await session.loadReviewRatings(for: profile, using: service, refresh: false) }
+        let closedSheet = Task { try await session.loadReviewRatings(for: profile) }
         for await _ in started { break }
         closedSheet.cancel()
         session.updateCachedReviewRating(for: profile, item: item, score: 7)
-        let reopenedSheet = Task { try await session.loadReviewRatings(for: profile, using: service, refresh: false) }
+        let reopenedSheet = Task { try await session.loadReviewRatings(for: profile) }
         releaseResponse.yield(())
         let updated = try await reopenedSheet.value
         _ = try? await closedSheet.value
@@ -244,7 +346,7 @@ struct JellyfinEnhancedReviewsTests {
         let relaunched = ServerSessionRegistry(activeClient: client, httpClient: transport).active
         relaunched.updateActive(server: server, userID: viewer)
         #expect(relaunched.cachedReviewRatings(for: profile)?.ratings?.map(\.score) == [7])
-        _ = try await relaunched.loadReviewRatings(for: profile, using: service, refresh: false)
+        _ = try await relaunched.loadReviewRatings(for: profile)
         #expect(transport.requests.count == 1)
     }
 

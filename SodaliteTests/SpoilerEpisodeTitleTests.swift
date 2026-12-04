@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Robius (Discord, 2026-10-08): a game show names its contestants in the episode title.
 @Suite("Spoiler episode titles")

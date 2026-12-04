@@ -2,7 +2,7 @@ import Testing
 import Foundation
 import CoreGraphics
 import AetherEngine
-@testable import Sodalite
+@testable import Mediaflow
 
 /// #120: cue geometry has to be measured against the rectangle the picture actually occupies,
 /// and its result has to stay on screen. Two situations broke that, and both are here:

@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Values a newer build writes that this one does not know. They must neither fail a record nor be
 /// lost on this device's next upload.

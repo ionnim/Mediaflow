@@ -2,7 +2,7 @@ import AetherEngine
 import CoreGraphics
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 #if canImport(UIKit)
 import UIKit
 #endif

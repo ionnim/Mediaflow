@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 import AetherEngine
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The transport-bar chip label. A live channel is the case that pushed on this: broadcasters
 /// routinely leave the audio stream untagged, and the container's own name for such a track reads

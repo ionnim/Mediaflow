@@ -16,63 +16,7 @@ struct CloudSyncSettingsView: View {
     private var isEnabled: Bool { dependencies.cloudSync?.isEnabled ?? true }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 4) {
-                header
-
-                sectionHeader("settings.cloudSync.section.general")
-
-                ValuePickerRow(
-                    icon: "icloud",
-                    title: "settings.cloudSync.enabled.title",
-                    subtitle: "settings.cloudSync.enabled.subtitle",
-                    options: [false, true],
-                    selection: Binding(
-                        get: { isEnabled },
-                        set: { newValue in
-                            dependencies.cloudSync?.setEnabled(newValue)
-                        }
-                    ),
-                    label: { on in
-                        on
-                            ? String(localized: "settings.playback.on", defaultValue: "On")
-                            : String(localized: "settings.playback.off", defaultValue: "Off")
-                    }
-                )
-
-                statusRow
-
-                sectionHeader("settings.cloudSync.section.actions")
-
-                actionRow(
-                    icon: "arrow.up.to.line",
-                    title: "settings.cloudSync.push.title",
-                    subtitle: "settings.cloudSync.push.subtitle",
-                    disabled: !isEnabled
-                ) { confirmPush = true }
-
-                actionRow(
-                    icon: "arrow.down.to.line",
-                    title: "settings.cloudSync.pull.title",
-                    subtitle: "settings.cloudSync.pull.subtitle",
-                    disabled: !isEnabled || isPulling
-                ) {
-                    isPulling = true
-                    Task {
-                        await dependencies.cloudSync?.pullSettingsFromCloud()
-                        isPulling = false
-                    }
-                }
-
-                actionRow(
-                    icon: "trash",
-                    title: "settings.cloudSync.delete.title",
-                    subtitle: "settings.cloudSync.delete.subtitle",
-                    disabled: false
-                ) { confirmDelete = true }
-            }
-            .screenContentInset()
-        }
+        content
         .hidesNavigationBarChrome()
         .alert(
             Text("settings.cloudSync.push.confirm.title", bundle: .main),
@@ -98,6 +42,88 @@ struct CloudSyncSettingsView: View {
         } message: {
             Text("settings.cloudSync.delete.confirm.message", bundle: .main)
         }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        #if os(iOS)
+        MobileSettingsForm(title: "settings.cloudSync.title") {
+            Section {
+                enabledRow
+                LabeledContent {
+                    Text(verbatim: statusText)
+                } label: {
+                    Label("settings.cloudSync.status.title", systemImage: statusSymbol)
+                }
+                .mobileSettingsRow()
+            } header: {
+                Text("settings.cloudSync.section.general").textCase(nil)
+            }
+            Section {
+                syncActions
+            } header: {
+                Text("settings.cloudSync.section.actions").textCase(nil)
+            }
+        }
+        #else
+        ScrollView {
+            VStack(alignment: .leading, spacing: 4) {
+                header
+
+                sectionHeader("settings.cloudSync.section.general")
+
+                enabledRow
+
+                statusRow
+
+                sectionHeader("settings.cloudSync.section.actions")
+
+                syncActions
+            }
+            .screenContentInset()
+        }
+        #endif
+    }
+
+    private var enabledRow: some View {
+        SettingsToggleRow(
+            icon: "icloud", title: "settings.cloudSync.enabled.title",
+            subtitle: "settings.cloudSync.enabled.subtitle",
+            value: Binding(get: { isEnabled }, set: { dependencies.cloudSync?.setEnabled($0) })
+        )
+        #if os(iOS)
+        .disabled(dependencies.cloudSync == nil)
+        #endif
+    }
+
+    @ViewBuilder
+    private var syncActions: some View {
+        actionRow(
+            icon: "arrow.up.to.line",
+            title: "settings.cloudSync.push.title",
+            subtitle: "settings.cloudSync.push.subtitle",
+            disabled: !isEnabled
+        ) { confirmPush = true }
+
+        actionRow(
+            icon: "arrow.down.to.line",
+            title: "settings.cloudSync.pull.title",
+            subtitle: "settings.cloudSync.pull.subtitle",
+            disabled: !isEnabled || isPulling
+        ) {
+            isPulling = true
+            Task {
+                await dependencies.cloudSync?.pullSettingsFromCloud()
+                isPulling = false
+            }
+        }
+
+        actionRow(
+            icon: "trash",
+            title: "settings.cloudSync.delete.title",
+            subtitle: "settings.cloudSync.delete.subtitle",
+            disabled: false, role: .destructive
+        ) { confirmDelete = true }
     }
 
     private var header: some View {
@@ -171,8 +197,13 @@ struct CloudSyncSettingsView: View {
         title: LocalizedStringKey,
         subtitle: LocalizedStringKey,
         disabled: Bool,
+        role: ButtonRole? = nil,
         action: @escaping () -> Void
     ) -> some View {
+        #if os(iOS)
+        MobileSettingsAction(icon: icon, title: title, subtitle: subtitle, role: role, action: action)
+            .disabled(disabled)
+        #else
         Button(action: action) {
             HStack(spacing: 28) {
                 Image(systemName: icon)
@@ -194,6 +225,7 @@ struct CloudSyncSettingsView: View {
         .buttonStyle(SettingsTileButtonStyle())
         .disabled(disabled)
         .opacity(disabled ? 0.4 : 1)
+        #endif
     }
 
     private func sectionHeader(_ key: LocalizedStringKey) -> some View {

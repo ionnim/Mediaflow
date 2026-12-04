@@ -61,6 +61,7 @@ struct TopBarShell<Content: View>: View {
                 .padding(.top, TopBarMetrics.barTop)
                 .opacity(selectedHidesChrome ? 0 : 1)
                 .disabled(selectedHidesChrome)
+                .accessibilityHidden(selectedHidesChrome)
                 .animation(.easeInOut(duration: SidebarMetrics.expandDuration), value: selectedHidesChrome)
                 .animation(.easeInOut(duration: SidebarMetrics.expandDuration), value: focusIsInBar)
                 .ignoresSafeArea(edges: .top)
@@ -129,6 +130,7 @@ struct TopBarShell<Content: View>: View {
             )
             .animation(ShellPageSwitch.animation(isShown: isShown), value: isShown)
             .allowsHitTesting(isSelected)
+            .disabled(!isSelected)
             .accessibilityHidden(!isSelected)
             // The shell opens on the content, as it did under the system bar.
             .prefersDefaultFocus(isSelected, in: shellFocus)
@@ -157,8 +159,7 @@ struct TopBarShell<Content: View>: View {
             }
         }
         .padding(TopBarMetrics.panelPadding)
-        // The same frosted dark the sidebar's rail sits on.
-        .background(Capsule().fill(.regularMaterial))
+        .glassEffect(.regular, in: Capsule())
         // One curve for everything the bar does, keyed on the focus too: the pill follows focus,
         // and keyed on the selection alone it jumped to the new tab a frame before the titles moved.
         .animation(.smooth(duration: 0.32), value: focus)

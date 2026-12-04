@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#113. The label on a prominent button is not drawn on `control`, it is drawn on `control`
 /// at the style's fill opacity over whatever is behind the button. That ground is bounded: the

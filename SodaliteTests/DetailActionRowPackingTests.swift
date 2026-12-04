@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The detail pages' action row used to scroll horizontally on compact widths, which hid the
 /// per-series spoiler button off the right edge on the iPhone (Sodalite#50 follow-up). It wraps now,

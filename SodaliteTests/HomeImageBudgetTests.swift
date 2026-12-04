@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#212: Home asked `ImageCache` to hold several times its budget, so the prefetch of the
 /// lower rows evicted the cards on screen and scrolling back up reloaded them from the server.

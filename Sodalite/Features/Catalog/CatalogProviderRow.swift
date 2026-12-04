@@ -14,6 +14,7 @@ struct CatalogProviderRow: View {
     var usesPortraitArtwork = false
     var imageURLs: SeerrImageURL = .direct
     var onOpenSection: (() -> Void)? = nil
+    var artworkSize: CGSize? = nil
 
     @Environment(\.horizontalSizeClass) private var hSizeClass
     @Environment(\.shellPaysLeadingInset) private var shellPaysLeading
@@ -35,7 +36,8 @@ struct CatalogProviderRow: View {
                             title: provider.name,
                             backdropURL: backdropFor(provider),
                             logoURL: imageURLs.duotoneLogo(path: provider.logoPath),
-                            usesPortraitArtwork: usesPortraitArtwork
+                            usesPortraitArtwork: usesPortraitArtwork,
+                            artworkSize: artworkSize
                         ) {
                             onSelect(provider)
                         }

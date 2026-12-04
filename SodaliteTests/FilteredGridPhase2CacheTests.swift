@@ -1,5 +1,5 @@
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Audit 2026-09-25 BROWSE-6. A NavigationStack push/pop through a provider grid's own
 /// navigationDestination re-fires `.task(id: reloadKey)` with an unchanged key, and the grid used to

@@ -164,6 +164,10 @@ private struct MyRequestsPresentation: ViewModifier {
             #else
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
                 isForeground = false
+                #if os(tvOS)
+                // The screensaver can make the app inactive without sending it to the background.
+                perform(flow.closeUnread(panelPresented: isPresented))
+                #endif
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
                 isForeground = true
@@ -187,7 +191,7 @@ private struct MyRequestsPresentation: ViewModifier {
     }
 
     private func evaluate() {
-        guard !isPresented, !watcher.unseenEvents.isEmpty else { return }
+        guard isForeground, !isPresented, !watcher.unseenEvents.isEmpty else { return }
         let modalActive = MyRequestsPresentationPolicy.isModalActive
         if MyRequestsPresentationPolicy.shouldPresent(
             unseen: watcher.unseenEvents.count,

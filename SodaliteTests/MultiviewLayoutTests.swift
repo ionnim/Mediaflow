@@ -1,5 +1,5 @@
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 struct MultiviewLayoutTests {
     @Test("one tile fills the screen, two to four share two columns")

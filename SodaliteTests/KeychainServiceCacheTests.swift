@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// `KeychainService` answers repeat reads from memory, because every SecItem call is an IPC round
 /// trip and `activeUserID` made three of them per view body. The cache must never show a value the

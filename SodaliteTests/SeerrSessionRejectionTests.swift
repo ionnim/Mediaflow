@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Audit 2026-09-25 CL-4. A Seerr session that dies mid-session left the Catalog on a Retry that could only
 /// repeat the 401. SeerrClient is the one funnel every Seerr call takes, so it announces the rejection and

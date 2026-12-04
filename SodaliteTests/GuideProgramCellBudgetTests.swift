@@ -1,6 +1,6 @@
 import Testing
 import UIKit
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#137 dropped the airtime line from a program block and gave the title the whole cell,
 /// which only pays off while two headline lines actually fit: SwiftUI answers a vertical overflow by

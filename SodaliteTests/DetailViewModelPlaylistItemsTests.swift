@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// A playlist reads `/Playlists/{id}/Items`, which keeps the order the user arranged on the server
 /// (`/Items?ParentId=` does not promise one), and pages past the first 200 entries.

@@ -16,7 +16,8 @@ enum ProfileHomeStore {
             libraryLayoutJSON: LibraryLayout.rawData(scope: scope),
             heroMode: HomeHeroMode.rawStored(scope: scope),
             heroExcludedLibraries: HomeHeroLibraries.rawStored(scope: scope),
-            droppedSeriesJSON: DroppedSeriesStore.rawData(scope: scope)
+            droppedSeriesJSON: DroppedSeriesStore.rawData(scope: scope),
+            mobileLayoutJSON: MobileHomeLayout.rawData(scope: scope)
         )
     }
 
@@ -38,6 +39,7 @@ enum ProfileHomeStore {
         if let mode = payload.heroMode.flatMap(HomeHeroMode.init(rawValue:)) { HomeHeroMode.setStored(mode, scope: scope) }
         if let excluded = payload.heroExcludedLibraries { HomeHeroLibraries.setExcluded(Set(excluded), scope: scope) }
         if let dropped = payload.droppedSeriesJSON { DroppedSeriesStore.setRawData(dropped, scope: scope) }
+        if let mobileLayout = payload.mobileLayoutJSON { MobileHomeLayout.setRawData(mobileLayout, scope: scope) }
     }
 
     /// Dropped shows stay behind: they are what one viewer gave up on, not a layout.

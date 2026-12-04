@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 @Suite("Skip segment resolver")
 struct SkipSegmentResolverTests {

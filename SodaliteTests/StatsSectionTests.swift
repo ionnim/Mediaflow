@@ -1,5 +1,5 @@
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The panel and the Up/Down cursor used to compute "which sections exist" separately, in two files, from
 /// two different sources. They had drifted: the cursor asked `item.mediaSources` while the panel asked the

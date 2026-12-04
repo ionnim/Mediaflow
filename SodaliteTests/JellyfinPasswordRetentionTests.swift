@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The cached Jellyfin password is keyed per server but belongs to one user, so a profile switch
 /// has to drop it. Dropping it when the switch targets its *own* owner logged the user out of the

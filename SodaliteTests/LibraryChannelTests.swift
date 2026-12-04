@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 @MainActor
 struct LibraryChannelTests {

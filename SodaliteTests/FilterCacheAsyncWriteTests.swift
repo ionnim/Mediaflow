@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The shared cache writes off the caller's thread, because Home stores its rows from MainActor and
 /// the encode plus the atomic rename showed up in a trace of the first tab switches. Nothing a

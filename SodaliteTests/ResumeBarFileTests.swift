@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The Top Shelf's burned-in artwork is addressed by file URL, and the home screen caches by URL.
 /// The name is therefore the whole cache key: anything that changes the drawn pixels has to move

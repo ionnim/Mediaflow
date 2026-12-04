@@ -20,46 +20,7 @@ struct ServerManagementView: View {
     #endif
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                Text("multiServer.settings.title", bundle: .main)
-                    .font(.largeTitle.bold())
-                    .frame(maxWidth: .infinity)
-                    .padding(.bottom, 8)
-
-                ForEach(servers) { server in
-                    let remembered = dependencies.listRememberedUsers(serverID: server.id)
-                    ServerManagementRow(
-                        server: server,
-                        isActive: server.id == activeID,
-                        isDefault: server.id == defaultID,
-                        userCount: remembered.count,
-                        rememberedUsers: remembered,
-                        onSwitch: { switchTo(server) },
-                        onRemove: { pendingRemoval = server },
-                        onToggleDefault: { toggleDefault(server) },
-                        onEditURLs: {
-                            #if os(iOS)
-                            editingURLsFor = server
-                            #endif
-                        }
-                    )
-                }
-
-                Text("multiServer.settings.longPressHint", bundle: .main)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.top, 4)
-
-                if servers.count > 1 {
-                    combineSection
-                }
-
-                AddServerSettingsRow(onTap: { showAddServerFlow = true })
-                    .padding(.top, 16)
-            }
-            .screenContentInset()
-        }
+        content
         .onAppear(perform: load)
         .fullScreenCoverCompat(isPresented: $showAddServerFlow) {
             ServerDiscoveryView(addMode: true, onCompletion: {
@@ -126,7 +87,82 @@ struct ServerManagementView: View {
     }
 
     @ViewBuilder
+    private var content: some View {
+        #if os(iOS)
+        MobileSettingsForm(title: "multiServer.settings.entry.title") {
+            Section {
+                serverRows
+            } footer: {
+                Text("multiServer.settings.longPressHint")
+            }
+            if servers.count > 1 { combineSection }
+            Section {
+                Button("multiServer.settings.add", systemImage: "plus.circle") { showAddServerFlow = true }
+                    .mobileSettingsRow()
+            }
+        }
+        #else
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("multiServer.settings.title", bundle: .main)
+                    .font(.largeTitle.bold())
+                    .frame(maxWidth: .infinity)
+                    .padding(.bottom, 8)
+
+                serverRows
+
+                Text("multiServer.settings.longPressHint", bundle: .main)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 4)
+
+                if servers.count > 1 {
+                    combineSection
+                }
+
+                AddServerSettingsRow(onTap: { showAddServerFlow = true })
+                    .padding(.top, 16)
+            }
+            .screenContentInset()
+        }
+        #endif
+    }
+
+    private var serverRows: some View {
+        ForEach(servers) { server in
+            let remembered = dependencies.listRememberedUsers(serverID: server.id)
+            ServerManagementRow(
+                server: server,
+                isActive: server.id == activeID,
+                isDefault: server.id == defaultID,
+                userCount: remembered.count,
+                rememberedUsers: remembered,
+                onSwitch: { switchTo(server) },
+                onRemove: { pendingRemoval = server },
+                onToggleDefault: { toggleDefault(server) },
+                onEditURLs: {
+                    #if os(iOS)
+                    editingURLsFor = server
+                    #endif
+                }
+            )
+            #if os(iOS)
+            .mobileSettingsRow()
+            #endif
+        }
+    }
+
+    @ViewBuilder
     private var combineSection: some View {
+        #if os(iOS)
+        Section {
+            combineRows
+        } header: {
+            Text("settings.combineServers.section").textCase(nil)
+        } footer: {
+            if combining { Text("settings.combineServers.footer") }
+        }
+        #else
         Text("settings.combineServers.section", bundle: .main)
             .font(.title3)
             .fontWeight(.semibold)
@@ -134,19 +170,30 @@ struct ServerManagementView: View {
             .padding(.top, 24)
             .padding(.bottom, 4)
 
-        ValuePickerRow(
+        combineRows
+        if combining {
+            Text("settings.combineServers.footer", bundle: .main)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.top, 4)
+        }
+        #endif
+    }
+
+    @ViewBuilder
+    private var combineRows: some View {
+        SettingsToggleRow(
             icon: "square.stack.3d.up",
             title: "settings.combineServers.title",
             subtitle: "settings.combineServers.subtitle",
-            options: [false, true],
-            selection: Binding(
+            value: Binding(
                 get: { combining },
                 set: { newValue in
                     dependencies.setCombiningServers(newValue)
                     combining = newValue
                 }
             ),
-            label: onOffLabel
+            labels: SettingsToggleRow.commonLabel
         )
 
         if combining {
@@ -154,10 +201,6 @@ struct ServerManagementView: View {
                 combinedServerRow(server)
             }
             .id(combineTick)
-            Text("settings.combineServers.footer", bundle: .main)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .padding(.top, 4)
         }
     }
 
@@ -165,14 +208,13 @@ struct ServerManagementView: View {
     private func combinedServerRow(_ server: JellyfinServer) -> some View {
         switch dependencies.combinedServerStatus(server) {
         case .contributes(let name), .excluded(let name):
-            ValuePickerRow(
+            SettingsToggleRow(
                 icon: "server.rack",
                 title: LocalizedStringKey(server.name),
                 subtitle: LocalizedStringKey(String(
                     format: String(localized: "settings.combineServers.server.as", defaultValue: "As %@"), name
                 )),
-                options: [false, true],
-                selection: Binding(
+                value: Binding(
                     get: {
                         if case .contributes = dependencies.combinedServerStatus(server) { return true }
                         return false
@@ -182,7 +224,7 @@ struct ServerManagementView: View {
                         combineTick &+= 1
                     }
                 ),
-                label: onOffLabel
+                labels: SettingsToggleRow.commonLabel
             )
         case .noSession:
             VStack(alignment: .leading, spacing: 4) {
@@ -193,14 +235,12 @@ struct ServerManagementView: View {
                     .foregroundStyle(.secondary)
             }
             .padding(.vertical, 8)
+            #if os(iOS)
+            .mobileSettingsRow()
+            #endif
         case .active:
             EmptyView()
         }
-    }
-
-    private func onOffLabel(_ on: Bool) -> String {
-        on ? String(localized: "common.on", defaultValue: "On")
-           : String(localized: "common.off", defaultValue: "Off")
     }
 
     private func load() {
@@ -316,12 +356,17 @@ private struct ServerManagementRow: View {
             .accessibilityLabel(Text("multiServer.urls.edit", bundle: .main))
             #endif
         }
+        #if os(iOS)
+        .padding(.vertical, 8)
+        .contentShape(Rectangle())
+        #else
         .padding(.horizontal, 24)
         .padding(.vertical, 20)
         .background(focused ? Color.Theme.focusFill : Color.Theme.restFillFaint)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .focusStroke(RoundedRectangle(cornerRadius: 14, style: .continuous), isFocused: focused)
         .focusResponse(.row, isFocused: focused)
+        #endif
         .focusableSurface(true)
         .focused($focused)
         // The hold belongs to the menu below: without this the row switched servers on the way into

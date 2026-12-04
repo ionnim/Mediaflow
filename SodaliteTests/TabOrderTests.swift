@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#235: the viewer's own order of the navigation tabs.
 @Suite("Tab order", .serialized)

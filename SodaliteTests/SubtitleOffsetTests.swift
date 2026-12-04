@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The per-title subtitle offset adjusted from the player's subtitle menu.
 struct SubtitleOffsetTests {

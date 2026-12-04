@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#180. A home-video library (a Pinchflat YouTube folder in the report) holds nothing the
 /// server types as Movie or Series, so the My Media tile's type query came back empty. It is walked

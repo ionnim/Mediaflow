@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Chapters and the trickplay manifest ride on the item, and only `detailFields` asks for them. Every
 /// route that starts an episode (the series Play button, an episode row, auto-advance, the in-player

@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#245: "Dolby Vision on HDR10 Displays" is a picker over two device values now, so an
 /// HDR10+ TV can keep a file's own HDR10+ while every other Profile 8.1 still gets the DV route.

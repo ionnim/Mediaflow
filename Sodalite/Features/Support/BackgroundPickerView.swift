@@ -44,11 +44,13 @@ struct BackgroundPickerView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 28) {
+                #if !os(iOS)
                 Text(String(
                     localized: "appearance.backgroundPicker.title",
                     defaultValue: "Background"
                 ))
                 .font(.largeTitle.bold())
+                #endif
 
                 LazyVGrid(
                     columns: columns,
@@ -75,6 +77,11 @@ struct BackgroundPickerView: View {
             }
             .screenContentInset()
         }
+        #if os(iOS)
+        .background(MobileSettingsAppearance.background.ignoresSafeArea())
+        .tint(.primary)
+        .mobileSettingsTitle("appearance.backgroundPicker.title")
+        #endif
         .hidesNavigationBarChrome()
     }
 }
@@ -111,15 +118,27 @@ private struct BackgroundStyleTile: View {
             .frame(height: BackgroundPickerLayout.metadataHeight)
         }
         .padding(12)
+        #if os(iOS)
+        .mobileSettingsPanel()
+        #else
         .background(
             RoundedRectangle(cornerRadius: 18)
                 .fill(.white.opacity(focused ? 0.12 : 0.05))
         )
+        #endif
         .overlay {
             RoundedRectangle(cornerRadius: 18)
-                .strokeBorder(selected ? controlColor : .clear, lineWidth: 3)
+                .strokeBorder(selected ? selectionColor : .clear, lineWidth: 3)
         }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
+    private var selectionColor: Color {
+        #if os(iOS)
+        .primary
+        #else
+        controlColor
+        #endif
+    }
+
 }

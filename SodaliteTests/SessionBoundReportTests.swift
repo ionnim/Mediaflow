@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Audit wave 2, shared root cause 1: every service reads the live client's token and address when a
 /// request is sent, so work that finishes after a profile or server switch wrote into the new one.

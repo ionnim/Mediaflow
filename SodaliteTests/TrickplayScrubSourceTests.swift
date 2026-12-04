@@ -2,7 +2,7 @@ import Foundation
 import Testing
 import CoreGraphics
 import ImageIO
-@testable import Sodalite
+@testable import Mediaflow
 
 struct TrickplayScrubSourceTests {
     private func tileSet() -> TrickplayTileSet? {

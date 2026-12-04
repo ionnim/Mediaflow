@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Jellyseerr's POST /request answers some failures with 2xx + an error JSON instead of a request object
 /// (202 NoSeasonsAvailableError being the known case), so createRequest must surface those instead of

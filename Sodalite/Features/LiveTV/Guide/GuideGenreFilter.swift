@@ -146,16 +146,6 @@ enum LiveTVChannelGenre {
     static func declared(on channel: JellyfinChannel) -> String? {
         channel.kind == .radio ? "Радио" : russianNames(channel.genres ?? []).first
     }
-
-    static func programmeGenres(_ program: JellyfinProgram) -> [String] {
-        if program.isSports == true { return ["Спорт"] }
-        if program.isNews == true { return ["Новости"] }
-        if program.isKids == true { return ["Детский"] }
-        if let genres = program.genres, !russianNames(genres).isEmpty { return genres }
-        if program.isMovie == true { return ["Кино"] }
-        if program.isSeries == true { return ["Сериалы"] }
-        return []
-    }
 }
 
 extension String {

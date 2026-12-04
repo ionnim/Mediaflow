@@ -1,5 +1,5 @@
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The episode row on a series page has one memory of which card it should aim at, and three
 /// entries read it: a move down from the season bar, the one-shot redirect that catches a focus

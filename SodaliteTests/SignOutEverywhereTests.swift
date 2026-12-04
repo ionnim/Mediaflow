@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// "Sign out on all devices" (audit 2026-09-25 SESSION-5). The token is revoked on the server first,
 /// with the profile's own token on a client of its own, and only an answer that proves the token is

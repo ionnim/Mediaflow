@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#172: the version pill names the version in force, and Jellyfin names merged versions
 /// after their files. Those share their start, so the part that tells them apart is the part a tail

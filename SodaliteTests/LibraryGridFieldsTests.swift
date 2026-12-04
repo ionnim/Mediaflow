@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#68. `ItemQuery.fields` used to be optional with a `fields ?? defaultFields` fallback, so
 /// every caller that did not think about it asked the server for the detail-screen field set. Four

@@ -19,15 +19,15 @@ jobs:
           - platform: iOS
             scheme: Mediaflow-iOS
             destination: generic/platform=iOS
-            product: Debug-iphoneos/Sodalite.app
+            product: Debug-iphoneos/Mediaflow.app
           - platform: macOS
-            scheme: Sodalite-macOS
+            scheme: Mediaflow-macOS
             destination: platform=macOS,arch=arm64
             product: Debug/Mediaflow.app
           - platform: tvOS
-            scheme: Sodalite-tvOS
+            scheme: Mediaflow-tvOS
             destination: generic/platform=tvOS
-            product: Debug-appletvos/Sodalite.app
+            product: Debug-appletvos/Mediaflow.app
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
@@ -46,14 +46,14 @@ jobs:
         run: |
           brew install xcodegen
           bash Scripts/generate-project.sh
-          git diff --exit-code -- Sodalite.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+          git diff --exit-code -- Mediaflow.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
 
       - name: Build unsigned application
         env:
           SCHEME: ${{ matrix.scheme }}
           DESTINATION: ${{ matrix.destination }}
         run: |
-          xcodebuild -project Sodalite.xcodeproj \
+          xcodebuild -project Mediaflow.xcodeproj \
             -scheme "$SCHEME" \
             -configuration Debug \
             -destination "$DESTINATION" \

@@ -1,7 +1,7 @@
 import Testing
 import UIKit
 import SwiftUI
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#108: on the wide (tvOS / iPad) Now Playing screen the album art and the track list did
 /// not start level.

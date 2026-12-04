@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The review minors of Sodalite#87 that were deferred and are now fixed.
 @MainActor

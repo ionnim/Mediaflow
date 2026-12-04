@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Removing a server had no way to travel as a removal. The record was deleted in CloudKit and the
 /// local LWW stamp thrown away with it, so the moment any other device republished that server (a

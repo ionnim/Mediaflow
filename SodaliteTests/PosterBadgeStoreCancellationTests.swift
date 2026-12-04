@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Audit 2026-09-25 NETWORK-5. The series-sampling chain in `PosterBadgeStore` had no
 /// `Task.isCancelled` check in its loop, and `enqueueSample`'s unstructured chain task neither

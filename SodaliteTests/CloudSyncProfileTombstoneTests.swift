@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#45. The remembered-profile list used to travel as an authoritative blob, so a device
 /// whose list was behind pruned profiles (and their tokens) everywhere. A union alone cannot be the
@@ -228,8 +228,7 @@ struct CloudSyncDefaultServerPinTests {
                 updatedAt: Date(),
                 launchBehavior: AuthPreferences.LaunchBehavior.showPicker.rawValue,
                 defaultUserID: nil,
-                defaultServerID: nil,
-                profileReprompt: nil
+                defaultServerID: nil
             )))
             #expect(container.authPreferences.defaultServerID == "srv1")
         }

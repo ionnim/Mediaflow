@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum MobileProfileDestination: String, Identifiable {
-    case settings, account, profiles, quickConnect, statistics, reviews
+    case settings, account, profiles, quickConnect, statistics, reviews, seerr
     var id: Self { self }
 }
 
@@ -124,9 +124,13 @@ struct MobileReviewsFeedSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dependencies) private var dependencies
     @Environment(\.appState) private var appState
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.pageBackground) private var pageBackground
     @State private var phase = Phase.loading
     @State private var isLoading = false
     @State private var loadRevision = 0
+    @State private var refreshFailed = false
+    @State private var selectedTitle: JellyfinEnhancedActivityReview.Title?
 
     let profile: ProfileRef
 
@@ -158,15 +162,20 @@ struct MobileReviewsFeedSheet: View {
                         ProgressView("reviews.feed.loading")
                     case .waitingForServer:
                         ProgressView("reviews.feed.waiting")
-                        Button("home.retry", action: retry)
                     case .unavailable:
                         Text("reviews.feed.unavailable").foregroundStyle(.secondary)
                     case .loaded(let reviews):
+                        if refreshFailed {
+                            Text("reviews.feed.refreshFailed").foregroundStyle(.secondary)
+                        }
                         if reviews.isEmpty {
                             Text("reviews.feed.empty").foregroundStyle(.secondary)
                         }
                         ForEach(reviews) { row in
                             reviewRow(row.review)
+                                .listRowInsets(.init(top: 6, leading: inset, bottom: 6, trailing: inset))
+                                .listRowBackground(Color.clear)
+                                .listRowSeparator(.hidden)
                         }
                     case .failed(let message):
                         Text(message).foregroundStyle(.secondary)
@@ -175,15 +184,31 @@ struct MobileReviewsFeedSheet: View {
                     }
                 }
             }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .background { pageBackground.ignoresSafeArea() }
             .navigationTitle("reviews.feed.title")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("common.done") { dismiss() }
+                        .tint(.primary)
+                        .foregroundStyle(.primary)
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    if isLoading, case .loaded = phase {
+                        ProgressView().accessibilityLabel(Text("reviews.feed.loading"))
+                    } else {
+                        Button("reviews.feed.refresh", systemImage: "arrow.clockwise", action: retry)
+                            .tint(.primary)
+                            .foregroundStyle(.primary)
+                            .disabled(isLoading)
+                            .accessibilityIdentifier("mediaflow.reviews.refresh")
+                    }
                 }
             }
             .refreshable { await load(revision: loadRevision, refresh: true) }
-            .navigationDestination(for: JellyfinEnhancedActivityReview.Title.self) { title in
+            .navigationDestination(item: $selectedTitle) { title in
                 MobileReviewedTitle(title: title, profile: profile)
             }
         }
@@ -204,37 +229,37 @@ struct MobileReviewsFeedSheet: View {
         appState.activeServer?.id == profile.serverID && appState.activeUser?.id == profile.userID
     }
 
+    private var inset: CGFloat { LayoutMetrics.current(sizeClass).rowInset }
+
     private func reviewRow(_ review: JellyfinEnhancedActivityReview) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 12) {
+            ReviewAuthorHeader(userID: review.userID, name: review.userName, date: review.date, score: review.score,
+                               serverID: profile.serverID, hasProfileImage: review.userHasPrimaryImage)
+            let artwork = MobileReviewedArtwork(title: review.title, serverID: profile.serverID)
             if review.title.supportsDetailNavigation {
-                NavigationLink(value: review.title) {
-                    Text(verbatim: review.title.name).font(.headline)
+                Button {
+                    selectedTitle = review.title
+                } label: {
+                    artwork
                 }
+                .buttonStyle(.plain)
             } else {
-                Text(verbatim: review.title.name).font(.headline)
-            }
-            HStack {
-                Text(verbatim: review.userName).fontWeight(.medium)
-                Spacer()
-                Text(review.date, format: .dateTime.year().month().day())
-                    .foregroundStyle(.secondary)
-            }
-            .font(.subheadline)
-            if let score = review.score {
-                Label(RatingPickerSheet.label(score), systemImage: "star.fill")
-                    .font(.subheadline)
+                artwork
             }
             if let content = review.content, !content.isEmpty {
-                Text(verbatim: content).textSelection(.enabled)
+                Text(verbatim: content)
+                    .font(.callout)
+                    .textSelection(.enabled)
             }
         }
-        .padding(.vertical, 4)
+        .reviewCardSurface()
+        .frame(maxWidth: 620)
+        .frame(maxWidth: .infinity)
     }
 
     private func retry() {
+        guard !isLoading else { return }
         loadRevision &+= 1
-        isLoading = false
-        phase = .loading
     }
 
     private func load(revision: Int, refresh: Bool) async {
@@ -243,19 +268,89 @@ struct MobileReviewsFeedSheet: View {
             phase = .failed(ErrorText.user(for: APIError.unauthorized(message: nil)))
             return
         }
+        let key = ProfileKey(serverID: profile.serverID, userID: profile.userID)
+        let session = dependencies.sessionRegistry.active
+        refreshFailed = false
+        if let cached = session.cachedActivityReviews(for: key) {
+            phase = .loaded(ReviewRow.make(for: cached.reviews))
+            guard refresh || cached.shouldRefresh else { return }
+        } else {
+            phase = .loading
+        }
+
         isLoading = true
         defer { if revision == loadRevision { isLoading = false } }
-        let key = ProfileKey(serverID: profile.serverID, userID: profile.userID)
         do {
-            let reviews = try await dependencies.sessionRegistry.active.loadActivityReviews(for: key, refresh: refresh)
+            let reviews = try await session.refreshActivityReviews(for: key)
             guard !Task.isCancelled, revision == loadRevision, matchesActiveProfile,
                   dependencies.isActiveProfile(profile) else { return }
             phase = reviews.map { .loaded(ReviewRow.make(for: $0)) } ?? .unavailable
         } catch {
             guard !Task.isCancelled, revision == loadRevision, matchesActiveProfile,
                   dependencies.isActiveProfile(profile) else { return }
-            phase = .failed(ErrorText.user(for: error))
+            if case .loaded = phase, (error as? APIError)?.isUnauthorized != true {
+                refreshFailed = true
+            } else {
+                phase = .failed(ErrorText.user(for: error))
+            }
         }
+    }
+}
+
+private struct MobileReviewedArtwork: View {
+    @Environment(\.dependencies) private var dependencies
+    @Environment(\.appState) private var appState
+
+    let title: JellyfinEnhancedActivityReview.Title
+    let serverID: String
+
+    private var item: JellyfinItem {
+        JellyfinItem(id: title.id, name: title.name, type: ItemType(rawValue: title.type) ?? .unknown, serverID: serverID)
+    }
+
+    private var images: (wide: URL?, poster: URL?) {
+        guard DeepLinkRoute.isItemID(title.id) else { return (nil, nil) }
+        let service = dependencies.jellyfinImageService
+        let wide = service.imageURL(itemID: title.id, serverID: serverID,
+                                    imageType: title.hasThumbImage == true ? .thumb : .backdrop, maxWidth: ImageWidth.wideCard)
+        let poster = title.hasPrimaryImage == false ? nil : service.imageURL(
+            itemID: title.id, serverID: serverID, maxWidth: ImageWidth.wideCard
+        )
+        return (wide, poster)
+    }
+
+    var body: some View {
+        let item = item
+        let images = images
+        let name = dependencies.spoilerPolicy(userID: appState.activeUser?.id).displayName(of: item)
+        GeometryReader { geometry in
+            MediaCard(item: item, imageURL: images.wide, fallbackURL: images.poster, style: .landscape,
+                      showsSeriesArtwork: item.type == .series, presentation: .imageOnly, artworkSize: geometry.size)
+                .accessibilityHidden(true)
+                .overlay(alignment: .bottomLeading) {
+                    HStack(spacing: 8) {
+                        Text(verbatim: name)
+                            .font(.headline)
+                            .lineLimit(2)
+                        Spacer(minLength: 0)
+                        if title.supportsDetailNavigation {
+                            Image(systemName: "chevron.forward")
+                                .font(.caption.weight(.semibold))
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 24)
+                    .padding(.bottom, 11)
+                    .background {
+                        LinearGradient(colors: [.clear, .black.opacity(0.82)], startPoint: .top, endPoint: .bottom)
+                    }
+                }
+        }
+        .aspectRatio(16.0 / 9, contentMode: .fit)
+        .clipShape(.rect(cornerRadius: ArtworkCorner.radius))
+        .contentShape(.rect(cornerRadius: ArtworkCorner.radius))
     }
 }
 
@@ -316,10 +411,7 @@ struct MobileQuickConnectSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dependencies) private var dependencies
     @FocusState private var isEditing: Bool
-    @State private var code = ""
-    @State private var isSubmitting = false
-    @State private var authorized = false
-    @State private var failure: LocalizedStringKey?
+    @State private var authorization = QuickConnectAuthorization()
 
     var body: some View {
         ScrollView {
@@ -346,16 +438,16 @@ struct MobileQuickConnectSheet: View {
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
 
-                if authorized {
+                if authorization.authorized {
                     Label("settings.mobile.quickConnect.success", systemImage: "checkmark.circle.fill")
                         .foregroundStyle(.green)
-                } else if let failure {
+                } else if let failure = authorization.failure {
                     Text(failure).font(.footnote).foregroundStyle(.red).multilineTextAlignment(.center)
                 }
 
                 Button { Task { await authorize() } } label: {
                     Group {
-                        if isSubmitting {
+                        if authorization.isSubmitting {
                             ProgressView()
                         } else {
                             Text("settings.mobile.quickConnect.authorize").font(.headline)
@@ -367,8 +459,8 @@ struct MobileQuickConnectSheet: View {
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
-                .disabled(code.count != 6 || isSubmitting || authorized)
-                .opacity(code.count == 6 && !authorized ? 1 : 0.52)
+                .disabled(!authorization.canSubmit)
+                .opacity(authorization.code.count == 6 && !authorization.authorized ? 1 : 0.52)
             }
             .padding(20)
             .frame(maxWidth: 410)
@@ -380,7 +472,8 @@ struct MobileQuickConnectSheet: View {
     }
 
     private var codeField: some View {
-        let digits = Array(code)
+        @Bindable var authorization = authorization
+        let digits = Array(authorization.code)
         return HStack(spacing: 8) {
             ForEach(0..<6) { index in
                 RoundedRectangle(cornerRadius: 12)
@@ -396,7 +489,7 @@ struct MobileQuickConnectSheet: View {
         }
         .accessibilityHidden(true)
         .overlay {
-            TextField("", text: $code)
+            TextField("", text: $authorization.code)
                 .keyboardType(.numberPad)
                 .textContentType(.oneTimeCode)
                 .foregroundStyle(.clear)
@@ -404,39 +497,16 @@ struct MobileQuickConnectSheet: View {
                 .focused($isEditing)
                 .accessibilityLabel(Text("settings.mobile.quickConnect.code"))
                 .accessibilityIdentifier("mobile.quickConnect.code")
-                .disabled(isSubmitting || authorized)
+                .disabled(authorization.isSubmitting || authorization.authorized)
         }
-        .onChange(of: code) { _, value in
-            let digits = String(value.filter { $0.isASCII && $0.isNumber }.prefix(6))
-            if value != digits { code = digits }
-            if digits.count == 6 { isEditing = false }
-            failure = nil
+        .onChange(of: authorization.code) {
+            authorization.normalizeCode()
+            if authorization.code.count == 6 { isEditing = false }
         }
     }
 
     private func authorize() async {
-        guard code.count == 6, !isSubmitting, !authorized else { return }
         isEditing = false
-        guard let profile = dependencies.activeProfileRef() else {
-            failure = "settings.mobile.quickConnect.failed"
-            return
-        }
-        isSubmitting = true
-        failure = nil
-        defer { isSubmitting = false }
-        do {
-            authorized = try await dependencies.jellyfinAuthService.authorizeQuickConnect(code: code) {
-                dependencies.isActiveProfile(profile)
-            }
-            if !authorized { failure = "settings.mobile.quickConnect.invalid" }
-        } catch APIError.unauthorized {
-            failure = "settings.mobile.quickConnect.unavailable"
-        } catch APIError.httpError(statusCode: 404, data: _) {
-            failure = "settings.mobile.quickConnect.invalid"
-        } catch is CancellationError {
-            return
-        } catch {
-            failure = "settings.mobile.quickConnect.failed"
-        }
+        await authorization.authorize(in: dependencies)
     }
 }

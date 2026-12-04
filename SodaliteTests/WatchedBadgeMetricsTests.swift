@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The watched check used to be a fixed `.title3`, which measured near 17 percent of the poster on
 /// both tiers, grew with Dynamic Type on iOS, and stayed put while the card-scale setting shrank the

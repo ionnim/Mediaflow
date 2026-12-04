@@ -122,7 +122,7 @@ extension HomeViewModel {
             switch type {
             case .continueWatching:
                 let count = limit ?? 16
-                if HomeRowConfig.mergeContinueWatchingNextUp(scope: homeScope) {
+                if mergesNextUp {
                     // Combined row: resume items, then Next Up. The two fetches ride concurrently
                     // (Sodalite#117): every other row in the fan-out issues one call, so a serial
                     // pair made the row at the TOP of Home the last one to paint, for a full extra
@@ -147,7 +147,7 @@ extension HomeViewModel {
 
             case .nextUp:
                 let rewatching = HomeRowConfig.enableRewatchingNextUp(scope: homeScope)
-                let response = try await source.libraryService.getNextUp(userID: source.userID, seriesID: nil, limit: 16, rewatching: rewatching)
+                let response = try await source.libraryService.getNextUp(userID: source.userID, seriesID: nil, limit: limit ?? 16, rewatching: rewatching)
                 items = DroppedSeriesStore.filter(response.items, serverID: source.serverID, scope: homeScope)
 
             case .upcoming:
@@ -189,6 +189,7 @@ extension HomeViewModel {
                 // series in SQL and answers one entry per show; without it, the untyped path scans
                 // the newest Limit*2 items across every library and groups them in memory, so one
                 // bulk import fills the window and the row collapses to the few series inside it.
+                let count = limit ?? 16
                 let libraries = await homeLibraries(source: source)
                 let allShowLibraries = libraries.filter { ($0.collectionType ?? "") == "tvshows" }
                 let showLibraries = allShowLibraries.filter {
@@ -203,12 +204,12 @@ extension HomeViewModel {
                         userID: source.userID,
                         parentID: nil,
                         includeItemTypes: [.series, .episode],
-                        limit: 64
+                        limit: count * 4
                     )
-                    items = Array(await foldIntoSeries(latest, source: source).prefix(16))
+                    items = Array(await foldIntoSeries(latest, source: source).prefix(count))
                 } else {
                     let lists = await latestLists(
-                        source: source, libraryIDs: showLibraries.map(\.id), includeItemTypes: nil, limit: 16
+                        source: source, libraryIDs: showLibraries.map(\.id), includeItemTypes: nil, limit: count
                     )
                     var merged: [JellyfinItem] = []
                     let deepest = lists.map(\.count).max() ?? 0
@@ -217,7 +218,7 @@ extension HomeViewModel {
                             merged.append(list[index])
                         }
                     }
-                    items = Array(await foldIntoSeries(merged, source: source).prefix(16))
+                    items = Array(await foldIntoSeries(merged, source: source).prefix(count))
                 }
 
             case .allMovies:
@@ -247,7 +248,7 @@ extension HomeViewModel {
                     includeItemTypes: [.movie, .series, .boxSet],
                     sortBy: "SortName",
                     sortOrder: "Ascending",
-                    limit: 30,
+                    limit: limit ?? 30,
                     isFavorite: true,
                     fields: JellyfinEndpoint.homeRowFields
                 )
@@ -273,7 +274,7 @@ extension HomeViewModel {
                     includeItemTypes: [.movie],
                     sortBy: "CommunityRating",
                     sortOrder: "Descending",
-                    limit: 20,
+                    limit: limit ?? 20,
                     fields: JellyfinEndpoint.homeRowFields
                 )
                 let response = try await source.libraryService.getItems(userID: source.userID, query: query)
@@ -284,7 +285,7 @@ extension HomeViewModel {
                     includeItemTypes: [.series],
                     sortBy: "CommunityRating",
                     sortOrder: "Descending",
-                    limit: 20,
+                    limit: limit ?? 20,
                     fields: JellyfinEndpoint.homeRowFields
                 )
                 let response = try await source.libraryService.getItems(userID: source.userID, query: query)
@@ -304,19 +305,20 @@ extension HomeViewModel {
             case .recentlyReleasedMovies:
                 let response = try await source.libraryService.getItems(
                     userID: source.userID,
-                    query: HomeReleaseRowQuery.movies(now: Date(), limit: 20)
+                    query: HomeReleaseRowQuery.movies(now: Date(), limit: limit ?? 20)
                 )
                 items = HomeReleaseRowQuery.airedOnly(response.items)
 
             case .recentlyReleasedShows:
                 // Episodes folded onto their series, so a show that aired last night ranks by that
                 // episode rather than by the date the show first started (see HomeReleaseRowQuery).
+                let count = limit ?? 16
                 let response = try await source.libraryService.getItems(
                     userID: source.userID,
-                    query: HomeReleaseRowQuery.episodes(now: Date(), limit: 64)
+                    query: HomeReleaseRowQuery.episodes(now: Date(), limit: count * 4)
                 )
                 let aired = HomeReleaseRowQuery.airedOnly(response.items)
-                items = Array(await foldIntoSeries(aired, source: source).prefix(16))
+                items = Array(await foldIntoSeries(aired, source: source).prefix(count))
 
             case .collections:
                 let query = ItemQuery(
@@ -353,10 +355,11 @@ extension HomeViewModel {
                     break
                 }
                 // Over-fetch + post-fold cap (latestShows rationale): the fold can dedupe a series against its own episodes, shrinking the row below 16.
+                let count = limit ?? 16
                 let latest = try await latestInLibrary(
-                    source: source, libraryID: libraryID, includeItemTypes: nil, limit: 24
+                    source: source, libraryID: libraryID, includeItemTypes: nil, limit: count + count / 2
                 )
-                items = Array(await foldIntoSeries(latest, source: source).prefix(16))
+                items = Array(await foldIntoSeries(latest, source: source).prefix(count))
 
             case .myMedia, .genres, .discoverProviders:
                 return nil
@@ -383,6 +386,11 @@ extension HomeViewModel {
 
     func loadTagRow(type: HomeRowType, russian: Bool = GenreFilter.usesRussian) async -> HomeTagRowData? {
         guard type == .genres else { return nil }
+        if surface == .mobileHome {
+            guard let input = try? await libraryService.getGenreCatalogSource(userID: userID), !Task.isCancelled else { return nil }
+            let genres = FilterCache.shared.prepareGenreCatalog(input, identity: cacheIdentity, russian: russian)
+            return HomeTagRowData(type: type, tags: genres.map { TagCardData(genre: $0, backdropURL: nil) })
+        }
         let sources = self.sources
         let identity = feedIdentity
         let outcomes = await SourceFanOut.collect(sources, deadline: secondaryDeadline) { source in

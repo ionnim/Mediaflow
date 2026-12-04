@@ -690,8 +690,14 @@ struct SeriesDetailView: View {
             } trailing: {
                 #if os(iOS)
                 if !isShowingEpisode {
-                    DetailReviewsButton(item: vm.item, session: session, hasFullDetail: vm.hasFullDetail,
+                    DetailReviewsButton(item: vm.item, hasFullDetail: vm.hasFullDetail,
                                         artworkGlass: .icon)
+                }
+                #elseif os(tvOS)
+                if !isShowingEpisode {
+                    DetailReviewsButton(item: vm.item, hasFullDetail: vm.hasFullDetail,
+                                        artworkGlass: .icon, onDismiss: { focusedAction = .review })
+                        .focused($focusedAction, equals: .review)
                 }
                 #else
                 EmptyView()
@@ -772,6 +778,13 @@ struct SeriesDetailView: View {
                             .readsPersonDirectory(session: session, userID: sessionUserID) { castDirectory = $0 }
                     }
 
+                    #if os(iOS)
+                    if !isShowingEpisode {
+                        TitleReviewsSection(item: vm.item, title: title, backdrop: vm.backdropURL(for: vm.item),
+                                            poster: vm.heroPosterURL(for: vm.item))
+                    }
+                    #endif
+
                     TitleDetailAbout(title: title, isSeries: !isShowingEpisode, genres: vm.item.displayGenres,
                                      synopsis: isSynopsisVeiled ? nil : displayOverview,
                                      facts: techFacts(),
@@ -785,6 +798,9 @@ struct SeriesDetailView: View {
             }
         }
         .modifier(TitleDetailLocalRating(item: isShowingEpisode ? nil : vm.item, session: session))
+        #if os(iOS) || os(tvOS)
+        .modifier(TitleDetailReviews(item: !isShowingEpisode && vm.hasFullDetail ? vm.item : nil, session: session))
+        #endif
         .modifier(PageScrollProxyCapture(proxy: $pageScrollProxy))
         .transition(.opacity)
     }

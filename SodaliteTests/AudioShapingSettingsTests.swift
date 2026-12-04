@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 import AetherEngine
-@testable import Sodalite
+@testable import Mediaflow
 
 @Suite("Audio shaping settings (AetherEngine#923)")
 @MainActor

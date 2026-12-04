@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// AE#579, host side: HDR10+ rides an in-band ITU-T T.35 SEI that no demuxer parses, so a Jellyfin
 /// scan that stops at the container reports plain HDR10 for a file that carries it. The engine can

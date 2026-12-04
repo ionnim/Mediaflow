@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The Recently Released rows sort by when a title aired or premiered, not by when the file landed
 /// on the server, which is what every existing Latest row does. Sorting by `PremiereDate` alone

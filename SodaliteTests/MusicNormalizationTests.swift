@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 import AetherEngine
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#242: which gain a track plays at, and the line it leaves in the diagnostic log.
 struct MusicNormalizationTests {

@@ -1,6 +1,6 @@
 import Testing
 import UIKit
-@testable import Sodalite
+@testable import Mediaflow
 
 /// #121: the player suppresses AVKit's own gesture recognizers on every layout pass, because AVKit
 /// re-attaches them. The walk descended the whole view hierarchy, so it also switched off whatever

@@ -1,7 +1,7 @@
 import Testing
 import SwiftUI
 import UIKit
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#151: the seek readout on the stored-title transport.
 ///

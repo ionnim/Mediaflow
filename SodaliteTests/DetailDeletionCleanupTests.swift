@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Audit DET-201: the file is gone after a Seerr-stage failure (or after the first seasons of a
 /// failed multi-season delete), so the page still has to clean up for what was deleted.

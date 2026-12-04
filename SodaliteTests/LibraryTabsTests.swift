@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Libraries pinned as tabs of their own (tvOS, Discord 2026-10-23).
 @Suite("Library tabs", .serialized)

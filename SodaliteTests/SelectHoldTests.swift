@@ -1,13 +1,8 @@
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
-/// Sodalite#104 round 3: a Select press held past the hold threshold is still a press.
-///
-/// The hold recognizer exists to delete a highlighted external subtitle, and the short tap waits for
-/// it to fail before it fires. So a click held for 0.35 s anywhere else did nothing: a confirming
-/// press over a pending scrub produced no seek, no pause and no log line, which in a device capture
-/// is indistinguishable from a press that never arrived.
-@Suite("A held Select press (Sodalite#104 round 3)")
+/// A hold chooses one action before the tap recognizer can receive the same Select press.
+@Suite("A held Select press")
 struct SelectHoldTests {
 
     private let rows = SubtitleMenuLayout.rows(streams: [], supportsSecondary: false, supportsSearch: false)
@@ -40,5 +35,15 @@ struct SelectHoldTests {
     @Test func aStaleHighlightPastTheRowsIsAClick() {
         #expect(PlayerHostController.selectHold(dropdown: .subtitle(highlighted: 9), rows: rows,
                                                 externalStreamIndices: [7]) == .click)
+    }
+
+    @Test func onlyAnUnobstructedTransportCanAccelerate() {
+        #expect(PlayerHostController.selectHold(dropdown: .none, rows: rows, externalStreamIndices: [7],
+                                                allowsDoubleSpeed: true) == .doubleSpeed)
+        #expect(PlayerHostController.selectHold(dropdown: .speed(highlighted: 2), rows: rows,
+                                                externalStreamIndices: [7], allowsDoubleSpeed: true) == .click)
+        #expect(PlayerHostController.selectHold(dropdown: .subtitle(highlighted: 2), rows: rows,
+                                                externalStreamIndices: [7], allowsDoubleSpeed: true)
+                == .deleteSubtitle(streamIndex: 7))
     }
 }

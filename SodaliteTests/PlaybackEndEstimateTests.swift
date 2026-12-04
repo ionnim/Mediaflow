@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 struct PlaybackEndEstimateTests {
     private let now = Date(timeIntervalSinceReferenceDate: 800_000_000)

@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Per-episode favorites: the override map is the live source for the card badge and the panel
 /// button, because the immutable JellyfinItem's userData cannot change in-session. A failed server

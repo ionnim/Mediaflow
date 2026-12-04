@@ -54,12 +54,14 @@ struct TransportTrackLabel: View {
         return labelWidth > 0 ? labelWidth : nil
     }
 
-    /// Focused, the chip is a filled accent pill, so its glyph and label take the accent's own
-    /// paired foreground rather than white (Sodalite#124, the role pair Now Playing already uses).
     private var foreground: AnyShapeStyle {
+        #if os(tvOS)
+        isFocused ? AnyShapeStyle(.black) : AnyShapeStyle(.primary)
+        #else
         isFocused
             ? AnyShapeStyle(appearanceTheme.palette.foreground.color)
             : AnyShapeStyle(.white.opacity(0.6))
+        #endif
     }
 
     /// Collapsible trailing text, with the gap to the leading glyph baked into the measured width.
@@ -107,6 +109,16 @@ struct TransportTrackLabel: View {
                 })
         }
         .onPreferenceChange(TransportLabelWidthKey.self) { labelWidth = $0 }
+        #if os(tvOS)
+        .background {
+            if isFocused { Capsule().fill(.white) }
+        }
+        .glassEffect(isFocused ? .identity : .regular, in: .capsule)
+        .environment(\.colorScheme, .dark)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAddTraits(isFocused ? .isSelected : [])
+        #else
         .background(
             RoundedRectangle(cornerRadius: 8)
                 // Full strength, not a translucent accent: `foreground` is derived against the solid
@@ -119,6 +131,7 @@ struct TransportTrackLabel: View {
                 // looked like it would land there.
                 .animation(nil) { $0.opacity(isFocused ? 1 : 0) }
         )
+        #endif
         // Depth cue so the focused pill reads as raised, not just tinted. The role's curve is also
         // forced by the enclosing row via a transaction, so every sibling interpolates together
         // instead of distant pills snapping; that is why `.pill` is the one role not on `settle`.
@@ -143,6 +156,30 @@ struct TransportLabelWidthKey: PreferenceKey {
     static let defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
         value = max(value, nextValue())
+    }
+}
+
+struct TransportPictureButton: View {
+    let viewModel: PlayerViewModel
+
+    var body: some View {
+        let mode = viewModel.pictureMode
+        let isFocused = viewModel.controlsFocus == .pictureButton
+        VStack(spacing: 12) {
+            if case .picture(let highlighted) = viewModel.trackDropdown {
+                PlayerTrackDropdownList(items: PlaybackPreferences.PictureMode.allCases.enumerated().map { index, option in
+                    DropdownItem(title: String(localized: String.LocalizationValue(option.titleKey)),
+                                 isActive: option == mode, isHighlighted: index == highlighted)
+                })
+            }
+            TransportTrackLabel(
+                label: String(localized: String.LocalizationValue(mode.titleKey)),
+                icon: mode == .original ? "rectangle.ratio.16.to.9" : "rectangle.expand.vertical",
+                showsLabel: isFocused,
+                isFocused: isFocused
+            )
+        }
+        .accessibilityIdentifier("player.transport.picture")
     }
 }
 

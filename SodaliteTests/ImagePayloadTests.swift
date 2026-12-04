@@ -1,7 +1,7 @@
 import Testing
 import Foundation
 import UIKit
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#123. A logo drew with its top fifth and nothing under it, and the same page a moment
 /// later drew the text title instead. Both are one payload that stopped in the middle: Jellyfin

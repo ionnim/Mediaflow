@@ -1,7 +1,7 @@
 import CloudKit
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 @Suite("CloudSync failure recovery policy")
 struct CloudSyncRecoveryTests {

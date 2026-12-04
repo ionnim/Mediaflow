@@ -1,6 +1,6 @@
 import Testing
 import SwiftUI
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Pins `ImageWidth` to the layout it is cut from (Sodalite#129). Every constant there is a
 /// ceiling: the widest that family is ever rendered, across all three tiers, with Large Cards on.

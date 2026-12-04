@@ -38,10 +38,7 @@ struct ServerAddressEntryView: View {
             Spacer()
 
             VStack(spacing: 24) {
-                Image("Logo")
-                    .resizable()
-                    .aspectRatio(contentMode: .fit)
-                    .frame(width: 120, height: 120)
+                OnboardingLogo(size: 120)
 
                 VStack(spacing: 8) {
                     Text("auth.server.title")

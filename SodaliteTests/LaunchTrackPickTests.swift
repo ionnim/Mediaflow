@@ -1,7 +1,7 @@
 import Testing
 import Foundation
 import AetherEngine
-@testable import Sodalite
+@testable import Mediaflow
 
 /// A track pick made on a detail page before playback (Sodalite#250). It stands in for the remembered
 /// entry on the launch item's first load and nowhere else.

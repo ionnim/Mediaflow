@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#63. Default ON: the reporter's complaint is that the behaviour is unfindable, and an
 /// opt-in nobody discovers does not fix that.

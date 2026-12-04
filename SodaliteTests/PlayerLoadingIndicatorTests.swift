@@ -1,6 +1,6 @@
 import Testing
 import AetherEngine
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The single spinner rule that replaced the old `state`-only stitching (AetherEngine#85). The win is the
 /// two cases the host never saw before: a mid-stream rebuffer and a source stall / reconnect now raise the

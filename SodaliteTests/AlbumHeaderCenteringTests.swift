@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#109: on a track-less album (a podcast Jellyfin models as one audio item, or genuinely
 /// empty metadata) nothing renders below the header, and the leading-pinned header left the cover

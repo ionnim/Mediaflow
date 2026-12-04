@@ -15,7 +15,8 @@ final class GuideGenreController {
 
     private(set) var filter = GuideGenreFilter()
     /// The genres on offer per scope, nil until fetched.
-    private(set) var names: [GuideGenreFilter.Scope: [String]] = [:]
+    var names: [GuideGenreFilter.Scope: [String]] { indices.mapValues(\.allNames) }
+    private var indices: [GuideGenreFilter.Scope: GenreIndex] = [:]
     private(set) var namesRevision = 0
     private(set) var loadingScope: GuideGenreFilter.Scope?
     private(set) var error: String?
@@ -27,7 +28,7 @@ final class GuideGenreController {
 
     /// The owner's time window for `.guide`.
     @ObservationIgnored var guideWindow: () -> (start: Date, end: Date) = { (Date(), Date()) }
-    @ObservationIgnored var libraryGenreNames: (GuideGenreFilter.Scope) -> [String] = { _ in [] }
+    @ObservationIgnored var libraryGenreNames: (GuideGenreFilter.Scope, Set<String>?) -> [String] = { _, _ in [] }
     /// Called when a selection switches to "now", so a time-scrolled owner can return to the present.
     @ObservationIgnored var onSnapToNow: () -> Void = {}
     /// Called whenever `channelIDs` changes.
@@ -35,9 +36,24 @@ final class GuideGenreController {
 
     private let service: JellyfinLiveTvServiceProtocol
     private let userID: String
-    private let hasExternalChannels: Bool
+    let hasExternalChannels: Bool
     private var generation = 0
     @ObservationIgnored private var namesRequest = 0
+
+    private struct GenreIndex: Equatable {
+        let allNames: [String]
+        let namesByChannel: [String: [String]]
+
+        init(programs: [JellyfinProgram]) {
+            var rawNamesByChannel: [String: [String]] = [:]
+            for program in programs {
+                guard let id = program.channelId, let genres = program.genres, !genres.isEmpty else { continue }
+                rawNamesByChannel[id, default: []].append(contentsOf: genres)
+            }
+            allNames = GuideGenreFilter.genreNames(in: programs)
+            namesByChannel = rawNamesByChannel.mapValues(GuideGenreFilter.distinctNames)
+        }
+    }
 
     init(service: JellyfinLiveTvServiceProtocol, userID: String, hasExternalChannels: Bool = true) {
         self.service = service
@@ -58,7 +74,7 @@ final class GuideGenreController {
     /// within the hour; the window list is kept until `invalidate()`.
     func loadNames(for scope: GuideGenreFilter.Scope) async {
         guard hasExternalChannels else { return }
-        if scope == .guide, names[scope] != nil { return }
+        if scope == .guide, indices[scope] != nil { return }
         namesRequest += 1
         let request = namesRequest
         let revision = namesRevision
@@ -70,8 +86,11 @@ final class GuideGenreController {
                 userID: userID, window: window(for: scope), genres: nil, category: nil, cap: Self.programCap)
             guard !Task.isCancelled, namesRequest == request, namesRevision == revision else { return }
             let previousQuery = filter.isActive ? queryValue : nil
-            names[scope] = GuideGenreFilter.genreNames(in: programs)
-            if let previousQuery, filter.scope == scope, previousQuery != queryValue {
+            let previousIndex = indices[scope]
+            let index = GenreIndex(programs: programs)
+            indices[scope] = index
+            let airingChanged = scope == .now && previousIndex != nil && previousIndex != index
+            if let previousQuery, filter.scope == scope, airingChanged || previousQuery != queryValue {
                 await resolve(revalidating: true)
             }
         } catch {
@@ -80,15 +99,19 @@ final class GuideGenreController {
         }
     }
 
-    func availableGenres(for scope: GuideGenreFilter.Scope) -> [JellyfinGenre]? {
-        let local = libraryGenreNames(scope)
-        let remote = names[scope]
-        let choices = GuideGenreFilter.choices(from: (remote ?? []) + local + filter.genres.sorted())
+    func availableGenres(for scope: GuideGenreFilter.Scope, channelIDs: Set<String>? = nil) -> [JellyfinGenre]? {
+        let local = libraryGenreNames(scope, channelIDs)
+        let remote = indices[scope].map { index in
+            channelIDs.map { ids in ids.flatMap { index.namesByChannel[$0] ?? [] } } ?? index.allNames
+        }
+        // The channel-scoped menu omits unavailable selections. Its reset action can still clear them.
+        let selected = channelIDs == nil ? filter.genres.sorted() : []
+        let choices = GuideGenreFilter.choices(from: (remote ?? []) + local + selected)
         return hasExternalChannels && remote == nil && local.isEmpty && choices.isEmpty ? nil : choices
     }
 
     private var queryValue: String {
-        let indexedNames = GuideGenreFilter.Scope.allCases.flatMap { names[$0] ?? [] }
+        let indexedNames = GuideGenreFilter.Scope.allCases.flatMap { indices[$0]?.allNames ?? [] }
         return filter.queryValue(availableNames: indexedNames)
     }
 
@@ -105,7 +128,7 @@ final class GuideGenreController {
     /// The owner's window moved or the user refreshed: both lists describe the old moment, and so
     /// does the set of matching channels.
     func invalidate() {
-        names = [:]
+        indices = [:]
         namesRevision += 1
         if filter.isActive { Task { await resolve(revalidating: true) } }
     }
@@ -142,7 +165,7 @@ final class GuideGenreController {
             }
             // Leaving the list empty would read as "nothing matches". Drop the selection instead
             // and say why in the picker.
-            if libraryGenreNames(filter.scope).isEmpty {
+            if libraryGenreNames(filter.scope, nil).isEmpty {
                 filter.genres = []
                 channelIDs = nil
                 self.error = ErrorText.user(for: error)

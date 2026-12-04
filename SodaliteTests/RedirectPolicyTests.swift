@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Audit 2026-09-25 NETWORK-3 / NETWORK-4. URLSession replayed `X-Emby-Token` and Seerr's cookie to
 /// whatever host a redirect named, https to http included, while it dropped `Authorization` even on

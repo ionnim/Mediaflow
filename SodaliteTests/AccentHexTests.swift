@@ -1,7 +1,7 @@
 import Testing
 import SwiftUI
 import UIKit
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The Top Shelf accent mirror ships `RGBColor.hex` through the shared defaults and the extension
 /// rebuilds the colour from it, so a lossy round trip would silently recolour every resume bar.

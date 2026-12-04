@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#85: the Music tab is gated and served across the combined servers, as Live TV is.
 @MainActor
@@ -76,6 +76,6 @@ struct CombinedMusicTests {
 
     @Test func musicSitsWithTheOtherMediaTabs() {
         #expect(AppTab.probedTabs(hasMusic: true)
-            == [.home, .liveTV, .music, .catalog, .search, .settings])
+            == [.home, .mediaLibrary, .catalog, .liveTV, .music, .search, .settings])
     }
 }

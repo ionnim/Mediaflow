@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#87: a prefetch is fetched at one rung. Played at another, the session would silently
 /// ignore the viewer's choice (or re-encode what the viewer asked to keep original).

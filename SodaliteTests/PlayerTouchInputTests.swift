@@ -2,7 +2,7 @@
 import Testing
 import CoreGraphics
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 @MainActor
 struct PlayerTouchInputTests {

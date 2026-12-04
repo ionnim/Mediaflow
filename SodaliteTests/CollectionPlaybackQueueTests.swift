@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 @Suite("Collection playback queue")
 struct CollectionPlaybackQueueTests {

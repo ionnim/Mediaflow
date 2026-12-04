@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#230: the episode page and the player's auto-advance share one successor rule, and the
 /// page only moves on after a stop that finished the episode.

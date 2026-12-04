@@ -1,6 +1,6 @@
 import SwiftUI
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// A text dropdown sized itself to its FIRST row: the lazy stack measures only the rows it has made,
 /// so a list opening on a short row ("Original", a subtitle "Off") clipped every longer one below it

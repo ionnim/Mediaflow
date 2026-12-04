@@ -105,13 +105,17 @@ struct ChannelListView: View {
                     searchField
                         .listRowInsets(EdgeInsets(top: 8, leading: pageInset, bottom: 4, trailing: pageInset))
                         .listRowBackground(Color.clear)
-                    #endif
                     filterChips
                         .listRowInsets(EdgeInsets(top: 4, leading: pageInset, bottom: 8, trailing: pageInset))
                         .listRowBackground(Color.clear)
-                        #if os(iOS)
-                        .listRowSeparator(.hidden)
-                        #endif
+                    #else
+                    if model.hasRadioChannels {
+                        filterChips
+                            .listRowInsets(EdgeInsets(top: 4, leading: pageInset, bottom: 8, trailing: pageInset))
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                    }
+                    #endif
                 }
                 if model.channels.isEmpty {
                     if model.genres.isResolving || model.categories.isResolving {
@@ -185,6 +189,7 @@ struct ChannelListView: View {
     private var filterChips: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
+                #if !os(iOS)
                 if model.hasExternalChannels {
                     phoneChip(Text("livetv.guide.filter.favorites"),
                               isOn: model.filter.favoritesOnly) {
@@ -200,7 +205,6 @@ struct ChannelListView: View {
                         Task { await model.apply(filter: next) }
                     }
                 }
-                #if !os(iOS)
                 // Verbatim: an EPG genre is server data, not a catalog key (#182).
                 phoneChip(model.genres.filter.chipLabel.map { Text(verbatim: $0) }
                             ?? Text("livetv.guide.filter.genre"),
@@ -405,6 +409,7 @@ private struct ChannelScheduleSheet: View {
                     .buttonStyle(.plain)
                 }
             }
+            .mobileDarkPageBackground()
             .navigationTitle(channel.name)
             .inlineNavigationTitle()
             .toolbar {

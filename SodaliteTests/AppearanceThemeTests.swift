@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 @Suite("Appearance theme")
 struct AppearanceThemeTests {
@@ -130,6 +130,35 @@ struct AppearanceThemeTests {
         let preferences = AppearancePreferences(store: defaults)
 
         #expect(preferences.backgroundStyle == .graphiteGlass)
+    }
+
+    @Test("mobile appearance preserves a legacy OLED preference and round-trips an explicit choice")
+    @MainActor
+    func interfaceAppearancePreference() throws {
+        let suite = "AppearanceThemeTests.interface.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let legacy = AppearancePreferences(store: defaults, scope: "s:legacy")
+        let target = AppearancePreferences(store: defaults, scope: "s:target")
+        #expect(legacy.interfaceAppearance == .automatic)
+        legacy.backgroundStyle = .oledBlack
+        #expect(legacy.interfaceAppearance == .dark)
+        let olderPayload = ProfileAppearancePayload(collecting: legacy, stamp: .now)
+
+        legacy.interfaceAppearance = .light
+        let reloaded = AppearancePreferences(store: defaults, scope: "s:legacy")
+        #expect(reloaded.interfaceAppearance == .light)
+        let payload = ProfileAppearancePayload(collecting: reloaded, stamp: .now)
+        let decoded = try JSONDecoder().decode(ProfileAppearancePayload.self, from: JSONEncoder().encode(payload))
+        decoded.apply(to: target)
+        olderPayload.apply(to: target)
+        #expect(target.interfaceAppearance == .light)
+
+        target.interfaceAppearance = .automatic
+        let automatic = AppearancePreferences(store: defaults, scope: "s:target")
+        #expect(automatic.backgroundStyle == .oledBlack)
+        #expect(automatic.interfaceAppearance == .automatic)
+        #expect(automatic.interfaceAppearance.colorScheme == nil)
     }
 
     @Test("accents and backgrounds expose localized titles")

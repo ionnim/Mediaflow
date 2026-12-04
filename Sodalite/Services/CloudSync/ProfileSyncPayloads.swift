@@ -277,6 +277,8 @@ struct ProfileAppearancePayload: Codable, Equatable {
     var showPosterRating: Bool? = nil
     /// nil from a build without tab reordering (Sodalite#235), unapplied for the same reason.
     var tabOrder: [String]? = nil
+    /// nil from a profile that has not set an explicit interface appearance.
+    var interfaceAppearanceRawValue: String? = nil
 }
 
 extension ProfileAppearancePayload {
@@ -307,7 +309,8 @@ extension ProfileAppearancePayload {
             pinnedLibraryTabs: a.pinnedLibraryTabs,
             uprightArtwork: a.uprightArtwork.rawValue,
             showPosterRating: a.showPosterRating,
-            tabOrder: a.tabOrder
+            tabOrder: a.tabOrder,
+            interfaceAppearanceRawValue: a.interfaceAppearanceRawValue
         )
     }
 
@@ -338,6 +341,7 @@ extension ProfileAppearancePayload {
         }
         if let showPosterRating { a.showPosterRating = showPosterRating }
         if let tabOrder { a.setTabOrder(tabOrder) }
+        if let interfaceAppearanceRawValue { a.interfaceAppearanceRawValue = interfaceAppearanceRawValue }
     }
 }
 
@@ -366,6 +370,8 @@ struct ProfileHomePayload: Codable, Equatable {
     var heroExcludedLibraries: [String]?
     /// DroppedSeriesStore's list. Optional so a record from an older build decodes.
     var droppedSeriesJSON: Data?
+    /// The iPhone/iPad Home layout, separate from the classic rows in `configsJSON`.
+    var mobileLayoutJSON: Data?
 }
 
 /// Type-erased profile payload, the per-profile counterpart of `SettingsSyncPayload`.

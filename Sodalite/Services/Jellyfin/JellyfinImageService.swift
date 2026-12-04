@@ -175,11 +175,13 @@ final class JellyfinImageService {
         )
     }
 
-    /// User avatar under `/Users/{id}/Images/Primary` (vs items' `/Items` prefix). Nil when no avatar so the UI falls back to initials.
-    func userProfileImageURL(userID: String, tag: String?, maxWidth: Int = ImageWidth.avatar, serverID: String? = nil) -> URL? {
+    /// Reviews can identify an author with an image without carrying its cache tag.
+    func userProfileImageURL(userID: String, tag: String?, maxWidth: Int = ImageWidth.avatar,
+                             serverID: String? = nil, allowMissingTag: Bool = false) -> URL? {
         guard let (base, token) = endpoint(serverID) else { return nil }
         return userProfileImageURL(
-            userID: userID, tag: tag, baseURL: base, token: token, maxWidth: maxWidth
+            userID: userID, tag: tag, baseURL: base, token: token, maxWidth: maxWidth,
+            allowMissingTag: allowMissingTag
         )
     }
 
@@ -189,9 +191,10 @@ final class JellyfinImageService {
         tag: String?,
         baseURL: URL,
         token: String?,
-        maxWidth: Int = ImageWidth.avatar
+        maxWidth: Int = ImageWidth.avatar,
+        allowMissingTag: Bool = false
     ) -> URL? {
-        guard let tag else { return nil }
+        guard tag != nil || (allowMissingTag && DeepLinkRoute.isItemID(userID)) else { return nil }
         return Self.buildURL(
             base: baseURL,
             path: "/Users/\(userID)/Images/Primary",

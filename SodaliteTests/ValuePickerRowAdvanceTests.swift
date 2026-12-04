@@ -1,5 +1,5 @@
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#115 (second half of the report): every settings toggle in the app is a `ValuePickerRow`
 /// over `[false, true]`, and the row's step used to clamp at both ends. The select click only ever

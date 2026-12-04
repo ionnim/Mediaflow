@@ -24,15 +24,21 @@ struct PersonalChannelsView: View {
     @State private var settings = false
     @State private var selected: LibraryChannel?
 
+    private var usesStackedHeader: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .pad
+        #elseif os(tvOS)
+        true
+        #else
+        false
+        #endif
+    }
+
     var body: some View {
         let groups = store.visibleChannelGroups
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
-                ViewThatFits(in: .horizontal) {
-                    HStack { heading; Spacer(); settingsButton }
-                    VStack(alignment: .leading, spacing: 8) { heading; settingsButton }
-                }
-                .padding(.bottom, 6)
+                channelHeader.padding(.bottom, 6)
                 if store.isLoadingSchedule { ProgressView("Загрузка медиатеки…") }
                 if let error = store.errorMessage {
                     retry(error)
@@ -59,7 +65,8 @@ struct PersonalChannelsView: View {
                 }
             }
             .padding(.horizontal, sizeClass == .compact ? 16 : 60)
-            .padding(.vertical, sizeClass == .compact ? 16 : 30)
+            .padding(.top, usesStackedHeader || sizeClass == .compact ? 16 : 30)
+            .padding(.bottom, sizeClass == .compact ? 16 : 30)
             .frame(maxWidth: 1300)
             .frame(maxWidth: .infinity)
         }
@@ -72,7 +79,7 @@ struct PersonalChannelsView: View {
                 onWatch(channel)
             }, onChoose: {
                 selected = nil
-                #if os(iOS)
+                #if os(iOS) || os(tvOS)
                 appState.requestedTab = .mediaLibrary
                 #else
                 appState.requestedTab = .home
@@ -81,14 +88,48 @@ struct PersonalChannelsView: View {
         }
     }
 
+    @ViewBuilder
+    private var channelHeader: some View {
+        if usesStackedHeader {
+            stackedHeader
+        } else {
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    heading
+                    Spacer()
+                    settingsButton
+                }
+                stackedHeader
+            }
+        }
+    }
+
+    private var stackedHeader: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            heading
+            settingsButton
+        }
+    }
+
     private var heading: some View {
         Text("Каналы из медиатеки").font(.title2.bold())
+            .accessibilityAddTraits(.isHeader)
     }
 
     private var settingsButton: some View {
-        Button { settings = true } label: { Label("Настроить каналы", systemImage: "slider.horizontal.3") }
+        Button { settings = true } label: {
+            Label("Настроить каналы", systemImage: "slider.horizontal.3")
+                #if os(tvOS)
+                .padding(.horizontal, 22)
+                .frame(minHeight: 54)
+                .glassEffect(.regular, in: .capsule)
+                #endif
+        }
             .font(.subheadline.weight(.semibold))
-            #if os(iOS)
+            #if os(tvOS)
+            .buttonStyle(GhostTileButtonStyle(cornerRadius: 27))
+            #endif
+            #if os(iOS) || os(tvOS)
             .foregroundStyle(.primary)
             #endif
             .accessibilityIdentifier("personalChannels.settings")
@@ -133,23 +174,41 @@ struct PersonalChannelsView: View {
                     Spacer(minLength: 0)
                 }
                 .contentShape(Rectangle())
+                #if os(tvOS)
+                .padding(8)
+                #endif
             }
-            #if !os(tvOS)
+            #if os(tvOS)
+            .buttonStyle(GhostTileButtonStyle(cornerRadius: 12))
+            #else
             .buttonStyle(.plain)
             #endif
             .accessibilityIdentifier("personalChannels.guide." + channel.id)
 
             if schedule.itemCount > 0 {
                 Button { onWatch(channel) } label: {
+                    #if os(tvOS)
+                    Image(systemName: "play.fill")
+                        .font(.headline.weight(.semibold))
+                        .frame(width: 56, height: 56)
+                        .glassEffect(.regular, in: .circle)
+                    #else
                     Image(systemName: "play.circle.fill").font(.title2).foregroundStyle(tint)
                         .padding(6)
+                    #endif
                 }
+                #if os(tvOS)
+                .buttonStyle(GhostTileButtonStyle(cornerRadius: 28))
+                .foregroundStyle(.primary)
+                #endif
                 .accessibilityLabel("Смотреть \(channel.name)")
                 .accessibilityIdentifier("personalChannels.watch." + channel.id)
             }
         }
         .padding(12)
-        #if os(iOS)
+        #if os(tvOS)
+        .background(Color.primary.opacity(0.08), in: .rect(cornerRadius: 16))
+        #elseif os(iOS)
         .mobileLiveTVChannelBackground()
         #else
         .background(Color.Theme.surfaceElevated, in: RoundedRectangle(cornerRadius: 16))
@@ -222,6 +281,7 @@ private struct PersonalChannelGuide: View {
                         Text("В выбранном источнике нет доступных видео. Выберите другой источник в настройках канала.")
                     }
                 }
+                .mobileDarkPageBackground()
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

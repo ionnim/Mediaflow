@@ -1,7 +1,7 @@
 import Testing
 import Foundation
 import AetherEngine
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#65: iOS turns captions on by itself when playback is muted. The engine reports that as
 /// a `SystemCaptionRequest` and the app answers it with its own subtitles; this type owns the

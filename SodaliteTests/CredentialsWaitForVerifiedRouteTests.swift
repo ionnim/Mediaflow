@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Records where every request went and with which headers.
 final class RecordingHTTPClient: HTTPClientProtocol, @unchecked Sendable {

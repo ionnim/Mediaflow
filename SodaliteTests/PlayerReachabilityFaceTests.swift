@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#126. The player categorised a connection failure into "Connection problem" on its own,
 /// which off the home network is the wrong lead Sodalite#122 deleted from Home: the connection is

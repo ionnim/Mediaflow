@@ -1,7 +1,7 @@
 import Testing
 import CoreGraphics
 import SwiftUI
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#140. The 76pt pitch is measured off the system sidebar, so it is the fixed point:
 /// everything else is derived from it and a retune of the icon or the padding must not move it.

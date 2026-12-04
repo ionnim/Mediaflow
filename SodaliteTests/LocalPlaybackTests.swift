@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 import AetherEngine
-@testable import Sodalite
+@testable import Mediaflow
 
 @MainActor
 struct LocalPlaybackTests {

@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Audit ASD-202, 206, 207 and 208 on the download manager and its transport.
 @MainActor

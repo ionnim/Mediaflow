@@ -13,15 +13,10 @@ struct LaunchProfilePickerView: View {
     @Environment(\.horizontalSizeClass) private var hSizeClass
 
     let server: JellyfinServer
-    /// Cold-launch root, mid-session reprompt cover (issue #41), or the cover a server switch raises
-    /// when the target holds no session this device may resume unasked (Sodalite#74). In reprompt
-    /// context, picking the active profile must not switch or clear caches, just dismiss; in
-    /// switchServer context every card belongs to another server, so every card is a real switch.
-    /// `chooser`: opened on purpose, from the iOS profile badge or as the tvOS profile tab;
-    /// dismissible, and the active card just closes it.
-    enum Context { case launch, reprompt, switchServer, chooser }
+    /// The picker opens at launch, when switching servers, or from the profile chooser.
+    enum Context { case launch, switchServer, chooser }
     var context: Context = .launch
-    /// Cover dismissal (reprompt + switchServer); nil in launch context.
+    /// Called when a presented picker finishes.
     var onFinished: (() -> Void)? = nil
 
     @State private var rememberedUsers: [RememberedUser] = []
@@ -51,10 +46,6 @@ struct LaunchProfilePickerView: View {
                     .focusSectionCompat()
             }
             .focusScopeCompat(focusNamespace)
-            // The reprompt cover cannot be dismissed (AppRouter), so Menu is the same "continue as
-            // current" as tapping the active card, PIN included. On the root only: a pushed screen
-            // keeps its own Menu press for popping.
-            .onExitCommandIfEnabled(context == .reprompt) { continueAsCurrent() }
             #if os(iOS)
             .toolbar {
                 if context == .chooser {
@@ -134,7 +125,7 @@ struct LaunchProfilePickerView: View {
             .onReceive(NotificationCenter.default.publisher(for: .cloudSyncDidApplyChanges)) { _ in
                 reloadProfiles()
             }
-            // Add-profile / add-server from inside the reprompt cover authenticates underneath
+            // Add-profile or add-server from a presented picker authenticates underneath
             // (setAuthenticated without a serverDidSwitch bump); drop the cover instead of
             // stranding the user on the picker until they tap the now-active card.
             .onReceive(NotificationCenter.default.publisher(for: .loginDidComplete)) { _ in
@@ -301,34 +292,10 @@ struct LaunchProfilePickerView: View {
 
     // MARK: - Actions
 
-    private func continueAsCurrent() {
-        guard let current = rememberedUsers.first(where: { $0.id == activeSessionUserID }) else { return }
-        select(current)
-    }
-
     private func select(_ user: RememberedUser) {
-        // Reprompt context, active profile tapped (or Menu pressed): continue as current.
-        // Nothing is activated, so an open or locked-in profile continues free, as before. An
-        // entry-locked one does not: the reprompt asks because the person at the TV may have
-        // changed, and waving the last active card through is the one way in that lock is for.
-        // Legitimate exits stay open, their own card is a normal free select, and the pad offers
-        // recovery.
-        // Chooser: the viewer opened this to look, and staying who they are costs nothing.
+        // Selecting the active profile in the chooser dismisses it without switching sessions.
         if context == .chooser, user.id == activeSessionUserID {
             onFinished?()
-            return
-        }
-        if context == .reprompt, user.id == activeSessionUserID {
-            guard dependencies.parentalGateRequired(forActivatingUserID: user.id,
-                                                    serverID: server.id) else {
-                onFinished?()
-                return
-            }
-            let reason = dependencies.parentalGateReason(forActivatingUserID: user.id,
-                                                         serverID: server.id)
-            Task {
-                if await dependencies.parentalGate.challenge(reason: reason) { onFinished?() }
-            }
             return
         }
         // An entry-locked profile always costs the PIN, a locked-in one enters free, and an open

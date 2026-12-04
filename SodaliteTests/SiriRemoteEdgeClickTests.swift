@@ -1,5 +1,5 @@
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 #if os(tvOS)
 /// Sodalite#115: the 1st-generation Siri Remote has one button under the whole glass surface, so a

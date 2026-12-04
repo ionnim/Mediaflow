@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#116. FilterCache keys used to carry no identity, and correctness was held up by
 /// `clearAll()` on every server and every profile switch, which threw away both sides of the hop.

@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// My Media used to list video libraries only, so the two views a viewer names most often, Collections
 /// and Playlists, were reachable from Home rows but had no shortcut of their own (Discord, 2026-08-28).
@@ -114,5 +114,19 @@ struct MyMediaAggregateTilesTests {
     @Test func theBannerNeverOffersAnAllTile() {
         let tiles = MyMediaLibraries.tiles([library("m1", "movies"), library("m2", "movies")])
         #expect(HomeHeroLibraries.eligible(tiles).map(\.id) == ["m1", "m2"])
+    }
+
+    @Test func mobileLibraryReplacesOnlyTheAggregateSeriesAndSharesThePinAndLayoutOrder() throws {
+        let shows = library("t1", "tvshows")
+        let tiles = MyMediaLibraries.mobileTiles([library("m1", "movies"), shows, library("t2", "tvshows")])
+        let anime = try #require(tiles.last)
+        #expect(MyMediaLibraries.isAnime(anime))
+        #expect(tiles.dropLast().map(\.id) == ["m1", "t1", "t2"])
+        let layout = LibraryLayout(entries: []).moving(anime, toIndexAmongVisible: 0, in: tiles, fallbackServerID: "a")
+        let visible = layout.visible(tiles, fallbackServerID: "a")
+        let pinned = MyMediaLibraries.prioritizingMobilePins(visible, pins: [PinnedLibraryTab(library: shows)], tabOrder: [])
+        #expect(pinned.map(\.id) == ["t1", anime.id, "m1", "t2"])
+        let hidden = layout.toggling(anime, in: tiles, fallbackServerID: "a")
+        #expect(!hidden.visible(tiles, fallbackServerID: "a").contains(where: MyMediaLibraries.isAnime))
     }
 }

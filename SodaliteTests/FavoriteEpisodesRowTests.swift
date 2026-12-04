@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The Favorite Episodes row renders episodes, so it must ride the landscape/backdrop path that
 /// Continue Watching and Next Up use (that path is what resolves an episode still instead of a

@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The season list is the only source of per-season episode counts, and the catalog's Jellyfin
 /// ground-truth reconcile scores a season with zero episodes as deleted. Jellyfin fills a Season's

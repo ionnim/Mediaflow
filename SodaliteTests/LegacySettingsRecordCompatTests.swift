@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// `PlaybackSettingsPayload` as it is on `main` on 2026-09-17, frozen. Synthesized Decodable, so every
 /// non-Optional field is a key a pre-change build requires.

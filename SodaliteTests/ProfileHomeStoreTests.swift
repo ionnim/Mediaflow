@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 @Suite("Profile home store", .serialized)
 @MainActor
@@ -23,12 +23,20 @@ struct ProfileHomeStoreTests {
         HomeRowConfig.setCollectionGrouping(.never, scope: server)
         HomeRowConfig.saveToStorage(Array(HomeRowConfig.defaultConfig().reversed()), scope: server)
         LibrarySortStore.setSort(LibrarySort(key: .dateAdded, descending: true), scope: .library(id: "movies", scope: server))
+        var mobileLayout = MobileHomeLayout()
+        var mobileOptions = mobileLayout.options(libraries: [])
+        if let favorite = mobileOptions.firstIndex(where: { $0.section == .row(.favorites) }) {
+            mobileOptions[favorite].isEnabled = true
+        }
+        mobileLayout.update(mobileOptions)
+        mobileLayout.save(scope: server)
 
         ProfileHomeStore.copy(fromScope: server, toScope: target)
 
         #expect(ProfileHomeStore.collect(scope: target, stamp: .distantPast)
                 == ProfileHomeStore.collect(scope: server, stamp: .distantPast))
         #expect(LibrarySortStore.sort(.library(id: "movies", scope: target)) == LibrarySort(key: .dateAdded, descending: true))
+        #expect(MobileHomeLayout.load(scope: target) == mobileLayout)
     }
 
     @Test func profileKeyFollowsTheCacheIdentityFallback() {

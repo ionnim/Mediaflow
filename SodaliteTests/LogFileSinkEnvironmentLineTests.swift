@@ -1,8 +1,8 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
-/// Audit 2026-09-25 DIAG-5. `environmentLine` on its own (SodaliteApp.init) is noted before
+/// Audit 2026-09-25 DIAG-5. `environmentLine` on its own (MediaflowApp.init) is noted before
 /// `fileSinkEnabled` is set, so it never reached the file: a persisted segment started at
 /// "file sink armed" with no version or engine line, the AetherPlayer#7 failure mode
 /// `environmentLine` exists to prevent. `startFileSink()` is the one choke point both the launch

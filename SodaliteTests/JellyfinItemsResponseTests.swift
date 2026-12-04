@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The items envelope is lenient about its elements and used to be strict about its count, so a
 /// response that arrived without `TotalRecordCount` threw away a perfectly readable list of items

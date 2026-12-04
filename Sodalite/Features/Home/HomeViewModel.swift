@@ -14,7 +14,7 @@ final class HomeViewModel {
         case .mobileLibrary: "mobileLibrary"
         }
     }
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     var recentlyWatched: [JellyfinItem] = []
     var recommendedMovies: [JellyfinItem]?
     #endif
@@ -194,13 +194,19 @@ final class HomeViewModel {
     var cacheIdentity: CacheIdentity { CacheIdentity(serverID: serverID, userID: userID) }
     /// Where this profile's home rows, Next Up switches and grouping are stored.
     var homeScope: String { ProfileKey(serverID: serverID, userID: userID).storageScope }
+    private var mobileLayout = MobileHomeLayout()
+    var mobileHomeOptions: [MobileHomeLayout.Option] { mobileLayout.options(libraries: myMediaLibraries) }
+    var mergesNextUp: Bool {
+        HomeRowConfig.mergeContinueWatchingNextUp(scope: homeScope)
+            && (surface != .mobileHome || !mobileHomeOptions.contains { $0.section == .row(.nextUp) && $0.isEnabled })
+    }
     /// Libraries the My Media row offers: the video ones plus Collections and Playlists, which
     /// Jellyfin serves as views of their own. Populated by loadContent().
     var myMediaLibraries: [JellyfinLibrary] = []
     /// What the My Media row draws: `myMediaLibraries` plus the "All Movies" / "All Series" tiles
-    /// (Sodalite#240), in the profile's order. Kept apart so nothing that treats an entry as a real
-    /// library (Latest rows, labels, grid identity, the feed cache) ever meets an "All" tile.
+    /// (Sodalite#240) or the mobile Anime entry, in the profile's order. Kept apart from real libraries.
     var myMediaTiles: [JellyfinLibrary] = []
+    @ObservationIgnored private var listedMyMediaLibraries: [JellyfinLibrary] = []
 
     init(
         libraryService: JellyfinLibraryServiceProtocol,
@@ -223,6 +229,7 @@ final class HomeViewModel {
         )]
         self.rowConfigs = HomeRowConfig.loadFromStorage(scope: ProfileKey(serverID: serverID, userID: userID).storageScope)
         self.libraryLayout = LibraryLayout.load(scope: ProfileKey(serverID: serverID, userID: userID).storageScope)
+        if surface == .mobileHome { mobileLayout = MobileHomeLayout.load(scope: homeScope) }
         hydrateFeedFromCache()
         if surface != .mobileLibrary { recallHero() }
     }
@@ -242,7 +249,7 @@ final class HomeViewModel {
         // cache). It is not evidence of anything: a list alone paints nothing, because Home is
         // still behind the spinner until a row lands.
         applyMyMedia(cached.libraries)
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         recallRecentlyWatched()
         recallRecommendedMovies()
         #endif
@@ -260,7 +267,7 @@ final class HomeViewModel {
                 ?? cache.homeFeed(identity: feedIdentity) else {
             return FilterCache.HomeFeed(rows: [], libraries: [])
         }
-        let planned = Set(plannedRows(from: rowConfigs).map(\.id))
+        let planned = Set(plannedRows(from: rowConfigs, mobileLibraries: myMediaVisible(cached.libraries)).map(\.id))
         return FilterCache.HomeFeed(
             rows: cached.rows.filter { planned.contains($0.id) },
             libraries: cached.libraries
@@ -345,7 +352,7 @@ final class HomeViewModel {
     enum RowResult: Sendable {
         case media(HomeRowData)
         case tag(HomeTagRowData)
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         case recentlyWatched([JellyfinItem])
         case recommendedMovies([JellyfinItem])
         #endif
@@ -383,8 +390,10 @@ final class HomeViewModel {
     }
 
     func applyMyMedia(_ libraries: [JellyfinLibrary]) {
+        listedMyMediaLibraries = libraries
         myMediaLibraries = myMediaVisible(libraries)
-        myMediaTiles = libraryLayout.visible(MyMediaLibraries.tiles(libraries), fallbackServerID: sources.first?.serverID ?? serverID)
+        let tiles = surface == .mobileLibrary ? MyMediaLibraries.mobileTiles(libraries) : MyMediaLibraries.tiles(libraries)
+        myMediaTiles = libraryLayout.visible(tiles, fallbackServerID: sources.first?.serverID ?? serverID)
     }
 
     /// The rows this config actually fetches, in display order.
@@ -392,12 +401,13 @@ final class HomeViewModel {
     /// Three kinds drop out: Discover provider rows and My Media render from state the fan-out does
     /// not produce, and in merged mode Next Up rides inside Continue Watching (see loadRow), so its
     /// standalone row goes while its config stays enabled and the toggle still restores it.
-    func plannedRows(from configs: [HomeRowConfig]) -> [RowFetch] {
+    func plannedRows(from configs: [HomeRowConfig], mobileLibraries: [JellyfinLibrary]? = nil) -> [RowFetch] {
         if surface == .mobileLibrary { return [] }
         if surface == .mobileHome {
-            return [HomeRowType.continueWatching, .recentlyAdded].enumerated().map { index, type in
-                let config = HomeRowConfig(type: type, isEnabled: true, sortOrder: index)
-                return RowFetch(config: config, isTag: false, type: type, id: config.id)
+            let options = mobileLibraries.map { mobileLayout.options(libraries: $0) } ?? mobileHomeOptions
+            return options.enumerated().compactMap { index, option in
+                guard option.isEnabled, let config = option.fetchConfig(at: index) else { return nil }
+                return RowFetch(config: config, isTag: config.type.isTagRow, type: config.type, id: config.id)
             }
         }
         return configs
@@ -410,8 +420,7 @@ final class HomeViewModel {
                    libraryLayout.hidesLatestRow(libraryID: id) {
                     return nil
                 }
-                if config.type == .nextUp,
-                   HomeRowConfig.mergeContinueWatchingNextUp(scope: homeScope) {
+                if config.type == .nextUp, mergesNextUp {
                     return nil
                 }
                 return RowFetch(
@@ -436,7 +445,7 @@ final class HomeViewModel {
             let items = HomeMerger.merge(
                 rows.map(\.items),
                 type: entry.type,
-                mergedContinueWatching: HomeRowConfig.mergeContinueWatchingNextUp(scope: homeScope)
+                mergedContinueWatching: mergesNextUp
             )
             let merged = HomeRowData(
                 type: first.type, items: items, libraryID: first.libraryID,
@@ -474,6 +483,7 @@ final class HomeViewModel {
         // Row plans are built from the stored config; the server's library list only reconciles it.
         var plan = plannedRows(from: rowConfigs)
         var plannedIDs = Set(plan.map(\.id))
+        var scheduledIDs = plannedIDs
 
         // Drop rows disabled since the previous load instantly; still-enabled rows stay and get replaced in place as fresh results land.
         rows.removeAll { !plannedIDs.contains($0.id) }
@@ -518,15 +528,24 @@ final class HomeViewModel {
             for entry in plan {
                 group.addTask { [weak self] in await self?.fetch(entry) ?? .empty }
             }
-            #if os(iOS)
-            if surface == .mobileHome {
-                group.addTask { [weak self] in
-                    guard let watched = await self?.loadRecentlyWatched() else { return .empty }
-                    return .recentlyWatched(watched)
+            #if os(iOS) || os(tvOS)
+            if usesHomeHistory {
+                #if os(tvOS)
+                let enabled: [MobileHomeSection] = [.recentlyWatched, .recommendedMovies]
+                #else
+                let enabled = mobileHomeOptions.filter(\.isEnabled).map(\.section)
+                #endif
+                if enabled.contains(.recentlyWatched) {
+                    group.addTask { [weak self] in
+                        guard let watched = await self?.loadRecentlyWatched() else { return .empty }
+                        return .recentlyWatched(watched)
+                    }
                 }
-                group.addTask { [weak self] in
-                    guard let recommended = await self?.loadRecommendedMovies() else { return .empty }
-                    return .recommendedMovies(recommended)
+                if enabled.contains(.recommendedMovies) {
+                    group.addTask { [weak self] in
+                        guard let recommended = await self?.loadRecommendedMovies() else { return .empty }
+                        return .recommendedMovies(recommended)
+                    }
                 }
             }
             #endif
@@ -538,6 +557,7 @@ final class HomeViewModel {
                 }
                 switch result {
                 case .media(let row):
+                    guard plannedIDs.contains(row.id) else { continue }
                     if let idx = rows.firstIndex(where: { $0.id == row.id }) {
                         rows[idx] = row
                     } else {
@@ -545,6 +565,7 @@ final class HomeViewModel {
                     }
                     serverAnswered()
                 case .tag(let row):
+                    guard plannedIDs.contains(row.id) else { continue }
                     if let idx = tagRows.firstIndex(where: { $0.id == row.id }) {
                         if tagRows[idx].tags.map(\.genre) != row.tags.map(\.genre) { genreCachesComputedAt = nil }
                         tagRows[idx] = row
@@ -552,7 +573,7 @@ final class HomeViewModel {
                         tagRows.append(row)
                     }
                     serverAnswered()
-                #if os(iOS)
+                #if os(iOS) || os(tvOS)
                 case .recentlyWatched(let items):
                     recentlyWatched = items
                     FilterCache.shared.setHomeFilterItems(items, filterKey: Self.watchedCacheKey, identity: feedIdentity)
@@ -562,7 +583,13 @@ final class HomeViewModel {
                     FilterCache.shared.setHomeFilterItems(
                         items, filterKey: Self.recommendationCacheKey, identity: feedIdentity
                     )
+                    #if os(tvOS)
+                    // A library service can omit recommendations and return an empty default.
+                    // Let the standard feed establish reachability in that case.
+                    if !items.isEmpty { serverAnswered() }
+                    #else
                     serverAnswered()
+                    #endif
                 #endif
                 case .emptied(let id, let isTag):
                     if isTag {
@@ -581,30 +608,41 @@ final class HomeViewModel {
                         break
                     }
                     // Reconciliation is additive (keeps user toggles/order); persist only on success so a transient failure can't wipe the dynamic rows.
-                    applyMyMedia(libraries)
-                    if surface == .mobileLibrary { serverAnswered() }
+                    if surface == .mobileHome, !complete {
+                        let answered = Set(libraries.compactMap(\.serverID))
+                        let unreachable = Set(pendingUnreachable)
+                        let missing = Set(sources.filter {
+                            !answered.contains($0.serverID) && unreachable.contains($0.serverName)
+                        }.map(\.serverID))
+                        applyMyMedia(libraries + listedMyMediaLibraries.filter { $0.serverID.map(missing.contains) == true })
+                    } else {
+                        applyMyMedia(libraries)
+                    }
+                    if surface != .standard { serverAnswered() }
                     // A server missing from the list would read as a server whose libraries are
                     // gone, and retire its per-library rows for good (Sodalite#85).
-                    guard complete, surface != .mobileHome else { break }
-                    let reconciled = HomeRowConfig.reconciled(
-                        stored: rowConfigs,
-                        libraries: libraries,
-                        isFreshInstall: !HomeRowConfig.hasStoredConfig(scope: homeScope)
-                    )
-                    guard reconciled != rowConfigs else { break }
-                    rowConfigs = reconciled
-                    HomeRowConfig.saveToStorage(reconciled, scope: homeScope)
+                    if surface == .standard {
+                        guard complete else { break }
+                        let reconciled = HomeRowConfig.reconciled(
+                            stored: rowConfigs,
+                            libraries: libraries,
+                            isFreshInstall: !HomeRowConfig.hasStoredConfig(scope: homeScope)
+                        )
+                        guard reconciled != rowConfigs else { break }
+                        rowConfigs = reconciled
+                        HomeRowConfig.saveToStorage(reconciled, scope: homeScope)
+                    }
 
                     // Reconciliation can change the enabled set: a per-library row retired for
                     // redundancy hands its state to the aggregated row, and a row type new in this
                     // app version arrives with its default. Those rows were not in the plan, so
                     // fetch them here rather than making the user relaunch for them. Rows it
                     // dropped fall out of the on-screen set the same way a Customize toggle does.
-                    plan = plannedRows(from: reconciled)
+                    plan = plannedRows(from: rowConfigs)
                     let reconciledIDs = Set(plan.map(\.id))
                     rows.removeAll { !reconciledIDs.contains($0.id) }
                     tagRows.removeAll { !reconciledIDs.contains($0.id) }
-                    for entry in plan where !plannedIDs.contains(entry.id) {
+                    for entry in plan where scheduledIDs.insert(entry.id).inserted {
                         group.addTask { [weak self] in await self?.fetch(entry) ?? .empty }
                     }
                     plannedIDs = reconciledIDs
@@ -629,7 +667,7 @@ final class HomeViewModel {
         // A feed painted from disk is not an answer, so `isShowingCachedFeed` keeps this branch
         // reachable on a launch that hydrated one (Sodalite#117). Without it Home would sit on last
         // week's shelf with every poster failing to load and no sentence saying why.
-        let hadConfiguredFetchableRows = !plan.isEmpty || surface == .mobileLibrary
+        let hadConfiguredFetchableRows = !plan.isEmpty || surface != .standard
         if hadConfiguredFetchableRows && !sawAnyResult && (isFirstLoad || isShowingCachedFeed) {
             loadFailedEntirely = true
             isLoading = false
@@ -650,6 +688,10 @@ final class HomeViewModel {
             FilterCache.shared.setHomeFeed(rows, libraries: myMediaLibraries, identity: feedIdentity, key: feedKey)
         }
 
+        if surface == .mobileHome,
+           mobileHomeOptions.contains(where: { $0.section == .row(.discoverProviders) && $0.isEnabled }) {
+            scheduleProviderBackdrops(after: .seconds(3))
+        }
         guard surface == .standard else { return }
 
         // Gate each background pass on its consuming row being enabled: the provider precompute is the heaviest query (one 10 000-item all-library scan + 33 per-provider resolves) and only the Discover row reads it, so hiding that row in Customize genuinely stops the scan (Sodalite#12 backend contention), not just the tiles.
@@ -766,6 +808,8 @@ final class HomeViewModel {
     func reloadConfig() {
         rowConfigs = HomeRowConfig.loadFromStorage(scope: homeScope)
         libraryLayout = LibraryLayout.load(scope: homeScope)
+        if surface == .mobileHome { mobileLayout = MobileHomeLayout.load(scope: homeScope) }
+        if surface != .standard { applyMyMedia(listedMyMediaLibraries) }
     }
 
     /// On active-server change: clear in-memory carousels (so the old server's posters don't linger) and reset the throttle guards so precompute reruns for the new library, then reload.
@@ -783,7 +827,7 @@ final class HomeViewModel {
         // libraries on screen and tappable under the new session, which is the exact thing the
         // blanking was there to prevent.
         applyMyMedia(cached.libraries)
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         recallRecentlyWatched()
         recallRecommendedMovies()
         #endif

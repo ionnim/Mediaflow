@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// `/api/v1/search` returns movies, series, people and collections in one `results` array, so the
 /// response type has to sort them apart and survive an entry it cannot use (Sodalite#56).

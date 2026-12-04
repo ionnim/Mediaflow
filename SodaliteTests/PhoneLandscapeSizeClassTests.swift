@@ -1,6 +1,6 @@
 import SwiftUI
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 struct PhoneLandscapeSizeClassTests {
     @Test func phoneLandscapeReportsCompactWidth() {

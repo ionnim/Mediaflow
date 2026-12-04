@@ -1,5 +1,5 @@
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 @Suite("Transport focus order")
 @MainActor
@@ -136,10 +136,10 @@ struct LiveTransportFocusOrderTests {
             isPiPAvailable: isPiPAvailable, offersMultiview: offersMultiview)
     }
 
-    @Test("the upscaling chip sits after subtitles on the live row, only when offered")
+    @Test("the upscaling chip sits after picture on the live row, only when offered")
     func upscaleInLiveOrder() {
         #expect(order(hasSubtitles: true, isPiPAvailable: true, offersUpscaleToggle: true)
-                == [.subtitleButton, .upscaleButton, .pipButton])
+                == [.subtitleButton, .pictureButton, .upscaleButton, .pipButton])
         #expect(!order(hasSubtitles: true).contains(.upscaleButton))
     }
 
@@ -154,48 +154,49 @@ struct LiveTransportFocusOrderTests {
     @Test("the multiview button sits after PiP and before stats, and only when offered")
     func multiviewInLiveOrder() {
         #expect(order(hasAudioTracks: true, isPiPAvailable: true, offersMultiview: true, showsStats: true)
-            == [.audioButton, .pipButton, .multiviewButton, .infoButton])
+            == [.audioButton, .pictureButton, .pipButton, .multiviewButton, .infoButton])
         #expect(!order(hasAudioTracks: true, isPiPAvailable: true, showsStats: true).contains(.multiviewButton))
     }
 
-    @Test("a channel at the live edge with nothing to pick has no controls above the scrubber")
-    func emptyAtEdge() {
-        #expect(order().isEmpty)
+    @Test("at the live edge the picture control is available and can be hidden")
+    func pictureAtEdge() {
+        #expect(order() == [.pictureButton])
+        #expect(order(controls: []).isEmpty)
     }
 
     @Test("Return to Live exists only while behind the edge, and leads")
     func returnToLiveGate() {
-        #expect(order(isAtLiveEdge: false) == [.returnToLiveButton])
+        #expect(order(isAtLiveEdge: false) == [.returnToLiveButton, .pictureButton])
         #expect(order(isAtLiveEdge: false, hasAudioTracks: true).first == .returnToLiveButton)
         #expect(order(isAtLiveEdge: true, hasAudioTracks: true).contains(.returnToLiveButton) == false)
     }
 
     @Test("audio precedes subtitles, as in the VOD bar")
     func trackOrderMatchesVOD() {
-        #expect(order(hasAudioTracks: true, hasSubtitles: true) == [.audioButton, .subtitleButton])
+        #expect(order(hasAudioTracks: true, hasSubtitles: true) == [.audioButton, .subtitleButton, .pictureButton])
     }
 
     @Test("each control is gated on its own list, none on another's")
     func independentGates() {
-        #expect(order(hasAudioTracks: true) == [.audioButton])
-        #expect(order(hasSubtitles: true) == [.subtitleButton])
-        #expect(order(isPiPAvailable: true) == [.pipButton])
+        #expect(order(hasAudioTracks: true) == [.audioButton, .pictureButton])
+        #expect(order(hasSubtitles: true) == [.subtitleButton, .pictureButton])
+        #expect(order(isPiPAvailable: true) == [.pictureButton, .pipButton])
     }
 
     @Test("PiP stays last so the track pickers keep their place as a channel gains tracks")
     func pipTrails() {
         #expect(order(isAtLiveEdge: false, hasAudioTracks: true, hasSubtitles: true, isPiPAvailable: true)
-                == [.returnToLiveButton, .audioButton, .subtitleButton, .pipButton])
+                == [.returnToLiveButton, .audioButton, .subtitleButton, .pictureButton, .pipButton])
     }
 
     /// The live bar had no info chip at all, so the stats panel was unreachable on tvOS for the one kind of
     /// session whose route and tuner it is worth reading. It sits last, as in the VOD order.
     @Test("the stats chip follows the preference, and trails")
     func statsChipGate() {
-        #expect(order(showsStats: true) == [.infoButton])
+        #expect(order(showsStats: true) == [.pictureButton, .infoButton])
         #expect(order().contains(.infoButton) == false)
         #expect(order(isAtLiveEdge: false, hasAudioTracks: true, hasSubtitles: true,
                       isPiPAvailable: true, showsStats: true)
-                == [.returnToLiveButton, .audioButton, .subtitleButton, .pipButton, .infoButton])
+                == [.returnToLiveButton, .audioButton, .subtitleButton, .pictureButton, .pipButton, .infoButton])
     }
 }

@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Audit 2026-11-17 CAT-206 and CAT-207: the admin approval queue.
 @MainActor
@@ -11,7 +11,7 @@ struct CatalogAdminQueueTests {
         func trending(page: Int) async throws -> SeerrDiscoverResult { throw Boom() }
         func popularMovies(page: Int) async throws -> SeerrDiscoverResult { throw Boom() }
         func popularTV(page: Int) async throws -> SeerrDiscoverResult { throw Boom() }
-        func upcomingMovies(page: Int) async throws -> SeerrDiscoverResult { throw Boom() }
+        func upcomingMovies(page: Int, language: String?) async throws -> SeerrDiscoverResult { throw Boom() }
         func upcomingTV(page: Int) async throws -> SeerrDiscoverResult { throw Boom() }
         func moviesByGenre(genreID: Int, page: Int) async throws -> SeerrDiscoverResult { throw Boom() }
         func tvByGenre(genreID: Int, page: Int) async throws -> SeerrDiscoverResult { throw Boom() }

@@ -1,4 +1,4 @@
-name: Sodalite
+name: Mediaflow
 options:
   bundleIdPrefix: de.superuser404
   deploymentTarget:
@@ -39,14 +39,14 @@ settings:
       VALIDATE_PRODUCT: YES
 settingGroups:
   app:
-    APP_URL_SCHEME: sodalite
+    APP_URL_SCHEME: mediaflow
     INFOPLIST_FILE: SupportingFiles/Info.plist
     GENERATE_INFOPLIST_FILE: YES
     INFOPLIST_KEY_CFBundleDisplayName: Mediaflow
     INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.entertainment
     PRODUCT_BUNDLE_IDENTIFIER: de.superuser404.Sodalite
-    PRODUCT_NAME: Sodalite
-    CODE_SIGN_ENTITLEMENTS: SupportingFiles/Sodalite.entitlements
+    PRODUCT_NAME: Mediaflow
+    CODE_SIGN_ENTITLEMENTS: SupportingFiles/Mediaflow.entitlements
     ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
 packages:
   AetherEngine:
@@ -58,16 +58,20 @@ packages:
   SwiftAssRenderer:
     url: https://github.com/mihai8804858/swift-ass-renderer
     version: 1.3.1
+  MediaflowAI:
+    path: Packages/MediaflowAI
 targets:
-  Sodalite-tvOS:
+  Mediaflow-tvOS:
     type: application
     platform: tvOS
+    productName: Mediaflow
     sources:
       - path: Sodalite
+        name: Mediaflow
         excludes:
           - "Platforms/iOS/**"
           - "Platforms/macOS/**"
-      # Pure helpers the extension shares with the app (and, via @testable, with SodaliteTests).
+      # Pure helpers the extension shares with the app (and, via @testable, with MediaflowTests).
       # Compiled here rather than added to the test target: a second JellyfinItem in the test
       # module would make every unqualified use ambiguous.
       - path: SodaliteTopShelf/Shared
@@ -91,18 +95,19 @@ targets:
     dependencies:
       - package: AetherEngine
       - package: SwiftAssRenderer
-      - target: SodaliteTopShelf
-  Sodalite-iOS:
+      - target: MediaflowTopShelf
+  Mediaflow-iOS:
     type: application
     platform: iOS
+    productName: Mediaflow
     configFiles:
       Debug: SupportingFiles/Mediaflow-iOS-Debug.xcconfig
     sources:
       - path: Sodalite
+        name: Mediaflow
         excludes:
           - "Platforms/tvOS/**"
           - "Platforms/macOS/**"
-          - "Platforms/iOS/AppIcon.icon"
       - path: SodaliteTopShelf/Shared
     settings:
       groups:
@@ -116,7 +121,6 @@ targets:
         INFOPLIST_KEY_UIUserInterfaceStyle: Automatic
       configs:
         Debug:
-          APP_URL_SCHEME: mediaflow
           CODE_SIGN_ENTITLEMENTS: ""
           CODE_SIGN_IDENTITY: Apple Development
           DEVELOPMENT_TEAM: "$(MEDIAFLOW_IOS_DEVELOPMENT_TEAM)"
@@ -130,40 +134,39 @@ targets:
     dependencies:
       - package: AetherEngine
       - package: SwiftAssRenderer
-  Sodalite-macOS:
+      - package: MediaflowAI
+  Mediaflow-macOS:
     type: application
     platform: macOS
+    productName: Mediaflow
     sources:
       - path: Sodalite
+        name: Mediaflow
         excludes:
           - "Platforms/iOS/**"
           - "Platforms/tvOS/**"
-      - path: Sodalite/Platforms/iOS/AppIcon.icon
       - path: SodaliteTopShelf/Shared
     settings:
       groups:
         - app
       base:
         INFOPLIST_FILE: SupportingFiles/Info-macOS.plist
-        CODE_SIGN_ENTITLEMENTS: SupportingFiles/Sodalite-macOS.entitlements
-        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_ENTITLEMENTS: SupportingFiles/Mediaflow-macOS.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: MediaflowAppIcon
         ENABLE_HARDENED_RUNTIME: YES
         COMBINE_HIDPI_IMAGES: YES
         # Xcode's recommended setting: lets automatic signing register the group.* app group in
         # the profile, which macOS checks and the other platforms do not.
         REGISTER_APP_GROUPS: YES
-        APP_URL_SCHEME: sodalite
       configs:
         Debug:
           # Sign to Run Locally keeps the Mac development build independent of the upstream team.
-          APP_URL_SCHEME: mediaflow
           CODE_SIGN_ENTITLEMENTS: SupportingFiles/Mediaflow-macOS-Debug.entitlements
           CODE_SIGN_IDENTITY: "-"
           CODE_SIGN_STYLE: Manual
           DEVELOPMENT_TEAM: ""
           ENABLE_PREVIEWS: YES
           PRODUCT_BUNDLE_IDENTIFIER: com.ionnim.mediaflow
-          PRODUCT_NAME: Mediaflow
           REGISTER_APP_GROUPS: NO
         Release:
           ENABLE_PREVIEWS: NO
@@ -172,70 +175,74 @@ targets:
     dependencies:
       - package: AetherEngine
       - package: SwiftAssRenderer
-  SodaliteTopShelf:
+  MediaflowTopShelf:
     type: com.apple.product-type.tv-app-extension
     platform: tvOS
     sources:
       - path: SodaliteTopShelf
+        name: MediaflowTopShelf
+      - path: Sodalite/App/AppBrand.swift
     settings:
       base:
-        INFOPLIST_FILE: SupportingFiles/SodaliteTopShelf-Info.plist
+        INFOPLIST_FILE: SupportingFiles/MediaflowTopShelf-Info.plist
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_OUTPUT_FORMAT: binary
         PRODUCT_BUNDLE_IDENTIFIER: de.superuser404.Sodalite.TopShelf
-        PRODUCT_NAME: SodaliteTopShelf
-        CODE_SIGN_ENTITLEMENTS: SupportingFiles/SodaliteTopShelf.entitlements
+        PRODUCT_NAME: MediaflowTopShelf
+        CODE_SIGN_ENTITLEMENTS: SupportingFiles/MediaflowTopShelf.entitlements
         SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
         LM_SKIP_METADATA_EXTRACTION: YES
         OTHER_LDFLAGS: -e _NSExtensionMain
         TARGETED_DEVICE_FAMILY: "3"
-  SodaliteTests:
+  MediaflowTests:
     type: bundle.unit-test
     platform: tvOS
     sources:
       - path: SodaliteTests
+        name: MediaflowTests
     settings:
       base:
-        PRODUCT_NAME: SodaliteTests
+        PRODUCT_NAME: MediaflowTests
         GENERATE_INFOPLIST_FILE: YES
         SWIFT_EMIT_LOC_STRINGS: NO
-        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Sodalite.app/Sodalite
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Mediaflow.app/Mediaflow
         BUNDLE_LOADER: $(TEST_HOST)
     dependencies:
-      - target: Sodalite-tvOS
-  SodaliteMobileTests:
+      - target: Mediaflow-tvOS
+  MediaflowMobileTests:
     type: bundle.unit-test
     platform: iOS
     sources:
       - path: SodaliteMobileTests
+        name: MediaflowMobileTests
       - path: SodaliteTests/MobilePlayerPresentationStateTests.swift
       - path: SodaliteTests/PlayerTouchInputTests.swift
       - path: SodaliteTests/LibraryChannelTests.swift
     settings:
       base:
-        PRODUCT_NAME: SodaliteMobileTests
+        PRODUCT_NAME: MediaflowMobileTests
         GENERATE_INFOPLIST_FILE: YES
         SWIFT_EMIT_LOC_STRINGS: NO
-        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Sodalite.app/Sodalite
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Mediaflow.app/Mediaflow
         BUNDLE_LOADER: $(TEST_HOST)
     dependencies:
-      - target: Sodalite-iOS
+      - target: Mediaflow-iOS
 schemes:
-  Sodalite-tvOS:
+  Mediaflow-tvOS:
     build:
       targets:
-        Sodalite-tvOS: all
+        Mediaflow-tvOS: all
     test:
       targets:
-        - SodaliteTests
+        - MediaflowTests
   Mediaflow-iOS:
     build:
       targets:
-        Sodalite-iOS: all
+        Mediaflow-iOS: all
     test:
       targets:
-        - SodaliteMobileTests
-  Sodalite-macOS:
+        - MediaflowMobileTests
+  Mediaflow-macOS:
     build:
       targets:
-        Sodalite-macOS: all
+        Mediaflow-macOS: all

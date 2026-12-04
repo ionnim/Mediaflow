@@ -8,6 +8,25 @@ struct LicensesView: View {
     @Environment(\.horizontalSizeClass) private var hSizeClass
 
     var body: some View {
+        page
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .hidesNavigationBarChrome()
+            .onExitCommandCompat { dismiss() }
+    }
+
+    @ViewBuilder
+    private var page: some View {
+        #if os(iOS)
+        MobileSettingsForm(title: "settings.licenses.title") {
+            Section {
+                ForEach(OpenSourceLicenses.components) { component in
+                    ComponentRow(component: component).mobileSettingsRow()
+                }
+            } footer: {
+                Text("settings.licenses.footer")
+            }
+        }
+        #else
         ScrollView {
             VStack(spacing: 0) {
                 Text(String(
@@ -30,7 +49,7 @@ struct LicensesView: View {
 
                 Text(String(
                     localized: "settings.licenses.footer",
-                    defaultValue: "Sodalite is open source under the GPL-3.0 with an App Store exception. This app uses FFmpeg and the other components listed above."
+                    defaultValue: "Mediaflow is open source under the GPL-3.0 with an App Store exception. This app uses FFmpeg and the other components listed above."
                 ))
                 .font(.caption)
                 .foregroundStyle(.tertiary)
@@ -52,9 +71,7 @@ struct LicensesView: View {
                 endPoint: .bottom
             )
         )
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .hidesNavigationBarChrome()
-        .onExitCommandCompat { dismiss() }
+        #endif
     }
 }
 
@@ -67,6 +84,16 @@ private struct ComponentRow: View {
                 .hidesShellTabBar()
                 .themedNavigationDestination()
         } label: {
+            #if os(iOS)
+            Label {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: component.name)
+                    Text(verbatim: component.licenseName).font(.footnote).foregroundStyle(.secondary)
+                }
+            } icon: {
+                Image(systemName: "doc.text").foregroundStyle(.primary)
+            }
+            #else
             HStack(spacing: 28) {
                 Image(systemName: "doc.text")
                     .font(.title2)
@@ -90,8 +117,11 @@ private struct ComponentRow: View {
                     .foregroundStyle(.tertiary)
             }
             .padding(20)
+            #endif
         }
+        #if !os(iOS)
         .buttonStyle(SettingsTileButtonStyle())
+        #endif
     }
 }
 
@@ -102,6 +132,36 @@ private struct LicenseDetailView: View {
     @Environment(\.horizontalSizeClass) private var hSizeClass
 
     var body: some View {
+        page
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .hidesNavigationBarChrome()
+            .onExitCommandCompat { dismiss() }
+    }
+
+    @ViewBuilder
+    private var page: some View {
+        #if os(iOS)
+        Form {
+            Section {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(verbatim: component.licenseName).font(.headline)
+                    Text(verbatim: component.url).font(.footnote).foregroundStyle(.secondary)
+                }
+                .mobileSettingsRow()
+            }
+            Section {
+                if let notice = component.notice {
+                    Text(verbatim: notice).font(.callout.weight(.medium)).mobileSettingsRow()
+                }
+                ForEach(Array(paragraphs.enumerated()), id: \.offset) { _, paragraph in
+                    Text(verbatim: paragraph).font(.callout).textSelection(.enabled).mobileSettingsRow()
+                }
+            }
+        }
+        .mobileSettingsForm()
+        .navigationTitle(Text(verbatim: component.name))
+        .navigationBarTitleDisplayMode(.inline)
+        #else
         ScrollView {
             VStack(spacing: 0) {
                 VStack(spacing: 8) {
@@ -144,9 +204,7 @@ private struct LicenseDetailView: View {
                 endPoint: .bottom
             )
         )
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .hidesNavigationBarChrome()
-        .onExitCommandCompat { dismiss() }
+        #endif
     }
 
     /// Split on blank lines so tvOS focus can step through (and thereby scroll) the text.

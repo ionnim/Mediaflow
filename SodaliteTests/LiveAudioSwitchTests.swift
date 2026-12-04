@@ -1,5 +1,5 @@
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// #64: what picking an audio track does, which differs by session kind. The live answer is a
 /// re-tune, because the engine refuses to re-point a forward-only live source in place, so the gate

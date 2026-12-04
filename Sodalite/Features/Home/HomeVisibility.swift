@@ -6,7 +6,7 @@ import Foundation
 /// burst Sodalite#12 was about.
 enum HomeVisibility {
     /// `playerPresented` is any player modal, including the ones AppRouter's deep-link cover opens
-    /// (Top Shelf, Siri, `sodalite://play`), which Home's own `covered` and `heroPlayActive` never see
+    /// (Top Shelf, Siri, `mediaflow://play`), which Home's own `covered` and `heroPlayActive` never see
     /// (audit FR-BRW-1).
     static func isHidden(covered: Bool, heroPlayActive: Bool, pageShown: Bool, playerPresented: Bool = false) -> Bool {
         covered || heroPlayActive || !pageShown || playerPresented

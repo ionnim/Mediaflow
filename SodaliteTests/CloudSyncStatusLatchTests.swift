@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The status row used to be settled back to "Active, last synced …" by the next fetch, which
 /// succeeds even against a zone this device has never managed to write to. Three devices therefore

@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The full matrix. A lock is a property of the door: the role of the target decides, and the role
 /// of the active profile only ever adds the leave-lock. There is no cold-start term, see
@@ -41,8 +41,7 @@ struct ParentalGatePolicyTests {
             targetRole: .open, activeRole: .pinToLeave))
     }
 
-    /// The reprompt's "continue as current" taps the ACTIVE card, so target and active are the same
-    /// profile. Only the entry-locked reading may cost the PIN there.
+    /// When target and active are the same profile, only an entry lock requires the PIN.
     @Test func continuingAsTheCurrentProfileIsGatedOnlyWhenItIsEntryLocked() {
         #expect(ParentalGatePolicy.gateRequiredForActivating(
             targetRole: .pinToEnter, activeRole: .pinToEnter))

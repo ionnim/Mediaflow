@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Audit NET-203 (date parsing without a formatter per field), NET-206 (one bad EPG entry must not
 /// empty a page) and NET-R203 (one token spelling).

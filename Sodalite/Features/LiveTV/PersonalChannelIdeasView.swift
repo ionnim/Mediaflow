@@ -71,6 +71,9 @@ struct PersonalChannelIdeasView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
 
+            #if os(tvOS)
+            televisionIdeas
+            #else
             GeometryReader { area in
                 let height = max(area.size.height, min(420, area.size.width * 1.04))
                 let size = CGSize(width: area.size.width, height: height)
@@ -89,6 +92,7 @@ struct PersonalChannelIdeasView: View {
                     await startMotion(in: size)
                 }
             }
+            #endif
 
             PersonalChannelContinueButton(action: onContinue)
                 .disabled(selected.isEmpty)
@@ -102,6 +106,38 @@ struct PersonalChannelIdeasView: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
     }
+
+    #if os(tvOS)
+    private var televisionIdeas: some View {
+        ScrollView {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 22), count: 4), spacing: 22) {
+                ForEach(PersonalChannelIdea.allCases) { idea in
+                    ideaButton(idea) { isSelected in
+                        VStack(spacing: 12) {
+                            Image(systemName: isSelected ? "checkmark.circle.fill" : idea.symbol)
+                                .font(.title2.weight(.semibold))
+                                .foregroundStyle(idea.color)
+                            Text(idea.title)
+                                .font(.callout.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .multilineTextAlignment(.center)
+                                .lineLimit(2)
+                        }
+                        .padding(16)
+                        .frame(maxWidth: .infinity, minHeight: 128)
+                        .background(idea.color.opacity(isSelected ? 0.22 : 0.08), in: .rect(cornerRadius: 20))
+                        .contentShape(.rect(cornerRadius: 20))
+                    }
+                    .buttonStyle(GhostTileButtonStyle(cornerRadius: 20))
+                }
+            }
+            .padding(24)
+            .frame(maxWidth: 1320)
+            .frame(maxWidth: .infinity)
+        }
+        .focusSection()
+    }
+    #endif
 
     private struct MotionConfiguration: Equatable {
         let size: CGSize
@@ -163,11 +199,7 @@ struct PersonalChannelIdeasView: View {
     }
 
     private func bubble(_ idea: PersonalChannelIdea, diameter: CGFloat) -> some View {
-        let isSelected = selected.contains(idea)
-        return Button {
-            if isSelected { selected.remove(idea) }
-            else if selected.count < 3 { selected.insert(idea) }
-        } label: {
+        ideaButton(idea) { isSelected in
             let label = VStack(spacing: diameter * 0.034) {
                 Image(systemName: isSelected ? "checkmark.circle.fill" : idea.symbol)
                     .font(.system(size: diameter * 0.18, weight: .semibold))
@@ -196,6 +228,17 @@ struct PersonalChannelIdeasView: View {
             .contentShape(Circle())
         }
         .buttonStyle(.plain)
+    }
+
+    private func ideaButton<Label: View>(_ idea: PersonalChannelIdea,
+                                        @ViewBuilder label: (Bool) -> Label) -> some View {
+        let isSelected = selected.contains(idea)
+        return Button {
+            if isSelected { selected.remove(idea) }
+            else if selected.count < 3 { selected.insert(idea) }
+        } label: {
+            label(isSelected)
+        }
         .disabled(!isSelected && selected.count == 3)
         .accessibilityLabel(idea.title)
         .accessibilityAddTraits(isSelected ? .isSelected : [])

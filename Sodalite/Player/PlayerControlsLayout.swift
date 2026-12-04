@@ -18,7 +18,12 @@ enum PlayerControlGroup: String, CaseIterable, Codable, Sendable {
     var defaultControls: [PlayerControl] {
         switch self {
         case .transport: [.restart, .episodes, .chapters, .audio, .subtitles, .quality, .speed, .picture, .upscaling, .pip, .stats]
-        case .live: [.audio, .subtitles, .upscaling, .pip, .multiview, .stats]
+        case .live:
+            #if os(tvOS)
+            [.audio, .subtitles, .picture, .upscaling, .pip, .multiview, .stats]
+            #else
+            [.audio, .subtitles, .upscaling, .pip, .multiview, .stats]
+            #endif
         case .topBar: [.rotationLock, .childLock, .airPlay]
         case .gestures: [.brightnessSwipe, .volumeSwipe]
         }

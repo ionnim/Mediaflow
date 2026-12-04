@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// A combined-Home server applies the policy of the account Sodalite uses there, not the server
 /// default (Sodalite#202 round 3).

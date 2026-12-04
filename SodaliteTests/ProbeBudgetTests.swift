@@ -1,5 +1,5 @@
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// #68: Sodalite caps the engine's open-time routing-probe budget for SIZED server-file direct-play /
 /// direct-stream sources (original container, sparse PGS tail), never for transcode. #31: live / infinite /

@@ -1,7 +1,7 @@
 import Testing
 import Foundation
 import AetherEngine
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#152: the format badge had no lifetime of its own, it borrowed the transport's.
 ///

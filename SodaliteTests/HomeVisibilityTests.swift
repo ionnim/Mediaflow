@@ -1,5 +1,5 @@
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// BRW-201 / BRW-R205: one definition of "Home is not the screen".
 @MainActor

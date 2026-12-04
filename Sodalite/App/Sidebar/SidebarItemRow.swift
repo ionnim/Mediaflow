@@ -15,8 +15,8 @@ struct SidebarItemRow: View {
     @FocusState.Binding var focus: SidebarFocus?
     let onSelect: () -> Void
 
-    @Environment(\.appearanceTheme) private var appearanceTheme
     @Environment(\.appState) private var appState
+    @State private var focusAcquiredAt: Date?
 
     private var isFocused: Bool { focus == .item(tab) }
 
@@ -24,11 +24,31 @@ struct SidebarItemRow: View {
         .resolve(isFocused: isFocused, isSelected: isSelected)
     }
 
-    private var iconColor: Color {
-        state.usesAccentIcon ? appearanceTheme.palette.control.color : state.iconFallbackColor
+    var body: some View {
+        Button {
+            guard let focusAcquiredAt,
+                  Date().timeIntervalSince(focusAcquiredAt) >= StableTapModifier.stableFocusWindow else { return }
+            onSelect()
+        } label: {
+            surface
+        }
+        .buttonStyle(BareButtonStyle())
+        // A collapsed rail accepts focus through its selected row, regardless of the entry point.
+        .disabled(!isExpanded && !isSelected)
+        .focused($focus, equals: .item(tab))
+        .onAppear {
+            if isFocused { focusAcquiredAt = Date() }
+        }
+        .onChange(of: isFocused) { _, isFocused in
+            focusAcquiredAt = isFocused ? Date() : nil
+        }
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityIdentifier(tab.accessibilityIdentifier)
+        .animation(.easeInOut(duration: 0.2), value: state)
     }
 
-    var body: some View {
+    private var surface: some View {
         HStack(spacing: 0) {
             if tab == .profiles, let user = appState.activeUser {
                 SidebarProfileAvatar(user: user, state: state)
@@ -39,7 +59,7 @@ struct SidebarItemRow: View {
                 Image(systemName: tab.systemImage)
                     .symbolRenderingMode(.monochrome)
                     .font(.system(size: SidebarMetrics.iconSize))
-                    .foregroundStyle(iconColor)
+                    .foregroundStyle(state.labelColor)
                     .frame(width: SidebarMetrics.iconColumn)
             }
             SidebarRevealedLabel(isExpanded: isExpanded) {
@@ -62,16 +82,7 @@ struct SidebarItemRow: View {
             RoundedRectangle(cornerRadius: SidebarMetrics.cornerRadius)
                 .fill(state.fill)
         )
-        // Only the selected row is reachable while the rail is cold. Focus arriving from the content
-        // lands geometrically, so anything else here means the viewer sees it land on the wrong row
-        // and jump. Correcting it afterwards is visible as a blink; refusing it is not.
-        .focusableSurface(isExpanded || isSelected)
-        .focused($focus, equals: .item(tab))
-        // The house helper for a Select press on a focusable row, focus-gated like every other one.
-        .stableTap(isFocused: isFocused) {
-            onSelect()
-        }
-        .animation(.easeInOut(duration: 0.2), value: state)
+        .contentShape(.rect(cornerRadius: SidebarMetrics.cornerRadius))
     }
 
     private var label: Text {

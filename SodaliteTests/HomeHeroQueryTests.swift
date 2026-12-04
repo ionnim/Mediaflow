@@ -1,5 +1,5 @@
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// What each banner mode asks the server for. Recently Added showed titles the viewer had already
 /// watched, which made the banner look stale (Sodalite#246).

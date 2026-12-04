@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The decision the user is asked for, and the one place it is asked.
 ///

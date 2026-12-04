@@ -1,5 +1,5 @@
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Resume fraction for a Top Shelf cell. Jellyfin gives us a percentage on resume items and
 /// raw ticks everywhere else; nil means "draw no bar", which is not the same as 0.

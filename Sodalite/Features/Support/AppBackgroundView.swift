@@ -17,7 +17,7 @@ struct AppBackgroundView: View {
 extension BackgroundStyle {
     var mobileSurface: Color {
         switch self {
-        case .graphiteGlass: Color(uiColor: .secondarySystemGroupedBackground)
+        case .graphiteGlass: Color.Theme.mobilePageBackground(light: .secondarySystemGroupedBackground)
         case .oledBlack: .black
         }
     }

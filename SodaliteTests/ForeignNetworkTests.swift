@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// A phone on a Wi-Fi its server does not live on, the reported case being a car's CarPlay Wi-Fi.
 /// The claim "you are on the wrong network" may only be made where it cannot be the home network

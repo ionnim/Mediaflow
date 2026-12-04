@@ -1,7 +1,7 @@
 import Testing
 import Foundation
 import AetherEngine
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Per-session player state is cleared in one place, and a task that outlives its session drops its
 /// answer. Audit 2026-11-17 PCORE-203..206, R202, R204.

@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The automatic-subtitle rule ("your audio is not in your language, so here are subtitles") must
 /// treat an untagged audio track as unknown, not as foreign. Live HLS audio renditions carry no

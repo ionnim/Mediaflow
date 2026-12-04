@@ -1,5 +1,5 @@
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#234: every reload reparses the whole growing script, so events far ahead of the
 /// playhead wait in the builder instead of costing a parse every 5 s.

@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The sink used to stop writing at its cap, which kept the oldest lines and dropped the newest: the
 /// ones next to the symptom a reporter turned it on for. It now rotates into two halves. Driven through

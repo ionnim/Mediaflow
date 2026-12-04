@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// A server record travels as a whole payload with one record-level stamp, and that stamp says when
 /// a device last WROTE, not what it last LEARNED. A device that slept through a URL edit therefore

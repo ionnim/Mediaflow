@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 struct LiveZapInputTests {
     private func act(_ key: LiveZapInput.Key, live: Bool = true, controls: Bool = false,

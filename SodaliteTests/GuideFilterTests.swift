@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The guide's channel filters are the one place where a wrong query name fails silently: the
 /// server ignores an unknown parameter and returns everything, which reads as "the filter does

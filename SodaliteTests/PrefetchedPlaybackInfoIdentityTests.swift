@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// A PlaybackInfo response describes ONE item. Handed to a different one it builds
 /// `/Videos/{other}/stream.mkv?MediaSourceId={this}`, and Jellyfin answers that pair with HTTP 400

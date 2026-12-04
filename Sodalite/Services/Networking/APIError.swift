@@ -51,7 +51,7 @@ enum APIError: LocalizedError, Sendable {
         case .localNetworkDenied:
             String(
                 localized: "error.localNetworkDenied",
-                defaultValue: "Local Network access is turned off for Sodalite"
+                defaultValue: "Local Network access is turned off for Mediaflow"
             )
         case .timeout:
             String(localized: "error.timeout", defaultValue: "Request timed out")

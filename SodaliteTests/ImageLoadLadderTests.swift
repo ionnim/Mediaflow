@@ -1,6 +1,6 @@
 import Testing
 import UIKit
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#123 round 3. A device log showed one "payload stops short" line per logo where the
 /// ladder should have written three, so the question is whether the ladder runs to its end at all.

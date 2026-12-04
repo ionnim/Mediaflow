@@ -8,7 +8,7 @@ protocol SeerrDiscoverServiceProtocol: Sendable {
     func trending(page: Int) async throws -> SeerrDiscoverResult
     func popularMovies(page: Int) async throws -> SeerrDiscoverResult
     func popularTV(page: Int) async throws -> SeerrDiscoverResult
-    func upcomingMovies(page: Int) async throws -> SeerrDiscoverResult
+    func upcomingMovies(page: Int, language: String?) async throws -> SeerrDiscoverResult
     func upcomingTV(page: Int) async throws -> SeerrDiscoverResult
     func moviesByGenre(genreID: Int, page: Int) async throws -> SeerrDiscoverResult
     func tvByGenre(genreID: Int, page: Int) async throws -> SeerrDiscoverResult
@@ -24,6 +24,10 @@ protocol SeerrDiscoverServiceProtocol: Sendable {
 }
 
 extension SeerrDiscoverServiceProtocol {
+    func upcomingMovies(page: Int) async throws -> SeerrDiscoverResult {
+        try await upcomingMovies(page: page, language: nil)
+    }
+
     /// Fans out the first `pageCount` pages of both movie + TV watch-provider endpoints for `(providerID, region)` into one TMDB-id set; shared by every smart streaming-provider tile. Per-call errors are swallowed (empty union contribution) so one failed page doesn't poison the resolve; "failed" vs "really empty" is indistinguishable and fine here.
     ///
     /// Keys carry the same `"movie-\(id)"` / `"tv-\(id)"` prefix as `SeerrMedia.stableKey`: TMDB
@@ -108,9 +112,9 @@ final class SeerrDiscoverService: SeerrDiscoverServiceProtocol {
         )
     }
 
-    func upcomingMovies(page: Int = 1) async throws -> SeerrDiscoverResult {
+    func upcomingMovies(page: Int = 1, language: String? = nil) async throws -> SeerrDiscoverResult {
         try await client.request(
-            endpoint: SeerrEndpoint.discoverUpcomingMovies(page: page),
+            endpoint: SeerrEndpoint.discoverUpcomingMovies(page: page, language: language),
             responseType: SeerrDiscoverResult.self
         )
     }

@@ -10,7 +10,7 @@ import SwiftUI
 /// landscape it reports compact width, exactly what every smaller iPhone reports there. That path
 /// is the one already tuned for the landscape phone. iPad, Mac and tvOS are untouched.
 ///
-/// Applied at each SwiftUI root (`SodaliteApp`, the player overlay host), since a
+/// Applied at each SwiftUI root (`MediaflowApp`, the player overlay host), since a
 /// `UIHostingController` starts from its own traits rather than the app's environment.
 struct PhoneLandscapeSizeClass: ViewModifier {
     @Environment(\.horizontalSizeClass) private var hSizeClass

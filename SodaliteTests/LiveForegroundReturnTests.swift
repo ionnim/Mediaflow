@@ -1,7 +1,7 @@
 import Testing
 import Foundation
 import AetherEngine
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#104: turning the television off and on left the channel behind live, with no way back to
 /// it. A suspended app reads nothing, so a live session that was playing when it went away returns

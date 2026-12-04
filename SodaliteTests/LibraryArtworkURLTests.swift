@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#84. The My Media tile paints the library's own artwork and only falls back to the
 /// generic icon when the server has none, so what these pin is the fallback order: a library with

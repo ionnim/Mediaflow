@@ -1,7 +1,7 @@
 import Testing
 import Foundation
 import Darwin
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The half of Sodalite#148 that `LogExportSessionTests` cannot reach: a real listening socket, a real
 /// client connecting to it from outside the app, and the bytes that come back.

@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The shared Live TV line-up (audit LTM-R203) and the two fixes that ride on it: a revalidating
 /// genre or category match never empties the grid (LTM-203), and the channel list's schedule window

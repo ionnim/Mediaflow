@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#79: the pills a poster shows. Resolution comes from the item-level Width/Height that
 /// every card query now carries; dynamic range and spatial audio only exist once MediaStreams have

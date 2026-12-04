@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// LTM-205: Previous decides on the track being loaded, not on the outgoing track's clock.
 struct MusicPreviousActionTests {

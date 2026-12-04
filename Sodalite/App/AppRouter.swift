@@ -1,6 +1,4 @@
 import SwiftUI
-import os.log
-
 
 struct AppRouter: View {
     @Environment(\.appState) private var appState
@@ -18,18 +16,7 @@ struct AppRouter: View {
     /// Non-nil while the launch-time profile picker is armed. Picking a profile flips isAuthenticated=true which hides it.
     @State private var launchPickerServer: JellyfinServer?
 
-    /// ContinuousClock (keeps counting through device sleep) instant of the last .background
-    /// entry; consumed on return to .active by consumeBackgroundInstant (issue #41). On tvOS the
-    /// .inactive entry stamps it too: the screensaver never reaches .background.
-    @State private var lastBackgroundedAt: ContinuousClock.Instant?
-    /// Whether the trip stamped above reached .background, or only the screensaver's .inactive.
-    @State private var tripReachedBackground = false
-    /// Set while a due reprompt waits for the paused player or my-requests panel it closed to leave
-    /// the screen.
-    @State private var repromptAwaitsDismissal = false
-    /// Non-nil while the who's-watching cover is up: which server's profiles it offers and why it was
-    /// raised (the periodic reprompt for the active server, or a switch to a server this device holds
-    /// no resumable session for, Sodalite#74).
+    /// Profile chooser for the active server or a server with no resumable session.
     @State private var profileCover: ProfileCoverRequest?
 
     private struct ProfileCoverRequest: Identifiable {
@@ -48,8 +35,6 @@ struct AppRouter: View {
 
     /// Drives the WhatsNew fullScreenCover after the splash on a release-boundary launch; dismiss callback stamps the version seen.
     @State private var showWhatsNew = false
-    /// A reprompt that came due while What's New was up; armed once it closes (R-LIFECYCLE-8).
-    @State private var repromptDeferredByWhatsNew: (at: ContinuousClock.Instant, reachedBackground: Bool)?
 
     /// Last requestContentReload this view answered. `.task(id:)` re-fires with the same id on every
     /// reappear, and re-running the session refresh on each modal dismissal would be pointless traffic.
@@ -96,28 +81,9 @@ struct AppRouter: View {
         profileCover == nil && dependencies.parentalGate.presenterStack.isEmpty
     }
 
-    /// True while the who's-watching reprompt is up. A deep link or Continue Watching request waits
-    /// behind it and resolves for whoever it lets in: it used to drop the cover, and the link that
-    /// opened the app became a way past an entry-locked profile's only gate.
-    private var repromptHolds: Bool { profileCover?.context == .reprompt || repromptAwaitsDismissal }
-
-    /// A profile picker or PIN entry is up or may come due. The my-requests panel waits behind it,
-    /// because its events belong to whoever it lets in, and steps aside unread when one comes due over
-    /// it. A time away not yet weighed counts, so the panel neither stays up under the tvOS
-    /// screensaver nor shows on return ahead of the reprompt decision.
+    /// Keep a profile's request panel behind the profile picker or PIN entry.
     private var profileLocked: Bool {
-        profileCover != nil || repromptAwaitsDismissal || lastBackgroundedAt != nil
-            || dependencies.parentalGate.activeRequest != nil
-    }
-
-    private struct PendingLink: Equatable {
-        let itemID: String?
-        let held: Bool
-    }
-
-    private struct PendingContinueWatching: Equatable {
-        let requested: Bool
-        let held: Bool
+        profileCover != nil || dependencies.parentalGate.activeRequest != nil
     }
 
     /// Refresh the pending-approval count and, on iOS, keep the app-icon badge + notifications in sync.
@@ -245,16 +211,10 @@ struct AppRouter: View {
         // The lifecycle runs off UIApplication's notifications, not scenePhase: a player (or any UIKit
         // fullScreen modal) over the router makes it disappear, and a disappeared view gets no
         // .task(id: scenePhase) or .onChange(of: scenePhase) at all, while .onReceive still fires.
-        // Driven by scenePhase, the shield went up on the way out and never came down (Sodalite#237).
         #if os(macOS)
         .task(id: scenePhase) { handleLifecycle(scenePhase) }
         #else
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
-            handleLifecycle(.inactive)
-        }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
-            // Synchronous on the way out, so the shield is in the snapshot the system takes next.
-            raisePrivacyShieldIfRepromptPossible()
             handleLifecycle(.background)
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
@@ -292,11 +252,10 @@ struct AppRouter: View {
             }
             await refreshSessionAfterOutage()
         }
-        // Keyed on the hold too, so a link parked behind the reprompt resolves once it closes.
-        .task(id: PendingLink(itemID: appState.pendingDeepLinkItemID, held: repromptHolds)) {
+        .task(id: appState.pendingDeepLinkItemID) {
             await resolvePendingDeepLink()
         }
-        .task(id: PendingContinueWatching(requested: appState.requestContinueWatching, held: repromptHolds)) {
+        .task(id: appState.requestContinueWatching) {
             await resolveContinueWatchingRequest()
         }
         // A switch to a server this device holds no resumable session for (Sodalite#74). Nothing was
@@ -399,10 +358,6 @@ struct AppRouter: View {
                 WhatsNewView(entry: entry) {
                     ChangelogPreferences.markCurrentSeen()
                     showWhatsNew = false
-                    if let trip = repromptDeferredByWhatsNew {
-                        repromptDeferredByWhatsNew = nil
-                        maybeRequestProfileReprompt(backgroundedAt: trip.at, reachedBackground: trip.reachedBackground)
-                    }
                 }
                 .themedPresentationBackground()
             }
@@ -425,13 +380,6 @@ struct AppRouter: View {
                 onFinished: { profileCover = nil }
             )
             .themedPresentationBackground()
-            // Menu would close the reprompt as "continue as current" without the entry lock's PIN.
-            // The picker routes that press through its gated select instead.
-            .interactiveDismissDisabled(cover.context == .reprompt)
-            #if !os(macOS)
-            // Held past the cover's slide-in, so the page it closed never shows.
-            .onAppear { PrivacyShield.lower(after: .milliseconds(400)) }
-            #endif
             // The AppRouter-level PIN cover can't stack on this cover (one cover per host view),
             // so the gate presents from inside while this one is up.
             .fullScreenCoverCompat(item: Binding(
@@ -443,8 +391,7 @@ struct AppRouter: View {
                 }
             }
         }
-        // iOS profile badge: the picker as a cover, opened on purpose (context .chooser). Never over
-        // a sibling cover, the same rule the reprompt follows.
+        // The profile badge opens the chooser when its presentation host is available.
         .onChange(of: appState.requestProfilePicker) { _, requested in
             guard requested else { return }
             appState.requestProfilePicker = false
@@ -466,8 +413,6 @@ struct AppRouter: View {
     /// Feeds the active user's first Resume item through the deep-link channel. Triggered by ContinueWatchingIntent; the intent stays trivial to respect tvOS-Siri's "no async work" voice-invocation policy.
     private func resolveContinueWatchingRequest() async {
         guard appState.requestContinueWatching else { return }
-        // Left armed: the task re-fires when the reprompt closes and asks for the profile it let in.
-        guard !holdForReprompt() else { return }
 
         // Cold-launch wait (Siri may hand control before restoreSession finishes), 8s cap so a fresh install / picker doesn't poll for the process lifetime and pop a sheet minutes later.
         let waitDeadline = Date().addingTimeInterval(8)
@@ -533,8 +478,6 @@ struct AppRouter: View {
             appState.isResolvingDeepLink = false
             return
         }
-        // The pending id stays: this task re-fires when the reprompt closes, for the profile it let in.
-        guard !holdForReprompt() else { return }
         if appState.isMyRequestsPanelPresented {
             // Same host: the detail cover cannot land until the panel's own dismissal has finished.
             appState.isMyRequestsPanelPresented = false
@@ -544,7 +487,7 @@ struct AppRouter: View {
         // Dismiss any active player before the new sheet (TopShelf often fires over a backgrounded paused player, else its modal stays on top of the new cover). Two-step: (1) bump requestPlayerDismissal so detail views flip showPlayer (keeps the binding path consistent on return); (2) walk the modal chain to dismiss PlayerHostController directly, since binding-driven dismiss proved unreliable across scene-foreground.
         // A deep link is deliberate navigation: drop a server-switch cover (abandon the pending
         // switch) and cancel any PIN challenge started from it, else its continuation later runs a
-        // stale switch. The reprompt never gets here, see holdForReprompt.
+        // stale switch.
         if profileCover != nil {
             profileCover = nil
             if dependencies.parentalGate.activeRequest != nil {
@@ -590,33 +533,16 @@ struct AppRouter: View {
     private func handleLifecycle(_ phase: ScenePhase) {
         if phase == .background {
             #if os(tvOS)
-            if lastBackgroundedAt == nil { lastBackgroundedAt = ContinuousClock().now }
             TopShelfRefresher.refreshBeforeSuspension()
-            #else
-            lastBackgroundedAt = ContinuousClock().now
-            #endif
-            tripReachedBackground = true
-            #if os(iOS)
+            #elseif os(iOS)
             // Queue the next background poll when leaving the foreground, only while opted in.
             if dependencies.seerrNotificationPreferences.notifyPendingRequests {
                 PendingRequestsBackgroundRefresh.schedule()
             }
             #endif
         }
-        #if os(tvOS)
-        if phase == .inactive, lastBackgroundedAt == nil {
-            lastBackgroundedAt = ContinuousClock().now
-            tripReachedBackground = false
-        }
-        #endif
         guard phase == .active else { return }
         runForegroundWork()
-        consumeBackgroundInstant()
-        #if !os(macOS)
-        // A due reprompt lowers it once the picker is up, see the profile cover. The late lower
-        // is the backstop for a cover that never lands, which would leave the app unseeable.
-        if !repromptHolds { PrivacyShield.lower() } else { PrivacyShield.lower(after: .seconds(3)) }
-        #endif
     }
 
     /// What a return to the front refreshes: the Catalog badge, CloudKit, the live-stream sweep and
@@ -635,116 +561,6 @@ struct AppRouter: View {
             #if os(iOS)
             dependencies.scheduleRouteResolve()
             #endif
-        }
-    }
-
-    /// Consumed on every .active entry and by a deep link that got here first: the URL and the
-    /// phase change arrive in either order, and the link must not be resolved ahead of the reprompt
-    /// the same return to the app is due.
-    private func consumeBackgroundInstant() {
-        let backgroundedAt = lastBackgroundedAt
-        let reachedBackground = tripReachedBackground
-        lastBackgroundedAt = nil
-        tripReachedBackground = false
-        // Skip until the initial restore has run, so a cold launch does not re-prompt on top of it.
-        guard hasRestored else { return }
-        maybeRequestProfileReprompt(backgroundedAt: backgroundedAt, reachedBackground: reachedBackground)
-    }
-
-    #if !os(macOS)
-    private func raisePrivacyShieldIfRepromptPossible() {
-        guard hasRestored, let server = appState.activeServer else { return }
-        let possible = ProfileRepromptPolicy.canReprompt(
-            interval: dependencies.authPreferences.profileReprompt,
-            launchBehavior: dependencies.authPreferences.launchBehavior,
-            isAuthenticated: appState.isAuthenticated,
-            rememberedCount: dependencies.listRememberedUsers(serverID: server.id).count
-        )
-        guard possible else { return }
-        PrivacyShield.raise()
-    }
-    #endif
-
-    /// Whether a deep link or Continue Watching request has to wait for the reprompt.
-    private func holdForReprompt() -> Bool {
-        if lastBackgroundedAt != nil { consumeBackgroundInstant() }
-        return repromptHolds
-    }
-
-    /// Only decides whether to arm the cover; `consumeBackgroundInstant` owns the instant.
-    private func maybeRequestProfileReprompt(backgroundedAt: ContinuousClock.Instant?, reachedBackground: Bool) {
-        guard let backgroundedAt else { return }
-        // Never arm over a sibling cover (one fullScreenCover per host view). Detail covers, the
-        // music player, the player and a dismissable profile cover are closed first below instead of
-        // skipping, else the instant is spent and the next viewer lands in this profile (SHELL-202).
-        guard profileCover?.context != .reprompt, !repromptAwaitsDismissal else { return }
-        guard let server = appState.activeServer else { return }
-        let should = ProfileRepromptPolicy.shouldReprompt(
-            elapsed: backgroundedAt.duration(to: ContinuousClock().now),
-            interval: dependencies.authPreferences.profileReprompt,
-            launchBehavior: dependencies.authPreferences.launchBehavior,
-            isAuthenticated: appState.isAuthenticated,
-            rememberedCount: dependencies.listRememberedUsers(serverID: server.id).count,
-            isPlaybackRunning: PlayerModalPresence.isPlaybackRunning,
-            tvUserChanged: false,
-            wasBackgrounded: reachedBackground
-        )
-        guard should else { return }
-        if showWhatsNew {
-            repromptDeferredByWhatsNew = (backgroundedAt, reachedBackground)
-            return
-        }
-        let playerUp = PlayerModalPresence.isPlayerActive
-        let panelUp = appState.isMyRequestsPanelPresented
-        let plan = ProfileRepromptPolicy.coverPlan(
-            playerUp: playerUp, panelUp: panelUp,
-            detailCoverUp: deepLinkPresentation != nil || !nowPlaying.routerPresents,
-            musicPlayerUp: nowPlaying.isPresented, whatsNewUp: showWhatsNew,
-            repromptCoverUp: profileCover?.context == .reprompt,
-            otherProfileCoverUp: profileCover != nil && profileCover?.context != .reprompt,
-            awaitsDismissal: repromptAwaitsDismissal)
-        guard case .closeThenArm(let closePlayer, let closeRouterCovers, let closeProfileCover) = plan else {
-            if plan == .armNow { profileCover = ProfileCoverRequest(server: server, context: .reprompt) }
-            return
-        }
-        // Setting this closes the panel unread through `profileLocked`.
-        repromptAwaitsDismissal = true
-        if closeProfileCover {
-            profileCover = nil
-            if dependencies.parentalGate.activeRequest != nil {
-                dependencies.parentalGate.resolve(false)
-            }
-        }
-        if closePlayer {
-            // A paused player left open would hand the next viewer this profile's title and library.
-            // Closed the way a deep link closes it, so the stop report saves the position.
-            appState.requestPlayerDismissal &+= 1
-            PlayerModalDismisser.dismissActive(logPrefix: "[Reprompt]")
-        }
-        Task { @MainActor in
-            // Same settles as the deep-link path: a cover presented mid-dismiss never lands, and the
-            // player has to be gone before the cover under it is dismissed (R-LIFECYCLE-2).
-            if closePlayer { try? await Task.sleep(for: .milliseconds(250)) }
-            if closeRouterCovers {
-                deepLinkPresentation = nil
-                nowPlaying.dismiss()
-                NotificationCenter.default.post(name: .closeDetailCoversForReprompt, object: nil)
-            }
-            if closeRouterCovers || panelUp || closeProfileCover {
-                try? await Task.sleep(for: .milliseconds(450))
-            } else {
-                try? await Task.sleep(for: .milliseconds(250))
-            }
-            repromptAwaitsDismissal = false
-            guard profileCover == nil, deepLinkPresentation == nil, !nowPlaying.isPresented,
-                  let server = appState.activeServer
-            else {
-                #if !os(macOS)
-                PrivacyShield.lower()
-                #endif
-                return
-            }
-            profileCover = ProfileCoverRequest(server: server, context: .reprompt)
         }
     }
 

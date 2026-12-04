@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The audio delay is one device value in milliseconds (AetherEngine#464): Settings picks it from
 /// `choices`, the player's audio menu steps it, and both land on the same 25 ms grid.

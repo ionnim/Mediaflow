@@ -432,8 +432,12 @@ struct MovieDetailView: View {
                 secondaryActionButtons(vm: vm)
             } trailing: {
                 #if os(iOS)
-                DetailReviewsButton(item: vm.item, session: session, hasFullDetail: vm.hasFullDetail,
+                DetailReviewsButton(item: vm.item, hasFullDetail: vm.hasFullDetail,
                                     afterPlayback: $reviewPromptAfterPlayback, artworkGlass: .icon)
+                #elseif os(tvOS)
+                DetailReviewsButton(item: vm.item, hasFullDetail: vm.hasFullDetail,
+                                    artworkGlass: .icon, onDismiss: { focusedAction = .review })
+                    .focused($focusedAction, equals: .review)
                 #endif
             }
         } metadata: {
@@ -480,6 +484,11 @@ struct MovieDetailView: View {
                     .readsPersonDirectory(session: session, userID: sessionUserID) { castDirectory = $0 }
             }
 
+            #if os(iOS)
+            TitleReviewsSection(item: vm.item, title: title, backdrop: vm.backdropURL(for: vm.item),
+                                poster: vm.heroPosterURL(for: vm.item))
+            #endif
+
             TitleDetailAbout(title: title, isSeries: false, genres: vm.item.displayGenres,
                              synopsis: isSynopsisVeiled(vm: vm) ? nil : vm.item.overview,
                              facts: techFacts(vm: vm), ratings: RatingDisplay.resolve(
@@ -487,6 +496,9 @@ struct MovieDetailView: View {
                              ), onOpen: { openMoreDetails(vm: vm) })
         }
         .modifier(TitleDetailLocalRating(item: vm.item, session: session))
+        #if os(iOS) || os(tvOS)
+        .modifier(TitleDetailReviews(item: vm.hasFullDetail ? vm.item : nil, session: session))
+        #endif
     }
 
     /// The file the probe would open. Keyed on the resolved source rather than on `hasFullDetail`,

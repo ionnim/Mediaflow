@@ -1,5 +1,5 @@
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The three states the detail header's title slot has to tell apart (Sodalite#125). A plain Bool
 /// collapsed "the snapshot says there is no logo" into "the snapshot has not said yet", and the

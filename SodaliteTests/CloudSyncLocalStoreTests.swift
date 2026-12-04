@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// In-memory KeychainServiceProtocol so the container round-trips without SecItem.
 nonisolated final class InMemoryKeychain: KeychainServiceProtocol, @unchecked Sendable {

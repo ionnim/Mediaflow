@@ -1,7 +1,7 @@
 import Testing
 import Foundation
 import AetherEngine
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The live launcher, the tile factory and the Mac launcher build their view model from one place.
 /// Audit 2026-11-17 PHOST-R204.

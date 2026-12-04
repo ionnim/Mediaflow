@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The two-phase merge contract is shared by the live grid and the precompute pass that writes FilterCache, so they cannot silently drift.
 @MainActor

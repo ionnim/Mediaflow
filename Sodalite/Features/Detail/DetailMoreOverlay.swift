@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 func titleDetailSummary(for item: JellyfinItem) -> [String] {
     let runtime = item.runTimeTicks.flatMap { $0 > 0 ? $0.ticksToDurationDisplay : nil }
@@ -102,6 +105,11 @@ struct TitleDetailAbout: View {
     @Environment(\.dependencies) private var dependencies
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.titleDetailLocalScore) private var localScore
+    #if os(iOS)
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .body) private var tabletCardHeight: CGFloat = 178
+    @ScaledMetric(relativeTo: .body) private var tabletScoreWidth: CGFloat = 120
+    #endif
 
     private var metrics: LayoutMetrics { LayoutMetrics.current(sizeClass) }
 
@@ -111,15 +119,18 @@ struct TitleDetailAbout: View {
                 MediaRowHeading(title: Text(isSeries ? "detail.title.aboutSeries" : "detail.title.aboutMovie"),
                                 subtitle: "detail.title.about.subtitle")
                     .padding(.horizontal, metrics.rowInset)
-                synopsisCard
-                    .padding(.horizontal, metrics.rowInset)
-
-                if showsScores {
-                    RowScrollView(leading: metrics.rowInset, trailing: metrics.rowInset, vertical: 3) {
-                        scoreCards
+                #if os(iOS)
+                if UIDevice.current.userInterfaceIdiom == .pad && !dynamicTypeSize.isAccessibilitySize {
+                    ViewThatFits(in: .horizontal) {
+                        tabletOverview
+                        stackedOverview
                     }
-                    .focusSectionCompat()
+                } else {
+                    stackedOverview
                 }
+                #else
+                stackedOverview
+                #endif
             }
 
             if !facts.sections.isEmpty {
@@ -129,35 +140,65 @@ struct TitleDetailAbout: View {
         }
     }
 
+    private var stackedOverview: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            synopsisCard()
+                .padding(.horizontal, metrics.rowInset)
+            if showsScores {
+                RowScrollView(leading: metrics.rowInset, trailing: metrics.rowInset, vertical: 3) {
+                    scoreCards()
+                }
+                .focusSectionCompat()
+            }
+        }
+    }
+
+    #if os(iOS)
+    private var tabletOverview: some View {
+        HStack(alignment: .top, spacing: metrics.itemSpacing) {
+            synopsisCard(height: tabletCardHeight)
+                .frame(minWidth: 300, idealWidth: 300, maxWidth: .infinity, alignment: .leading)
+            if showsScores {
+                scoreCards(width: tabletScoreWidth, height: tabletCardHeight)
+            }
+        }
+        .padding(.horizontal, metrics.rowInset)
+    }
+    #endif
+
     private var showsScores: Bool {
         (dependencies.appearancePreferences.showCriticRating && ratings.rottenTomatoes != nil)
             || (dependencies.appearancePreferences.showCommunityRating
                 && (ratings.tmdb != nil || ratings.imdb != nil || ratings.community != nil || localScore != nil))
     }
 
-    private var scoreCards: some View {
+    private func scoreCards(width: CGFloat? = nil, height: CGFloat? = nil) -> some View {
         HStack(spacing: metrics.itemSpacing) {
             if let score = ratings.rottenTomatoes, dependencies.appearancePreferences.showCriticRating {
-                scoreCard(label: Text(verbatim: "Rotten Tomatoes")) { RottenTomatoesLabel(score: score) }
+                scoreCard(label: Text(verbatim: "Rotten Tomatoes"), width: width, height: height) {
+                    RottenTomatoesLabel(score: score)
+                }
             }
             if dependencies.appearancePreferences.showCommunityRating {
                 if let score = ratings.tmdb {
-                    scoreCard(label: Text(verbatim: "TMDB")) { scoreText(score) }
+                    scoreCard(label: Text(verbatim: "TMDB"), width: width, height: height) { scoreText(score) }
                 }
                 if let score = ratings.imdb {
-                    scoreCard(label: Text(verbatim: "IMDb")) { scoreText(score) }
+                    scoreCard(label: Text(verbatim: "IMDb"), width: width, height: height) { scoreText(score) }
                 }
                 if let score = ratings.community {
-                    scoreCard(label: Text("detail.title.libraryRating")) { StarScoreLabel(score: score) }
+                    scoreCard(label: Text("detail.title.libraryRating"), width: width, height: height) {
+                        StarScoreLabel(score: score)
+                    }
                 }
                 if let score = localScore {
-                    scoreCard(label: Text("detail.title.localRating")) { scoreText(score) }
+                    scoreCard(label: Text("detail.title.localRating"), width: width, height: height) { scoreText(score) }
                 }
             }
         }
     }
 
-    private var synopsisCard: some View {
+    private func synopsisCard(height: CGFloat? = nil) -> some View {
         FocusableCard(action: onOpen, exposesButtonSemantics: true) { focused in
             VStack(alignment: .leading, spacing: 7) {
                 Text(verbatim: title).font(.headline).lineLimit(1)
@@ -169,18 +210,19 @@ struct TitleDetailAbout: View {
                 if let synopsis, !synopsis.isEmpty {
                     Text(verbatim: synopsis)
                         .font(.subheadline)
-                        .lineLimit(7)
+                        .lineLimit(height == nil ? 7 : 5)
                         .fixedSize(horizontal: false, vertical: true)
                         .foregroundStyle(Color.primary.opacity(0.8))
                 }
             }
             .padding(16)
-            .frame(maxWidth: 760, alignment: .topLeading)
+            .frame(maxWidth: height == nil ? 760 : .infinity, minHeight: height, alignment: .leading)
             .background(Color.Theme.titleDetailCardFill, in: .rect(cornerRadius: 14))
             .focusStroke(RoundedRectangle(cornerRadius: 14), isFocused: focused)
             .contentShape(Rectangle())
         }
         .accessibilityLabel(Text("detail.moreDetails"))
+        .accessibilityIdentifier("title-detail.synopsis-card")
     }
 
     private var cardHeight: CGFloat {
@@ -195,14 +237,23 @@ struct TitleDetailAbout: View {
         Text(score, format: .number.precision(.fractionLength(1)))
     }
 
-    private func scoreCard<Score: View>(label: Text, @ViewBuilder score: () -> Score) -> some View {
-        VStack(spacing: 8) {
-            score().font(.title3.bold())
-            label.font(.caption).foregroundStyle(.secondary)
+    private func scoreCard<Score: View>(label: Text, width: CGFloat?, height: CGFloat?,
+                                       @ViewBuilder score: () -> Score) -> some View {
+        let isTall = height != nil
+        let caption = label.font(isTall ? .subheadline.weight(.semibold) : .caption)
+            .foregroundStyle(.secondary)
+        return VStack(spacing: 8) {
+            if isTall { caption }
+            score()
+                .font(isTall ? .largeTitle.bold() : .title3.bold())
+                .lineLimit(1)
+                .minimumScaleFactor(0.65)
+            if !isTall { caption }
         }
-        .padding(.horizontal, 16)
+        .multilineTextAlignment(.center)
+        .padding(.horizontal, isTall ? 10 : 16)
         .frame(minWidth: 80)
-        .frame(height: cardHeight)
+        .frame(width: width, height: height ?? cardHeight)
         .background(Color.Theme.titleDetailCardFill, in: .rect(cornerRadius: 14))
         .accessibilityElement(children: .combine)
     }
@@ -211,7 +262,52 @@ struct TitleDetailAbout: View {
 struct TitleDetailFacts: View {
     let sections: [TechFacts.Section]
 
+    #if os(iOS)
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    #endif
+
     var body: some View {
+        #if os(iOS)
+        if UIDevice.current.userInterfaceIdiom == .pad && !dynamicTypeSize.isAccessibilitySize {
+            ViewThatFits(in: .horizontal) {
+                columnsRow(tabletColumns)
+                if tabletColumns.count == 3 {
+                    VStack(alignment: .leading, spacing: 28) {
+                        columnsRow(Array(tabletColumns.prefix(2)))
+                        sectionList(tabletColumns[2])
+                            .frame(idealWidth: 220, maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                sectionList(sections)
+            }
+        } else {
+            sectionList(sections)
+        }
+        #else
+        sectionList(sections)
+        #endif
+    }
+
+    #if os(iOS)
+    private var tabletColumns: [[TechFacts.Section]] {
+        let information = sections.filter { $0.id == "about" }
+        let languages = sections.filter { $0.id == "languages" }
+        let video = sections.filter { $0.id == "video" }
+        let remaining = sections.filter { $0.id != "about" && $0.id != "languages" && $0.id != "video" }
+        return [information, languages, video + remaining].filter { !$0.isEmpty }
+    }
+
+    private func columnsRow(_ columns: [[TechFacts.Section]]) -> some View {
+        HStack(alignment: .top, spacing: 26) {
+            ForEach(columns, id: \.first?.id) { column in
+                sectionList(column)
+                    .frame(minWidth: 210, idealWidth: 220, maxWidth: .infinity, alignment: .topLeading)
+            }
+        }
+    }
+    #endif
+
+    private func sectionList(_ sections: [TechFacts.Section]) -> some View {
         VStack(alignment: .leading, spacing: 22) {
             ForEach(sections) { section in
                 block(section.title) {

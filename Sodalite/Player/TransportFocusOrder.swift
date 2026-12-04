@@ -72,6 +72,7 @@ extension PlayerViewModel {
             switch control {
             case .audio where hasAudioTracks: order.append(.audioButton)
             case .subtitles where hasSubtitles: order.append(.subtitleButton)
+            case .picture: order.append(.pictureButton)
             case .upscaling where offersUpscaleToggle: order.append(.upscaleButton)
             case .pip where isPiPAvailable: order.append(.pipButton)
             case .multiview where offersMultiview: order.append(.multiviewButton)
@@ -92,7 +93,10 @@ extension PlayerViewModel {
     /// The VOD order for the current session, gated exactly as TransportBar renders. Reading the
     /// order instead of restating its gates is what keeps focus off a button that is not there.
     var transportFocusOrder: [ControlsFocus] {
-        Self.transportFocusOrder(
+        #if os(tvOS)
+        if isPlayingPreroll { return [] }
+        #endif
+        let order = Self.transportFocusOrder(
             controls: preferences.playerControls.visibleControls(in: .transport),
             hasSkippableSegment: activeSkipSegment != nil,
             hasNextEpisodePrompt: showNextEpisodeOverlay && nextEpisode != nil,
@@ -103,6 +107,11 @@ extension PlayerViewModel {
             hasQualityChoice: supportsQualityChoice,
             offersUpscaleToggle: upscaleToggleState != nil,
             isPiPAvailable: isPiPAvailable)
+        #if os(tvOS)
+        return [.detailsButton] + order
+        #else
+        return order
+        #endif
     }
 
     /// The live order for the current session, gated exactly as LiveTransportBar renders.

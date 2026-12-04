@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Home used to latch a config change into `needsReload` and consume it in `onAppear`. That works
 /// when Settings is a tab (tvOS: leaving it re-appears Home), but on iOS Settings is a sheet over the
@@ -59,6 +59,32 @@ struct HomeConfigReloadTests {
     /// Long enough for the debounce window plus the (service-stubbed) load to finish.
     private func waitForReload() async {
         try? await Task.sleep(for: .milliseconds(400))
+    }
+
+    @Test func mobileReloadPlansOnlyEnabledShelvesAndSeparatesNextUp() {
+        let serverID = "mobile-home-\(UUID().uuidString)"
+        let vm = HomeViewModel(libraryService: MockLibraryService(), imageService: JellyfinImageService(baseURLProvider: { nil }),
+                               userID: "u1", serverID: serverID, surface: .mobileHome)
+        HomeRowConfig.setMergeContinueWatchingNextUp(true, scope: vm.homeScope)
+        #expect(vm.mergesNextUp)
+        #expect(vm.plannedRows(from: vm.rowConfigs).map(\.type) == [.continueWatching, .recentlyAdded])
+
+        var layout = MobileHomeLayout()
+        let options = layout.options(libraries: []).map { option in
+            var changed = option
+            if [.row(.nextUp), .row(.favorites), .row(.genres), .row(.upcoming)].contains(option.section) {
+                changed.isEnabled = true
+            }
+            return changed
+        }
+        layout.update(options)
+        layout.save(scope: vm.homeScope)
+        vm.reloadConfig()
+
+        #expect(!vm.mergesNextUp)
+        let planned = vm.plannedRows(from: vm.rowConfigs)
+        #expect(planned.map(\.type) == [.continueWatching, .recentlyAdded, .nextUp, .favorites, .genres])
+        #expect(planned.first(where: { $0.type == .genres })?.isTag == true)
     }
 
     @Test func configChangeTriggersAReloadWithoutAnyOnAppear() async {

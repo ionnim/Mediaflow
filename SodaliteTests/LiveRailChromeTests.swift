@@ -1,7 +1,7 @@
 import Testing
 import SwiftUI
 import UIKit
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#104 round 2: the two findings from the device round that are about the rail's chrome
 /// rather than its geometry, pinned as numbers.

@@ -2,7 +2,7 @@ import Testing
 import Foundation
 import SwiftUI
 import UIKit
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#99 replaced a 10pt full-bleed bar with an inset capsule plus a remaining-time label.
 /// What is pinned here is the intent: the row is a fraction of the tier's poster width like every

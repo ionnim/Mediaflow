@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#221 retest on build 8: at a picked time, a fast swipe landed early in two ways. A
 /// program that visibly ended at the picked time beat the one starting at it, depending on seconds

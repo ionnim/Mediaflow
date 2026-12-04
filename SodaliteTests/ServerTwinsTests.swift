@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#240: a film on two combined servers offers both servers' versions on its page. The
 /// lookup is the part that can go wrong quietly (a wrong film, a server that hangs the page, a copy

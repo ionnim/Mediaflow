@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#182: the guide's genre narrowing. Jellyfin filters programs, not channels, by genre, so
 /// the matching channels come from a program query and a wrong parameter fails silently (the server
@@ -188,11 +188,30 @@ struct GuideGenreFilterTests {
         #expect(service.lastGenres == nil)
     }
 
+    @Test func theMobileGenreMenuOnlyOffersGenresWithMatchingChannels() async {
+        let service = GenreStub()
+        let model = ChannelListViewModel(service: service, userID: "u",
+                                         timers: LiveTimerStore(service: service, userID: "u"))
+        await model.load()
+        await model.genres.loadNames(for: .now)
+        await model.genres.apply(GuideGenreFilter(genres: ["Comedy"]))
+        #expect(model.channels.map(\.id) == ["c2"])
+        #expect(model.genres.availableGenres(for: .now, channelIDs: model.genreChannelIDs)?.map(\.name)
+                == ["Комедия", "НФЛ", "Спорт"])
+
+        let favorites = GuideFilter(favoritesOnly: true)
+        await model.apply(filter: favorites)
+        #expect(model.genres.availableGenres(for: .now, channelIDs: model.genreChannelIDs)?.map(\.name)
+                == ["НФЛ", "Спорт"])
+        model.apply(searchText: "c2")
+        #expect(model.genres.availableGenres(for: .now, channelIDs: model.genreChannelIDs) == [])
+    }
+
     @Test func localAndExternalComedyShareOneChoiceAndOneSelection() async throws {
         let service = GenreStub()
         let model = GuideViewModel(service: service, userID: "u",
                                    timers: LiveTimerStore(service: service, userID: "u"), metrics: .tv)
-        model.genres.libraryGenreNames = { _ in ["Комедии"] }
+        model.genres.libraryGenreNames = { _, _ in ["Комедии"] }
         await model.load()
         await model.genres.loadNames(for: .now)
         let choices = try #require(model.genres.availableGenres(for: .now))
@@ -233,12 +252,13 @@ private final class GenreStub: JellyfinLiveTvServiceProtocol, @unchecked Sendabl
     func getChannels(userID: String, startIndex: Int, limit: Int,
                      filter: GuideFilter) async throws -> LiveTvChannelsResponse {
         if limit == 1 { return LiveTvChannelsResponse(items: [], totalRecordCount: 0) }
+        let ids = filter.favoritesOnly ? [1] : [0, 1, 2]
         return LiveTvChannelsResponse(
-            items: (0..<3).map {
+            items: ids.map {
                 JellyfinChannel(id: "c\($0)", name: "c\($0)", channelNumber: nil,
                                 imageTags: nil, currentProgram: nil, userData: nil)
             },
-            totalRecordCount: 3)
+            totalRecordCount: ids.count)
     }
 
     func getProgramIndex(userID: String, window: GuideProgramWindow, genres: String?,

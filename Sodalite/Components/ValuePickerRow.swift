@@ -1,5 +1,35 @@
 import SwiftUI
 
+struct SettingsToggleRow: View {
+    let icon: String
+    let title: LocalizedStringKey
+    let subtitle: LocalizedStringKey
+    @Binding var value: Bool
+    var labels: (Bool) -> String = { on in
+        on ? String(localized: "settings.playback.on", defaultValue: "On")
+           : String(localized: "settings.playback.off", defaultValue: "Off")
+    }
+
+    static func commonLabel(_ on: Bool) -> String {
+        on ? String(localized: "common.on", defaultValue: "On")
+           : String(localized: "common.off", defaultValue: "Off")
+    }
+
+    var body: some View {
+        #if os(iOS)
+        MobileSettingsControl(subtitle: subtitle) {
+            Toggle(isOn: $value) {
+                Text(title).fixedSize(horizontal: false, vertical: true)
+            }
+            .mobileSettingsSwitch()
+        }
+        #else
+        ValuePickerRow(icon: icon, title: title, subtitle: subtitle,
+                       options: [false, true], selection: $value, label: labels)
+        #endif
+    }
+}
+
 // MARK: - Value Picker Row
 
 /// How far a step through a `ValuePickerRow`'s options actually gets, kept out of the view so it is

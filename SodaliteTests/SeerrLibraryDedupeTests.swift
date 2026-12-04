@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The catalog rows exist to show what the server does NOT have, so both nets are load-bearing: the wrong
 /// status read would hide requestable titles (or advertise owned ones), and a key that ignores the media

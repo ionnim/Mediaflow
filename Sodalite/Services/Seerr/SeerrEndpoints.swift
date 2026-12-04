@@ -11,7 +11,7 @@ enum SeerrEndpoint: APIEndpoint {
     case discoverTrending(page: Int)
     case discoverMovies(page: Int)
     case discoverTV(page: Int)
-    case discoverUpcomingMovies(page: Int)
+    case discoverUpcomingMovies(page: Int, language: String? = nil)
     case discoverUpcomingTV(page: Int)
     case discoverHiddenGems(page: Int)
     case discoverAudienceFavoritesTV(page: Int)
@@ -138,10 +138,16 @@ enum SeerrEndpoint: APIEndpoint {
         case .discoverTrending(let page),
              .discoverMovies(let page),
              .discoverTV(let page),
-             .discoverUpcomingMovies(let page),
              .discoverUpcomingTV(let page),
              .discoverWatchlist(let page):
             return [URLQueryItem(name: "page", value: String(page))]
+
+        case .discoverUpcomingMovies(let page, let language):
+            var items = [URLQueryItem(name: "page", value: String(page))]
+            if let language {
+                items.append(URLQueryItem(name: "language", value: language))
+            }
+            return items
 
         case .discoverHiddenGems(let page):
             return [

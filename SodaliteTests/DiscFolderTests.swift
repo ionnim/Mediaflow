@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#185: Jellyfin reports a BDMV or VIDEO_TS folder through `VideoType`, and answers every
 /// request for its original bytes with an ffmpeg session.

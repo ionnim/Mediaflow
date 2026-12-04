@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 import AetherEngine
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#219. The newest detail page owns the theme song, a page that hands over to one with the
 /// same song keeps it running, and anything else making sound silences it until a page opens again.

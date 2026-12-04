@@ -108,14 +108,14 @@ struct ProgramInfoPopover: View {
                 onWatchLive?(LivePlaybackContext(channel: channel, program: program))
             }
         }
-        if !channel.isLibraryChannel {
+        if canToggleFavorite, let onToggleFavorite {
             PopoverActionButton(
                 title: isFavorite ? "livetv.unfavorite" : "livetv.favorite",
                 systemImage: isFavorite ? "star.fill" : "star",
                 accent: isFavorite ? .yellow : tint
             ) {
                 isFavorite.toggle()
-                onToggleFavorite?()
+                onToggleFavorite()
             }
         }
         // Record affordances only for future / currently airing programs, and only for a profile the
@@ -141,6 +141,14 @@ struct ProgramInfoPopover: View {
                 }
             }
         }
+    }
+
+    private var canToggleFavorite: Bool {
+        #if os(tvOS)
+        true
+        #else
+        !channel.isLibraryChannel
+        #endif
     }
 }
 

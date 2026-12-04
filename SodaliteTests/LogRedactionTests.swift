@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The diagnostic log is meant to be handed to someone else, so a credential that survives into it is
 /// published the moment a reporter screenshots it. These pin the shapes that actually occur in Sodalite's

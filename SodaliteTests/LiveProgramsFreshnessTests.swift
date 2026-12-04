@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#96: the Übersicht rows come from `/LiveTv/Programs/Recommended`, which answers a
 /// question about the current moment. The guide survives the passing of time because its cells are

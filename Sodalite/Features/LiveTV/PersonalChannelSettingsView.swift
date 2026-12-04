@@ -72,6 +72,7 @@ struct PersonalChannelSettingsView: View {
                     Text("Каналы сохраняются для этого профиля и сервера на устройстве.")
                 }
             }
+            .mobileDarkPageBackground()
             .navigationTitle("Настроить каналы")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -83,12 +84,15 @@ struct PersonalChannelSettingsView: View {
                 switch step {
                 case .ideas:
                     PersonalChannelIdeasView(selected: $editor.ideas) { path.append(.refinements) }
+                        .mobileDarkPageBackground()
                 case .refinements:
                     PersonalChannelRefinementsView(store: store, ideas: editor.ideas,
                                                    refinements: $editor.refinements, onContinue: showMatchingTitles)
+                        .mobileDarkPageBackground()
                 case .titles:
                     PersonalChannelTitlePicker(store: store, matchingIDs: editor.matchingIDs, selected: $editor.selectedTitles,
                                                onContinue: chooseTitles)
+                        .mobileDarkPageBackground()
                 case .schedule: scheduleMethod
                 case .week:
                     if let week = draft.week {
@@ -122,6 +126,15 @@ struct PersonalChannelSettingsView: View {
             }
         }
         .tint(.primary)
+        #if os(tvOS)
+        .onExitCommand {
+            if path.isEmpty {
+                dismiss()
+            } else {
+                path.removeLast()
+            }
+        }
+        #endif
         #if !os(tvOS)
         // The owner must outlive the presenting List cell while Files hands the URL back.
         .fileImporter(isPresented: $importing, allowedContentTypes: [.image]) { result in
@@ -223,6 +236,7 @@ struct PersonalChannelSettingsView: View {
             }
             .accessibilityIdentifier("personalChannels.schedule.manual")
         }
+        .mobileDarkPageBackground()
         .navigationTitle("Расписание эфира")
     }
 
@@ -341,6 +355,7 @@ struct PersonalChannelSettingsView: View {
                     .accessibilityIdentifier("personalChannels.next")
             }
         }
+        .mobileDarkPageBackground()
         .navigationTitle("Подборка")
     }
 
@@ -402,6 +417,7 @@ struct PersonalChannelSettingsView: View {
                     .accessibilityIdentifier("personalChannels.save")
             }
         }
+        .mobileDarkPageBackground()
         .navigationTitle("Оформление")
         .alert("Не удалось загрузить логотип", isPresented: Binding(
             get: { logoError != nil }, set: { if !$0 { logoError = nil } }

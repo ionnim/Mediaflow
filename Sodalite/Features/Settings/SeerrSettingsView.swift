@@ -27,30 +27,9 @@ struct SeerrSettingsView: View {
 
     var body: some View {
         ZStack {
-            ScrollView {
-                VStack(spacing: 32) {
-                    Text("settings.seerr.title")
-                        .font(.largeTitle)
-                        .fontWeight(.bold)
-                        .frame(maxWidth: .infinity)
-                        .padding(.bottom, 8)
-
-                    if appState.isSeerrConnected {
-                        connectedState
-                    } else {
-                        serverSection
-                        if discoveredServer != nil {
-                            credentialsSection
-                                .transition(.opacity.combined(with: .move(edge: .top)))
-                        }
-                    }
-                }
-                .frame(maxWidth: 720)
-                .frame(maxWidth: .infinity)
-                .screenContentInset()
-            }
-            .animation(.easeInOut(duration: 0.3), value: discoveredServer)
-            .animation(.easeInOut(duration: 0.3), value: appState.isSeerrConnected)
+            content
+                .animation(.easeInOut(duration: 0.3), value: discoveredServer)
+                .animation(.easeInOut(duration: 0.3), value: appState.isSeerrConnected)
 
             if showSuccess {
                 successOverlay
@@ -62,6 +41,129 @@ struct SeerrSettingsView: View {
         // Inline header only; floating tvOS nav-title sits behind scrolling content. Matches PlaybackSettingsView.
         .hidesNavigationBarChrome()
         .onAppear(perform: bootstrap)
+        #if os(iOS)
+        .sheet(isPresented: $showEditURLs) {
+            if let server = appState.activeSeerrServer {
+                DualURLEditSheet(
+                    title: "multiServer.urls.title",
+                    internalPlaceholder: "multiServer.urls.internal.placeholder.seerr",
+                    externalPlaceholder: "multiServer.urls.external.placeholder.seerr",
+                    initialInternalURL: server.internalURL,
+                    initialExternalURL: server.externalURL,
+                    resolve: ServerAddressResolution.seerr(dependencies.seerrServerDiscoveryService),
+                    onSave: { internalURL, externalURL in
+                        try? dependencies.updateSeerrServerURLs(
+                            internalURL: internalURL,
+                            externalURL: externalURL
+                        )
+                    }
+                )
+            }
+        }
+        #endif
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        #if os(iOS)
+        MobileSettingsForm(title: "settings.seerr.title") {
+            if appState.isSeerrConnected {
+                Section {
+                    connectedProfile.mobileSettingsRow()
+                    myRequestsToggle
+                    if appState.activeSeerrUser?.canManageRequests == true {
+                        notificationsToggle
+                    }
+                }
+                Section {
+                    Button("multiServer.urls.edit", systemImage: "link.badge.plus") { showEditURLs = true }
+                        .mobileSettingsRow()
+                    Button("settings.seerr.logout", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+                        Task { await logout() }
+                    }
+                    .mobileSettingsRow()
+                }
+            } else {
+                Section {
+                    if let server = discoveredServer {
+                        discoveredServerCard(server: server).mobileSettingsRow()
+                    } else {
+                        serverAddressField.mobileSettingsRow()
+                        if let jellyfinHost = appState.activeServer?.url.host {
+                            Button("settings.seerr.useJellyfinIP", systemImage: "arrow.triangle.2.circlepath") {
+                                serverAddressText = jellyfinHost
+                            }
+                            .mobileSettingsRow()
+                        }
+                        if let discoveryError {
+                            Text(discoveryError).font(.footnote).foregroundStyle(.red).mobileSettingsRow()
+                        }
+                        Button {
+                            Task { await discover() }
+                        } label: {
+                            if isDiscovering { ProgressView() } else { Text("settings.seerr.connect") }
+                        }
+                        .disabled(isDiscovering || !isAddressValid)
+                        .mobileSettingsRow()
+                    }
+                } header: {
+                    Text("settings.seerr.section.server").textCase(nil)
+                }
+                if discoveredServer != nil {
+                    Section {
+                        if hasJellyfinUser && acceptsJellyfinLogin {
+                            SettingsToggleRow(icon: "person.crop.circle", title: "settings.seerr.useJellyfin",
+                                              subtitle: "settings.seerr.useJellyfin.subtitle",
+                                              value: Binding(get: { useJellyfinCredentials }, set: setJellyfinCredentials))
+                        }
+                        if !isUsernameHidden { usernameField.mobileSettingsRow() }
+                        if isPasswordHidden {
+                            passwordCachedNote.mobileSettingsRow()
+                        } else {
+                            if usesJellyfinProfile && cachedJellyfinPassword == nil {
+                                passwordNeededNote.mobileSettingsRow()
+                            }
+                            passwordField.mobileSettingsRow()
+                        }
+                        if let loginError {
+                            Text(loginError).font(.footnote).foregroundStyle(.red).mobileSettingsRow()
+                        }
+                        Button {
+                            Task { await login() }
+                        } label: {
+                            if isLoggingIn { ProgressView() } else { Text("settings.seerr.login") }
+                        }
+                        .disabled(isLoggingIn || !canSubmit)
+                        .mobileSettingsRow()
+                    } header: {
+                        Text("settings.seerr.section.credentials").textCase(nil)
+                    }
+                }
+            }
+        }
+        #else
+        ScrollView {
+            VStack(spacing: 32) {
+                Text("settings.seerr.title")
+                    .font(.largeTitle)
+                    .fontWeight(.bold)
+                    .frame(maxWidth: .infinity)
+                    .padding(.bottom, 8)
+
+                if appState.isSeerrConnected {
+                    connectedState
+                } else {
+                    serverSection
+                    if discoveredServer != nil {
+                        credentialsSection
+                            .transition(.opacity.combined(with: .move(edge: .top)))
+                    }
+                }
+            }
+            .frame(maxWidth: 720)
+            .frame(maxWidth: .infinity)
+            .screenContentInset()
+        }        #endif
     }
 
     // MARK: - Server Section
@@ -80,15 +182,26 @@ struct SeerrSettingsView: View {
         }
     }
 
+    private var serverAddressField: some View {
+        TextField(
+            String(localized: "settings.seerr.serverAddress.placeholder",
+                   defaultValue: "IP or URL"),
+            text: $serverAddressText
+        )
+        .textContentType(.URL)
+        .verbatimTextEntry(.url)
+        #if os(tvOS)
+        .submitLabel(.go)
+        .onSubmit {
+            guard isAddressValid, !isDiscovering else { return }
+            Task { await discover() }
+        }
+        #endif
+    }
+
     private var serverEntry: some View {
         VStack(spacing: 12) {
-            TextField(
-                String(localized: "settings.seerr.serverAddress.placeholder",
-                       defaultValue: "IP or URL"),
-                text: $serverAddressText
-            )
-            .textContentType(.URL)
-            .verbatimTextEntry(.url)
+            serverAddressField
 
             if let jellyfinHost = appState.activeServer?.url.host {
                 Button {
@@ -159,16 +272,24 @@ struct SeerrSettingsView: View {
             } label: {
                 Text("settings.seerr.changeServer")
                     .font(.caption)
+                    #if !os(iOS)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)
+                    #endif
             }
+            #if os(iOS)
+            .buttonStyle(.borderless)
+            #else
             .buttonStyle(SettingsTileButtonStyle())
+            #endif
         }
+        #if !os(iOS)
         .padding(20)
         .background(
             RoundedRectangle(cornerRadius: 16)
                 .fill(.white.opacity(0.05))
         )
+        #endif
     }
 
     // MARK: - Credentials Section
@@ -185,15 +306,7 @@ struct SeerrSettingsView: View {
 
             VStack(spacing: 12) {
                 if !isUsernameHidden {
-                    TextField(
-                        usesJellyfinProfile
-                            ? String(localized: "auth.login.username", defaultValue: "Username")
-                            : String(localized: "settings.seerr.usernameOrEmail", defaultValue: "Username or email"),
-                        text: $usernameText
-                    )
-                    .verbatimTextEntry()
-                    .disabled(usesJellyfinProfile)
-                    .opacity(usesJellyfinProfile ? 0.6 : 1.0)
+                    usernameField
                 }
 
                 if isPasswordHidden {
@@ -202,10 +315,7 @@ struct SeerrSettingsView: View {
                     if usesJellyfinProfile && cachedJellyfinPassword == nil {
                         passwordNeededNote
                     }
-                    SecureField(
-                        String(localized: "auth.login.password", defaultValue: "Password"),
-                        text: $passwordText
-                    )
+                    passwordField
                 }
 
                 if let loginError {
@@ -238,14 +348,35 @@ struct SeerrSettingsView: View {
         }
     }
 
+    private var usernameField: some View {
+        TextField(
+            usesJellyfinProfile
+                ? String(localized: "auth.login.username", defaultValue: "Username")
+                : String(localized: "settings.seerr.usernameOrEmail", defaultValue: "Username or email"),
+            text: $usernameText
+        )
+        .verbatimTextEntry()
+        .disabled(usesJellyfinProfile)
+        .opacity(usesJellyfinProfile ? 0.6 : 1.0)
+    }
+
+    private var passwordField: some View {
+        SecureField(
+            String(localized: "auth.login.password", defaultValue: "Password"),
+            text: $passwordText
+        )
+        #if os(tvOS)
+        .submitLabel(.go)
+        .onSubmit {
+            guard canSubmit, !isLoggingIn else { return }
+            Task { await login() }
+        }
+        #endif
+    }
+
     private var jellyfinToggle: some View {
         Button {
-            useJellyfinCredentials.toggle()
-            if useJellyfinCredentials, let jfName = appState.activeUser?.name {
-                usernameText = jfName
-            }
-            passwordText = ""
-            loginError = nil
+            setJellyfinCredentials(!useJellyfinCredentials)
         } label: {
             HStack(alignment: .center, spacing: 16) {
                 VStack(alignment: .leading, spacing: 4) {
@@ -280,6 +411,15 @@ struct SeerrSettingsView: View {
         }
         // GhostTileButtonStyle adds only the focus stroke+lift, preserving the tile; .plain would tint the label + draw the white halo.
         .buttonStyle(GhostTileButtonStyle())
+    }
+
+    private func setJellyfinCredentials(_ useJellyfin: Bool) {
+        useJellyfinCredentials = useJellyfin
+        if useJellyfin, let jfName = appState.activeUser?.name {
+            usernameText = jfName
+        }
+        passwordText = ""
+        loginError = nil
     }
 
     private var passwordCachedNote: some View {
@@ -320,24 +460,29 @@ struct SeerrSettingsView: View {
 
     // MARK: - Connected State
 
+    private var connectedProfile: some View {
+        HStack(spacing: 16) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.title2)
+                .foregroundStyle(Color.Theme.success)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(appState.activeSeerrUser?.resolvedDisplayName ?? "")
+                    .font(.body)
+                    .fontWeight(.medium)
+                Text(appState.activeSeerrServer?.url.host ?? "")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer()
+        }
+    }
+
+    #if !os(iOS)
     private var connectedState: some View {
         VStack(spacing: 20) {
-            HStack(spacing: 16) {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.title2)
-                    .foregroundStyle(Color.Theme.success)
-
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(appState.activeSeerrUser?.resolvedDisplayName ?? "")
-                        .font(.body)
-                        .fontWeight(.medium)
-                    Text(appState.activeSeerrServer?.url.host ?? "")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-
-                Spacer()
-            }
+            connectedProfile
             .padding(20)
             .background(
                 RoundedRectangle(cornerRadius: 16)
@@ -346,29 +491,7 @@ struct SeerrSettingsView: View {
 
             myRequestsToggle
 
-            #if os(iOS)
-            // Admins can approve requests, so only they benefit from a pending-approval notification.
-            if appState.activeSeerrUser?.canManageRequests == true {
-                notificationsToggle
-            }
-            #endif
 
-            #if os(iOS)
-            Button {
-                showEditURLs = true
-            } label: {
-                Label {
-                    Text("multiServer.urls.edit", bundle: .main)
-                } icon: {
-                    Image(systemName: "link.badge.plus")
-                }
-                .font(.body)
-                .fontWeight(.medium)
-                .padding(.horizontal, 24)
-                .padding(.vertical, 12)
-            }
-            .buttonStyle(SettingsTileButtonStyle())
-            #endif
 
             Button {
                 Task { await logout() }
@@ -381,27 +504,8 @@ struct SeerrSettingsView: View {
             }
             .buttonStyle(SettingsTileButtonStyle())
         }
-        #if os(iOS)
-        .sheet(isPresented: $showEditURLs) {
-            if let server = appState.activeSeerrServer {
-                DualURLEditSheet(
-                    title: "multiServer.urls.title",
-                    internalPlaceholder: "multiServer.urls.internal.placeholder.seerr",
-                    externalPlaceholder: "multiServer.urls.external.placeholder.seerr",
-                    initialInternalURL: server.internalURL,
-                    initialExternalURL: server.externalURL,
-                    resolve: ServerAddressResolution.seerr(dependencies.seerrServerDiscoveryService),
-                    onSave: { internalURL, externalURL in
-                        try? dependencies.updateSeerrServerURLs(
-                            internalURL: internalURL,
-                            externalURL: externalURL
-                        )
-                    }
-                )
-            }
-        }
-        #endif
     }
+    #endif
 
     #if os(iOS)
     @State private var notifyDenied = false
@@ -416,22 +520,14 @@ struct SeerrSettingsView: View {
     }
 
     private var notificationsToggle: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ValuePickerRow(
-                icon: "bell.badge",
-                title: "catalog.notify.toggle.title",
-                subtitle: "catalog.notify.toggle.subtitle",
-                options: [true, false],
-                selection: notifyBinding,
-                label: { $0
-                    ? String(localized: "common.on", defaultValue: "On")
-                    : String(localized: "common.off", defaultValue: "Off") }
-            )
+        Group {
+            SettingsToggleRow(icon: "bell.badge", title: "catalog.notify.toggle.title",
+                              subtitle: "catalog.notify.toggle.subtitle", value: notifyBinding)
             if notifyDenied {
                 Text("catalog.notify.denied.hint")
-                    .font(.caption)
+                    .font(.footnote)
                     .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .mobileSettingsRow()
             }
         }
     }
@@ -483,6 +579,17 @@ struct SeerrSettingsView: View {
     }
 
     private var myRequestsToggle: some View {
+        Group {
+        #if os(iOS)
+            SettingsToggleRow(icon: "bell", title: "catalog.notify.mine.toggle.title",
+                              subtitle: "catalog.notify.mine.toggle.subtitle", value: myRequestsBinding)
+            if myRequestsDenied {
+                Text("catalog.notify.mine.denied.hint")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .mobileSettingsRow()
+            }
+        #else
         VStack(alignment: .leading, spacing: 8) {
             ValuePickerRow(
                 icon: "bell",
@@ -500,6 +607,8 @@ struct SeerrSettingsView: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+        }
+        #endif
         }
         .task {
             myRequestsDenied = await MyRequestsNotifier.authorizationStatus() == .denied

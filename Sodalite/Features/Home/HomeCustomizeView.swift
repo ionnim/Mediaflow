@@ -1,6 +1,13 @@
 import SwiftUI
 
 struct HomeCustomizeView: View {
+    #if os(iOS) || os(tvOS)
+    var librariesOnly = false
+    #endif
+    #if os(iOS)
+    @State private var mobileLayout = MobileHomeLayout()
+    @State private var mobileEditMode: EditMode = .inactive
+    #endif
     @Environment(\.appState) private var appState
     @Environment(\.dependencies) private var dependencies
     @Environment(\.horizontalSizeClass) private var hSizeClass
@@ -28,20 +35,7 @@ struct HomeCustomizeView: View {
     private var hInset: CGFloat { hSizeClass == .compact ? 16 : 50 }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 28) {
-                header
-                heroRow
-                heroLibrarySection
-                mergeRowToggle
-                rewatchRowToggle
-                collectionGroupingRow
-                rowList
-                librarySection
-                droppedSeriesSection
-            }
-            .padding(.vertical, 40)
-        }
+        content
         .hidesNavigationBarChrome()
         .hidesShellTabBar()
         .menuPresentation(item: $renaming) { target in
@@ -55,11 +49,16 @@ struct HomeCustomizeView: View {
             }
         }
         .onAppear {
+            #if os(iOS)
+            mobileLayout = MobileHomeLayout.load(scope: scope)
+            heroMode = HomeHeroMode.stored(scope: scope, mobile: true)
+            #else
             configs = HomeRowConfig.loadFromStorage(scope: scope)
+            heroMode = HomeHeroMode.stored(scope: scope)
+            #endif
             mergeCWNextUp = HomeRowConfig.mergeContinueWatchingNextUp(scope: scope)
             rewatchNextUp = HomeRowConfig.enableRewatchingNextUp(scope: scope)
             collectionGrouping = HomeRowConfig.collectionGrouping(scope: scope)
-            heroMode = HomeHeroMode.stored(scope: scope)
             heroExcluded = HomeHeroLibraries.excluded(scope: scope)
             layout = LibraryLayout.load(scope: scope)
             droppedSeries = DroppedSeriesStore.load(scope: scope)
@@ -67,6 +66,53 @@ struct HomeCustomizeView: View {
             Task { await reconcileLibraries() }
         }
     }
+
+    @ViewBuilder
+    private var content: some View {
+        #if os(iOS)
+        if librariesOnly {
+            MobileSettingsForm(title: "settings.mobile.library.customize") {
+                mobileResetSection
+                Section { collectionGroupingRow }
+                librarySection
+            }
+        } else {
+            mobileHomeSettings
+        }
+        #else
+        ScrollView {
+            VStack(spacing: 28) {
+                header
+                #if os(tvOS)
+                if librariesOnly {
+                    collectionGroupingRow
+                    librarySection
+                } else {
+                    homeSettings
+                }
+                #else
+                homeSettings
+                #endif
+            }
+            .padding(.vertical, 40)
+        }
+        #endif
+    }
+
+    #if !os(iOS)
+    private var homeSettings: some View {
+        Group {
+            heroRow
+            heroLibrarySection
+            mergeRowToggle
+            rewatchRowToggle
+            collectionGroupingRow
+            rowList
+            librarySection
+            droppedSeriesSection
+        }
+    }
+    #endif
 
     /// Fold new per-library rows into the config, mirroring HomeViewModel. Additive (keeps toggles/order); persists only on success so a transient failure can't wipe the dynamic rows.
     private func reconcileLibraries() async {
@@ -78,6 +124,15 @@ struct HomeCustomizeView: View {
               scope == self.scope
         else { return }
         librarySources = sources
+        #if os(iOS)
+        libraries = librariesOnly ? MyMediaLibraries.mobileTiles(result.libraries) : MyMediaLibraries.browsable(result.libraries)
+        #else
+        #if os(tvOS)
+        if librariesOnly {
+            libraries = MyMediaLibraries.mobileTiles(result.libraries)
+            return
+        }
+        #endif
         libraries = MyMediaLibraries.tiles(result.libraries)
         // A server missing from the list would retire its per-library rows for good.
         guard result.complete else { return }
@@ -90,6 +145,7 @@ struct HomeCustomizeView: View {
             configs = reconciled
             HomeRowConfig.saveToStorage(reconciled, scope: scope)
         }
+        #endif
     }
 
     // MARK: - Header
@@ -97,6 +153,8 @@ struct HomeCustomizeView: View {
     private var header: some View {
         #if os(iOS)
         let title: LocalizedStringKey = "settings.mobile.library.customize"
+        #elseif os(tvOS)
+        let title: LocalizedStringKey = librariesOnly ? "settings.mobile.library.customize" : "home.customize.title"
         #else
         let title: LocalizedStringKey = "home.customize.title"
         #endif
@@ -106,25 +164,14 @@ struct HomeCustomizeView: View {
                     .font(.title3)
                     .fontWeight(.semibold)
 
-                SettingsScopeCaption()
-
-                Text(movingID != nil ? "home.customize.moveTip" : "home.customize.description")
+                Text(headerDescription)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
 
             Spacer()
 
-            FocusableTile(action: {
-                movingID = nil
-                movingLibrary = nil
-                withAnimation(.easeInOut(duration: 0.25)) {
-                    configs = HomeRowConfig.resetToDefault(current: configs)
-                    layout = LibraryLayout(entries: [])
-                }
-                LibraryLayout.reset(scope: scope)
-                save()
-            }) { isFocused in
+            FocusableTile(action: restoreDefaults) { isFocused in
                 Label("home.customize.resetDefaults", systemImage: "arrow.counterclockwise")
                     .font(.subheadline)
                     .foregroundStyle(isFocused ? .primary : .secondary)
@@ -138,15 +185,62 @@ struct HomeCustomizeView: View {
         .padding(.horizontal, hInset)
     }
 
+    private var headerDescription: LocalizedStringKey {
+        if movingID != nil || movingLibrary != nil { return "home.customize.moveTip" }
+        #if os(tvOS)
+        if librariesOnly { return "settings.mobile.library.customizeSubtitle" }
+        #endif
+        return "home.customize.description"
+    }
+
+    private func restoreDefaults() {
+        movingID = nil
+        movingLibrary = nil
+        #if os(iOS)
+        if librariesOnly {
+            withAnimation(.easeInOut(duration: 0.25)) { layout = LibraryLayout(entries: []) }
+            LibraryLayout.reset(scope: scope)
+            NotificationCenter.default.post(name: .homeConfigDidChange, object: nil)
+        } else {
+            withAnimation(.easeInOut(duration: 0.25)) { mobileLayout = MobileHomeLayout() }
+            saveMobileLayout()
+        }
+        #else
+        #if os(tvOS)
+        if librariesOnly {
+            movingLibrary = nil
+            withAnimation(.easeInOut(duration: 0.25)) { layout = LibraryLayout(entries: []) }
+            LibraryLayout.reset(scope: scope)
+            NotificationCenter.default.post(name: .homeConfigDidChange, object: nil)
+            return
+        }
+        #endif
+        withAnimation(.easeInOut(duration: 0.25)) {
+            configs = HomeRowConfig.resetToDefault(current: configs)
+            layout = LibraryLayout(entries: [])
+        }
+        LibraryLayout.reset(scope: scope)
+        save()
+        #endif
+    }
+
     // MARK: - Banner
 
-    /// What the banner at the top of Home shows, or Off. First because the banner is the first thing on Home.
     private var heroRow: some View {
-        ValuePickerRow(
+        #if os(iOS)
+        let title: LocalizedStringKey = "home.customize.carousel"
+        let subtitle: LocalizedStringKey = "home.customize.carousel.subtitle"
+        let options = HomeHeroMode.allCases.filter { $0 != .off }
+        #else
+        let title: LocalizedStringKey = "home.customize.hero"
+        let subtitle: LocalizedStringKey = "home.customize.hero.subtitle"
+        let options = HomeHeroMode.allCases
+        #endif
+        return ValuePickerRow(
             icon: "rectangle.topthird.inset.filled",
-            title: "home.customize.hero",
-            subtitle: "home.customize.hero.subtitle",
-            options: HomeHeroMode.allCases,
+            title: title,
+            subtitle: subtitle,
+            options: options,
             selection: Binding(
                 get: { heroMode },
                 set: { newValue in
@@ -159,7 +253,9 @@ struct HomeCustomizeView: View {
             ),
             label: { $0.localizedLabel }
         )
+        #if !os(iOS)
         .padding(.horizontal, hInset)
+        #endif
     }
 
     private var heroLibraries: [JellyfinLibrary] {
@@ -171,6 +267,13 @@ struct HomeCustomizeView: View {
     @ViewBuilder
     private var heroLibrarySection: some View {
         if heroMode != .off, heroLibraries.count > 1 {
+            #if os(iOS)
+            Section {
+                ForEach(heroLibraries, id: \.originKey, content: heroLibraryRow)
+            } footer: {
+                Text("home.customize.carousel.libraries")
+            }
+            #else
             VStack(alignment: .leading, spacing: 6) {
                 Text("home.customize.heroLibraries.description")
                     .font(.subheadline)
@@ -181,6 +284,7 @@ struct HomeCustomizeView: View {
                     heroLibraryRow(library)
                 }
             }
+            #endif
         }
     }
 
@@ -208,9 +312,13 @@ struct HomeCustomizeView: View {
                     }
                 }
             }
-            RowToggleButton(isOn: isOn) { toggleHeroLibrary(library) }
+            RowToggleButton(isOn: isOn, label: Text(verbatim: library.name)) { toggleHeroLibrary(library) }
         }
+        #if os(iOS)
+        .mobileSettingsRow()
+        #else
         .padding(.horizontal, hInset)
+        #endif
     }
 
     /// The last library left on stays on: a banner with nothing to draw from is what Off is for.
@@ -235,12 +343,11 @@ struct HomeCustomizeView: View {
 
     /// Combined row toggle: folds Next Up into Continue Watching. Here not Appearance because it changes which rows exist. ValuePickerRow (left/right), not a tap-toggle, per app convention.
     private var mergeRowToggle: some View {
-        ValuePickerRow(
+        SettingsToggleRow(
             icon: "arrow.triangle.merge",
             title: "home.customize.mergeCwNextUp",
             subtitle: "home.customize.mergeCwNextUp.subtitle",
-            options: [false, true],
-            selection: Binding(
+            value: Binding(
                 get: { mergeCWNextUp },
                 set: { newValue in
                     movingID = nil
@@ -252,25 +359,22 @@ struct HomeCustomizeView: View {
                     NotificationCenter.default.post(name: .homeConfigDidChange, object: nil)
                 }
             ),
-            label: { on in
-                on
-                    ? String(localized: "common.on", defaultValue: "On")
-                    : String(localized: "common.off", defaultValue: "Off")
-            }
+            labels: SettingsToggleRow.commonLabel
         )
+        #if !os(iOS)
         .padding(.horizontal, hInset)
+        #endif
     }
 
     // MARK: - Rewatching toggle
 
     /// Jellyfin EnableRewatching for Next Up: keeps surfacing the next episode after a series is fully watched. ValuePickerRow per server, drives a Home reload via .homeConfigDidChange.
     private var rewatchRowToggle: some View {
-        ValuePickerRow(
+        SettingsToggleRow(
             icon: "arrow.clockwise",
             title: "home.customize.rewatchNextUp",
             subtitle: "home.customize.rewatchNextUp.subtitle",
-            options: [false, true],
-            selection: Binding(
+            value: Binding(
                 get: { rewatchNextUp },
                 set: { newValue in
                     movingID = nil
@@ -280,13 +384,11 @@ struct HomeCustomizeView: View {
                     NotificationCenter.default.post(name: .homeConfigDidChange, object: nil)
                 }
             ),
-            label: { on in
-                on
-                    ? String(localized: "common.on", defaultValue: "On")
-                    : String(localized: "common.off", defaultValue: "Off")
-            }
+            labels: SettingsToggleRow.commonLabel
         )
+        #if !os(iOS)
         .padding(.horizontal, hInset)
+        #endif
     }
 
     // MARK: - Collection grouping
@@ -311,10 +413,140 @@ struct HomeCustomizeView: View {
             ),
             label: { $0.localizedLabel }
         )
+        #if !os(iOS)
         .padding(.horizontal, hInset)
+        #endif
     }
 
     // MARK: - Row list
+
+    #if os(iOS)
+    private var mobileResetSection: some View {
+        Section {
+            Button("home.customize.resetDefaults", systemImage: "arrow.counterclockwise", action: restoreDefaults)
+                .mobileSettingsRow()
+        }
+    }
+
+    private var mobileHomeSettings: some View {
+        let showsRequests = !dependencies.appearancePreferences.isTabHidden(.catalog)
+        let options = mobileOptions.filter { $0.section != .requests || showsRequests }
+        let enabled = options.filter(\.isEnabled)
+        return ScrollViewReader { scroll in
+            List {
+                mobileResetSection
+                Section { heroRow }
+                heroLibrarySection
+                Section {
+                    if !enabled.contains(where: { $0.section == .row(.nextUp) }) {
+                        mergeRowToggle
+                    }
+                    rewatchRowToggle
+                }
+                mobileRows(enabled: enabled, available: options.filter { !$0.isEnabled })
+                droppedSeriesSection
+            }
+            .listStyle(.insetGrouped)
+            .mobileSettingsAppearance()
+            .onChange(of: mobileEditMode) { _, mode in
+                if mode == .active, let first = enabled.first {
+                    withAnimation { scroll.scrollTo(first.id, anchor: .top) }
+                }
+            }
+        }
+        .mobileSettingsTitle("settings.mobile.home.title")
+        .toolbar {
+            if enabled.count > 1 || mobileEditMode.isEditing {
+                ToolbarItem(placement: .topBarTrailing) {
+                    EditButton()
+                        .tint(.primary)
+                        .accessibilityIdentifier("home.settings.editOrder")
+                }
+            }
+        }
+        .environment(\.editMode, $mobileEditMode)
+    }
+
+    private var visibleHomeLibraries: [JellyfinLibrary] {
+        layout.visible(libraries, fallbackServerID: activeServerID)
+    }
+
+    private var mobileOptions: [MobileHomeLayout.Option] {
+        mobileLayout.options(libraries: visibleHomeLibraries)
+    }
+
+    @ViewBuilder
+    private func mobileRows(enabled: [MobileHomeLayout.Option], available: [MobileHomeLayout.Option]) -> some View {
+        if !enabled.isEmpty {
+            Section {
+                ForEach(enabled, content: mobileRow)
+                    .onMove { source, destination in
+                        let moved = mobileLayout.moveEnabledSections(
+                            from: source, to: destination, visibleIDs: enabled.map(\.id), libraries: visibleHomeLibraries
+                        )
+                        if moved { saveMobileLayout() }
+                    }
+            } header: {
+                Text("home.customize.mobile.enabled").textCase(nil)
+            } footer: {
+                if mobileEditMode.isEditing {
+                    Text("home.customize.mobile.reorderHint")
+                }
+            }
+        }
+        if !available.isEmpty {
+            Section {
+                ForEach(available, content: mobileRow)
+            } header: {
+                Text("home.customize.inactive").textCase(nil)
+            }
+        }
+    }
+
+    private func mobileRow(_ option: MobileHomeLayout.Option) -> some View {
+        Group {
+            if mobileEditMode.isEditing {
+                mobileRowLabel(option)
+            } else {
+                Toggle(isOn: Binding(get: { option.isEnabled }, set: { setMobileRow(option.id, isEnabled: $0) })) {
+                    mobileRowLabel(option)
+                }
+                .mobileSettingsSwitch()
+            }
+        }
+        .mobileSettingsRow()
+    }
+
+    private func mobileRowLabel(_ option: MobileHomeLayout.Option) -> some View {
+        HStack(spacing: 20) {
+            Image(systemName: option.systemImage)
+                .font(.title3)
+                .frame(width: 44)
+                .foregroundStyle(option.isEnabled ? AnyShapeStyle(.primary) : AnyShapeStyle(.tertiary))
+                .accessibilityHidden(true)
+            option.title
+                .foregroundStyle(option.isEnabled ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+        }
+        .padding(.vertical, 6)
+    }
+
+    private func setMobileRow(_ id: String, isEnabled: Bool) {
+        var options = mobileOptions
+        guard let index = options.firstIndex(where: { $0.id == id }), options[index].isEnabled != isEnabled else { return }
+        withAnimation(.easeInOut(duration: 0.25)) {
+            var updated = options.remove(at: index)
+            updated.isEnabled = isEnabled
+            options.append(updated)
+            mobileLayout.update(options)
+        }
+        saveMobileLayout()
+    }
+
+    private func saveMobileLayout() {
+        mobileLayout.save(scope: scope)
+        NotificationCenter.default.post(name: .homeConfigDidChange, object: nil)
+    }
+    #endif
 
     /// Unified ordered list; disabled rows sink below a divider. Two focus targets per row (body reorders/re-enables, trailing switch shows/hides) so each stays a plain clickpad press the Siri Remote delivers reliably; one element with a directional toggle made the reorder click ambiguous and swallowed it.
     private var rowList: some View {
@@ -364,13 +596,17 @@ struct HomeCustomizeView: View {
                 renaming = HomeRowRenameTarget(id: config.id)
             }
 
-            RowToggleButton(isOn: true) {
+            RowToggleButton(isOn: true, label: config.customTitle.map(Text.init(verbatim:)) ?? originalTitle(config)) {
                 movingID = nil
                 movingLibrary = nil
                 toggle(id: config.id)
             }
         }
+        #if os(iOS)
+        .mobileSettingsRow()
+        #else
         .padding(.horizontal, hInset)
+        #endif
     }
 
     // MARK: - Disabled row
@@ -382,11 +618,15 @@ struct HomeCustomizeView: View {
                 rowBody(config, isFocused: isFocused, isEnabled: false)
             }
 
-            RowToggleButton(isOn: false) {
+            RowToggleButton(isOn: false, label: config.customTitle.map(Text.init(verbatim:)) ?? originalTitle(config)) {
                 toggle(id: config.id)
             }
         }
+        #if os(iOS)
+        .mobileSettingsRow()
+        #else
         .padding(.horizontal, hInset)
+        #endif
     }
 
     /// Shared left side of a row: icon, label and the "moving" indicator.
@@ -418,6 +658,11 @@ struct HomeCustomizeView: View {
                     .foregroundStyle(.tint)
             }
         }
+        #if os(iOS)
+        .padding(.vertical, 6)
+        .background(.primary.opacity(isMoving ? 0.08 : 0), in: .rect(cornerRadius: 8))
+        .contentShape(Rectangle())
+        #else
         .padding(.vertical, 14)
         .padding(.horizontal, 20)
         .background(
@@ -430,6 +675,7 @@ struct HomeCustomizeView: View {
         )
         // When focused and picked up, this opaque stroke dominates the thinner move ring above.
         .focusStroke(cornerRadius: 12, isFocused: isFocused)
+        #endif
     }
 
     // MARK: - Helpers
@@ -561,7 +807,19 @@ struct HomeCustomizeView: View {
         "\(library.serverID ?? activeServerID)|\(library.id)"
     }
 
-    private var visibleLibraries: [JellyfinLibrary] { layout.visible(libraries, fallbackServerID: activeServerID) }
+    private var visibleLibraries: [JellyfinLibrary] {
+        let visible = layout.visible(libraries, fallbackServerID: activeServerID)
+        #if os(iOS) || os(tvOS)
+        #if os(tvOS)
+        guard librariesOnly else { return visible }
+        #endif
+        let appearance = dependencies.appearancePreferences
+        return MyMediaLibraries.prioritizingMobilePins(visible, pins: appearance.pinnedLibraryTabs,
+                                                       tabOrder: appearance.tabOrder)
+        #else
+        return visible
+        #endif
+    }
 
     private var hiddenLibraries: [JellyfinLibrary] {
         layout.ordered(libraries, fallbackServerID: activeServerID)
@@ -571,6 +829,26 @@ struct HomeCustomizeView: View {
     @ViewBuilder
     private var librarySection: some View {
         if !libraries.isEmpty {
+            #if os(iOS)
+            Section {
+                ForEach(visibleLibraries, id: \.originKey) { library in
+                    libraryRow(library, isVisible: true) { handleLibraryTap(library) }
+                }
+            } header: {
+                Text("home.myMedia").textCase(nil)
+            } footer: {
+                Text("library.mobile.customize.libraries.subtitle")
+            }
+            if !hiddenLibraries.isEmpty {
+                Section {
+                    ForEach(hiddenLibraries, id: \.originKey) { library in
+                        libraryRow(library, isVisible: false) { toggleLibrary(library) }
+                    }
+                } header: {
+                    Text("home.customize.inactive").textCase(nil)
+                }
+            }
+            #else
             VStack(alignment: .leading, spacing: 6) {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("home.myMedia")
@@ -584,8 +862,8 @@ struct HomeCustomizeView: View {
                 .padding(.top, 28)
                 .padding(.bottom, 10)
 
-                ForEach(Array(visibleLibraries.enumerated()), id: \.element.originKey) { index, library in
-                    libraryRow(library, isVisible: true) { handleLibraryTap(library, at: index) }
+                ForEach(visibleLibraries, id: \.originKey) { library in
+                    libraryRow(library, isVisible: true) { handleLibraryTap(library) }
                 }
                 if !hiddenLibraries.isEmpty {
                     inactiveDivider
@@ -594,6 +872,7 @@ struct HomeCustomizeView: View {
                     }
                 }
             }
+            #endif
         }
     }
 
@@ -602,15 +881,18 @@ struct HomeCustomizeView: View {
         return HStack(spacing: 16) {
             FocusableTile(isHighlighted: isMoving, action: onTap) { isFocused in
                 tileShell(isFocused: isFocused, isMoving: isMoving, isEnabled: isVisible) {
-                    Image(systemName: MyMediaLibraries.aggregateType(library).map { $0 == .movie ? HomeRowType.allMovies.systemImage : HomeRowType.allSeries.systemImage }
-                        ?? Self.libraryIcon(library.collectionType))
+                    Image(systemName: Self.libraryIcon(library))
                         .font(.title3)
                         .frame(width: 44)
                         .foregroundStyle(isVisible ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
                     Text(library.name)
                         .font(.body)
                         .foregroundStyle(isVisible ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+                        #if os(iOS)
+                        .fixedSize(horizontal: false, vertical: true)
+                        #else
                         .lineLimit(1)
+                        #endif
                     if let label = CustomizeLibraryList.serverLabel(for: library, in: libraries, sources: librarySources) {
                         Text(label)
                             .font(.caption)
@@ -621,9 +903,22 @@ struct HomeCustomizeView: View {
                     }
                 }
             }
-            RowToggleButton(isOn: isVisible) { toggleLibrary(library) }
+            RowToggleButton(isOn: isVisible, label: Text(verbatim: library.name)) { toggleLibrary(library) }
         }
+        #if os(iOS)
+        .mobileSettingsRow()
+        .accessibilityIdentifier("settings.myMedia.\(library.originKey)")
+        #else
         .padding(.horizontal, hInset)
+        #endif
+    }
+
+    private static func libraryIcon(_ library: JellyfinLibrary) -> String {
+        if MyMediaLibraries.isAnime(library) { return "sparkles.tv" }
+        if let type = MyMediaLibraries.aggregateType(library) {
+            return type == .movie ? HomeRowType.allMovies.systemImage : HomeRowType.allSeries.systemImage
+        }
+        return libraryIcon(library.collectionType)
     }
 
     private static func libraryIcon(_ collectionType: String?) -> String {
@@ -637,11 +932,13 @@ struct HomeCustomizeView: View {
         }
     }
 
-    private func handleLibraryTap(_ library: JellyfinLibrary, at index: Int) {
+    private func handleLibraryTap(_ library: JellyfinLibrary) {
         movingID = nil
         let key = libraryKey(library)
         if let moving = movingLibrary {
-            if moving != key, let picked = libraries.first(where: { libraryKey($0) == moving }) {
+            let visible = layout.visible(libraries, fallbackServerID: activeServerID)
+            if moving != key, let picked = visible.first(where: { libraryKey($0) == moving }),
+               let index = visible.firstIndex(of: library) {
                 withAnimation(.easeInOut(duration: 0.25)) {
                     layout = layout.moving(picked, toIndexAmongVisible: index, in: libraries, fallbackServerID: activeServerID)
                 }
@@ -668,6 +965,23 @@ struct HomeCustomizeView: View {
     @ViewBuilder
     private var droppedSeriesSection: some View {
         if !droppedSeries.isEmpty {
+            #if os(iOS)
+            Section {
+                ForEach(droppedSeries) { series in
+                    Toggle(isOn: Binding(get: { false }, set: { shown in
+                        if shown { restore(series) }
+                    })) {
+                        Label(series.name, systemImage: "tv")
+                    }
+                    .mobileSettingsSwitch()
+                    .mobileSettingsRow()
+                }
+            } header: {
+                Text("home.customize.hiddenShows").textCase(nil)
+            } footer: {
+                Text("home.customize.hiddenShows.description")
+            }
+            #else
             VStack(alignment: .leading, spacing: 6) {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("home.customize.hiddenShows")
@@ -700,6 +1014,7 @@ struct HomeCustomizeView: View {
                     .padding(.horizontal, hInset)
                 }
             }
+            #endif
         }
     }
 
@@ -741,6 +1056,7 @@ struct FocusableTile<Content: View>: View {
 /// Trailing show/hide control. Own focus target, single clickpad gesture, so it never competes with the row body's reorder click; a directional toggle here would trap focus against the body beside it.
 struct RowToggleButton: View {
     let isOn: Bool
+    var label: Text = Text("common.on")
     let action: () -> Void
 
     @Environment(\.horizontalSizeClass) private var hSizeClass
@@ -749,6 +1065,17 @@ struct RowToggleButton: View {
     private var isCompact: Bool { hSizeClass == .compact }
 
     var body: some View {
+        #if os(iOS)
+        Toggle(isOn: Binding(get: { isOn }, set: { newValue in
+            if newValue != isOn { action() }
+        })) {
+            label
+        }
+        .labelsHidden()
+        .accessibilityLabel(label)
+        .fixedSize()
+        .mobileSettingsSwitch()
+        #else
         HStack(spacing: 8) {
             Image(systemName: isOn ? "eye.fill" : "eye.slash")
                 .font(.body)
@@ -772,6 +1099,7 @@ struct RowToggleButton: View {
         .focusableSurface()
         .focused($focused)
         .stableTap(isFocused: focused) { action() }
+        #endif
     }
 
     private var foreground: AnyShapeStyle {
@@ -795,6 +1123,15 @@ struct RowRenameButton: View {
     private var isCompact: Bool { hSizeClass == .compact }
 
     var body: some View {
+        #if os(iOS)
+        Button(action: action) {
+            Image(systemName: "pencil")
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(Text("home.customize.rename"))
+        #else
         Image(systemName: "pencil")
             .font(.body.weight(.semibold))
             .foregroundStyle(focused ? AnyShapeStyle(.white) : AnyShapeStyle(.secondary))
@@ -808,6 +1145,7 @@ struct RowRenameButton: View {
             .focusableSurface()
             .focused($focused)
             .stableTap(isFocused: focused) { action() }
+        #endif
     }
 }
 

@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Collections and Playlists were opt-in rows nobody found: a reporter took the missing shelves for
 /// a missing feature (mikepaggi, Sodalite#73). Both are on by default now, which is safe because a

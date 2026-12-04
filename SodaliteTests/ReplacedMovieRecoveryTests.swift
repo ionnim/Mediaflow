@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// A Radarr upgrade replaces a movie file the way Sonarr replaces an episode, and Jellyfin ids an item by
 /// its path, so the old id dies with the old filename.

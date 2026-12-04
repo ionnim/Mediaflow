@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#117, DrHurt: Home kept showing the shelf it had loaded before the Apple TV went to
 /// sleep, for any length of time, and only a force quit brought a fresh one.

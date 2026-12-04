@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 @Suite("Top Shelf artwork choice")
 struct TopShelfArtworkTests {

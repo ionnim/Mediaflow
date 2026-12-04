@@ -1,7 +1,7 @@
 import Testing
 import Foundation
 import AetherEngine
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Remembered picks travel as language/descriptor signatures, never as stream indices:
 /// indices are unstable across the episodes of a series. Language equality is a hard

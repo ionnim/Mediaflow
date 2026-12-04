@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#62: the navigation bar's tabs are the user's choice, except for the two that would
 /// strand them. Hiding Catalog also has to take the other Seerr browse surfaces with it.

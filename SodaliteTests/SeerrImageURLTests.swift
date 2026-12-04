@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 struct SeerrImageURLTests {
     /// TMDB has no profile rendition between w185 and h632, so the picker has exactly one step.

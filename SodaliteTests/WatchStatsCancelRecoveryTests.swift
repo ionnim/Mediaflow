@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Audit 2026-09-25 DIAG-4. `loadStats()` swallows `CancellationError` and leaves `stats` and
 /// `errorMessage` both nil ("leave state as-is"). WatchStatsView used to gate loading on

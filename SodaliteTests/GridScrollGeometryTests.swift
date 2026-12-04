@@ -1,6 +1,6 @@
 import CoreGraphics
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 struct GridScrollGeometryTests {
     private func geometry(width: CGFloat = 1600) -> GridScrollGeometry {

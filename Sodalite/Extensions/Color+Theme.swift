@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 /// The app's neutral palette. Chromatic colour is the accent system's job (`AppearanceTheme.swift`);
 /// everything here is a grey, a dim or a system status colour, and none of it follows the tint.
@@ -12,6 +15,14 @@ import SwiftUI
 extension Color {
     enum Theme {
         // MARK: Surfaces
+
+        #if os(iOS)
+        static func mobilePageBackground(light: UIColor) -> Color {
+            Color(uiColor: UIColor { traits in
+                traits.userInterfaceStyle == .dark ? .black : light
+            })
+        }
+        #endif
 
         /// Neutral card / tile / poster-placeholder ground.
         static let surface = Color(white: 0.1)

@@ -114,10 +114,10 @@ final class LogTap: ObservableObject {
     /// "the app produced no logs". Pull it with:
     ///
     ///     xcrun devicectl device copy from --device <uuid> \
-    ///       --domain-type appDataContainer --domain-identifier de.superuser404.Sodalite \
+    ///       --domain-type appDataContainer --domain-identifier com.ionnim.mediaflow \
     ///       --user mobile --source Library/Caches/sodalite-log.txt --destination pulled.txt
     private nonisolated static let fileQueue =
-        DispatchQueue(label: "de.superuser404.sodalite.logfile")
+        DispatchQueue(label: "\(AppBrand.loggingSubsystem).logfile")
     nonisolated static let fileCapBytes = 32 * 1024 * 1024
     nonisolated static let fileSegmentBytes = fileCapBytes / 2
 
@@ -182,7 +182,7 @@ final class LogTap: ObservableObject {
                 FileManager.default.createFile(atPath: url.path, contents: nil)
             }
         }
-        // environmentLine on its own (SodaliteApp.init) is noted before fileSinkEnabled is set, so
+        // environmentLine on its own (MediaflowApp.init) is noted before fileSinkEnabled is set, so
         // it never reached the file; carrying it here instead covers both the launch path and the
         // mid-session toggle, so every persisted segment names the build that wrote it
         // (Audit 2026-09-25 DIAG-5, the AetherPlayer#7 failure mode environmentLine exists to

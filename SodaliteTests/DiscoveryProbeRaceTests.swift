@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#82: a dropped SYN costs 61 s per candidate, so discovery must bound each probe and run
 /// them together while still letting candidate order pick the winner.

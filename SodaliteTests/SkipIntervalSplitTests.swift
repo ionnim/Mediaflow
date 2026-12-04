@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#144: forward and back became two settings. The thing that must not happen is an install
 /// waking up with jumps it never asked for, so the split is pinned from three sides: what an upgrade

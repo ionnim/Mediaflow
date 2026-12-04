@@ -37,6 +37,7 @@ struct PersonalChannelSourcePicker: View {
                 ContentUnavailableView("Нет подходящих источников", systemImage: "magnifyingglass")
             }
         }
+        .mobileDarkPageBackground()
         .searchable(text: $search, prompt: "Название, жанр или медиатека")
         .navigationTitle("Источник канала")
         #if os(iOS)
@@ -203,6 +204,7 @@ struct PersonalChannelVideoPicker: View {
             Section { applyButton }
             #endif
         }
+        .mobileDarkPageBackground()
         .searchable(text: $search, prompt: "Название фильма, сериала или серии")
         .onChange(of: search) { _, _ in pageSize = 100 }
         .navigationTitle("Состав канала")

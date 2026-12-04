@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// An episode watched to the end has to be REPORTED as watched to the end, because Jellyfin decides
 /// "played" from the reported position and nothing else.

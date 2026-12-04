@@ -1,7 +1,7 @@
 import Testing
 import Foundation
 import AetherEngine
-@testable import Sodalite
+@testable import Mediaflow
 
 /// One session-close path (audit PCORE-R201, PHOST-R201) and the findings that fell out of it:
 /// PCORE-201 / 202, PHOST-201 / 202 / 204 / 205 / 206.

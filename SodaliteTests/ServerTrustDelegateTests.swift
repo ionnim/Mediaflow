@@ -2,7 +2,7 @@ import Foundation
 import Security
 import Testing
 
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The policy every session in this app answers a server-trust challenge with.
 ///

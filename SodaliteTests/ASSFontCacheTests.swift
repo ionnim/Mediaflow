@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Every item with an embedded-font ASS track used to leave its fonts under Caches for good, and the
 /// Settings screen that claims to count and clear every cache did neither. Audit 2026-09-25

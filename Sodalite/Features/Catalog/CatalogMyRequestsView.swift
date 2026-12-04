@@ -25,6 +25,12 @@ struct CatalogMyRequestsView: View {
             } else {
                 classicContent
             }
+            #elseif os(tvOS)
+            if showsArtworkGrid, !viewModel.myRequests.isEmpty {
+                televisionRequestGrid
+            } else {
+                classicContent
+            }
             #else
             classicContent
             #endif
@@ -74,15 +80,50 @@ struct CatalogMyRequestsView: View {
         let action = offersAdministrativeQueue && appState.activeSeerrUser?.canManageRequests == true
             ? MobileBrowseAction(title: "catalog.tab.allRequests", symbol: "tray.full", perform: { showsAllRequests = true })
             : nil
-        if viewModel.myRequests.isEmpty && viewModel.isLoadingRequests {
-            MobileHomeArtworkGrid(title: title, style: .poster, action: action, isLoading: true) { _ in
-                EmptyView()
-            }
-        } else if viewModel.myRequests.isEmpty {
+        if viewModel.myRequests.isEmpty && !viewModel.isLoadingRequests {
             MobileBrowsePage(title: title, action: action) { requestStatus.padding(.top, 32) }
         } else {
             MobileHomeRequestsGrid(viewModel: viewModel, title: title, action: action, onSelect: handleSelect)
         }
+    }
+    #endif
+
+    #if os(tvOS)
+    private var televisionRequestGrid: some View {
+        let posterWidth = metrics.posterSize.width
+        return ScrollView {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: posterWidth), spacing: metrics.gridSpacing)],
+                      spacing: metrics.gridSpacing) {
+                ForEach(Array(viewModel.myRequests.enumerated()), id: \.element.id) { index, request in
+                    FocusableCard(action: { handleSelect(request) }, exposesButtonSemantics: true) { isFocused in
+                        televisionRequestCard(request, width: posterWidth, isFocused: isFocused)
+                    }
+                    .onAppear {
+                        if index >= viewModel.myRequests.count - 5 {
+                            Task { await viewModel.loadMoreMyRequests() }
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, metrics.gridInset)
+            .padding(.vertical, 36)
+        }
+        .drivesShellBar()
+    }
+
+    private func televisionRequestCard(_ request: SeerrRequest, width: CGFloat, isFocused: Bool) -> some View {
+        let media = SeerrMedia.stub(tmdbID: request.media?.tmdbId ?? request.id, mediaType: request.type,
+                                    title: viewModel.title(for: request))
+        let poster = viewModel.posterURL(for: request, using: dependencies.seerrImageURLs)
+        return VStack(alignment: .leading, spacing: 8) {
+            SeerrMediaCard(media: media, isFocused: isFocused, posterURL: poster, presentation: .artworkOnly,
+                           artworkWidth: width)
+                .overlay(alignment: .bottomLeading) { SeerrEffectiveRequestBadge(request: request).padding(10) }
+            Text(verbatim: media.displayTitle.isEmpty ? String(localized: "catalog.request.loadingTitle") : media.displayTitle)
+                .font(.caption.weight(.medium))
+                .lineLimit(1)
+        }
+        .frame(width: width, alignment: .leading)
     }
     #endif
 

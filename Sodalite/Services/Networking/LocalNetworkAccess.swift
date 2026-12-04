@@ -27,7 +27,7 @@ import Network
 nonisolated enum LocalNetworkAccess {
 
     /// Raised the first time a probe returns a denial, so the network layer can surface an app-level
-    /// state without knowing what an `AppState` is. `SodaliteApp` installs it, the same way it
+    /// state without knowing what an `AppState` is. `MediaflowApp` installs it, the same way it
     /// installs the engine's log handler.
     @MainActor static var onDenial: (@MainActor @Sendable () -> Void)?
 
@@ -263,7 +263,7 @@ private actor LocalNetworkProber {
     private static func probe(host: String, port: UInt16) async -> Bool {
         guard let endpointPort = NWEndpoint.Port(rawValue: port) else { return false }
         let connection = NWConnection(host: NWEndpoint.Host(host), port: endpointPort, using: .tcp)
-        let queue = DispatchQueue(label: "de.superuser404.Sodalite.localNetworkProbe")
+        let queue = DispatchQueue(label: "\(AppBrand.loggingSubsystem).localNetworkProbe")
 
         let denied = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
             let answer = OneShotAnswer(continuation)
@@ -309,7 +309,7 @@ private nonisolated enum FreshPathReading {
 
     static func take() async -> NetworkPathSnapshot.Reading? {
         let monitor = NWPathMonitor()
-        let queue = DispatchQueue(label: "de.superuser404.Sodalite.freshPathReading")
+        let queue = DispatchQueue(label: "\(AppBrand.loggingSubsystem).freshPathReading")
         let reading = await withCheckedContinuation { (continuation: CheckedContinuation<NetworkPathSnapshot.Reading?, Never>) in
             let answer = OneShotValue(continuation)
             monitor.pathUpdateHandler = { path in answer.resume(NetworkPathSnapshot.Reading(path)) }

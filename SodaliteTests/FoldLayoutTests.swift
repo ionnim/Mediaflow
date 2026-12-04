@@ -1,6 +1,6 @@
 import CoreGraphics
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 @Suite("Fold layout (iPhone Duo tabletop)")
 struct FoldLayoutTests {

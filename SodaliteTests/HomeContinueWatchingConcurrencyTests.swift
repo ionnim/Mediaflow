@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#117. In merged mode the Continue Watching row fetches resume items AND Next Up, and it
 /// used to await the first before issuing the second. Every other row in Home's fan-out issues one

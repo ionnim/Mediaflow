@@ -1,7 +1,7 @@
 import AetherEngine
 import Testing
 
-@testable import Sodalite
+@testable import Mediaflow
 
 @Suite("External software video decision (Sodalite#189)")
 struct ExternalSoftwareVideoDecisionTests {

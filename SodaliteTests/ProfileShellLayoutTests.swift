@@ -1,5 +1,5 @@
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 @Suite("Profile switch and the tab shell")
 struct ProfileShellLayoutTests {

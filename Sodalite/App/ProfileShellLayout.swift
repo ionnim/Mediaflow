@@ -9,9 +9,9 @@ struct ProfileShellLayout: Equatable {
     let tabs: [ShellTab]
     let style: AppearancePreferences.NavigationStyle
 
-    /// Whether a profile switch pops the Settings stack. A gated screen (Parental Controls, Servers,
-    /// iCloud, Tabs, Seerr, Support) asks for the PIN only when it is opened, so a stack the previous
-    /// profile unlocked stayed open for the next one, and the reprompt handed exactly that over.
+    /// Whether a profile switch pops the Settings stack. Gated screens such as Parental Controls,
+    /// Servers, iCloud, Tabs, and Seerr ask for the PIN when opened. Close settings when switching
+    /// to a profile that would have needed the PIN to open the current screen.
     /// Where the new profile's escapes need no PIN, nothing on the stack was locked and it stays, so
     /// adding a profile still returns to the screen it started from (Sodalite#141).
     static func switchResetsSettings(from old: ProfileKey?, to new: ProfileKey?, escapesGated: Bool) -> Bool {

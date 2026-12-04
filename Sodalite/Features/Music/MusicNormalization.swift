@@ -9,7 +9,6 @@ enum MusicNormalization: String, CaseIterable, Sendable, Identifiable {
     case off, track, album
 
     var id: String { rawValue }
-    var titleKey: String { "settings.playback.musicNormalization.\(rawValue)" }
 
     /// Which of the item's gains a pick used.
     enum Source: String, Sendable, Equatable {

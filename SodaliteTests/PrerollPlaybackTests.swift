@@ -1,7 +1,7 @@
 import Testing
 import Foundation
 import AetherEngine
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#244 against a real engine: a 6 s, 64x64 black clip stands in for the server's pre-roll,
 /// played from the test bundle. Each test owns its engine, so parallel suites never share one.

@@ -1123,8 +1123,10 @@ struct PlayerTouchControls: View {
         case .quality:
             return viewModel.pickerQualities.map { quality in
                 let title = String(localized: String.LocalizationValue(quality.titleKey))
-                let hint = viewModel.qualityPickerHint(quality, showsTranscodeLabel: false)
-                let label = hint.map { "\(title) · \($0)" } ?? title
+                let hint = viewModel.qualityPickerHint(quality, showsPlaybackStatus: false)
+                let label = quality == .original
+                    ? hint ?? String(localized: "player.quality.noLimit", defaultValue: "No limit")
+                    : hint.map { "\(title) · \($0)" } ?? title
                 return PickerRow(label: label, isActive: quality == viewModel.displayedStreamingQuality) {
                     viewModel.selectStreamingQuality(quality)
                 }

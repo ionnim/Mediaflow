@@ -1,5 +1,5 @@
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#140. The TabView used to answer Menu for us. A hand-built shell has to, and the chain
 /// is the tvOS convention: out of the content, then to the landing tab, then out of the app. Get

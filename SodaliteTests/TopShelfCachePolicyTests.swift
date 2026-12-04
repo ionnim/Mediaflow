@@ -1,5 +1,5 @@
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The shelf keeps its last good content when a fetch fails. The only staleness rule is identity:
 /// a cache may be shown when it belongs to the session currently in the keychain. No TTL.

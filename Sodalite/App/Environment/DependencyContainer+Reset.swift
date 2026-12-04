@@ -66,7 +66,7 @@ extension DependencyContainer {
             sessionNote("reset: no scratch suite for the factory stores, preferences land on defaults at the next launch.")
         }
 
-        // The bridges SodaliteApp keys on a value change: one that already held its default does
+        // The bridges MediaflowApp keys on a value change: one that already held its default does
         // not fire, and the extension would read the wiped group domain against the app's value.
         TopShelfEnabled.write(profileSettings.device.showTopShelfRow)
         TopShelfArtwork.write(rawValue: profileSettings.device.topShelfImage.rawValue)

@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Channel search runs client-side because Jellyfin cannot filter channels by name. That makes the
 /// matcher ours to get right: a German user typing "buro" expects "Büro TV", and typing a number

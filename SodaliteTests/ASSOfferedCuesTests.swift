@@ -1,7 +1,7 @@
 import Testing
 import Foundation
 import AetherEngine
-@testable import Sodalite
+@testable import Mediaflow
 
 /// AetherEngine#271: `$subtitleCues` carries the whole cumulative cue array on every publication,
 /// and a snapshot cannot say which of its elements are new. The ASS coordinator's sink therefore

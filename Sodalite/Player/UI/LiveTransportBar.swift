@@ -208,6 +208,8 @@ struct LiveTransportBar: View {
                     isFocused: subtitleFocused
                 )
             }
+        case .pictureButton:
+            TransportPictureButton(viewModel: viewModel)
         case .upscaleButton:
             TransportTrackLabel(
                 label: viewModel.upscaleChipLabel,

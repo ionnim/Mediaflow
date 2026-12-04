@@ -1,5 +1,5 @@
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// A home row renders through `ForEach(items)`, so two items claiming one id is not a cosmetic
 /// duplicate: SwiftUI's layout for it is undefined, and on device the second one reserved its slot

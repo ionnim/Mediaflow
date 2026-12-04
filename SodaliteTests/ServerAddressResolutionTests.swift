@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#83: the setup screens accept a bare address and let discovery work out scheme and port,
 /// so the URL editors have to accept the same text instead of demanding a scheme.

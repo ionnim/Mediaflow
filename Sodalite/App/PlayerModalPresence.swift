@@ -1,12 +1,10 @@
 import Foundation
-import AetherEngine
 #if canImport(UIKit)
 import UIKit
 #endif
 
 /// Non-destructive twin of PlayerModalDismisser's modal walk: reports whether a player
 /// session is on screen (modal PlayerHostController, or tvOS PiP with no modal to walk).
-/// Used to skip the profile reprompt over active playback (issue #41).
 @MainActor
 enum PlayerModalPresence {
     static func notifyDidChange() {
@@ -68,15 +66,4 @@ enum PlayerModalPresence {
         return nil
     }
     #endif
-
-    /// A session on screen that is also moving: playing in place, in PiP, over AirPlay or as
-    /// background audio. A paused one does not count, see `ProfileRepromptPolicy`. A multiview grid
-    /// always counts, its tiles have no shared pause.
-    static var isPlaybackRunning: Bool {
-        guard isPlayerActive else { return false }
-        #if os(tvOS)
-        if presentedPlayer() is MultiviewHostController { return true }
-        #endif
-        return DependencyContainer.playerEngine.state == .playing
-    }
 }

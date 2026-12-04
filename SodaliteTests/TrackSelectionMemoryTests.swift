@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Per-title memory of manual audio and subtitle picks (Sodalite#46). Episodes share
 /// their series' entry so a pick carries to the next episode; everything else is keyed

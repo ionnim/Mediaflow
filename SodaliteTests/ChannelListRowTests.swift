@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The phone row leads with "now" and "next". Both come out of one sorted schedule, and the edge
 /// cases (a gap between programs, the last program of the window) are what make or break the row's

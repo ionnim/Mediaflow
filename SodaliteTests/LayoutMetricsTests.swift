@@ -1,6 +1,6 @@
 import Testing
 import SwiftUI
-@testable import Sodalite
+@testable import Mediaflow
 
 struct LayoutMetricsTests {
     @Test func compactTierIsPhoneScale() {

@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The player is a UIKit modal with a UIHostingController inside it, and a hosting controller starts
 /// from a BLANK SwiftUI environment. Nothing warns about that: an unset environment key answers with

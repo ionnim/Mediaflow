@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// A server that curates its collections (several collection libraries, one per shelf, with
 /// landscape or square covers and mixed film/show members) reported through plain Jellyfin fields:

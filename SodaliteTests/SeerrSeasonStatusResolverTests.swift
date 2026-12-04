@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Jellyseerr serves two status axes with colliding integers: `Season.status` is a MediaStatus
 /// (1 unknown, 2 pending, 3 processing, 4 partial, 5 available) while `SeasonRequest.status` is a

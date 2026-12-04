@@ -1,7 +1,7 @@
 import Testing
 import Foundation
 import AetherEngine
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#63: a backward jump temporarily switches subtitles on until playback reaches the
 /// position the jump started from. This type owns the policy so it stays testable without an engine.

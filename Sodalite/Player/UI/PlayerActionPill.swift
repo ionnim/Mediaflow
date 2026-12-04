@@ -77,10 +77,8 @@ struct PlayerPillMetrics: Sendable {
     #endif
 }
 
-/// Chrome of a floating player pill. The edge stays a literal rather than `Color.Theme.panelEdge`:
-/// #106 measured its edges against panels the app draws the ground for, and left values that only
-/// nearly match a token alone. This one sits over arbitrary moving video, where 0.12 is the
-/// difference between an edge and nothing.
+/// A floating action sits over moving video on a dark glass surface. UIKit handles the TV remote
+/// centrally, while the touch pill receives its own interaction.
 struct PlayerGlassPill: ViewModifier {
     var metrics: PlayerPillMetrics = .current
 
@@ -96,16 +94,8 @@ struct PlayerGlassPill: ViewModifier {
             .environment(\.colorScheme, .dark)
         #else
         padded
-            .background(
-                Capsule()
-                    .fill(.ultraThinMaterial)
-                    .environment(\.colorScheme, .dark)
-            )
-            .overlay(
-                Capsule()
-                    .strokeBorder(.white.opacity(0.35), lineWidth: 1)
-            )
-            .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
+            .glassEffect(.regular, in: .capsule)
+            .environment(\.colorScheme, .dark)
         #endif
     }
 }

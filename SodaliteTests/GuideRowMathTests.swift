@@ -1,7 +1,7 @@
 import Testing
 import Foundation
 import CoreGraphics
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Overlapping EPG entries stacked two cells on the same pixels on a live IPTV server, and the one
 /// behind kept taking focus while being invisible.

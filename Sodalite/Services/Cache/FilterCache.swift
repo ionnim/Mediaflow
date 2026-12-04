@@ -26,7 +26,7 @@ nonisolated final class FilterCache: @unchecked Sendable {
     /// right after a write.
     private let writesAsynchronously: Bool
     /// One serial queue, so two writes to one file land in the order they were made.
-    private let ioQueue = DispatchQueue(label: "de.superuser404.Sodalite.FilterCache", qos: .utility)
+    private let ioQueue = DispatchQueue(label: "\(AppBrand.loggingSubsystem).FilterCache", qos: .utility)
     /// Values queued for disk but not written yet. A read checks here first, so a caller that writes
     /// and reads back in one pass still sees its own value.
     private let pendingLock = NSLock()
@@ -43,6 +43,7 @@ nonisolated final class FilterCache: @unchecked Sendable {
     private static let searchGenreArtworkSlice = "searchGenreArtwork1"
     private static let peopleSlice = "people1"
     private static let reviewRatingsSlice = "reviewRatings"
+    private static let activityReviewsSlice = "activityReviews"
     private static let libraryScheduleSlice = "librarySchedule1"
     private static let libraryScheduleKey = "current"
     /// The feed is one entry per identity rather than one per tile, so its key segment is a constant. It still travels through the same filename layout, which is what puts it under the identity trim and both evictions without a line of its own.
@@ -236,10 +237,11 @@ nonisolated final class FilterCache: @unchecked Sendable {
     }
 
     struct ReviewRatingsEntry: Codable, Sendable {
+        static let refreshInterval: TimeInterval = 600
         let fetchedAt: Date
         var ratings: [JellyfinEnhancedPersonalRating]?
 
-        var isFresh: Bool { Date.now.timeIntervalSince(fetchedAt) < 600 }
+        var isFresh: Bool { Date.now.timeIntervalSince(fetchedAt) < Self.refreshInterval }
         var canDisplay: Bool { Date.now.timeIntervalSince(fetchedAt) < 7 * 86_400 }
     }
 
@@ -249,6 +251,32 @@ nonisolated final class FilterCache: @unchecked Sendable {
 
     func setReviewRatings(_ entry: ReviewRatingsEntry, identity: CacheIdentity) {
         write(entry, slice: Self.reviewRatingsSlice, key: "recent", identity: identity)
+    }
+
+    struct ActivityReviewsEntry: Codable, Sendable {
+        let reviews: [JellyfinEnhancedActivityReview]
+        var needsRefresh: Bool
+        var fetchedAt: Date? = nil
+
+        var isFresh: Bool {
+            guard !needsRefresh, let fetchedAt else { return false }
+            return Date.now.timeIntervalSince(fetchedAt) < ReviewRatingsEntry.refreshInterval
+        }
+    }
+
+    func activityReviews(identity: CacheIdentity) -> ActivityReviewsEntry? {
+        read(ActivityReviewsEntry.self, slice: Self.activityReviewsSlice, key: "recent", identity: identity)
+    }
+
+    func setActivityReviews(_ entry: ActivityReviewsEntry, identity: CacheIdentity) {
+        write(entry, slice: Self.activityReviewsSlice, key: "recent", identity: identity)
+    }
+
+    func removeActivityReviews(identity: CacheIdentity) {
+        let url = fileURL(slice: Self.activityReviewsSlice, key: "recent", identity: identity)
+        afterQueuedWrites(dropping: { $0 == url }) {
+            try? FileManager.default.removeItem(at: url)
+        }
     }
 
     // MARK: - Jellyfin People

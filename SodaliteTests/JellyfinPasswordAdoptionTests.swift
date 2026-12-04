@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The Seerr sign-in is the one screen that still asks for the Jellyfin password, so it keeps what
 /// it is given. It is verified against Jellyfin first: Jellyseerr can authenticate against a

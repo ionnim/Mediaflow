@@ -396,17 +396,6 @@ final class MusicPlaybackCoordinator {
         LogTap.shared.note(record.logLine(report: report))
     }
 
-    /// The setting changed: the playing track follows at once, the engine ramps to the new gain.
-    func normalizationSettingChanged() {
-        guard let item = currentItem, loadTask == nil, engine.playbackBackend == .audio else { return }
-        let mode = normalizationModeProvider()
-        guard mode != (normalizationRecord?.mode ?? .off) else { return }
-        logFinishedNormalization()
-        let record = mode == .off ? nil : MusicNormalizationRecord(item: item, mode: mode)
-        normalizationRecord = record
-        engine.setNormalizationGain(record?.pick?.gainDB)
-    }
-
     // MARK: - Engine observation
 
     private func subscribeToEngine() {

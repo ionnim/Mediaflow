@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The stats panel used to describe the media from `item.mediaSources`, which is a description the launch
 /// item does not always carry. Episode rows come from a list query whose fields do not include

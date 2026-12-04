@@ -1,7 +1,7 @@
 import Testing
 import Foundation
 import AetherEngine
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#247: the VOD subtitle menu takes in the container tracks the engine found and Jellyfin's
 /// PlaybackInfo does not list, and changes nothing where Jellyfin's list is complete.

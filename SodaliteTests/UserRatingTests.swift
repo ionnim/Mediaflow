@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The viewer's own rating (Sodalite#48): Jellyfin's `UserData.Rating`, written through the UserData
 /// POST and cleared through `DELETE /UserItems/{id}/Rating`.

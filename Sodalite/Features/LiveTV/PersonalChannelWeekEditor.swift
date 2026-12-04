@@ -31,6 +31,7 @@ struct PersonalChannelWeekEditor: View {
                 Text("Свободное время заполняется из подборки. Передачи могут закончиться чуть позже границ слота.")
             }
         }
+        .mobileDarkPageBackground()
         .safeAreaInset(edge: .bottom) {
             PersonalChannelContinueButton(action: onContinue)
                 .disabled(week.slots.isEmpty)
@@ -99,6 +100,7 @@ private struct PersonalChannelCopyDay: View {
                     .accessibilityIdentifier("personalChannels.copy.confirm")
                 }
             }
+            .mobileDarkPageBackground()
             .navigationTitle("Скопировать день")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Отмена") { dismiss() } }
@@ -146,6 +148,7 @@ struct PersonalChannelDayEditor: View {
                 }
             }
         }
+        .mobileDarkPageBackground()
         .navigationTitle(day.title)
     }
 
@@ -195,6 +198,7 @@ struct PersonalChannelSlotEditor: View {
                 }
             }
         }
+        .mobileDarkPageBackground()
         .safeAreaInset(edge: .bottom) {
             Button("Сохранить слот") { onSave(slot) }
                 .buttonStyle(.borderedProminent)

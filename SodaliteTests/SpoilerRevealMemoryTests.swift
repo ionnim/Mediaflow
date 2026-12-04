@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Items the user manually revealed (Sodalite#50). Bounded like TrackSelectionMemory, and
 /// eviction is harmless: an entry that old belongs to a title the policy reveals anyway.

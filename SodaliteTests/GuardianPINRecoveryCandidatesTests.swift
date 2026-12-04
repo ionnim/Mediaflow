@@ -1,5 +1,5 @@
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 struct GuardianPINRecoveryCandidatesTests {
     private func pick(_ roles: [String: ProfileLockRole]) -> [String] {

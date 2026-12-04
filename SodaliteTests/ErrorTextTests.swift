@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// `ErrorText` decides which of three things a viewer reads. The interesting case is the third, because
 /// it is the one that used to ship a Swift type name into a 26-language app.

@@ -23,6 +23,7 @@ enum MyMediaLibraries {
     nonisolated static let aggregateServerID = "sodalite.all"
     static let allMoviesID = "all-movies"
     static let allSeriesID = "all-series"
+    private static let animeID = "mediaflow-anime"
 
     nonisolated static func isAggregate(_ library: JellyfinLibrary) -> Bool {
         library.serverID == aggregateServerID
@@ -62,6 +63,28 @@ enum MyMediaLibraries {
     static func tiles(_ libraries: [JellyfinLibrary]) -> [JellyfinLibrary] {
         let browsable = browsable(libraries)
         return aggregates(browsable) + browsable
+    }
+
+    /// The mobile Library has one Anime entry, with its own layout identity and genre query.
+    static func mobileTiles(_ libraries: [JellyfinLibrary]) -> [JellyfinLibrary] {
+        tiles(libraries).filter { aggregateType($0) != .series } + [
+            aggregate(id: animeID, name: JellyfinGenre.anime().name, collectionType: "tvshows"),
+        ]
+    }
+
+    static func isAnime(_ library: JellyfinLibrary) -> Bool {
+        isAggregate(library) && library.id == animeID
+    }
+
+    static func prioritizingMobilePins(
+        _ libraries: [JellyfinLibrary], pins: [PinnedLibraryTab], tabOrder: [String]
+    ) -> [JellyfinLibrary] {
+        let keys = TabOrder.arrange(pins.map(ShellTab.library), by: tabOrder).compactMap { tab -> String? in
+            guard case .library(let pin) = tab else { return nil }
+            return pin.originKey
+        }
+        return keys.compactMap { key in libraries.first { $0.originKey == key } }
+            + libraries.filter { !keys.contains($0.originKey) }
     }
 
     /// A view Jellyfin lists under /Users/{id}/Views without a folder id that scopes its items. Their

@@ -2,7 +2,7 @@ import AVFoundation
 import Foundation
 import Testing
 
-@testable import Sodalite
+@testable import Mediaflow
 
 @Suite("External playback presentation (Sodalite#156)")
 struct ExternalPlaybackPresentationTests {

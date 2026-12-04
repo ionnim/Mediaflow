@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#90. Ending a profile used to mean two different things depending on where it was done:
 /// the picker's forget left the session alone, and the 401 path rewrote the remembered list by hand,

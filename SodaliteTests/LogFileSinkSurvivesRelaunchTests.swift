@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The sink exists to hold a transition that the 300-line memory ring rolls out, and the AE#597
 /// repro spans an hour of sleep plus a look at other apps afterwards. tvOS can evict the app in

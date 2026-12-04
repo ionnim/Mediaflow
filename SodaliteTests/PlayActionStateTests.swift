@@ -1,5 +1,5 @@
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The detail pages' primary action carries the watch state in its label (Sodalite#146), so the
 /// three states have to be one decision rather than two functions each re-deriving it.

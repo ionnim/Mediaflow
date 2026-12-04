@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 #if os(tvOS)
 /// Sodalite#167: a thumb resting on the clickpad raises the transport the way Up does from hidden,

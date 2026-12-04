@@ -27,7 +27,6 @@ enum WatchStatusFilter: String, CaseIterable, Hashable {
 
 struct LibraryGridSelector {
     static let downloadsID = "offline-downloads"
-    static let animeID = "mediaflow-anime"
 
     struct Entry: Identifiable {
         let id: String
@@ -40,7 +39,7 @@ struct LibraryGridSelector {
     let onSelect: (String) -> Void
     let onEdit: () -> Void
 
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     func titleMenu(_ title: String) -> some View {
         Menu {
             ForEach(libraries) { library in
@@ -60,9 +59,22 @@ struct LibraryGridSelector {
                 Label("settings.mobile.library.customize", systemImage: "slider.horizontal.3")
             }
         } label: {
+            #if os(tvOS)
+            HStack(spacing: 14) {
+                Text(verbatim: title).font(.title3.weight(.semibold)).lineLimit(1)
+                Image(systemName: "chevron.down").font(.body.weight(.semibold))
+            }
+            .foregroundStyle(.primary)
+            #else
             MobileLibraryPickerLabel(title: Text(title))
+            #endif
         }
+        #if os(tvOS)
+        .buttonStyle(.glass)
+        .tint(.primary)
+        #else
         .buttonStyle(.plain)
+        #endif
         .accessibilityIdentifier("library.picker")
     }
     #endif
@@ -216,7 +228,7 @@ struct FilteredGridView: View {
         #if os(iOS)
         librarySelector != nil || titleSelection != nil
         #else
-        librarySelector != nil
+        false
         #endif
     }
     private var showsSortControls: Bool { sortScope != nil || titleSelection != nil }
@@ -303,7 +315,11 @@ struct FilteredGridView: View {
         // Hydrate from FilterCache in init so the first render paints the cached grid; doing it in .task means a frame with isLoading=true first (the brief loading flash on every tap).
         // Only the default sort: the cache holds one order per key, so a custom sort would paint the
         // alphabetical list and then reshuffle it once the fetch lands.
+        #if os(iOS)
         let localTitles = librarySelector != nil && storedSort.key == .title
+        #else
+        let localTitles = false
+        #endif
         let sparse = !localTitles && Self.usesSparseGrid(sources: sources, smartProviderID: smartProviderID, query: query)
         let firstPaintScope = localTitles ? RussianLibraryTitles.cacheScope(cacheScope) : cacheScope
         if let titleSelection {
@@ -514,12 +530,20 @@ struct FilteredGridView: View {
     @ViewBuilder
     private var classicGridHeader: some View {
         if !usesMobileBrowseStyle {
-            Text(title)
-                .font(.title3)
-                .fontWeight(.semibold)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, metrics.gridInset)
-                .padding(.top, 20)
+            Group {
+                #if os(tvOS)
+                if let librarySelector {
+                    librarySelector.titleMenu(title)
+                } else {
+                    classicGridTitle
+                }
+                #else
+                classicGridTitle
+                #endif
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, metrics.gridInset)
+            .padding(.top, 20)
         }
 
         // Watch-status filter (Sodalite#17). Native segmented
@@ -560,6 +584,10 @@ struct FilteredGridView: View {
         .padding(.horizontal, metrics.gridInset)
         .padding(.trailing, showsRail ? Self.railClearance : 0)
         .padding(.top, 8)
+    }
+
+    private var classicGridTitle: some View {
+        Text(title).font(.title3.weight(.semibold))
     }
 
     private func scrollGrid(viewportWidth: CGFloat? = nil, topInset: CGFloat = 0) -> some View {
@@ -622,11 +650,7 @@ struct FilteredGridView: View {
                             Text(hasActiveFilter ? "library.filter.noMatch" : "library.empty.message")
                                 .foregroundStyle(.secondary)
                             if hasActiveFilter {
-                                Button {
-                                    filterSelection = LibraryFilterSelection()
-                                    filterDraft = filterSelection
-                                    if isMobileLibrary || titleSelection != nil { watchFilter = .all }
-                                } label: {
+                                Button(action: clearFilters) {
                                     Text("library.filter.clearAll")
                                         .font(.body)
                                         .padding(.horizontal, 32)
@@ -798,7 +822,17 @@ struct FilteredGridView: View {
         NotificationCenter.default.post(name: .librarySortDidChange, object: nil)
     }
 
+    private func clearFilters() {
+        filterSelection = LibraryFilterSelection()
+        filterDraft = filterSelection
+        if isMobileLibrary || titleSelection != nil { watchFilter = .all }
+    }
+
     #if os(iOS)
+    private var usesTabletLibraryFilters: Bool {
+        librarySelector != nil && UIDevice.current.userInterfaceIdiom == .pad
+    }
+
     private func mobileLibraryHeader(_ selector: LibraryGridSelector?) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 8) {
@@ -808,17 +842,13 @@ struct FilteredGridView: View {
                     libraryCount
                 }
                 Spacer(minLength: 0)
-                libraryFilterMenu
+                if !usesTabletLibraryFilters { libraryFilterMenu }
             }
 
-            HStack(spacing: 8) {
-                libraryPreset("library.mobile.bestUnwatched", key: .rating, watch: .unwatched)
-                if !isCollectionsLibrary {
-                    libraryPreset("library.mobile.new", key: .releaseDate)
-                        .layoutPriority(1)
-                }
-                libraryPreset("library.mobile.alphabetical", key: .title)
-                    .layoutPriority(1)
+            if usesTabletLibraryFilters {
+                tabletLibraryFilterRow
+            } else {
+                libraryPresets
             }
         }
         .padding(.horizontal, metrics.gridInset)
@@ -845,6 +875,18 @@ struct FilteredGridView: View {
         .lineLimit(1)
     }
 
+    private var libraryPresets: some View {
+        HStack(spacing: 8) {
+            libraryPreset("library.mobile.bestUnwatched", key: .rating, watch: .unwatched)
+            if !isCollectionsLibrary {
+                libraryPreset("library.mobile.new", key: .releaseDate)
+                    .layoutPriority(1)
+            }
+            libraryPreset("library.mobile.alphabetical", key: .title)
+                .layoutPriority(1)
+        }
+    }
+
     private func libraryPreset(_ title: LocalizedStringKey, key: LibrarySortKey, watch: WatchStatusFilter = .all) -> some View {
         let preset = LibrarySort(key: key, descending: key.startsDescending)
         let active = sort == preset && watchFilter == watch
@@ -861,25 +903,169 @@ struct FilteredGridView: View {
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 
-    @ViewBuilder
-    private var genreMenuItems: some View {
-        if let genres = facets?.genres, !genres.isEmpty {
-            if !filterSelection.genres.isEmpty {
-                Button("library.filter.clearAll") { filterSelection.genres.removeAll() }
+    private var tabletLibraryFilterRow: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                tabletLibraryFilterControls
+                resetLibraryFiltersButton(showsTitle: true)
             }
-            ForEach(genres, id: \.self) { genre in
-                Button {
-                    if filterSelection.genres.remove(genre) == nil { filterSelection.genres.insert(genre) }
-                } label: {
-                    if filterSelection.genres.contains(genre) {
-                        Label(genre, systemImage: "checkmark")
-                    } else {
-                        Text(genre)
-                    }
+            .padding(.vertical, 2)
+            .fixedSize(horizontal: true, vertical: false)
+
+            HStack(spacing: 8) {
+                ScrollView(.horizontal) {
+                    tabletLibraryFilterControls.padding(.vertical, 2)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .scrollIndicators(.hidden)
+
+                resetLibraryFiltersButton(showsTitle: false)
+            }
+        }
+    }
+
+    private var tabletLibraryFilterControls: some View {
+        let groups = LibraryFilterGroups.visible(for: query, facets: facets)
+        let favoritesOnly = filterSelection.states.contains(.favorites)
+        return HStack(spacing: 8) {
+            libraryPresets
+
+            tabletFilterMenu("library.filter.group.genres", isSelected: !filterSelection.genres.isEmpty) {
+                namedFilterOptions(facets?.genres ?? [], selection: \.genres)
+            }
+            .disabled(!groups.contains(.genres))
+
+            tabletFilterMenu("library.mobile.watchStatus", isSelected: watchFilter != .all) {
+                watchStatusPicker
+            }
+
+            tabletFilterMenu("library.sort.action", isSelected: sort != .default) {
+                sortMenuOptions
+            }
+
+            tabletFilterMenu("library.filter.group.tags", isSelected: !filterSelection.tags.isEmpty) {
+                namedFilterOptions(facets?.tags ?? [], selection: \.tags)
+            }
+            .disabled(!groups.contains(.tags))
+
+            tabletFilterMenu("library.filter.group.videoType", isSelected: !filterSelection.videoTypes.isEmpty) {
+                if !filterSelection.videoTypes.isEmpty {
+                    Button("library.filter.clearAll") { filterSelection.videoTypes.removeAll() }
+                }
+                videoTypeOptions(LibraryVideoTypeFilter.allCases)
+            }
+            .disabled(!groups.contains(.videoType))
+
+            Button {
+                filterSelection.states.formSymmetricDifference([.favorites])
+            } label: {
+                Image(systemName: favoritesOnly ? "star.fill" : "star")
+                    .foregroundStyle(favoritesOnly ? Color.yellow : Color.primary)
+                    .modifier(LibraryGlassPill(isSelected: favoritesOnly))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text("library.filter.favorites"))
+            .accessibilityAddTraits(favoritesOnly ? .isSelected : [])
+            .accessibilityIdentifier("library.favorites")
+        }
+    }
+
+    private func resetLibraryFiltersButton(showsTitle: Bool) -> some View {
+        Button {
+            clearFilters()
+            if sort != .default { applySort(.default) }
+        } label: {
+            Group {
+                if showsTitle {
+                    Text("library.filter.reset").lineLimit(1)
+                } else {
+                    Image(systemName: "arrow.counterclockwise")
                 }
             }
-        } else {
-            Button("library.mobile.allFilters", action: openFilterMenu)
+            .modifier(LibraryGlassPill())
+            .fixedSize(horizontal: true, vertical: false)
+        }
+        .buttonStyle(.plain)
+        .disabled(!hasActiveFilter && sort == .default)
+        .accessibilityLabel(Text("library.filter.clearAll"))
+        .accessibilityIdentifier("library.filters.reset")
+    }
+
+    private func tabletFilterMenu<Content: View>(
+        _ title: LocalizedStringKey, isSelected: Bool, @ViewBuilder content: () -> Content
+    ) -> some View {
+        Menu(content: content) {
+            HStack(spacing: 6) {
+                Text(title).lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.caption2.weight(.semibold))
+                    .accessibilityHidden(true)
+            }
+            .modifier(LibraryGlassPill(isSelected: isSelected))
+            .fixedSize(horizontal: true, vertical: false)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(title))
+    }
+
+    private var watchStatusPicker: some View {
+        Picker("library.mobile.watchStatus", selection: $watchFilter) {
+            ForEach(WatchStatusFilter.allCases, id: \.self) { filter in
+                Text(filter.localizedTitle).tag(filter)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var sortMenuOptions: some View {
+        Picker("library.sort.action", selection: Binding(
+            get: { sort.key },
+            set: { key in applySort(LibrarySort(key: key, descending: key.startsDescending)) }
+        )) {
+            ForEach(LibrarySortKey.allCases, id: \.self) { key in
+                Text(key.localizedLabel).tag(key)
+            }
+        }
+        Divider()
+        Button {
+            applySort(sort.toggled(to: sort.key))
+        } label: {
+            Label(sort.key.localizedDirection(descending: !sort.descending),
+                  systemImage: sort.descending ? "arrow.up" : "arrow.down")
+        }
+    }
+
+    @ViewBuilder
+    private func namedFilterOptions(
+        _ names: [String], selection: WritableKeyPath<LibraryFilterSelection, Set<String>>
+    ) -> some View {
+        if !filterSelection[keyPath: selection].isEmpty {
+            Button("library.filter.clearAll") { filterSelection[keyPath: selection].removeAll() }
+        }
+        ForEach(names, id: \.self) { name in
+            Button {
+                filterSelection[keyPath: selection].formSymmetricDifference([name])
+            } label: {
+                if filterSelection[keyPath: selection].contains(name) {
+                    Label(name, systemImage: "checkmark")
+                } else {
+                    Text(name)
+                }
+            }
+        }
+    }
+
+    private func videoTypeOptions(_ types: [LibraryVideoTypeFilter]) -> some View {
+        ForEach(types, id: \.self) { type in
+            Button {
+                filterSelection.toggle(type)
+            } label: {
+                if filterSelection.videoTypes.contains(type) {
+                    Label(type.label, systemImage: "checkmark")
+                } else {
+                    Text(type.label)
+                }
+            }
         }
     }
 
@@ -887,56 +1073,27 @@ struct FilteredGridView: View {
         let groups = LibraryFilterGroups.visible(for: query, facets: facets)
         return Menu {
             Menu("library.mobile.watchStatus") {
-                Picker("library.mobile.watchStatus", selection: $watchFilter) {
-                    ForEach(WatchStatusFilter.allCases, id: \.self) { filter in
-                        Text(filter.localizedTitle).tag(filter)
-                    }
-                }
+                watchStatusPicker
             }
             if groups.contains(.genres) {
-                Menu("library.filter.group.genres") { genreMenuItems }
+                Menu("library.filter.group.genres") {
+                    namedFilterOptions(facets?.genres ?? [], selection: \.genres)
+                }
             }
             if showsSortControls {
                 Menu("library.sort.action") {
-                    Picker("library.sort.action", selection: Binding(
-                        get: { sort.key },
-                        set: { key in applySort(LibrarySort(key: key, descending: key.startsDescending)) }
-                    )) {
-                        ForEach(LibrarySortKey.allCases, id: \.self) { key in
-                            Text(key.localizedLabel).tag(key)
-                        }
-                    }
-                    Divider()
-                    Button {
-                        applySort(sort.toggled(to: sort.key))
-                    } label: {
-                        Label(sort.key.localizedDirection(descending: !sort.descending),
-                              systemImage: sort.descending ? "arrow.up" : "arrow.down")
-                    }
+                    sortMenuOptions
                 }
             }
             if groups.contains(.videoType) {
                 Menu("library.mobile.quality") {
-                    ForEach([LibraryVideoTypeFilter.sd, .hd, .uhd], id: \.self) { quality in
-                        Button {
-                            filterSelection.toggle(quality)
-                        } label: {
-                            if filterSelection.videoTypes.contains(quality) {
-                                Label(quality.label, systemImage: "checkmark")
-                            } else {
-                                Text(quality.label)
-                            }
-                        }
-                    }
+                    videoTypeOptions([.sd, .hd, .uhd])
                 }
             }
             Divider()
             Button("library.mobile.allFilters", action: openFilterMenu)
             if hasActiveFilter {
-                Button("library.filter.clearAll") {
-                    watchFilter = .all
-                    filterSelection = LibraryFilterSelection()
-                }
+                Button("library.filter.clearAll", action: clearFilters)
             }
         } label: {
             Label("library.mobile.filters", systemImage: "line.3.horizontal.decrease")

@@ -1,7 +1,7 @@
 import Testing
 import Foundation
 import AetherEngine
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Live TV has no Jellyfin stream list, so the engine's own track table is the source. The index
 /// must survive the mapping unchanged: it is the AVStream index the engine expects back on select.

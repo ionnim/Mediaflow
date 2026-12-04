@@ -7,16 +7,35 @@ import UniformTypeIdentifiers
 struct PersonalChannelLogo: View {
     let channel: LibraryChannel
     let size: CGFloat
-    var showsBackdrop = true
+    private let maxHeight: CGFloat
+    private let showsBackdrop: Bool
+    private let trimsTransparentMargin: Bool
 
     @Environment(\.dependencies) private var dependencies
     @Environment(\.appState) private var appState
 
+    init(channel: LibraryChannel, size: CGFloat, showsBackdrop: Bool = true) {
+        self.channel = channel
+        self.size = size
+        self.maxHeight = size
+        self.showsBackdrop = showsBackdrop
+        self.trimsTransparentMargin = false
+    }
+
+    init(channel: LibraryChannel, gridSize: CGSize) {
+        self.channel = channel
+        self.size = gridSize.width
+        self.maxHeight = gridSize.height
+        self.showsBackdrop = false
+        self.trimsTransparentMargin = true
+    }
+
     var body: some View {
         ChannelLogoArtwork(channel: channel, url: Self.imageURL(for: channel, using: dependencies.jellyfinImageService,
                                                                serverID: appState.profileKey?.serverID), size: size,
-                           showsBackdrop: showsBackdrop)
-            .clipShape(RoundedRectangle(cornerRadius: size * 0.23, style: .continuous))
+                           maxHeight: maxHeight, showsBackdrop: showsBackdrop,
+                           trimsTransparentMargin: trimsTransparentMargin)
+            .clipShape(RoundedRectangle(cornerRadius: showsBackdrop ? size * 0.23 : 0, style: .continuous))
             .accessibilityHidden(true)
     }
 
@@ -31,11 +50,15 @@ private struct ChannelLogoArtwork: View {
     let channel: LibraryChannel
     let url: URL?
     let size: CGFloat
+    var maxHeight: CGFloat? = nil
     var showsBackdrop = true
+    var trimsTransparentMargin = false
     var watermarkPixelSize: Int? = nil
     @State private var artwork: CGImage?
 
     private var isWatermark: Bool { watermarkPixelSize != nil }
+    private var trimsArtwork: Bool { trimsTransparentMargin || isWatermark }
+    private var height: CGFloat { maxHeight ?? size }
 
     var body: some View {
         ZStack {
@@ -43,11 +66,11 @@ private struct ChannelLogoArtwork: View {
                 if showsBackdrop && !isWatermark { Color.Theme.surface }
                 fitted(Image(decorative: artwork, scale: 1))
             } else if let url {
-                AsyncCachedImage(url: url, trimsTransparentMargin: isWatermark,
+                AsyncCachedImage(url: url, trimsTransparentMargin: trimsArtwork,
                                  sizedContent: { image, _ in fitted(image) }, placeholder: { fallback })
             } else { fallback }
         }
-        .frame(width: size, height: size)
+        .frame(width: size, height: height)
         .onChange(of: OwnerChannelImport.logoData(for: channel), initial: true) { _, data in
             artwork = data.flatMap { bytes in
                 guard let source = CGImageSourceCreateWithData(bytes as CFData, nil) else { return nil }
@@ -57,7 +80,7 @@ private struct ChannelLogoArtwork: View {
                     CGImageSourceCreateImageAtIndex(source, 0, nil)
                 }
                 guard let image = decoded else { return nil }
-                if isWatermark, let bounds = AlphaTrim.inkBounds(of: image) {
+                if trimsArtwork, let bounds = AlphaTrim.inkBounds(of: image) {
                     return image.cropping(to: bounds) ?? image
                 }
                 return image
@@ -67,7 +90,7 @@ private struct ChannelLogoArtwork: View {
 
     private func fitted(_ image: Image) -> some View {
         image.resizable().scaledToFit()
-            .frame(width: size, height: size, alignment: isWatermark ? .topTrailing : .center)
+            .frame(width: size, height: height, alignment: isWatermark ? .topTrailing : .center)
     }
 
     @ViewBuilder private var fallback: some View {

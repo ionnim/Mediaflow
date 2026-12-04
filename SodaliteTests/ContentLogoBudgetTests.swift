@@ -1,6 +1,6 @@
 import Testing
 import CoreGraphics
-@testable import Sodalite
+@testable import Mediaflow
 
 struct ContentLogoBudgetTests {
 

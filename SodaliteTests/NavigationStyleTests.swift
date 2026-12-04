@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#140: the tvOS shell can navigate from a sidebar instead of the bar across the top. The
 /// choice is stored rather than probed, so an update never moves a viewer's navigation without

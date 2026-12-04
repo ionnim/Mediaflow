@@ -1,7 +1,7 @@
 import AetherEngine
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#87: a transcode renumbers the streams, so an embedded subtitle cannot be picked out of it
 /// the way direct play does. Jellyfin serves every text subtitle stream as a file of its own, so on a

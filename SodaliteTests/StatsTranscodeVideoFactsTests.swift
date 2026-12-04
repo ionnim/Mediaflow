@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#87: under a transcode the video that plays is not the library's file. Jellyfin's stream
 /// describes the file, so it may stand in for the engine only when the file is what arrives; a capped

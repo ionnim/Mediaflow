@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// A reset has to write what a FIRST launch holds, and the stores that answer that question are the
 /// same ones the app is currently using. Reading them would reset a device to the values it already

@@ -1,7 +1,7 @@
 import Testing
 import SwiftUI
 import UIKit
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The tvOS detail action row is a plain HStack of fixed-size pills: it cannot scroll, wrap or
 /// compress, so whatever it adds up to is what it takes, and the overflow leaves the screen in

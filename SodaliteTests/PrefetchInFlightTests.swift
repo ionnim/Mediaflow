@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// BRW-203: overlapping `ImageCache.prefetch` runs must not load the same URL twice.
 struct PrefetchInFlightTests {

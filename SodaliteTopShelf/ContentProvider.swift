@@ -5,7 +5,7 @@ private let log = ShelfLog(category: "ContentProvider")
 /// Top Shelf provider; tvOS calls loadTopShelfContent on icon focus + background refresh. No session or a transient API error both return nil (shelf falls back to the static brand asset).
 ///
 /// `@objc(SodaliteTopShelfContentProvider)` pins an explicit Obj-C name so PluginKit's NSClassFromString lookup against NSExtensionPrincipalClass survives Swift name-mangling. The target also needs `OTHER_LDFLAGS = -e _NSExtensionMain` (Xcode sets it automatically, hand-rolled pbxproj targets do not).
-@objc(SodaliteTopShelfContentProvider)
+@objc(MediaflowTopShelfContentProvider)
 final class ContentProvider: TVTopShelfContentProvider {
     override func loadTopShelfContent() async -> (any TVTopShelfContent)? {
         guard TopShelfEnabled.read() else {
@@ -109,10 +109,10 @@ final class ContentProvider: TVTopShelfContentProvider {
         return cell
     }
 
-    /// `sodalite://play/{id}`: the main app's `onOpenURL` opens the item's detail route and starts playback on arrival. The app still understands `sodalite://item/{id}` (detail without playing), the shelf just has no use for it.
+    /// `mediaflow://play/{id}` opens the item's detail route and starts playback on arrival.
     /// An item from another server of a combined shelf names it in `?server=` (Sodalite#218), so the app asks that server rather than the active one.
     private func playLink(for item: TopShelfItem) -> URL {
         let server = item.sourceServerID.map { "?server=\($0)" } ?? ""
-        return URL(string: "sodalite://play/\(item.id)\(server)")!
+        return URL(string: "\(AppBrand.urlScheme)://play/\(item.id)\(server)")!
     }
 }

@@ -117,7 +117,7 @@ final class JellyfinClient {
     /// Single owner of the MediaBrowser header so client/device/version can't drift between the engine device profile and per-request headers.
     private func buildMediaBrowserHeader(includeToken: Bool) -> String {
         var authParts = [
-            "Client=\"Sodalite\"",
+            "Client=\"\(AppBrand.name)\"",
             "Device=\"Apple TV\"",
             "DeviceId=\"\(deviceID)\"",
             "Version=\"\(appVersion)\"",

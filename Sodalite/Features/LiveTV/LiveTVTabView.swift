@@ -2,7 +2,7 @@ import SwiftUI
 
 enum LiveTVSection: CaseIterable, Hashable {
     case personal
-    #if os(iOS)
+    #if !os(macOS)
     case channels
     #endif
     case guide, overview, recordings
@@ -10,7 +10,7 @@ enum LiveTVSection: CaseIterable, Hashable {
     var title: LocalizedStringKey {
         switch self {
         case .personal: "livetv.segment.personal"
-        #if os(iOS)
+        #if !os(macOS)
         case .channels: "livetv.segment.channels"
         #endif
         case .guide: "livetv.segment.guide"
@@ -25,8 +25,10 @@ struct LiveTVTabView: View {
     let isTabSelected: Bool
     /// Participants with Live TV, active first (Sodalite#85).
     let capableServerIDs: [String]
-    #if os(iOS)
+    #if !os(macOS)
     @State private var allChannelsModel: ChannelListViewModel?
+    #endif
+    #if os(iOS)
     @State private var isEditingGuideSearch = false
     #endif
 
@@ -216,7 +218,7 @@ struct LiveTVTabView: View {
             channelListModel = ChannelListViewModel(
                 service: source.liveTvService, userID: source.userID, timers: store,
                 library: library, hasExternalChannels: hasExternalChannels)
-            #if os(iOS)
+            #if !os(macOS)
             allChannelsModel = ChannelListViewModel(
                 service: source.liveTvService, userID: source.userID, timers: store,
                 library: library, hasExternalChannels: hasExternalChannels, initialFilter: .any)
@@ -245,7 +247,7 @@ struct LiveTVTabView: View {
             await guideModel?.recover()
             await channelListModel?.recover()
             await programsModel?.refresh()
-            #if os(iOS)
+            #if !os(macOS)
             if section == .channels { await allChannelsModel?.recover() }
             #endif
         }
@@ -401,12 +403,16 @@ struct LiveTVTabView: View {
             .allowsHitTesting(section == .guide)
             .accessibilityHidden(section != .guide)
 
-            #if os(iOS)
+            #if !os(macOS)
             if section == .channels {
                 if let allChannelsModel {
-                    MobileLiveTVChannels(model: allChannelsModel, onWatchLive: watch)
+                    LiveTVChannelsGrid(model: allChannelsModel, onWatchLive: watch)
                 } else {
+                    #if os(iOS)
                     mobilePlaceholder()
+                    #else
+                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                    #endif
                 }
             }
             #endif
@@ -446,15 +452,12 @@ struct LiveTVTabView: View {
 
     #if os(iOS)
     private var mobileHeader: some View {
-        let guideGenres = hSizeClass == .compact ? channelListModel?.genres : guideModel?.genres
         let serverName = section != .personal && LiveTVSwitcher.isVisible(capable: capableServerIDs)
             ? source?.serverName : nil
         return VStack(alignment: .leading, spacing: 0) {
             MobileLiveTVHeader(section: $section, serverName: serverName,
                                onSelectServer: { isServerPickerPresented = true }) {
-                if section == .guide, let guideGenres {
-                    MobileGuideGenreMenu(genres: guideGenres)
-                }
+                if section == .guide { mobileGuideFilters }
             }
             if section == .guide, let searchText = mobileGuideSearchText {
                 MobileGlassSearchField(text: searchText, isEditing: $isEditingGuideSearch,
@@ -465,6 +468,40 @@ struct LiveTVTabView: View {
         }
         .padding(.horizontal, LayoutMetrics.current(hSizeClass).gridInset)
         .disabled(isWatching)
+    }
+
+    @ViewBuilder
+    private var mobileGuideFilters: some View {
+        if hSizeClass == .compact, let model = channelListModel {
+            mobileGuideFilters(genres: model.genres, channelIDs: model.genreChannelIDs,
+                               filter: model.filter, apply: model.apply(filter:))
+        } else if let model = guideModel {
+            mobileGuideFilters(genres: model.genres, channelIDs: model.genreChannelIDs,
+                               filter: model.filter, apply: model.apply(filter:))
+        }
+    }
+
+    private func mobileGuideFilters(genres: GuideGenreController, channelIDs: Set<String>, filter: GuideFilter,
+                                    apply: @escaping (GuideFilter) async -> Void) -> some View {
+        Group {
+            MobileGuideGenreMenu(genres: genres, channelIDs: channelIDs,
+                                 isActive: isTabSelected && scenePhase == .active)
+            Button {
+                var next = filter
+                next.favoritesOnly.toggle()
+                Task { await apply(next) }
+            } label: {
+                Image(systemName: filter.favoritesOnly ? "star.fill" : "star")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(filter.favoritesOnly ? Color.yellow : Color.primary)
+                    .frame(width: 44, height: 44)
+                    .glassEffect(.regular.interactive(), in: .circle)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text("livetv.guide.filter.favorites"))
+            .accessibilityAddTraits(filter.favoritesOnly ? .isSelected : [])
+            .accessibilityIdentifier("liveTV.guide.favorites")
+        }
     }
 
     private var mobileGuideSearchText: Binding<String>? {
@@ -498,8 +535,14 @@ struct LiveTVTabView: View {
     private var sectionPicker: some View {
         Picker("", selection: $section) {
             Text(LiveTVSection.personal.title).tag(LiveTVSection.personal)
+            #if os(tvOS)
+            Text(LiveTVSection.channels.title).tag(LiveTVSection.channels)
+            Text(LiveTVSection.guide.title).tag(LiveTVSection.guide)
+            Text(LiveTVSection.overview.title).tag(LiveTVSection.overview)
+            #else
             Text(LiveTVSection.overview.title).tag(LiveTVSection.overview)
             Text(LiveTVSection.guide.title).tag(LiveTVSection.guide)
+            #endif
             if chosenServerID != nil {
                 Text(LiveTVSection.recordings.title).tag(LiveTVSection.recordings)
             }
@@ -510,6 +553,7 @@ struct LiveTVTabView: View {
         // Only while the player covers the screen and for a moment after it closes, see
         // chromeFocusSuppressed.
         .disabled(chromeFocusSuppressed)
+        .accessibilityIdentifier("liveTV.sectionPicker")
     }
 
     private var headerRow: some View {
@@ -582,36 +626,26 @@ extension View {
         background(focusedTint ?? Color.primary.opacity(0.08), in: .rect(cornerRadius: 16))
     }
 }
+#endif
 
-private struct MobileLiveTVChannels: View {
+#if !os(macOS)
+private struct LiveTVChannelsGrid: View {
     let model: ChannelListViewModel
     let onWatchLive: (LivePlaybackContext) -> Void
 
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dependencies) private var dependencies
 
-    private var columns: [GridItem] {
-        Array(repeating: GridItem(.flexible(minimum: 0), spacing: 10, alignment: .top),
-              count: sizeClass == .compact ? 3 : 5)
-    }
+    #if os(iOS)
+    private var usesTabletGrid: Bool { UIDevice.current.userInterfaceIdiom == .pad && sizeClass == .regular }
+    #endif
 
     var body: some View {
-        let metrics = LayoutMetrics.current(sizeClass)
-        let groups = model.channelGroups
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                if !groups.isEmpty {
-                    LazyVGrid(columns: columns, spacing: 20) {
-                        ForEach(groups) { group in
-                            Section {
-                                ForEach(group.channels) { channel in channelTile(channel) }
-                            } header: {
-                                Text(verbatim: group.title)
-                                    .font(.headline)
-                                    .accessibilityAddTraits(.isHeader)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                        }
+                if !model.channels.isEmpty {
+                    LazyVGrid(columns: columns, spacing: rowSpacing) {
+                        ForEach(model.channels) { channelTile($0) }
                     }
                 }
                 if let error = model.loadError {
@@ -622,64 +656,83 @@ private struct MobileLiveTVChannels: View {
                     } actions: {
                         Button("home.retry") { Task { await model.refresh() } }
                     }
-                } else if groups.isEmpty {
+                } else if model.channels.isEmpty {
                     if model.isLoading || !model.channelsComplete {
-                        MobileLoadingGrid(style: .square)
+                        #if os(iOS)
+                        MobileLoadingGrid(style: .square, columns: columns, rowSpacing: 20,
+                                          reservesCaptionSpace: true)
+                        #else
+                        ProgressView().frame(maxWidth: .infinity)
+                        #endif
                     } else {
                         ContentUnavailableView("livetv.channels.empty", systemImage: "tv.slash")
                     }
                 }
             }
-            .padding(.horizontal, metrics.gridInset)
+            .padding(.horizontal, horizontalInset)
+            #if os(iOS)
             .padding(.vertical, 12)
+            #else
+            .padding(.vertical, 24)
+            #endif
         }
+        #if os(iOS)
         .scrollEdgeEffectHidden(true, for: .top)
+        #endif
         .drivesShellBar()
         .task {
             if !model.channelsComplete { await model.refresh() }
-            await model.loadChannelGenres()
         }
+        #if os(iOS)
         .refreshable {
             await model.refresh()
-            await model.loadChannelGenres()
         }
+        #endif
+    }
+
+    private var columns: [GridItem] {
+        #if os(iOS)
+        Array(repeating: GridItem(.flexible(minimum: 0), spacing: 10, alignment: .top),
+              count: usesTabletGrid ? 8 : 3)
+        #else
+        [GridItem(.adaptive(minimum: 172), spacing: 28, alignment: .top)]
+        #endif
+    }
+
+    private var rowSpacing: CGFloat {
+        #if os(iOS)
+        20
+        #else
+        34
+        #endif
+    }
+
+    private var horizontalInset: CGFloat {
+        #if os(iOS)
+        LayoutMetrics.current(sizeClass).gridInset
+        #else
+        80
+        #endif
+    }
+
+    private var captionFont: Font {
+        #if os(iOS)
+        usesTabletGrid ? .caption : .subheadline
+        #else
+        .caption
+        #endif
     }
 
     private func channelTile(_ channel: JellyfinChannel) -> some View {
         let isFavorite = model.timers.isFavorite(channel.id)
         let libraryChannel = model.libraryChannel(for: channel.id)
-        let shape = RoundedRectangle(cornerRadius: 12)
-        return Button {
+        let action = {
             let program = libraryChannel == nil ? model.currentProgram(for: channel) : nil
             onWatchLive(LivePlaybackContext(channel: channel, program: program, zapFilter: .any))
-        } label: {
-            VStack(alignment: .leading, spacing: 7) {
-                shape.fill(Color.primary.opacity(0.1))
-                    .aspectRatio(1, contentMode: .fit)
-                    .overlay {
-                        GeometryReader { tile in
-                            channelLogo(channel, libraryChannel: libraryChannel, width: tile.size.width)
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        }
-                    }
-                    .overlay { shape.strokeBorder(Color.primary.opacity(0.14)) }
-                    .overlay(alignment: .topTrailing) {
-                        if isFavorite {
-                            Image(systemName: "star.fill")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.yellow)
-                                .padding(8)
-                        }
-                    }
-                    .accessibilityHidden(true)
-                Text(verbatim: channel.name.epgDisplayText)
-                    .font(.subheadline)
-                    .lineLimit(2, reservesSpace: true)
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
-            }
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        return channelControl(action: action) { isFocused in
+            channelLabel(channel, libraryChannel: libraryChannel, isFavorite: isFavorite, isFocused: isFocused)
+        }
         .foregroundStyle(.primary)
         .accessibilityIdentifier("liveTV.channels.\(channel.id)")
         .contextMenu {
@@ -692,22 +745,63 @@ private struct MobileLiveTVChannels: View {
         }
     }
 
+    private func channelControl<Label: View>(action: @escaping () -> Void,
+                                             @ViewBuilder label: @escaping (Bool) -> Label) -> some View {
+        #if os(iOS)
+        Button(action: action) { label(false) }.buttonStyle(.plain)
+        #else
+        FocusableCard(opensMenuOnHold: true, action: action, exposesButtonSemantics: true, content: label)
+        #endif
+    }
+
+    private func channelLabel(_ channel: JellyfinChannel, libraryChannel: LibraryChannel?,
+                              isFavorite: Bool, isFocused: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 12)
+        return VStack(alignment: .leading, spacing: 7) {
+            shape.fill(Color.primary.opacity(isFocused ? 0.18 : 0.1))
+                .aspectRatio(1, contentMode: .fit)
+                .overlay {
+                    GeometryReader { tile in
+                        let logoSize = CGSize(width: tile.size.width * 0.68, height: tile.size.height * 0.72)
+                        channelLogo(channel, libraryChannel: libraryChannel, size: logoSize)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                }
+                .overlay { shape.strokeBorder(Color.primary.opacity(0.14)) }
+                .focusStroke(cornerRadius: 12, isFocused: isFocused)
+                .overlay(alignment: .topTrailing) {
+                    if isFavorite {
+                        Image(systemName: "star.fill")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.yellow)
+                            .padding(8)
+                    }
+                }
+                .accessibilityHidden(true)
+            Text(verbatim: channel.name.epgDisplayText)
+                .font(captionFont)
+                .lineLimit(2, reservesSpace: true)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+        }
+        .contentShape(Rectangle())
+    }
+
     @ViewBuilder
-    private func channelLogo(_ channel: JellyfinChannel, libraryChannel: LibraryChannel?, width: CGFloat) -> some View {
+    private func channelLogo(_ channel: JellyfinChannel, libraryChannel: LibraryChannel?, size: CGSize) -> some View {
         if let libraryChannel {
-            PersonalChannelLogo(channel: libraryChannel, size: width * 0.68, showsBackdrop: false)
+            PersonalChannelLogo(channel: libraryChannel, gridSize: size)
         } else {
             let url = dependencies.jellyfinImageService.imageURL(
                 itemID: channel.id, serverID: channel.serverID, tag: channel.primaryImageTag,
                 maxHeight: ImageWidth.card)
-            AsyncCachedImage(url: url) { image in
+            AsyncCachedImage(url: url, trimsTransparentMargin: true) { image, _ in
                 image.resizable().scaledToFit()
             } placeholder: {
                 Image(systemName: channel.kind == .radio ? "antenna.radiowaves.left.and.right" : "tv")
                     .font(.title2)
                     .foregroundStyle(.secondary)
             }
-            .frame(width: width * 0.84, height: width * 0.68)
+            .frame(width: size.width, height: size.height)
         }
     }
 }

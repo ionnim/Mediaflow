@@ -1,7 +1,7 @@
 import Testing
 import Foundation
 import CoreGraphics
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Bitmap cue positions are normalized to the subtitle composition canvas, which is a plane of
 /// its own: a 720p encode routinely carries the disc's 1920x1080 PGS plane. Scaling that plane by

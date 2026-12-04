@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#114. Default ON: the touch surface has always scrubbed, and the switch exists for the
 /// people who drive the box by clicking the ring and keep brushing the pad by accident.

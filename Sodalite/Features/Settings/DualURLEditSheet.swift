@@ -30,11 +30,12 @@ struct DualURLEditSheet: View {
 
     var body: some View {
         ThemeNavigationStack {
-            Form {
+            MobileSettingsForm(title: title) {
                 Section {
                     TextField(internalPlaceholder, text: $internalText)
                         .verbatimTextEntry(.url)
                         .disabled(isValidating)
+                        .mobileSettingsRow()
                 } header: {
                     Text("multiServer.urls.internal", bundle: .main)
                 }
@@ -42,6 +43,7 @@ struct DualURLEditSheet: View {
                     TextField(externalPlaceholder, text: $externalText)
                         .verbatimTextEntry(.url)
                         .disabled(isValidating)
+                        .mobileSettingsRow()
                 } header: {
                     Text("multiServer.urls.external", bundle: .main)
                 } footer: {
@@ -51,12 +53,10 @@ struct DualURLEditSheet: View {
                     Section {
                         Text(validationError, bundle: .main)
                             .foregroundStyle(.red)
+                            .mobileSettingsRow()
                     }
                 }
             }
-            .scrollContentBackground(.hidden)
-            .navigationTitle(Text(title, bundle: .main))
-            .inlineNavigationTitle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("common.cancel") { dismiss() }

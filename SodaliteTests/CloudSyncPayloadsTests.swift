@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 private struct LegacyAppearancePayload: Encodable {
     let schemaVersion = 1
@@ -50,6 +50,30 @@ struct CloudSyncPayloadsTests {
         let data = try payload.encoded()
         let decoded = try SettingsSyncPayload.decode(data, key: .appearance)
         #expect(decoded == payload)
+    }
+
+    @Test("legacy auth settings retain the launch behavior and default server")
+    func legacyAuthSettings() throws {
+        let data = Data("""
+        {
+            "schemaVersion": 1,
+            "updatedAt": 42,
+            "launchBehavior": "showPicker",
+            "defaultServerID": "s1",
+            "profileReprompt": "after5min"
+        }
+        """.utf8)
+
+        let decoded = try SettingsSyncPayload.decode(data, key: .auth)
+        guard case .auth(let auth) = decoded else {
+            Issue.record("wrong payload case")
+            return
+        }
+        #expect(auth.launchBehavior == AuthPreferences.LaunchBehavior.showPicker.rawValue)
+        #expect(auth.defaultServerID == "s1")
+
+        let object = try #require(JSONSerialization.jsonObject(with: decoded.encoded()) as? [String: Any])
+        #expect(object["profileReprompt"] == nil)
     }
 
     @Test("appearance schema 1 defaults background to graphite")

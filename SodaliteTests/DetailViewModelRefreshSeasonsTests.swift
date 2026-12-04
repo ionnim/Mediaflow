@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Audit 2026-09-25 BROWSE-7. `refreshSeasons()` reloaded the season tabs after a seasons-only
 /// delete but left `nextUpEpisode` / `currentEpisodeID` / `cachedPlaybackInfo` exactly as they were,

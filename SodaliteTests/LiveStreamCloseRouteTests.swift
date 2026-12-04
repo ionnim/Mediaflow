@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#70: every tuner release came back 404 because the request went to `/LiveTv/LiveStreams/Close`.
 /// Jellyfin serves that action from MediaInfoController, whose class attribute is `[Route("")]`, so the

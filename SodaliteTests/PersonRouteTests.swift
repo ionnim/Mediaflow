@@ -1,5 +1,5 @@
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 struct PersonRouteTests {
     private func member(personID: Int?, jellyfinPersonID: String?) -> CastMember {

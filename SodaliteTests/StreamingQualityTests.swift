@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 @Suite("Streaming quality rungs")
 struct StreamingQualityTests {
@@ -45,10 +45,10 @@ struct StreamingQualityTests {
                                          reading: nil, platformHasCellular: true) == .mbps20)
     }
 
-    private let cars = TranscodeSourceFacts(bitrate: 17_000_000, width: 3840, frameRate: 23.976)
+    private let cars = TranscodeSourceFacts(bitrate: 17_000_000, width: 3840, height: 2160, frameRate: 23.976)
     /// The simulator may run in any language, so the caption is compared in the one it resolves to.
-    private let transcode = String(localized: "player.quality.reencodes")
-    private let original = String(localized: "player.quality.short.original")
+    private let transcode = String(localized: "player.quality.reencodes", defaultValue: "Transcode")
+    private let original = String(localized: "player.quality.short.original", defaultValue: "Original")
 
     /// Sodalite#87: the row says what the rung produces for the file on screen.
     @Test func originalNamesTheFilesResolution() {
@@ -64,10 +64,22 @@ struct StreamingQualityTests {
         #expect(StreamingQuality.mbps4.pickerHint(source: cars, serverEncodesHEVC: true) == "1080p · \(transcode)")
     }
 
-    @Test func withoutSourceFactsTheRowStillSaysWhatHappens() {
+    @Test func anUnknownSourceResolutionIsOmitted() {
         let unknown = TranscodeSourceFacts(bitrate: nil, width: nil, frameRate: nil)
         #expect(StreamingQuality.original.pickerHint(source: unknown, serverEncodesHEVC: false) == nil)
-        #expect(StreamingQuality.mbps10.pickerHint(source: unknown, serverEncodesHEVC: false) == "1080p · \(transcode)")
+        #expect(StreamingQuality.mbps10.pickerHint(source: unknown, serverEncodesHEVC: false) == transcode)
+    }
+
+    @Test func compactHintsKeepTheActualSDHeightWithoutStatusText() {
+        let sd = TranscodeSourceFacts(bitrate: 3_000_000, width: 640, height: 480, frameRate: 30)
+        #expect(StreamingQuality.original.pickerHint(source: sd, serverEncodesHEVC: false, showsPlaybackStatus: false) == "480p")
+        #expect(StreamingQuality.mbps4.pickerHint(source: sd, serverEncodesHEVC: false, showsPlaybackStatus: false) == "480p")
+        #expect(StreamingQuality.mbps2.pickerHint(source: sd, serverEncodesHEVC: false, showsPlaybackStatus: false) == "480p")
+    }
+
+    @Test func theFileSizeAndDurationCanRecoverAMissingBitrate() {
+        #expect(TranscodeSourceFacts.averageBitrate(sizeBytes: 225_000_000, duration: 600) == 3_000_000)
+        #expect(TranscodeSourceFacts.averageBitrate(sizeBytes: 225_000_000, duration: 0) == nil)
     }
 
     /// tvOS has one setting; a metered reading there (an Apple TV on a phone hotspot) changes nothing.

@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// In-memory SessionRestoreEnvironment: inputs are settable, writes are recorded, so restore()'s
 /// routing + side effects can be asserted without the real keychain. rememberUser mirrors production

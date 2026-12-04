@@ -279,7 +279,7 @@ private struct PersonalChannelRefinementSearch: View {
             Group {
                 switch scope {
                 case .all: lookup(term)
-                case .idea(let idea): category(idea, term: term)
+                case .idea(let idea): category(idea, term: term).mobileDarkPageBackground()
                 }
             }
             .safeAreaInset(edge: .bottom) {
@@ -330,6 +330,7 @@ private struct PersonalChannelRefinementSearch: View {
                 ProgressView("Загрузка студий и сервисов…")
             }
         }
+        .mobileDarkPageBackground()
         .overlay {
             if term.isEmpty {
                 ContentUnavailableView("Введите имя или название", systemImage: "magnifyingglass")
@@ -429,6 +430,7 @@ private struct PersonalChannelLibraryPicker: View {
                              query: ItemQuery(includeItemTypes: [type], searchTerm: searchTerm, fields: JellyfinEndpoint.homeRowFields),
                              titleSelection: .init(eligibleItems: titles, selectedIDs: picked))
         }
+        .mobileDarkPageBackground()
         .safeAreaInset(edge: .bottom) {
             HStack {
                 Text("Выбрано \(picked.wrappedValue.count)").font(.subheadline.monospacedDigit())

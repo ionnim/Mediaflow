@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The ruler lays its chips out at `slotWidth` while the grid draws gridlines from
 /// `GuideAxis.slots`, and the two scroll views copy offsets straight across. If the tier's scale

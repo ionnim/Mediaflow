@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 
-@testable import Sodalite
+@testable import Mediaflow
 
 @Suite("External subtitle window decision (Sodalite#98)")
 struct ExternalSubtitleWindowDecisionTests {

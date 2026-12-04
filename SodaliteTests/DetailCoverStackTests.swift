@@ -1,5 +1,5 @@
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The detail cover's close button and the pushed page's back button both claim the top of the
 /// screen, and the X means something different from the arrow: it dismisses the whole cover, so on a

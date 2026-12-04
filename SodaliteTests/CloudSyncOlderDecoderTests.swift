@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// What this build writes has to stay readable by the builds already out there. 1.0.0 decodes the
 /// playback record synthesized, so every key it declares non-optional must still be emitted; a field

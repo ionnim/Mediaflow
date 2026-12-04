@@ -1,5 +1,5 @@
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The error screen's cursor. It exists because the player's SwiftUI overlay is display-only on tvOS, so
 /// a `Button` there is never focusable and the "Back" button on every player error was decorative.

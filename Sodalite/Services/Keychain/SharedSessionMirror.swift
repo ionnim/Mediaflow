@@ -178,5 +178,5 @@ enum SharedSessionMirror {
         return String(group[..<group.index(after: dot)])
     }
 
-    private static let log = Logger(subsystem: "de.superuser404.Sodalite", category: "TopShelfMirror")
+    private static let log = Logger(subsystem: AppBrand.loggingSubsystem, category: "TopShelfMirror")
 }

@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#100: an ATSC 3.0 channel's AC-4 audio has no decoder anywhere in this stack, so the tune
 /// used to sit in the tuning indicator until the viewer backed out. The refusal is a decision about

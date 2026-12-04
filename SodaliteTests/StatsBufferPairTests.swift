@@ -1,5 +1,5 @@
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#87: the remote-HLS bypass a capped transcode plays on has AVPlayer's buffer but no engine
 /// cache, so the row read "+45.7 s · — cached" with a half that can never fill.

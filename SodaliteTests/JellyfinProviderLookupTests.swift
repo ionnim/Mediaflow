@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Jellyfin has no server-side provider-id filter: `AnyProviderIdEquals` is an Emby parameter and
 /// Jellyfin drops unknown query items without complaining. A query that looked like a lookup

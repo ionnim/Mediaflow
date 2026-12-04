@@ -31,7 +31,7 @@ extension HomeViewModel {
 
     var currentHeroSelection: HeroSelection {
         HeroSelection(
-            mode: HomeHeroMode.stored(scope: homeScope),
+            mode: HomeHeroMode.stored(scope: homeScope, mobile: surface == .mobileHome),
             excludedLibraries: HomeHeroLibraries.excluded(scope: homeScope),
             mobile: surface == .mobileHome
         )

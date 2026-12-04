@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The person page has two independent halves. It must stay useful when either one is missing:
 /// without Seerr it falls back to Jellyfin's own person item plus the library rows, and a Seerr

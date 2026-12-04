@@ -18,6 +18,30 @@ struct PlayerControlsSettingsView: View {
     private var hInset: CGFloat { hSizeClass == .compact ? 16 : 50 }
 
     var body: some View {
+        content
+        .hidesNavigationBarChrome()
+        .hidesShellTabBar()
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        #if os(iOS)
+        MobileSettingsForm(title: "settings.playerControls.title") {
+            Section {
+                Button("home.customize.resetDefaults", systemImage: "arrow.counterclockwise", action: restoreDefaults)
+                    .mobileSettingsRow()
+            } footer: {
+                Text(moving != nil ? "home.customize.moveTip" : "playerControls.description")
+            }
+            ForEach(Self.groups, id: \.self) { group in
+                groupSection(group)
+            }
+            Text("playerControls.prompts")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .listRowBackground(Color.clear)
+        }
+        #else
         ScrollView {
             VStack(spacing: 28) {
                 header
@@ -32,8 +56,7 @@ struct PlayerControlsSettingsView: View {
             }
             .padding(.vertical, 40)
         }
-        .hidesNavigationBarChrome()
-        .hidesShellTabBar()
+        #endif
     }
 
     // MARK: - Platform
@@ -82,8 +105,6 @@ struct PlayerControlsSettingsView: View {
                     .font(.title3)
                     .fontWeight(.semibold)
 
-                SettingsScopeCaption()
-
                 Text(moving != nil ? "home.customize.moveTip" : "playerControls.description")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
@@ -91,12 +112,7 @@ struct PlayerControlsSettingsView: View {
 
             Spacer()
 
-            FocusableTile(action: {
-                moving = nil
-                withAnimation(.easeInOut(duration: 0.25)) {
-                    prefs.playerControls = prefs.playerControls.restoringDefaults()
-                }
-            }) { isFocused in
+            FocusableTile(action: restoreDefaults) { isFocused in
                 Label("home.customize.resetDefaults", systemImage: "arrow.counterclockwise")
                     .font(.subheadline)
                     .foregroundStyle(isFocused ? .primary : .secondary)
@@ -110,13 +126,38 @@ struct PlayerControlsSettingsView: View {
         .padding(.horizontal, hInset)
     }
 
+    private func restoreDefaults() {
+        moving = nil
+        withAnimation(.easeInOut(duration: 0.25)) {
+            prefs.playerControls = prefs.playerControls.restoringDefaults()
+        }
+    }
+
     // MARK: - Groups
 
+    @ViewBuilder
     private func groupSection(_ group: PlayerControlGroup) -> some View {
         let entries = prefs.playerControls.entries(in: group).filter { Self.isOffered($0.control) }
         let visible = entries.filter(\.isVisible)
         let hidden = entries.filter { !$0.isVisible }
-        return VStack(spacing: 6) {
+        #if os(iOS)
+        Section {
+            ForEach(visible, id: \.control) { entry in
+                controlRow(entry.control, in: group, isVisible: true)
+                diagnosticsRowIfNeeded(below: entry.control, in: group)
+            }
+            if !hidden.isEmpty {
+                Text("home.customize.inactive")
+                    .font(.footnote).foregroundStyle(.secondary).mobileSettingsRow()
+                ForEach(hidden, id: \.control) { entry in
+                    controlRow(entry.control, in: group, isVisible: false)
+                }
+            }
+        } header: {
+            Text(Self.title(for: group)).textCase(nil)
+        }
+        #else
+        VStack(spacing: 6) {
             Text(Self.title(for: group))
                 .font(.headline)
                 .foregroundStyle(.secondary)
@@ -136,6 +177,7 @@ struct PlayerControlsSettingsView: View {
                 }
             }
         }
+        #endif
     }
 
     /// Engine Diagnostics adds counters to the Stats panel, so it sits under the first visible Stats
@@ -144,23 +186,19 @@ struct PlayerControlsSettingsView: View {
     private func diagnosticsRowIfNeeded(below control: PlayerControl, in group: PlayerControlGroup) -> some View {
         if control == .stats,
            Self.groups.first(where: { prefs.playerControls.isVisible(.stats, in: $0) }) == group {
-            ValuePickerRow(
+            SettingsToggleRow(
                 icon: "waveform.path.ecg",
                 title: "settings.playback.engineDiagnostics.title",
                 subtitle: "settings.playback.engineDiagnostics.subtitle",
-                options: [false, true],
-                selection: Binding(
+                value: Binding(
                     get: { prefs.showEngineDiagnostics },
                     set: { prefs.showEngineDiagnostics = $0 }
-                ),
-                label: { on in
-                    on
-                        ? String(localized: "settings.playback.on", defaultValue: "On")
-                        : String(localized: "settings.playback.off", defaultValue: "Off")
-                }
+                )
             )
             .settingsValueScope(.device)
+            #if !os(iOS)
             .padding(.horizontal, hInset)
+            #endif
         }
     }
 
@@ -195,11 +233,15 @@ struct PlayerControlsSettingsView: View {
                 tile(control, isFocused: isFocused, isMoving: isMoving, isVisible: isVisible)
             }
 
-            RowToggleButton(isOn: isVisible) {
+            RowToggleButton(isOn: isVisible, label: Text(Self.label(for: control))) {
                 toggle(control, in: group)
             }
         }
+        #if os(iOS)
+        .mobileSettingsRow()
+        #else
         .padding(.horizontal, hInset)
+        #endif
     }
 
     private func tile(_ control: PlayerControl, isFocused: Bool, isMoving: Bool, isVisible: Bool) -> some View {
@@ -221,6 +263,11 @@ struct PlayerControlsSettingsView: View {
                     .foregroundStyle(.tint)
             }
         }
+        #if os(iOS)
+        .padding(.vertical, 5)
+        .background(.primary.opacity(isMoving ? 0.08 : 0), in: .rect(cornerRadius: 8))
+        .contentShape(Rectangle())
+        #else
         .padding(.vertical, 14)
         .padding(.horizontal, 20)
         .background(
@@ -232,6 +279,7 @@ struct PlayerControlsSettingsView: View {
                 .stroke(isMoving ? AnyShapeStyle(.tint.opacity(0.6)) : AnyShapeStyle(Color.clear), lineWidth: 2)
         )
         .focusStroke(cornerRadius: 12, isFocused: isFocused)
+        #endif
     }
 
     private func background(isFocused: Bool, isMoving: Bool, isVisible: Bool) -> AnyShapeStyle {

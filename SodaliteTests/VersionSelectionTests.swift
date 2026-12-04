@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#139: the version choice existed but only behind the Play press, so a merged multi-version
 /// movie looked single-version on the page. The affordance is now a button, which means the choice has

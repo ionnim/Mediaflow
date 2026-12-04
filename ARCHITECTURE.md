@@ -1,6 +1,6 @@
 # Архитектура Mediaflow
 
-Карта относится к коммиту `af061788` в ветке `mediaflow`. Его родитель — коммит `37401344` с тегом Sodalite `1.1.1`, сборка 16. Версия AetherEngine — `7.75.0`, ревизия `1257b90d`. Выводы основаны на локальных исходниках, истории Git и конфигурации сборки. [Конфигурация XcodeGen](project.yml) · [Закреплённые зависимости](Sodalite.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved)
+Карта относится к коммиту `af061788` в ветке `mediaflow`. Его родитель — коммит `37401344` с тегом Sodalite `1.1.1`, сборка 16. Версия AetherEngine — `7.75.0`, ревизия `1257b90d`. Выводы основаны на локальных исходниках, истории Git и конфигурации сборки. [Конфигурация XcodeGen](project.yml) · [Закреплённые зависимости](Mediaflow.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved)
 
 ## Основа форка
 
@@ -11,7 +11,7 @@
 ## Запуск и платформы
 
 ```text
-SodaliteApp (@main)
+MediaflowApp (@main)
   ├─ AppState — активные сервер и пользователь, состояние интерфейса
   ├─ DependencyContainer — сетевые клиенты, сервисы, настройки, движок
   └─ AppRouter → SessionRestorer
@@ -28,7 +28,7 @@ SodaliteApp (@main)
 
 | Файл | Что проследить |
 |---|---|
-| 1. [SodaliteApp](Sodalite/SodaliteApp.swift) | `@main` — точка входа. В `init` связываются общие объекты, а в `WindowGroup` создаётся `AppRouter`. Через `.environment` экраны получают доступ к одним и тем же состоянию и сервисам. |
+| 1. [MediaflowApp](Sodalite/MediaflowApp.swift) | `@main` — точка входа. В `init` связываются общие объекты, а в `WindowGroup` создаётся `AppRouter`. Через `.environment` экраны получают доступ к одним и тем же состоянию и сервисам. |
 | 2. [AppState](Sodalite/App/AppState.swift) | `setAuthenticated(server:user:)` меняет наблюдаемое состояние. SwiftUI видит изменение и заново выбирает содержимое экрана. |
 | 3. [AppRouter](Sodalite/App/AppRouter.swift) | `restoreSession()` управляет заставкой. `performRestore()` применяет решение о входе, а затем отдельно восстанавливает Seerr. |
 | 4. [SessionRestorer](Sodalite/App/Environment/SessionRestorer.swift) | `restore()` решает, войти ли сразу, показать ли выбор профиля или начать поиск сервера. Учитываются сохранённая сессия, профиль по умолчанию и родительский контроль. |

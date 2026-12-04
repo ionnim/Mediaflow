@@ -1,7 +1,7 @@
 import Testing
 import SwiftUI
 import UIKit
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#137 round 2: both guide cells pick their title size from a fit test instead of scaling
 /// each cell by its own fraction, so one screen carries two sizes rather than a continuum.

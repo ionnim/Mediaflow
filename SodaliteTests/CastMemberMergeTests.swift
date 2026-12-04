@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// A cast row identifies its cards by person id, and a repeated id makes SwiftUI's ForEach "give
 /// undefined results": measured on tvOS as a card slot that holds its space and draws nothing, on

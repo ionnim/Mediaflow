@@ -1,5 +1,5 @@
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#87: the picker says what a rung produces for THIS file. Jellyfin picks a transcode's width
 /// from the bitrate (`ResolutionNormalizer`, fed by `EncodingHelper.ScaleBitrate`); these mirror it and

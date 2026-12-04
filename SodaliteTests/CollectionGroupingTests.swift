@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Issue #44: Jellyfin's server-wide "Group movies into collections" only takes effect when the
 /// client leaves `CollapseBoxSetItems` out of the query. Sodalite used to hard-code `false` on every

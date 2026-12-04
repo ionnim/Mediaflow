@@ -45,53 +45,7 @@ struct TabVisibilitySettingsView: View {
     #endif
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
-                header
-                SettingsScopeCaption()
-                    .frame(maxWidth: .infinity)
-                    .padding(.bottom, 8)
-
-                #if os(tvOS)
-                sectionHeader("settings.tabs.section.navigation")
-
-                ValuePickerRow(
-                    icon: "sidebar.leading",
-                    title: "settings.tabs.navigation.title",
-                    subtitle: "settings.tabs.navigation.subtitle",
-                    options: AppearancePreferences.NavigationStyle.allCases,
-                    selection: navigationStyleBinding,
-                    label: \.title
-                )
-                .padding(.bottom, 8)
-                #endif
-
-                tabsHeader
-
-                #if os(iOS)
-                Text("settings.mobile.tabs.description")
-                    .font(.body)
-                    .foregroundStyle(.secondary)
-                    .padding(.bottom, 16)
-                #else
-                Text(moving != nil ? "home.customize.moveTip" : "settings.tabs.order.description")
-                    .font(.body)
-                    .foregroundStyle(.secondary)
-                    .padding(.bottom, 16)
-                #endif
-
-                tabList
-
-                #if !os(iOS)
-                Text("settings.tabs.footer")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.top, 24)
-                #endif
-            }
-            .screenContentInset()
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
+        content
         .frame(maxWidth: .infinity)
         .hidesShellTabBar()
         // Suppress the floating tvOS nav-title; the inline header below is the screen's own.
@@ -117,6 +71,65 @@ struct TabVisibilitySettingsView: View {
         .task(id: draftProfile) {
             guard ShellTab.supportsLibraryTabs else { return }
             await loadLibraries()
+        }
+        #endif
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        #if os(iOS)
+        let lists = arrangedTabs
+        MobileSettingsForm(title: "settings.tabs.title") {
+            Section {
+                ForEach(lists.shown, id: \.self, content: mobileRow)
+            } header: {
+                Text("settings.tabs.section.visibility").textCase(nil)
+            } footer: {
+                Text("settings.mobile.tabs.description")
+            }
+            if !lists.hidden.isEmpty {
+                Section {
+                    ForEach(lists.hidden, id: \.self, content: mobileRow)
+                } header: {
+                    Text("home.customize.inactive").textCase(nil)
+                }
+            }
+        }
+        #else
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                header
+
+                #if os(tvOS)
+                sectionHeader("settings.tabs.section.navigation")
+
+                ValuePickerRow(
+                    icon: "sidebar.leading",
+                    title: "settings.tabs.navigation.title",
+                    subtitle: "settings.tabs.navigation.subtitle",
+                    options: AppearancePreferences.NavigationStyle.allCases,
+                    selection: navigationStyleBinding,
+                    label: \.title
+                )
+                .padding(.bottom, 8)
+                #endif
+
+                tabsHeader
+
+                Text(moving != nil ? "home.customize.moveTip" : "settings.tabs.order.description")
+                    .font(.body)
+                    .foregroundStyle(.secondary)
+                    .padding(.bottom, 16)
+
+                tabList
+
+                Text("settings.tabs.footer")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 24)
+            }
+            .screenContentInset()
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         #endif
     }
@@ -286,6 +299,28 @@ struct TabVisibilitySettingsView: View {
     }
 
     // MARK: - Views
+
+    #if os(iOS)
+    private func mobileRow(_ tab: ShellTab) -> some View {
+        Toggle(isOn: Binding(get: { isShown(tab) }, set: { shown in
+            if shown != isShown(tab) { toggle(tab) }
+        })) {
+            Label {
+                VStack(alignment: .leading, spacing: 4) {
+                    tab.title.fixedSize(horizontal: false, vertical: true)
+                    Text(subtitleKey(for: tab))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } icon: {
+                Image(systemName: tab.systemImage).foregroundStyle(.primary)
+            }
+        }
+        .mobileSettingsSwitch()
+        .mobileSettingsRow()
+    }
+    #endif
 
     private var header: some View {
         Text("settings.tabs.title")

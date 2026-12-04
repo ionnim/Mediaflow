@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#243. A season's `extras` folder belongs to the season, not the show, so the series page
 /// never asked for it and the row was missing while the Jellyfin app showed it.

@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The account-policy gates read off `/Users/Me`'s Policy block.
 struct JellyfinUserPolicyTests {

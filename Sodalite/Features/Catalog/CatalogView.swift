@@ -3,6 +3,10 @@ import SwiftUI
 struct CatalogView: View {
     #if os(iOS)
     var profileControls: MobileTabProfileControls? = nil
+
+    private var profileOverlay: MobileTabProfileControls? {
+        MobileTabProfileControls.usesToolbar ? nil : profileControls
+    }
     #endif
     @Environment(\.appState) private var appState
     @Environment(\.dependencies) private var dependencies
@@ -17,6 +21,9 @@ struct CatalogView: View {
 
     private enum Section: Hashable {
         case discover, myRequests, allRequests
+        #if os(tvOS)
+        case watchlist
+        #endif
     }
 
     var body: some View {
@@ -28,7 +35,7 @@ struct CatalogView: View {
                     #if os(iOS)
                     MobileCatalogView(
                         viewModel: vm,
-                        profileControls: profileControls,
+                        profileControls: profileOverlay,
                         onSelect: { selectedMedia = $0 },
                         onSelectFilter: { selectedFilter = $0 }
                     )
@@ -37,6 +44,9 @@ struct CatalogView: View {
                     VStack(spacing: 0) {
                         Picker("", selection: $selectedSection) {
                             Text("catalog.tab.discover").tag(Section.discover)
+                            #if os(tvOS)
+                            Text("catalog.mobile.watchlist").tag(Section.watchlist)
+                            #endif
                             Text("catalog.tab.myRequests").tag(Section.myRequests)
                             if appState.activeSeerrUser?.canManageRequests == true {
                                 Text("catalog.tab.allRequests").tag(Section.allRequests)
@@ -52,20 +62,44 @@ struct CatalogView: View {
                             CatalogDiscoverView(
                                 viewModel: vm,
                                 onSelect: { media in selectedMedia = media },
-                                onSelectFilter: { filter in selectedFilter = filter }
+                                onSelectFilter: { filter in selectedFilter = filter },
+                                isCovered: selectedMedia != nil || selectedFilter != nil,
+                                onOpenWatchlist: {
+                                    #if os(tvOS)
+                                    selectedSection = .watchlist
+                                    #endif
+                                }
                             )
+                            #if os(tvOS)
+                            case .watchlist:
+                                TVCatalogWatchlist(viewModel: vm, onSelect: { selectedMedia = $0 })
+                            #endif
                         case .myRequests:
+                            #if os(tvOS)
+                            CatalogMyRequestsView(viewModel: vm, showsArtworkGrid: true, opensLibraryDetail: true)
+                            #else
                             CatalogMyRequestsView(viewModel: vm)
+                            #endif
                         case .allRequests:
                             CatalogAllRequestsView(viewModel: vm)
                         }
                     }
+                    #if os(tvOS)
+                    .alert("catalog.mobile.watchlist", isPresented: Binding(
+                        get: { selectedMedia == nil && vm.watchlistChangeError != nil },
+                        set: { if !$0 { vm.watchlistChangeError = nil } }
+                    )) {
+                        Button("common.done", role: .cancel) { vm.watchlistChangeError = nil }
+                    } message: {
+                        Text(vm.watchlistChangeError ?? "")
+                    }
+                    #endif
                     #endif
                 } else {
                     #if os(iOS)
                     MobileLoadingGrid()
                         .padding(.horizontal, metrics.rowInset)
-                        .padding(.top, TabRootView.profileChromeHeight)
+                        .padding(.top, profileOverlay == nil ? 14 : TabRootView.profileChromeHeight)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     #else
                     ProgressView()
@@ -79,19 +113,32 @@ struct CatalogView: View {
             .reservesShellChrome()
             #if os(iOS)
             .overlay(alignment: .topTrailing) {
-                if !appState.isSeerrConnected || viewModel == nil { profileControls }
+                if !appState.isSeerrConnected || viewModel == nil { profileOverlay }
+            }
+            .tabletProfileToolbar(profileControls)
+            #elseif os(tvOS)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                HStack {
+                    Spacer()
+                    TVProfileButton()
+                }
+                .padding(.trailing, metrics.rowInset)
             }
             #endif
             // Present details as a full-screen cover (over the tab bar) instead of a push, so the bar is never hidden/removed and thus never re-templated gray on return (the tvOS 26 system bug). See detailCover.
             .detailCover(item: $selectedMedia) { media in
+                #if os(tvOS)
+                CatalogDetailView(media: media, opensLibraryDetail: true)
+                #else
                 CatalogDetailView(media: media)
+                #endif
             }
             .detailCover(item: $selectedFilter) { filter in
                 CatalogFilteredGridView(filter: filter, cacheIdentity: appState.cacheIdentity)
             }
         }
         .onAppear(perform: bootstrap)
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         .onReceive(NotificationCenter.default.publisher(for: .seerrWatchlistDidChange)) { _ in
             Task { await viewModel?.loadWatchlist() }
         }
@@ -111,12 +158,20 @@ struct CatalogView: View {
                 }
             case .discover:
                 break
+            #if os(tvOS)
+            case .watchlist:
+                Task { await vm.loadWatchlist() }
+            #endif
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .seerrRequestsDidChange)) { _ in
             // Section-switch handlers only load EMPTY lists, so refresh already-loaded ones here; empty lists load on next switch.
             guard let vm = viewModel else { return }
-            #if !os(iOS)
+            #if os(tvOS)
+            if (selectedSection == .myRequests || !vm.myRequests.isEmpty), let userID = appState.activeSeerrUser?.id {
+                Task { await vm.loadMyRequests(userID: userID) }
+            }
+            #elseif !os(iOS)
             if !vm.myRequests.isEmpty, let userID = appState.activeSeerrUser?.id {
                 Task { await vm.loadMyRequests(userID: userID) }
             }
@@ -146,7 +201,7 @@ struct CatalogView: View {
                 selectedSection = .discover
             }
         }
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         .onChange(of: appState.activeSeerrServer?.id) { oldID, newID in
             if oldID != nil, newID != nil {
                 viewModel = nil
@@ -156,12 +211,24 @@ struct CatalogView: View {
             }
         }
         #endif
+        #if os(tvOS)
+        .onChange(of: appState.activeSeerrUser?.id) { oldID, newID in
+            guard newID != nil else { return }
+            if oldID != nil {
+                viewModel = nil
+                selectedMedia = nil
+                selectedFilter = nil
+                selectedSection = .discover
+            }
+            bootstrap()
+        }
+        #endif
     }
 
     private func bootstrap() {
         guard appState.isSeerrConnected else { return }
         if viewModel == nil {
-            #if os(iOS)
+            #if os(iOS) || os(tvOS)
             let requiresRequesterMatch = true
             #else
             let requiresRequesterMatch = false
@@ -174,7 +241,13 @@ struct CatalogView: View {
                 requiresRequesterMatch: requiresRequesterMatch
             )
             viewModel = vm
-            #if !os(iOS)
+            #if os(tvOS)
+            Task {
+                async let discover: Void = vm.loadMobileDiscover()
+                async let watchlist: Void = vm.loadWatchlist()
+                _ = await (discover, watchlist)
+            }
+            #elseif !os(iOS)
             Task { await vm.loadDiscover() }
             #endif
         }

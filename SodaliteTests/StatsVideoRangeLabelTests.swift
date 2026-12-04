@@ -1,6 +1,6 @@
 import Testing
 import AetherEngine
-@testable import Sodalite
+@testable import Mediaflow
 
 /// AE#459. The dynamic range row names the source and, when the chain changes it, what is presented.
 @Suite("Stats video range label")

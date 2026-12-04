@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The chapter menu mounts several rows at once and the frame extractor supersedes its in-flight
 /// decode on every new request, so only the last row ever got a still. The queue has them take

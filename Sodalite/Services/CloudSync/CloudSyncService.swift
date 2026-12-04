@@ -1237,7 +1237,7 @@ final class CloudSyncService: CloudSyncServiceProtocol {
             settleActive()
             NotificationCenter.default.post(name: .cloudSyncDidApplyChanges, object: nil)
         } catch let error as CKError where error.code == .zoneNotFound {
-            LogTap.shared.note("[CloudSync] pull found no Sodalite data in iCloud")
+            LogTap.shared.note("[CloudSync] pull found no Mediaflow data in iCloud")
             settleActive()
         } catch {
             forcingCloudWins = false
@@ -1543,7 +1543,7 @@ extension CloudSyncService: CKSyncEngineDelegate {
     private static var rejectedMessage: String {
         String(
             localized: "cloudSync.error.rejected",
-            defaultValue: "iCloud rejected this device's data. This is a fault in Sodalite, not on your device."
+            defaultValue: "iCloud rejected this device's data. This is a fault in Mediaflow, not on your device."
         )
     }
 

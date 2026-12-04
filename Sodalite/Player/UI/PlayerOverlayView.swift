@@ -233,6 +233,20 @@ struct PlayerOverlayView: View {
             #if os(tvOS)
             topRightInfoColumn
             liveZapBannerLayer
+            if viewModel.isHoldingDoubleSpeed {
+                GeometryReader { geo in
+                    Text(verbatim: "2×")
+                        .font(.title3.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 22)
+                        .padding(.vertical, 10)
+                        .glassEffect(.regular, in: .capsule)
+                        .environment(\.colorScheme, .dark)
+                        .position(x: geo.size.width / 2, y: geo.size.height * 0.26)
+                }
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+            }
             #endif
 
             // Floating skip hint (intro or recap), only while controls are hidden; once they open, the skip action is a focusable button inside TransportBar instead.
@@ -822,6 +836,7 @@ struct PlayerOverlayView: View {
     }
     #endif
 
+    #if os(tvOS)
     private var tvOSControlsOverlay: some View {
         // Pin to scene-screen bounds (same fix as the next-episode card): an audio-track switch reloads AVKit and transiently collapses its container frame, so a Spacer/alignment-anchored controls block jumps up while fading. Absolute screen-sized frame + center position removes the dependency on the churning AVKit parent.
         let screen = UIApplication.shared.connectedScenes
@@ -837,6 +852,11 @@ struct PlayerOverlayView: View {
                 Spacer()
             }
             .ignoresSafeArea()
+
+            if !viewModel.isDropdownOpen, !viewModel.isScrubbing, !viewModel.showStatsOverlay,
+               !viewModel.subtitleSearchVisible, !viewModel.isSubtitleDeletePromptVisible {
+                tvOSPlayPauseControl
+            }
 
             VStack {
                 Spacer()
@@ -870,7 +890,6 @@ struct PlayerOverlayView: View {
                     chapters: viewModel.chapters,
                     durationSeconds: viewModel.player.duration,
                     chapterThumbnail: { await viewModel.chapterThumbnail(forIndex: $0) },
-                    pictureMode: viewModel.pictureMode,
                     controlsOrder: viewModel.transportFocusOrder,
                     isPiPEnabled: viewModel.isPiPPossible,
                     isStatsOverlayOpen: viewModel.showStatsOverlay,
@@ -886,6 +905,26 @@ struct PlayerOverlayView: View {
         .ignoresSafeArea()
         .transition(.opacity)
     }
+
+    private var tvOSPlayPauseControl: some View {
+        let isFocused = viewModel.controlsFocus == .playPauseButton
+        return Image(systemName: viewModel.isPlaying ? "pause.fill" : "play.fill")
+            .font(.system(size: 36, weight: .semibold))
+            .foregroundStyle(isFocused ? AnyShapeStyle(.black) : AnyShapeStyle(.primary))
+            .frame(width: 96, height: 96)
+            .background {
+                if isFocused { Circle().fill(.white) }
+            }
+            .glassEffect(isFocused ? .identity : .regular, in: .circle)
+            .environment(\.colorScheme, .dark)
+            .focusResponse(.pill, isFocused: isFocused)
+            .animation(.smooth(duration: 0.25), value: isFocused)
+            .accessibilityLabel(Text(viewModel.isPlaying ? "player.mini.pause" : "player.mini.play"))
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAddTraits(isFocused ? .isSelected : [])
+            .accessibilityIdentifier("player.transport.playPause")
+    }
+    #endif
 }
 
 // MARK: - Top-Right Info Column

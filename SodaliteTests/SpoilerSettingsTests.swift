@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The three opt-in switches behind Sodalite#50. Protection is off by default; when it is on,
 /// episodes are covered and movies are not, because an episode synopsis is the reported problem.

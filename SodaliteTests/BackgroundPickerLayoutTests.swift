@@ -1,6 +1,6 @@
 import CoreGraphics
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 @Suite("Background picker layout")
 struct BackgroundPickerLayoutTests {

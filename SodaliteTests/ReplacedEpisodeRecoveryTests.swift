@@ -1,7 +1,7 @@
 import Testing
 import Foundation
 import AetherEngine
-@testable import Sodalite
+@testable import Mediaflow
 
 /// A Sonarr upgrade rewrites an episode file, and because Jellyfin ids an item by its path the library
 /// answers with a NEW id and drops the old one. Every id the app holds from before that moment names an

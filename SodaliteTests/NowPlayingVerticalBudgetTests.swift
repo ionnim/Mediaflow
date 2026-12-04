@@ -1,7 +1,7 @@
 import Testing
 import UIKit
 import SwiftUI
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#109 follow-up, reported on the shipped fix: the controls view had no air above the
 /// artwork or below the progress bar, and dropping into the ambient view was a visible jump.

@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#244. The mock builds no stream URLs, so a canned intro is fetched but never reaches the
 /// engine: these tests pin when the player asks, and what a failed or interrupted ask leaves behind.

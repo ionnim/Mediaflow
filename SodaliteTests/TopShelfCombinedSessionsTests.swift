@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The combined shelf's sessions (Sodalite#218): which servers the extension asks, and which one an
 /// item's artwork, cell identity and playback belong to.

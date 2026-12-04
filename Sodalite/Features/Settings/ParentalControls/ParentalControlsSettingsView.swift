@@ -14,6 +14,32 @@ struct ParentalControlsSettingsView: View {
     @State private var ownPINs: Set<String> = []
 
     var body: some View {
+        content
+        .onAppear(perform: reload)
+        .fullScreenCoverCompat(item: $setupTarget) { target in
+            PINEntryView(mode: .setup(target)) { _ in
+                setupTarget = nil
+                reload()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        #if os(iOS)
+        MobileSettingsForm(title: "parental.title") {
+            Section { pinRows }
+            if pinIsSet {
+                Section {
+                    profileRows
+                } header: {
+                    Text("parental.profiles.header").textCase(nil)
+                } footer: {
+                    Text("parental.profiles.subtitle")
+                }
+            }
+        }
+        #else
         ScrollView {
             VStack(spacing: 32) {
                 Text("parental.title").font(.largeTitle).fontWeight(.bold)
@@ -24,43 +50,30 @@ struct ParentalControlsSettingsView: View {
             }
             .screenContentInset()
         }
-        .onAppear(perform: reload)
-        .fullScreenCoverCompat(item: $setupTarget) { target in
-            PINEntryView(mode: .setup(target)) { _ in
-                setupTarget = nil
-                reload()
-            }
-        }
+        #endif
     }
 
     private var pinSection: some View {
         VStack(spacing: 4) {
-            ValuePickerRow(
-                icon: "lock.shield",
-                title: "parental.pin.enable.title",
-                subtitle: "parental.pin.enable.subtitle",
-                options: [false, true],
-                selection: Binding(
-                    get: { pinIsSet },
-                    set: { newValue in handleEnableChange(newValue) }
-                ),
-                label: { $0 ? String(localized: "common.on") : String(localized: "common.off") }
-            )
+            pinRows
+        }
+    }
 
-            if pinIsSet {
-                Button { setupTarget = .guardian } label: {
-                    HStack(spacing: 28) {
-                        Image(systemName: "key").font(.title2).frame(width: 56).foregroundStyle(.tint)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("parental.pin.change.title").font(.body).fontWeight(.medium)
-                            Text("parental.pin.change.subtitle").font(.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                    }
-                    .padding(20)
-                }
-                .buttonStyle(SettingsTileButtonStyle())
-            }
+    @ViewBuilder
+    private var pinRows: some View {
+        SettingsToggleRow(
+            icon: "lock.shield",
+            title: "parental.pin.enable.title",
+            subtitle: "parental.pin.enable.subtitle",
+            value: Binding(
+                get: { pinIsSet },
+                set: { newValue in handleEnableChange(newValue) }
+            ),
+            labels: SettingsToggleRow.commonLabel
+        )
+
+        if pinIsSet {
+            changePIN(title: "parental.pin.change.title", subtitle: "parental.pin.change.subtitle", target: .guardian)
         }
     }
 
@@ -85,73 +98,86 @@ struct ParentalControlsSettingsView: View {
                 .font(.caption).foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-            ForEach(profiles, id: \.user.id) { entry in
-                let key = ParentalControlsPreferences.compositeID(serverID: entry.server.id, userID: entry.user.id)
-                ValuePickerRow(
-                    icon: "person.crop.circle",
-                    title: LocalizedStringKey(entry.user.name),
-                    subtitle: "parental.profile.protect.subtitle",
-                    options: ProfileLockRole.allCases,
-                    selection: Binding(
-                        get: { roles[key] ?? .open },
+            profileRows
+        }
+    }
+
+    private var profileRows: some View {
+        ForEach(profiles, id: \.user.id) { entry in
+            let key = ParentalControlsPreferences.compositeID(serverID: entry.server.id, userID: entry.user.id)
+            ValuePickerRow(
+                icon: "person.crop.circle",
+                title: LocalizedStringKey(entry.user.name),
+                subtitle: "parental.profile.protect.subtitle",
+                options: ProfileLockRole.allCases,
+                selection: Binding(
+                    get: { roles[key] ?? .open },
+                    set: { newValue in
+                        roles[key] = newValue
+                        dependencies.setLockRole(
+                            newValue,
+                            for: ProfileRef(serverID: entry.server.id, userID: entry.user.id)
+                        )
+                        reload()
+                    }
+                ),
+                label: { role in
+                    switch role {
+                    case .open:       String(localized: "parental.profile.role.open")
+                    case .pinToEnter: String(localized: "parental.profile.role.pinToEnter")
+                    case .pinToLeave: String(localized: "parental.profile.role.pinToLeave")
+                    }
+                }
+            )
+
+            // Only an entry door can carry its own key. A leave lock's PIN would be known to
+            // the person being kept in, and an open profile has no door at all.
+            if roles[key] == .pinToEnter {
+                let ref = ProfileRef(serverID: entry.server.id, userID: entry.user.id)
+                SettingsToggleRow(
+                    icon: "key.horizontal",
+                    title: "parental.profile.ownPIN.title",
+                    subtitle: "parental.profile.ownPIN.subtitle",
+                    value: Binding(
+                        get: { ownPINs.contains(key) },
                         set: { newValue in
-                            roles[key] = newValue
-                            dependencies.setLockRole(
-                                newValue,
-                                for: ProfileRef(serverID: entry.server.id, userID: entry.user.id)
-                            )
-                            reload()
+                            if newValue {
+                                setupTarget = .profile(ref)
+                            } else {
+                                dependencies.clearOwnPIN(for: ref)
+                                reload()
+                            }
                         }
                     ),
-                    label: { role in
-                        switch role {
-                        case .open:       String(localized: "parental.profile.role.open")
-                        case .pinToEnter: String(localized: "parental.profile.role.pinToEnter")
-                        case .pinToLeave: String(localized: "parental.profile.role.pinToLeave")
-                        }
-                    }
+                    labels: SettingsToggleRow.commonLabel
                 )
 
-                // Only an entry door can carry its own key. A leave lock's PIN would be known to
-                // the person being kept in, and an open profile has no door at all.
-                if roles[key] == .pinToEnter {
-                    let ref = ProfileRef(serverID: entry.server.id, userID: entry.user.id)
-                    ValuePickerRow(
-                        icon: "key.horizontal",
-                        title: "parental.profile.ownPIN.title",
-                        subtitle: "parental.profile.ownPIN.subtitle",
-                        options: [false, true],
-                        selection: Binding(
-                            get: { ownPINs.contains(key) },
-                            set: { newValue in
-                                if newValue {
-                                    setupTarget = .profile(ref)
-                                } else {
-                                    dependencies.clearOwnPIN(for: ref)
-                                    reload()
-                                }
-                            }
-                        ),
-                        label: { $0 ? String(localized: "common.on") : String(localized: "common.off") }
-                    )
-
-                    if ownPINs.contains(key) {
-                        Button { setupTarget = .profile(ref) } label: {
-                            HStack(spacing: 28) {
-                                Image(systemName: "key").font(.title2).frame(width: 56).foregroundStyle(.tint)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("parental.profile.ownPIN.change.title").font(.body).fontWeight(.medium)
-                                    Text("parental.profile.ownPIN.change.subtitle").font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                            }
-                            .padding(20)
-                        }
-                        .buttonStyle(SettingsTileButtonStyle())
-                    }
+                if ownPINs.contains(key) {
+                    changePIN(title: "parental.profile.ownPIN.change.title",
+                              subtitle: "parental.profile.ownPIN.change.subtitle", target: .profile(ref))
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private func changePIN(title: LocalizedStringKey, subtitle: LocalizedStringKey, target: PINTarget) -> some View {
+        #if os(iOS)
+        MobileSettingsAction(icon: "key", title: title, subtitle: subtitle) { setupTarget = target }
+        #else
+        Button { setupTarget = target } label: {
+            HStack(spacing: 28) {
+                Image(systemName: "key").font(.title2).frame(width: 56).foregroundStyle(.tint)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.body).fontWeight(.medium)
+                    Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+            .padding(20)
+        }
+        .buttonStyle(SettingsTileButtonStyle())
+        #endif
     }
 
     private func reload() {

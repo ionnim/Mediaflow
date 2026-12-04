@@ -31,7 +31,7 @@ final class NetworkPathObserver {
                 self?.pathDidUpdate()
             }
         }
-        monitor.start(queue: DispatchQueue(label: "de.superuser404.Sodalite.pathMonitor"))
+        monitor.start(queue: DispatchQueue(label: "\(AppBrand.loggingSubsystem).pathMonitor"))
     }
 
     func stop() {

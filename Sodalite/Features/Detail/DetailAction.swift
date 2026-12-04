@@ -21,6 +21,7 @@ enum DetailAction: Hashable {
     case favorite
     case watched
     case rating
+    case review
     case spoiler
     case goToShow
     case request

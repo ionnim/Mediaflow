@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#133. The countdown grew from a switch into a length plus an anchor: how long the ring runs,
 /// and whether it is placed on the credits (cutting them short) or on the end of the source.

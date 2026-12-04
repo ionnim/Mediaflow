@@ -1,6 +1,6 @@
 import AetherEngine
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#87: on the remote-HLS bypass a transcode plays on, the engine hands subtitles to AVPlayer as
 /// injected renditions and publishes no cues for an overlay (AE#316, by design). Styling the rendition

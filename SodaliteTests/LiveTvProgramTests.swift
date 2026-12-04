@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Decoding + endpoint coverage for the EPG metadata fields added to `JellyfinProgram`.
 @MainActor

@@ -1,7 +1,7 @@
 import Testing
 import Foundation
 import Network
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#92. The probe needs a device to answer, so what is pinned here is everything that
 /// decides whether the probe is asked at all, plus the two readings it interprets.

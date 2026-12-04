@@ -386,7 +386,6 @@ extension DependencyContainer {
                 defaultUserID: stores.auth.defaultServerID
                     .flatMap { stores.auth.defaultUserID(serverID: $0) },
                 defaultServerID: stores.auth.defaultServerID,
-                profileReprompt: stores.auth.profileReprompt.rawValue,
                 forgottenServers: stores.auth.forgottenServers.isEmpty
                     ? nil : stores.auth.forgottenServers
             ))
@@ -442,10 +441,6 @@ extension DependencyContainer {
             // wrong server's profile; the second cannot tell "never pinned" from "cleared", so a
             // device that had never pinned anything cleared every other device's pin (Sodalite#45).
             // Both ride the server record now.
-            // Absent on payloads from builds before the reprompt interval existed; keep-current, else those builds would read as "off".
-            if let reprompt = a.profileReprompt {
-                authPreferences.profileReprompt = AuthPreferences.ProfileRepromptInterval(rawValue: reprompt) ?? authPreferences.profileReprompt
-            }
             // Server removals union, never prune: a device on an older build carries no map at all,
             // and reading that as "nothing was removed" would undo every removal it has not heard
             // about. Absent means silent, exactly as it does for forgotten profiles.

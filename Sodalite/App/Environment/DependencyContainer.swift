@@ -67,7 +67,7 @@ final class DependencyContainer {
     /// Sodalite#79. One store for the whole app so a title enriched in a Home row is already known
     /// when the same title shows up in a grid.
     let posterBadgeStore: PosterBadgeStore
-    /// Re-checks the Seerr session after any 401, started from `SodaliteApp.init` (CAT-205).
+    /// Re-checks the Seerr session after any 401, started from `MediaflowApp.init` (CAT-205).
     @ObservationIgnored @MainActor lazy var seerrRejectionHandler = SeerrSessionRejectionHandler(
         isConnected: { [weak self] in self?.appState?.isSeerrConnected ?? false },
         revalidate: { [weak self] in await self?.revalidateSeerrSessionAfterRejection() })
@@ -131,7 +131,7 @@ final class DependencyContainer {
     /// CloudSyncService's settings observation.
     var isApplyingCloudChanges = false
 
-    /// Cloud sync engine; attached from SodaliteApp.init after the container is
+    /// Cloud sync engine; attached from MediaflowApp.init after the container is
     /// fully built (the service needs a back-reference to the container).
     var cloudSync: CloudSyncServiceProtocol?
 
@@ -142,6 +142,12 @@ final class DependencyContainer {
     /// Bumped by every `syncSeerrSession`, so a call that a newer one overtook leaves the live
     /// client alone after its await.
     var seerrSyncGeneration = 0
+    private var restoringSeerrProfile: ProfileRef?
+
+    var isRestoringSeerrForActiveProfile: Bool {
+        guard let restoringSeerrProfile else { return false }
+        return restoringSeerrProfile == activeProfileRef()
+    }
 
     /// Dual-URL routing state. Routes are per active session; nil when the
     /// active server has no resolved route yet.
@@ -434,7 +440,7 @@ final class DependencyContainer {
         }
     }
 
-    /// Connect the pending-requests monitor to the live session. Called once from SodaliteApp.init
+    /// Connect the pending-requests monitor to the live session. Called once from MediaflowApp.init
     /// right after `appState` is back-wired, so the closures capture the fully-initialized container.
     func wirePendingRequestsMonitor() {
         pendingRequestsMonitor.isEligible = { [weak self] in
@@ -469,7 +475,7 @@ final class DependencyContainer {
         return appState.activeSeerrUser?.id
     }
 
-    /// Connect the my-requests watcher to the live session. Called once from SodaliteApp.init next to
+    /// Connect the my-requests watcher to the live session. Called once from MediaflowApp.init next to
     /// `wirePendingRequestsMonitor()`.
     func wireMyRequestsWatcher() {
         let watcher = myRequestsWatcher
@@ -1877,6 +1883,7 @@ final class DependencyContainer {
     ) async -> SeerrSyncOutcome {
         seerrSyncGeneration &+= 1
         let generation = seerrSyncGeneration
+        restoringSeerrProfile = nil
         let scopedServer: SeerrServer? = {
             guard let jellyfinUserID, let jellyfinServerID else { return nil }
             return restoreSeerrSession(
@@ -1892,6 +1899,12 @@ final class DependencyContainer {
             // No remembered session anywhere: clear any stale client/global state from a previous profile.
             try? clearSeerrSession()
             return .notConfigured
+        }
+        if let jellyfinUserID, let jellyfinServerID {
+            restoringSeerrProfile = ProfileRef(serverID: jellyfinServerID, userID: jellyfinUserID)
+        }
+        defer {
+            if generation == seerrSyncGeneration { restoringSeerrProfile = nil }
         }
 
         // Which Seerr slot the cookie may go to depends on whether Jellyfin's LAN address proved

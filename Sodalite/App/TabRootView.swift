@@ -91,7 +91,7 @@ struct TabRootView: View {
         var shellTabs = tabs.map(ShellTab.app)
         #if os(tvOS)
         let libraries = appearance.pinnedLibraryTabs.filter(pinIsReachable).map(ShellTab.library)
-        shellTabs.insert(contentsOf: libraries, at: shellTabs.firstIndex(of: .home).map { $0 + 1 } ?? 0)
+        shellTabs.insert(contentsOf: libraries, at: shellTabs.firstIndex(of: .mediaLibrary).map { $0 + 1 } ?? 0)
         #endif
         return TabOrder.arrange(shellTabs, by: appearance.tabOrder)
         #endif
@@ -172,11 +172,16 @@ struct TabRootView: View {
     @ViewBuilder
     private var styledTabShell: some View {
         #if os(iOS)
-        tabShell
-            .tint(.primary)
-            .tabViewStyle(.tabBarOnly)
-            // Keep iPad's system tab bar at the bottom. Each page still lays out in the real size class.
-            .environment(\.horizontalSizeClass, UIDevice.current.userInterfaceIdiom == .pad ? .compact : hSizeClass)
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            tabShell
+                .tint(.primary)
+                .tabViewStyle(.sidebarAdaptable)
+                .defaultAdaptableTabBarPlacement(.tabBar)
+        } else {
+            tabShell
+                .tint(.primary)
+                .tabViewStyle(.tabBarOnly)
+        }
         #elseif os(macOS)
         tabShell
             .tabViewStyle(.sidebarAdaptable)
@@ -294,6 +299,11 @@ struct TabRootView: View {
         // Sodalite#81: the Downloads a profile sees are its own, so the store follows every switch.
         .task(id: appState.profileKey) {
             dependencies.activateDownloads()
+            #if os(iOS)
+            if let profile = appState.profileKey {
+                _ = try? await dependencies.sessionRegistry.active.loadReviewRatings(for: profile)
+            }
+            #endif
         }
         .task(id: appState.requestContentReload) {
             let signal = appState.requestContentReload
@@ -504,12 +514,12 @@ struct TabRootView: View {
         switch tab {
         case .home:
             #if os(iOS)
-            HomeView(profileControls: profileControls())
+            HomeView(profileControls: profileControls(), onConnectSeerr: { openProfileDestination(.seerr) })
             #else
             HomeView()
             #endif
         case .mediaLibrary:
-            #if os(iOS)
+            #if os(iOS) || os(tvOS)
             HomeView(showsLibrary: true)
             #else
             EmptyView()
@@ -621,6 +631,7 @@ struct TabRootView: View {
         case .account: .account
         case .profiles: .profiles
         case .statistics: .statistics
+        case .seerr: .seerr
         case .settings, .quickConnect, .reviews: nil
         }
     }
@@ -658,6 +669,37 @@ struct TabRootView: View {
     #endif
 }
 
+#if os(tvOS)
+struct TVProfileButton: View {
+    @Environment(\.appState) private var appState
+    @Environment(\.dependencies) private var dependencies
+
+    var body: some View {
+        if let user = appState.activeUser {
+            Button {
+                appState.requestProfilePicker = true
+            } label: {
+                ProfileAvatar(
+                    name: user.name,
+                    url: dependencies.activeProfileAvatarURL(userID: user.id, tag: user.primaryImageTag),
+                    diameter: 48,
+                    font: .system(size: 21, weight: .semibold),
+                    fill: AnyShapeStyle(Color.primary.opacity(0.12)),
+                    textStyle: AnyShapeStyle(.primary)
+                )
+                .frame(width: 62, height: 62)
+                .foregroundStyle(.primary)
+            }
+            .buttonStyle(.glass)
+            .buttonBorderShape(.circle)
+            .accessibilityLabel(Text("settings.profile.title"))
+            .accessibilityValue(Text(verbatim: user.name))
+            .accessibilityIdentifier("mediaflow.profile")
+        }
+    }
+}
+#endif
+
 #if os(iOS)
 struct MobileTabProfileControls: View {
     let onOpen: (MobileProfileDestination) -> Void
@@ -665,6 +707,7 @@ struct MobileTabProfileControls: View {
 
     private static let scale: CGFloat = 0.9
     static let diameter: CGFloat = 54 * scale
+    static var usesToolbar: Bool { UIDevice.current.userInterfaceIdiom == .pad }
 
     @Environment(\.appState) private var appState
     @Environment(\.dependencies) private var dependencies
@@ -673,9 +716,13 @@ struct MobileTabProfileControls: View {
     @State private var showsMenu = false
 
     var body: some View {
-        profileButton
-            .padding(.trailing, LayoutMetrics.current(horizontalSizeClass).rowInset)
-            .padding(.top, verticalSizeClass == .compact ? 10 : 6)
+        if Self.usesToolbar {
+            profileButton
+        } else {
+            profileButton
+                .padding(.trailing, LayoutMetrics.current(horizontalSizeClass).rowInset)
+                .padding(.top, verticalSizeClass == .compact ? 10 : 6)
+        }
     }
 
     private var profileButton: some View {
@@ -715,5 +762,23 @@ struct MobileTabProfileControls: View {
         }
     }
 
+}
+
+extension View {
+    @ViewBuilder
+    func tabletProfileToolbar(_ controls: MobileTabProfileControls?) -> some View {
+        if MobileTabProfileControls.usesToolbar, let controls {
+            navigationBarTitleDisplayMode(.inline)
+                .hidesToolbarBackground()
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        controls
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+                }
+        } else {
+            self
+        }
+    }
 }
 #endif

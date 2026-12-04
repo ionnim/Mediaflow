@@ -2,7 +2,7 @@
 import Testing
 import SwiftUI
 import UIKit
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#148, first device round: the hint came back as one truncated line and the address lost its
 /// tail. Neither was a text problem. The column added up to about 891 pt in a band that holds 840, and

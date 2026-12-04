@@ -107,6 +107,7 @@ struct SidebarShell<Content: View>: View {
             .offset(x: selectedHidesChrome ? -SidebarMetrics.railSlot : 0)
             .opacity(selectedHidesChrome ? 0 : 1)
             .disabled(selectedHidesChrome)
+            .accessibilityHidden(selectedHidesChrome)
             .animation(.easeInOut(duration: SidebarMetrics.expandDuration), value: selectedHidesChrome)
         }
         // ONE opt-out, for the whole shell. On a child alone it does not work: the HStack still

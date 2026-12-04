@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// ASD-R201: one initials rule and one URL rule for every avatar.
 @MainActor

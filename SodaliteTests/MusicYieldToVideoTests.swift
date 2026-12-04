@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// A video load that fails before the engine picks a backend used to leave a dead music queue that
 /// swallowed every Play button. The players announce the takeover before the load instead.

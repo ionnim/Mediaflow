@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Signing in runs before there is an active server, and route resolution only ever covered the
 /// active one. So the whole sign-in flow ran on `preferredURL(for:)`: the last route that worked,

@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 /// Person page: photo, biography, the person's own library titles, then the TMDB filmography.
 /// A filmography tap routes to Jellyfin detail when the library owns the title, else to Seerr
@@ -37,6 +40,7 @@ struct PersonDetailView: View {
 
     #if os(iOS)
     @Environment(\.pageBackground) private var pageBackground
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.verticalSizeClass) private var vSizeClass
     @Environment(\.detailCoverStack) private var coverStack
     @State private var showsBiography = false
@@ -115,11 +119,17 @@ struct PersonDetailView: View {
     }
 
     #if os(iOS)
+    private var usesTabletLayout: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+
     private var mobilePage: some View {
         GeometryReader { geometry in
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    mobileHeader(width: geometry.size.width, topInset: geometry.safeAreaInsets.top)
+                    if usesTabletLayout {
+                        tabletHeader(width: geometry.size.width, topInset: geometry.safeAreaInsets.top)
+                    } else {
+                        mobileHeader(width: geometry.size.width, topInset: geometry.safeAreaInsets.top)
+                    }
 
                     if let viewModel, !viewModel.isLoading {
                         if let errorMessage = viewModel.errorMessage {
@@ -148,13 +158,10 @@ struct PersonDetailView: View {
             .ignoresSafeArea(.container, edges: .top)
             .overlay(alignment: .topLeading) {
                 if coverStack?.isPushed != false {
-                    Button { dismiss() } label: {
-                        TitleDetailCircle(symbol: "chevron.backward", diameter: 44, font: .title3.weight(.medium))
-                    }
-                    .detailArtworkGlass()
-                    .accessibilityLabel(Text("common.back"))
-                    .padding(.leading, contentInset)
-                    .padding(.top, 4)
+                    mobileCircle("chevron.backward", font: .title3.weight(.medium)) { dismiss() }
+                        .accessibilityLabel(Text("common.back"))
+                        .padding(.leading, contentInset)
+                        .padding(.top, 4)
                 }
             }
         }
@@ -164,29 +171,34 @@ struct PersonDetailView: View {
         .accessibilityAction(.escape) { dismiss() }
     }
 
+    private func tabletHeader(width: CGFloat, topInset: CGFloat) -> some View {
+        let profile = viewModel?.profile
+        let diameter = min(200, width * 0.38)
+        return VStack(spacing: 16) {
+            circularPortrait(profile, diameter: diameter, imageWidth: ImageWidth.fullBleed)
+                .accessibilityHidden(true)
+            HStack(spacing: 14) {
+                mobileName(profile)
+                    .multilineTextAlignment(.center)
+                mobileFavorite(profile)
+            }
+        }
+        .padding(.horizontal, contentInset)
+        .padding(.top, topInset + 80)
+        .padding(.bottom, 12)
+        .frame(maxWidth: .infinity)
+    }
+
     private func mobileHeader(width: CGFloat, topInset: CGFloat) -> some View {
         let portrait = hSizeClass == .compact && vSizeClass != .compact
         let height = portrait ? width * 1.48 : min(450, width * 0.53)
         let profile = viewModel?.profile
+        let heroBackground = colorScheme == .dark ? pageBackground : Color(white: 0.12)
 
         return HStack(alignment: .center, spacing: 14) {
-            Text(verbatim: displayName(profile))
-                .font(.largeTitle.bold())
-                .lineLimit(2)
-                .minimumScaleFactor(0.75)
+            mobileName(profile)
                 .foregroundStyle(.white)
-                .accessibilityAddTraits(.isHeader)
-                .accessibilityIdentifier("person-detail.heading")
-
-            if let viewModel, profile?.jellyfinPersonID != nil {
-                Button { Task { await viewModel.toggleFavorite() } } label: {
-                    TitleDetailCircle(symbol: viewModel.isFavorite ? "heart.fill" : "heart", diameter: 44)
-                }
-                .detailArtworkGlass()
-                .disabled(viewModel.isUpdatingFavorite)
-                .accessibilityLabel(Text(viewModel.isFavorite ? "detail.unfavorite" : "detail.favorite"))
-                .accessibilityIdentifier("person-detail.favorite")
-            }
+            mobileFavorite(profile)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, contentInset)
@@ -206,7 +218,7 @@ struct PersonDetailView: View {
                         .frame(width: artworkWidth, height: geometry.size.height, alignment: .top)
                         .clipped()
                 } placeholder: {
-                    Color.Theme.surface.overlay {
+                    (colorScheme == .dark ? pageBackground : Color.Theme.surface).overlay {
                         Image(systemName: "person.fill")
                             .font(.system(size: 72))
                             .foregroundStyle(.tertiary)
@@ -214,10 +226,10 @@ struct PersonDetailView: View {
                 }
                 .frame(width: artworkWidth, height: geometry.size.height)
                 .frame(maxWidth: .infinity, alignment: .trailing)
-                .background(Color(white: 0.12))
+                .background(heroBackground)
                 .overlay {
                     if !portrait {
-                        LinearGradient(colors: [Color(white: 0.12), .clear], startPoint: .center, endPoint: .trailing)
+                        LinearGradient(colors: [heroBackground, .clear], startPoint: .center, endPoint: .trailing)
                     }
                 }
                 .overlay(alignment: .bottom) {
@@ -227,6 +239,44 @@ struct PersonDetailView: View {
             }
             .accessibilityHidden(true)
             .allowsHitTesting(false)
+        }
+    }
+
+    private func mobileName(_ profile: PersonProfile?) -> some View {
+        Text(verbatim: displayName(profile))
+            .font(.largeTitle.bold())
+            .lineLimit(2)
+            .minimumScaleFactor(0.75)
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier("person-detail.heading")
+    }
+
+    @ViewBuilder
+    private func mobileFavorite(_ profile: PersonProfile?) -> some View {
+        if let viewModel, profile?.jellyfinPersonID != nil {
+            mobileCircle(viewModel.isFavorite ? "heart.fill" : "heart") {
+                Task { await viewModel.toggleFavorite() }
+            }
+            .disabled(viewModel.isUpdatingFavorite)
+            .accessibilityLabel(Text(viewModel.isFavorite ? "detail.unfavorite" : "detail.favorite"))
+            .accessibilityIdentifier("person-detail.favorite")
+        }
+    }
+
+    @ViewBuilder
+    private func mobileCircle(_ symbol: String, font: Font = .body.weight(.semibold),
+                              action: @escaping () -> Void) -> some View {
+        if usesTabletLayout {
+            Button(action: action) {
+                TitleDetailCircle(symbol: symbol, diameter: 44, font: font, symbolColor: .primary)
+                    .glassEffect(.regular.interactive(), in: .circle)
+            }
+            .buttonStyle(.plain)
+        } else {
+            Button(action: action) {
+                TitleDetailCircle(symbol: symbol, diameter: 44, font: font)
+            }
+            .detailArtworkGlass()
         }
     }
 
@@ -307,24 +357,7 @@ struct PersonDetailView: View {
     private func header(_ profile: PersonProfile?) -> some View {
         // Compact stacks the photo above the name so neither gets squeezed on a phone; wider tiers keep the side-by-side hero.
         let photoSide: CGFloat = hSizeClass == .compact ? 140 : 200
-        let catalogPortrait = catalogPhotoURL(profile)
-        let libraryPortrait = libraryPhotoURL(profile)
-        let photo = AsyncCachedImage(url: catalogPortrait ?? libraryPortrait,
-                                     fallbackURL: catalogPortrait != nil ? libraryPortrait : nil) { image in
-            image
-                .resizable()
-                .aspectRatio(contentMode: .fill)
-        } placeholder: {
-            ZStack {
-                Circle().fill(.ultraThinMaterial)
-                Text(initials(profile))
-                    .font(.largeTitle)
-                    .fontWeight(.semibold)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .frame(width: photoSide, height: photoSide)
-        .clipShape(Circle())
+        let photo = circularPortrait(profile, diameter: photoSide)
 
         let nameBlock = VStack(alignment: .leading, spacing: 8) {
             Text(displayName(profile))
@@ -587,6 +620,25 @@ struct PersonDetailView: View {
 
     private func displayName(_ profile: PersonProfile?) -> String {
         profile?.name ?? (personName.isEmpty ? " " : personName)
+    }
+
+    private func circularPortrait(_ profile: PersonProfile?, diameter: CGFloat,
+                                  imageWidth: Int = ImageWidth.avatar) -> some View {
+        let catalogPortrait = catalogPhotoURL(profile)
+        let libraryPortrait = libraryPhotoURL(profile, maxWidth: imageWidth)
+        return AsyncCachedImage(url: catalogPortrait ?? libraryPortrait,
+                                fallbackURL: catalogPortrait != nil ? libraryPortrait : nil) { image in
+            image.resizable().scaledToFill()
+        } placeholder: {
+            ZStack {
+                Circle().fill(.ultraThinMaterial)
+                Text(initials(profile))
+                    .font(.largeTitle.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(width: diameter, height: diameter)
+        .clipShape(Circle())
     }
 
     private func catalogPhotoURL(_ profile: PersonProfile?) -> URL? {

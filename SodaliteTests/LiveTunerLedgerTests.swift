@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#147: a live session that ends because the Apple TV went away rather than because the
 /// viewer pressed Back is never closed server-side. Every release the app has hangs off a teardown

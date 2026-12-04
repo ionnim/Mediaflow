@@ -1,6 +1,6 @@
 import Testing
 import AetherEngine
-@testable import Sodalite
+@testable import Mediaflow
 
 /// AE#983: the scan rides on the resolution, and the deinterlacer gets its own row.
 struct StatsScanDeinterlaceTests {

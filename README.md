@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="Sodalite/Platforms/iOS/Branding.xcassets/MediaflowAppIcon.appiconset/MediaflowAppIcon.png" alt="Mediaflow app icon" width="128">
+  <img src="Sodalite/Platforms/iOS/Branding.xcassets/MediaflowAppIcon.appiconset/MediaflowAppIcon.png" alt="Mediaflow" width="160">
 </p>
 
 <h1 align="center">Mediaflow</h1>
@@ -11,7 +11,6 @@
 </p>
 
 <p align="center">
-  <a href="CHANGELOG.md">What’s new in Mediaflow 1.1.1</a> ·
   <a href="#build-from-source">Build Mediaflow from source</a>
 </p>
 
@@ -29,7 +28,7 @@
 </p>
 
 <p align="center">
-  <img src=".github/media/readme/hero.webp" alt="Sodalite Home on Apple TV" width="900">
+  <img src=".github/media/readme/hero.webp" alt="Home on Apple TV" width="900">
 </p>
 
 ## What it is
@@ -39,8 +38,6 @@ Mediaflow is a fork of Sodalite for watching your [Jellyfin](https://jellyfin.or
 It plays your files directly, in the quality they were made in, so your server rarely has to convert anything. And it has [Seerr](https://github.com/seerr-team/seerr) built in: when something is missing, you request it from inside the app.
 
 ## Screenshots
-
-These screenshots show views inherited from Sodalite.
 
 <table>
   <tr>
@@ -117,8 +114,8 @@ Every feature is free. Settings are named as they appear in the app.
 - **Several servers**: keep more than one Jellyfin server and switch without logging out (Settings → Servers).
 - **One Home for all servers**: turn on Combine servers and Home merges up to five servers into one. Continue Watching becomes one timeline, a film on two servers shows once, and a server that does not answer drops out quietly. Combine servers is set on each device and is not synced through iCloud, since who you are on the second server can differ per device. Search, genres, streaming services, Live TV, Music and the Apple TV Top Shelf work across all of them.
 - **Versions from every server**: when a film is on two combined servers, its version menu lists both servers' copies under their names. Picking one from the other server moves the page to that copy, so progress and playback belong to that server.
-- **Local and remote address**: give a server a local and a remote URL. Sodalite uses whichever one answers, so it also works over a VPN. Editable on iPhone and iPad for Jellyfin and Seerr, with a badge for the active route.
-- **Your sign-in stays with your server**: a local address gets your login only after it has answered as your own Jellyfin. On someone else's Wi-Fi the same address can be another device, and Sodalite sends it nothing. A second address that turns out to be a different Jellyfin is refused when you save it.
+- **Local and remote address**: give a server a local and a remote URL. Mediaflow uses whichever one answers, so it also works over a VPN. Editable on iPhone and iPad for Jellyfin and Seerr, with a badge for the active route.
+- **Your sign-in stays with your server**: a local address gets your login only after it has answered as your own Jellyfin. On someone else's Wi-Fi the same address can be another device, and Mediaflow sends it nothing. A second address that turns out to be a different Jellyfin is refused when you save it.
 - **Home rows**: Continue Watching, Next Up, Latest Movies, Latest Shows and My Media. Turn every row on or off, change the order, merge Continue Watching and Next Up, add a Latest row per library, and give any row a name of your own.
 - **Home banner**: pages through Recently Added (the newest titles you have not watched yet), Discover (unwatched titles picked at random) or Favorites, or stays off. Customize Home also sets which movie and show libraries it picks from.
 - **Recently Released**: two optional rows that sort by release date instead of by when a title reached your server.
@@ -141,7 +138,7 @@ Every feature is free. Settings are named as they appear in the app.
 - **Title logos and full-bleed artwork**: title logos over the backdrop, full episode synopses, and a page that keeps text readable as you scroll. Both switchable in Appearance.
 - **Watched status**: mark movies, episodes, seasons or whole series as watched or unwatched. Part-watched cards show the time left.
 - **Favorites**: heart movies, series, collections or single episodes. Favorite episodes get their own Home row.
-- **Your own rating**: rate a movie, show or episode from 1 to 10. Sodalite can ask when a film ends. The rating is stored in Jellyfin, so other tools can read it, and an optional star shows it on cards.
+- **Your own rating**: rate a movie, show or episode from 1 to 10. Mediaflow can ask when a film ends. The rating is stored in Jellyfin, so other tools can read it, and an optional star shows it on cards.
 - **Cast and filmography**: open anyone in the cast to see their photo, biography and filmography. What you own comes first, and an episode they guest in opens right at that episode.
 - **Delete from the app**: remove movies, series or seasons from your server, and optionally the matching Radarr / Sonarr entries through Seerr.
 - **Fast images**: posters and backdrops load before you reach them.
@@ -161,7 +158,7 @@ Every feature is free. Settings are named as they appear in the app.
 - **Picture in Picture**: from a player button on Apple TV, automatically when you swipe home on iPhone and iPad. Also works there for titles the software decoder plays.
 - **iPhone Duo**: stand it half folded and the picture plays on the upper half, while the controls, the subtitles and, in live TV, the channel list stay on the lower half. Music shows the cover above and the queue below.
 - **Streaming quality**: limit the bitrate when the connection is slow (Original, or 40 down to 2 Mbit/s). Files that already fit keep playing directly. Set a default (on iPhone and iPad separately for Wi-Fi and cellular) or change it in the player; it reopens at the same second.
-- **Network buffer**: choose how far ahead Sodalite reads, from about 40 seconds up to Unlimited (as much as free space safely allows), so a flaky connection does not stop the picture.
+- **Network buffer**: choose how far ahead Mediaflow reads, from about 40 seconds up to Unlimited (as much as free space safely allows), so a flaky connection does not stop the picture.
 
 ### Picture and sound
 
@@ -170,10 +167,10 @@ Every feature is free. Settings are named as they appear in the app.
 - **Dolby Vision on panels without it** (experimental, Settings → Playback): the Apple TV can apply the per-frame Dolby Vision data itself instead of sending the static HDR10 layer.
 - **HDR10+ first on TVs without Dolby Vision**: with Dolby Vision on HDR10 Displays set to HDR10+ First (the default on Apple TV), a file that carries both keeps its HDR10+, so a TV with HDR10+ gets it. Only files without HDR10+ take the Dolby Vision route. Pick On to use Dolby Vision for every file, for example on a TV with static HDR10 only.
 - **Dolby Atmos**: Dolby Atmos from Dolby Digital Plus tracks lights up your receiver's Atmos sign over Apple TV, and plays as spatial audio on iPhone and iPad where supported.
-- **Lossless height channels from TrueHD and DTS:X**: Apple TV cannot pass TrueHD or DTS-HD to a receiver, so these tracks normally lose their height channels. Sodalite keeps them: the engine renders the track into a mix for your speaker layout (5.1.2, 5.1.4, 7.1.2, 7.1.4 or the default 9.1.6) and sends it over HDMI as 24-bit PCM, bit for bit (AirPods get Spatial Audio, AirPlay gets Apple Positional Audio). DTS:X IMAX tracks keep their heights too. A film that has such a track opens on it in your language. On by default; pick the layout your receiver drives, or Off, under Height Channels next to Prefer Lossless Audio in Settings → Playback. On a soundbar with legacy ARC, it plays as Dolby Digital Plus 5.1.
+- **Lossless height channels from TrueHD and DTS:X**: Apple TV cannot pass TrueHD or DTS-HD to a receiver, so these tracks normally lose their height channels. Mediaflow keeps them: the engine renders the track into a mix for your speaker layout (5.1.2, 5.1.4, 7.1.2, 7.1.4 or the default 9.1.6) and sends it over HDMI as 24-bit PCM, bit for bit (AirPods get Spatial Audio, AirPlay gets Apple Positional Audio). DTS:X IMAX tracks keep their heights too. A film that has such a track opens on it in your language. On by default; pick the layout your receiver drives, or Off, under Height Channels next to Prefer Lossless Audio in Settings → Playback. On a soundbar with legacy ARC, it plays as Dolby Digital Plus 5.1.
 - **Film on NTSC DVDs**: a film-shot show or film on an NTSC DVD (24 fps film with its 3:2 pulldown baked into 29.97i video) gets its original film frames back and plays at 23.976 fps, instead of being deinterlaced. With Match Frame Rate on, Apple TV switches the TV to 23.976 Hz. The player looks at the first frames when it starts, and true interlaced video keeps the deinterlacer. Stats for Nerds shows it as IVTC and says whether it runs on the GPU or the CPU.
 - **Enhanced Upscaling**: sharpens SD and 720p video with on-device machine learning. A player button turns it off and on for the video that is playing.
-- **Upscale 1080p** (Settings → Playback, off by default): Apple TV stretches 1080p to a 4K TV with simple bilinear scaling. With this on, Sodalite scales it with Lanczos instead, which keeps clearly more fine detail (hair, foliage, text). Those titles then play in Sodalite's software player, where Dolby Atmos from Dolby Digital Plus arrives as a decoded multichannel mix rather than the original bitstream. The same player button turns it off for one video.
+- **Upscale 1080p** (Settings → Playback, off by default): Apple TV stretches 1080p to a 4K TV with simple bilinear scaling. With this on, Mediaflow scales it with Lanczos instead, which keeps clearly more fine detail (hair, foliage, text). Those titles then play in Mediaflow's software player, where Dolby Atmos from Dolby Digital Plus arrives as a decoded multichannel mix rather than the original bitstream. The same player button turns it off for one video.
 - **Surround**: 5.1 and 7.1 with the correct channel layout.
 - **Dialogue Boost, Night Mode and Speakers**: lift voices over music and effects, compress loud scenes (always, or between two hours you set), and fold surround down to stereo or 5.1. In Settings → Playback and in the player's audio menu, per device. While one is on, the track is no longer passed through as its original bitstream.
 - **Audio Delay**: shifts the sound against the picture in 25 ms steps, up to half a second either way. For a TV or receiver whose processing puts lips and voices out of sync. Plus plays the sound later, minus earlier. One value per device, set in Settings → Playback or in the player's audio menu (left and right step it, Select resets it). A change while playing holds the picture for a moment while the engine re-times the audio.
@@ -246,7 +243,7 @@ Every feature is free. Settings are named as they appear in the app.
 - **Film series**: a movie that belongs to a collection (John Wick, Toy Story) links to it and requests every missing part at once.
 - **Status**: see what is approved, declined or downloading.
 - **Honest availability**: a title deleted in Radarr / Sonarr shows as gone, not "available", and can be requested again.
-- **Single sign-on**: sign in once; Sodalite handles the Seerr session.
+- **Single sign-on**: sign in once; Mediaflow handles the Seerr session.
 - **Admin**: with admin rights, approve, decline, edit or delete anyone's requests.
 
 ### Make it yours
@@ -255,7 +252,7 @@ Every feature is free. Settings are named as they appear in the app.
 - **Tab bar or sidebar** (Apple TV): navigate from the bar at the top or from a sidebar that carries your accent color.
 - **Tabs**: choose which tabs show and in what order. Turning off Catalog also hides Seerr results in Search, for a family setup.
 - **Libraries as tabs** (Apple TV, iPad): pin a library like Movies as its own tab, anywhere between Home and Settings.
-- **Profiles**: keep several sign-ins per server and switch without a password. The picker can come back after the app was in the background. Sign out on all devices revokes a sign-in on the server.
+- **Profiles**: keep several sign-ins per server and switch without a password. Sign out on all devices revokes a sign-in on the server.
 - **Settings per profile**: each profile has its own playback and appearance settings, tabs, Home rows and sorts, synced through iCloud. Settings that describe the device (buffers, audio output, Dialogue Boost, Night Mode, Audio Delay, Top Shelf) stay with the device, and the settings screens say which is which.
 - **Parental controls**: a Guardian PIN, and per profile: opens freely, needs a PIN to open, or needs the PIN to leave. A profile can have its own PIN. The Guardian PIN protects logging out, servers, tabs, Seerr, iCloud and the parental settings.
 - **iCloud Sync**: servers, sign-ins and settings sync across your devices, end-to-end encrypted. Manage it in Settings → iCloud Sync, push or pull by hand, or delete your iCloud data.
@@ -271,7 +268,7 @@ Every feature is free. Settings are named as they appear in the app.
 
 ## Under the hood
 
-Sodalite is a native SwiftUI app on top of **[AetherEngine](https://github.com/superuser404notfound/AetherEngine)**, our own open source video engine. AetherEngine reads the files with FFmpeg, plays HEVC, H.264 and hardware AV1 through Apple's own player, decodes everything else in software, and does the audio work (Atmos, height channels, Dialogue Boost). Its [website](https://aetherengine.superuser404.de) and README explain how.
+Mediaflow is a native SwiftUI app on top of **[AetherEngine](https://github.com/superuser404notfound/AetherEngine)**, the open source video engine from the Sodalite project. AetherEngine reads the files with FFmpeg, plays HEVC, H.264 and hardware AV1 through Apple's own player, decodes everything else in software, and does the audio work (Atmos, height channels, Dialogue Boost). Its [website](https://aetherengine.superuser404.de) and README explain how.
 
 ## Report a bug or ask a question
 
@@ -285,19 +282,16 @@ What is planned next is in [ROADMAP.md](ROADMAP.md).
 
 ## Build from source
 
-Install Xcode 27.2 and [XcodeGen](https://github.com/yonaskolb/XcodeGen) to build the public preview.
-
 ```bash
-git clone --branch codex/ci/mediaflow-2026-12-03 https://github.com/ionnim/Mediaflow.git
+git clone --branch mediaflow https://github.com/ionnim/Mediaflow.git
 cd Mediaflow
-bash Scripts/generate-project.sh
-open Sodalite.xcodeproj
+open Mediaflow.xcodeproj
 ```
 
-Pick the `Mediaflow-iOS`, `Sodalite-tvOS` or `Sodalite-macOS` scheme and a matching destination, then run. See [AGENTS.md](AGENTS.md) for local signing. AetherEngine is a Swift package pinned in `project.yml`.
+Pick the `Mediaflow-iOS`, `Mediaflow-tvOS` or `Mediaflow-macOS` scheme and a matching destination, then run. See [AGENTS.md](AGENTS.md) for local signing. AetherEngine is a Swift package pinned in `project.yml`.
 
 - To work on the engine too, clone [AetherEngine](https://github.com/superuser404notfound/AetherEngine) next to this repo and point the package reference at your local copy.
-- The Xcode project is generated from `project.yml` with [XcodeGen](https://github.com/yonaskolb/XcodeGen). The generated project is committed and the generation script creates the shared schemes. After changing `project.yml`, run `Scripts/generate-project.sh`.
+- The Xcode project is generated from `project.yml` with [XcodeGen](https://github.com/yonaskolb/XcodeGen). The generated project is committed, so a plain checkout builds. After changing `project.yml`, run `Scripts/generate-project.sh`.
 - AetherEngine has a macOS command line tool for testing playback without a device: see its [CLI docs](https://github.com/superuser404notfound/AetherEngine/blob/main/docs/cli.md).
 - The App Store screenshots are rendered by a small Node + Playwright pipeline in [`Tools/appstore-shots/`](Tools/appstore-shots/README.md).
 
@@ -309,7 +303,7 @@ Vincent Herbst built the original Sodalite with Claude (Anthropic). Upstream com
 
 ## Related
 
-- [AetherEngine](https://github.com/superuser404notfound/AetherEngine): the video engine behind Sodalite
+- [AetherEngine](https://github.com/superuser404notfound/AetherEngine): the video engine used by Mediaflow
 - [Jellyfin](https://github.com/jellyfin/jellyfin): the free software media system
 - [Seerr](https://github.com/seerr-team/seerr): request management for Jellyfin
 

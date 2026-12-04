@@ -1,6 +1,6 @@
 import Foundation
 
-/// The `sodalite://` links the Top Shelf emits. `item` is the cell's displayAction (Select),
+/// The `mediaflow://` links the Top Shelf emits. `item` is the cell's displayAction (Select),
 /// `play` its playAction (the remote's Play button). `?server=` names the server of a combined
 /// shelf's item that is not on the active one (Sodalite#218).
 struct DeepLinkRoute: Equatable {
@@ -9,7 +9,9 @@ struct DeepLinkRoute: Equatable {
     var serverID: String? = nil
 
     static func parse(_ url: URL) -> DeepLinkRoute? {
-        guard url.scheme == registeredScheme else { return nil }
+        // Previously issued Top Shelf links may still use the original scheme.
+        guard let scheme = url.scheme?.lowercased(),
+              scheme == AppBrand.urlScheme || scheme == "sodalite" else { return nil }
         let autoPlay: Bool
         switch url.host {
         case "item": autoPlay = false
@@ -26,19 +28,9 @@ struct DeepLinkRoute: Equatable {
         return DeepLinkRoute(itemID: id, autoPlay: autoPlay, serverID: server)
     }
 
-    private static let registeredScheme: String = {
-        #if os(macOS) || MEDIAFLOW_IOS_LOCAL
-        let urlTypes = Bundle.main.object(forInfoDictionaryKey: "CFBundleURLTypes") as? [[String: Any]]
-        let schemes = urlTypes?.first?["CFBundleURLSchemes"] as? [String]
-        return schemes?.first ?? "sodalite"
-        #else
-        return "sodalite"
-        #endif
-    }()
-
     /// A Jellyfin item id is a GUID: 32 hex digits, dashed or not. Checked here rather than left to
     /// the fetch, because the id is interpolated into a request path and `pathComponents` hands back
-    /// a percent-DECODED component: `sodalite://item/%2E%2E%2F%2E%2E%2FSystem%2FInfo` arrives as
+    /// a percent-DECODED component: `mediaflow://item/%2E%2E%2F%2E%2E%2FSystem%2FInfo` arrives as
     /// `../../System/Info` and survives unescaped into `URLRequest.url`, where the server resolves it
     /// into a different endpoint carrying the session token. The Top Shelf is the only producer of
     /// these links and only ever emits a GUID, so anything else is not one of ours.

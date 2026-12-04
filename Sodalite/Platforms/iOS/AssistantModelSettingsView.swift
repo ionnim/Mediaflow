@@ -1,0 +1,216 @@
+import MediaflowAI
+import SwiftUI
+
+struct AssistantModelSettingsView: View {
+    @State private var models = AssistantModelStore.shared
+
+    var body: some View {
+        MobileSettingsForm(title: "settings.assistant.title") {
+            Section {
+                if let selected = models.selected {
+                    LabeledContent("settings.assistant.current") {
+                        VStack(alignment: .trailing, spacing: 3) {
+                            Text(verbatim: selected.asset.name)
+                            Text(verbatim: selected.asset.format)
+                                .font(.footnote)
+                        }
+                        .foregroundStyle(.secondary)
+                    }
+                    .mobileSettingsRow()
+                }
+                Button {
+                    models.select(nil)
+                } label: {
+                    HStack {
+                        Label("settings.assistant.automatic", systemImage: "sparkles")
+                        Spacer()
+                        if models.selected == nil {
+                            Image(systemName: "checkmark")
+                                .foregroundStyle(.green)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                }
+                .accessibilityAddTraits(models.selected == nil ? .isSelected : [])
+                .accessibilityIdentifier("assistant.models.automatic")
+                .mobileSettingsRow()
+            } footer: {
+                Text("settings.assistant.automatic.description")
+            }
+
+            Section {
+                ForEach(AssistantModel.allCases) { model in
+                    NavigationLink {
+                        AssistantModelDetail(model: model, models: models)
+                            .hidesShellTabBar()
+                            .themedNavigationDestination()
+                    } label: {
+                        AssistantModelRow(model: model, models: models)
+                    }
+                    .accessibilityIdentifier("assistant.model.\(model.rawValue)")
+                    .mobileSettingsRow()
+                }
+            } header: {
+                Text("settings.assistant.models")
+            } footer: {
+                Text("settings.assistant.models.description")
+            }
+        }
+    }
+}
+
+private struct AssistantModelRow: View {
+    let model: AssistantModel
+    let models: AssistantModelStore
+
+    var body: some View {
+        let asset = model.asset
+        HStack(alignment: .top, spacing: 12) {
+            Image(logoName)
+                .resizable()
+                .scaledToFit()
+                .frame(width: 24, height: 24)
+                .foregroundStyle(.primary)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: asset.name).font(.body.weight(.medium))
+                Text("\(asset.format) · \(assistantModelSize(asset.bytes))")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                AssistantModelStatusView(model: model, models: models)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.vertical, 4)
+    }
+
+    private var logoName: String {
+        switch model {
+        case .qwen: "AssistantLogoQwen"
+        case .vikhr: "AssistantLogoVikhr"
+        case .empero: "AssistantLogoEmpero"
+        case .bonsai: "AssistantLogoBonsai"
+        case .gemmaLite, .gemmaGGUF, .embedding: "AssistantLogoGoogle"
+        case .ministral: "AssistantLogoMinistral"
+        }
+    }
+}
+
+private struct AssistantModelDetail: View {
+    let model: AssistantModel
+    let models: AssistantModelStore
+    @State private var confirmsRemoval = false
+    @State private var removalFailed = false
+
+    var body: some View {
+        let asset = model.asset
+        MobileSettingsForm(title: "settings.assistant.model") {
+            Section {
+                AssistantModelRow(model: model, models: models)
+                    .mobileSettingsRow()
+                Link("settings.assistant.source", destination: asset.sourceURL)
+                    .mobileSettingsRow()
+                LabeledContent("settings.assistant.license", value: "Apache 2.0")
+                    .mobileSettingsRow()
+            } footer: {
+                if model == .embedding { Text("settings.assistant.embedding.description") }
+            }
+            Section {
+                switch models.status(of: model) {
+                case .available, .failed:
+                    Button("settings.assistant.download", systemImage: "arrow.down.circle") { models.download(model) }
+                        .accessibilityIdentifier("assistant.model.download")
+                        .mobileSettingsRow()
+                case .downloading, .verifying:
+                    Button("common.cancel", systemImage: "xmark.circle") { models.cancel(model) }
+                        .accessibilityIdentifier("assistant.model.cancel")
+                        .mobileSettingsRow()
+                case .installed:
+                    if models.selected != model {
+                        Button("settings.assistant.select", systemImage: "checkmark.circle") { models.select(model) }
+                            .accessibilityIdentifier("assistant.model.select")
+                            .mobileSettingsRow()
+                    }
+                    Button("settings.assistant.delete", systemImage: "trash", role: .destructive) {
+                        confirmsRemoval = true
+                    }
+                    .accessibilityIdentifier("assistant.model.delete")
+                    .mobileSettingsRow()
+                }
+            }
+        }
+        .confirmationDialog("settings.assistant.delete.title", isPresented: $confirmsRemoval, titleVisibility: .visible) {
+            Button("settings.assistant.delete", role: .destructive) {
+                do { try models.remove(model) } catch { removalFailed = true }
+            }
+        } message: {
+            Text("settings.assistant.delete.description")
+        }
+        .alert("settings.assistant.delete.failed", isPresented: $removalFailed) {
+            Button("common.ok", role: .cancel) {}
+        }
+    }
+}
+
+private struct AssistantModelStatusView: View {
+    let model: AssistantModel
+    let models: AssistantModelStore
+
+    var body: some View {
+        Group {
+            switch models.status(of: model) {
+            case .available:
+                EmptyView()
+            case .downloading(let progress):
+                AssistantModelDownloadProgressView(progress: progress, expectedBytes: model.asset.bytes)
+            case .verifying:
+                Label("settings.assistant.verifying", systemImage: "checkmark.shield")
+            case .installed:
+                if models.selected == model {
+                    Label("settings.assistant.selected", systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                } else {
+                    Label("settings.assistant.installed", systemImage: "checkmark.circle")
+                }
+            case .failed(let reason):
+                Label(failureLabel(reason), systemImage: "exclamationmark.circle")
+                    .foregroundStyle(.red)
+            }
+        }
+        .font(.footnote)
+        .foregroundStyle(.secondary)
+        .accessibilityIdentifier("assistant.model.status")
+    }
+
+    private func failureLabel(_ reason: AssistantModelStore.Failure) -> LocalizedStringKey {
+        switch reason {
+        case .download, .interrupted: "settings.assistant.download.failed"
+        case .insufficientStorage: "settings.assistant.storage.full"
+        case .integrity: "settings.assistant.integrity.failed"
+        case .storage: "settings.assistant.storage.failed"
+        }
+    }
+}
+
+struct AssistantModelDownloadProgressView: View {
+    let progress: AssistantModelDownloadProgress
+    let expectedBytes: Int64
+
+    var body: some View {
+        let fraction = min(1, Double(progress.receivedBytes) / Double(expectedBytes))
+        ProgressView(value: fraction) {
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                if let speed = progress.recentSpeed(at: .now) {
+                    Text("settings.assistant.downloading.speed \(assistantModelSize(speed))")
+                        .monospacedDigit()
+                } else {
+                    Text("settings.assistant.downloading")
+                }
+            }
+        }
+    }
+}
+
+private func assistantModelSize(_ bytes: Int64) -> String {
+    ByteCountFormatter.string(fromByteCount: bytes, countStyle: .decimal)
+}

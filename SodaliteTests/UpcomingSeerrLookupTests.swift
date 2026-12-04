@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// BRW-202: a failed Seerr lookup must not be remembered as "no next episode".
 @MainActor

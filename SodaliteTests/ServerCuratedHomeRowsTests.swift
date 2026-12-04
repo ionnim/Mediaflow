@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Home rows on a server that builds its libraries from remote catalogs: `/Items/Latest` may answer
 /// `[]` for every library while `/Items` lists them, and the Upcoming list lives in `/Shows/Upcoming`

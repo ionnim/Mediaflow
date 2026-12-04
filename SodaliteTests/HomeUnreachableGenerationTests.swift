@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// BRW-205: a superseded load's secondary timeouts must not show up in the next load's notice.
 @MainActor

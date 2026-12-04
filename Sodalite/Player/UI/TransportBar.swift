@@ -68,7 +68,6 @@ struct TransportBar: View {
     /// Resolves a chapter thumbnail via the session FrameExtractor; closure keeps the view
     /// unaware of the engine/extractor.
     let chapterThumbnail: @Sendable (Int) async -> CGImage?
-    let pictureMode: PlaybackPreferences.PictureMode
     /// The chips left to right, prompts first: `PlayerViewModel.transportFocusOrder`, which already
     /// holds every gate (track data, PiP, the viewer's arrangement from Sodalite#194).
     let controlsOrder: [PlayerViewModel.ControlsFocus]
@@ -88,6 +87,14 @@ struct TransportBar: View {
     @State private var remainingWidth: CGFloat = 0
     @State private var endTimeWidth: CGFloat = 0
 
+    private var trailingControls: [PlayerViewModel.ControlsFocus] {
+        #if os(tvOS)
+        controlsOrder.filter { $0 != .detailsButton }
+        #else
+        controlsOrder
+        #endif
+    }
+
     var body: some View {
         VStack(spacing: 10) {
             if isScrubbing {
@@ -95,11 +102,16 @@ struct TransportBar: View {
             }
 
             HStack(alignment: .bottom, spacing: 16) {
+                #if os(tvOS)
+                if controlsOrder.first == .detailsButton {
+                    controlButton(.detailsButton)
+                }
+                #endif
                 Spacer()
 
                 // The bar draws exactly the focus order, so a button the viewer hid (Sodalite#194) or
                 // the content cannot fill is neither drawn nor a stop under left/right.
-                ForEach(controlsOrder, id: \.self) { control in
+                ForEach(trailingControls, id: \.self) { control in
                     controlButton(control)
                 }
             }
@@ -340,33 +352,6 @@ struct TransportBar: View {
     private var isChapterDropdownOpen: Bool {
         if case .chapter = trackDropdown { return true }
         return false
-    }
-
-    private var isPictureDropdownOpen: Bool {
-        if case .picture = trackDropdown { return true }
-        return false
-    }
-
-    private var pictureButtonIcon: String {
-        switch pictureMode {
-        case .original: return "rectangle.ratio.16.to.9"
-        case .fill:     return "rectangle.expand.vertical"
-        }
-    }
-
-    private var pictureButtonLabel: String {
-        String(localized: String.LocalizationValue(pictureMode.titleKey))
-    }
-
-    private var pictureDropdownItems: [DropdownItem] {
-        guard case .picture(let highlighted) = trackDropdown else { return [] }
-        return PlaybackPreferences.PictureMode.allCases.enumerated().map { idx, mode in
-            DropdownItem(
-                title: String(localized: String.LocalizationValue(mode.titleKey)),
-                isActive: mode == pictureMode,
-                isHighlighted: idx == highlighted
-            )
-        }
     }
 
     /// Active chapter for the CHIP: last chapter starting at or before the scrub position. Deliberately
@@ -693,15 +678,7 @@ struct TransportBar: View {
                 isOpen: isSpeedDropdownOpen
             )
         case .pictureButton:
-            trackButton(
-                label: pictureButtonLabel,
-                icon: pictureButtonIcon,
-                isFocused: controlsFocus == .pictureButton,
-                // Icon already swaps 16:9 vs fill glyph, so the mode reads without a pinned label.
-                persistsLabel: false,
-                dropdown: pictureDropdownItems,
-                isOpen: isPictureDropdownOpen
-            )
+            TransportPictureButton(viewModel: viewModel)
         case .upscaleButton:
             trackButton(
                 label: viewModel.upscaleChipLabel,
@@ -732,10 +709,74 @@ struct TransportBar: View {
                 dropdown: [],
                 isOpen: false
             )
+        #if os(tvOS)
+        case .detailsButton:
+            detailsButton
+        case .playPauseButton:
+            EmptyView()
+        #endif
         case .progressBar, .multiviewButton, .returnToLiveButton:
             EmptyView()
         }
     }
+
+    #if os(tvOS)
+    private var detailsButton: some View {
+        TransportTrackLabel(
+            label: String(localized: "player.details"),
+            icon: "text.alignleft",
+            showsLabel: true,
+            isFocused: controlsFocus == .detailsButton
+        )
+        .accessibilityIdentifier("player.transport.details")
+        .overlay(alignment: .topLeading) {
+            if case .details(let page) = trackDropdown {
+                detailsPanel(page: page)
+                    .alignmentGuide(.top) { $0[.bottom] + 14 }
+            }
+        }
+        .zIndex(1)
+    }
+
+    private func detailsPanel(page: Int?) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if let page {
+                let blocks = viewModel.playerDetailsBlocks
+                Text(blocks[min(page, blocks.count - 1)])
+                    .font(.body)
+                    .fixedSize(horizontal: false, vertical: true)
+                if blocks.count > 1 {
+                    HStack(spacing: 12) {
+                        Image(systemName: "chevron.up")
+                            .opacity(page > 0 ? 1 : 0.35)
+                        Text(verbatim: "\(page + 1) / \(blocks.count)")
+                            .monospacedDigit()
+                        Image(systemName: "chevron.down")
+                            .opacity(page + 1 < blocks.count ? 1 : 0.35)
+                    }
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                }
+            } else {
+                Text("spoiler.hidden")
+                    .foregroundStyle(.secondary)
+                Label("spoiler.reveal", systemImage: "eye")
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 8)
+                    .background(.white, in: .capsule)
+            }
+        }
+        .foregroundStyle(.primary)
+        .padding(28)
+        .frame(width: 840, alignment: .leading)
+        .background(.black.opacity(0.45), in: .rect(cornerRadius: 28))
+        .glassEffect(.regular, in: .rect(cornerRadius: 28))
+        .environment(\.colorScheme, .dark)
+        .accessibilityIdentifier("player.transport.detailsPanel")
+    }
+    #endif
 
     private func trackButton(label: String, icon: String, isFocused: Bool, persistsLabel: Bool, dropdown: [DropdownItem], isOpen: Bool, countdownProgress: Double? = nil) -> some View {
         // 12, not 6: the menu was crammed onto its own chip (#124). The column grows upward from a

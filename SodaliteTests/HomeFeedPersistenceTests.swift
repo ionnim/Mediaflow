@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#117. Home kept its rows in memory only, so every launch and every server switch
 /// repainted the whole shelf from the network, from a blank screen. The feed is persisted per

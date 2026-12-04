@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 struct PrerollPolicyTests {
     /// Every flag at the value that lets a pre-roll play; each test flips exactly one.

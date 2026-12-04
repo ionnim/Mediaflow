@@ -1,7 +1,7 @@
 import Testing
 import Foundation
 import AetherEngine
-@testable import Sodalite
+@testable import Mediaflow
 
 struct LiveTuneRefusalTests {
     @Test("a provider refusing the playlist is a provider limit", arguments: [403, 429, 458, 503, 509])

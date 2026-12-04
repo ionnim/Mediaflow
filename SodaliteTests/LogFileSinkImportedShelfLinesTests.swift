@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Audit 2026-09-25 DIAG-6. `importShelfLines` merged the Top Shelf extension's lines straight into
 /// the in-memory ring, bypassing `note(_:)` (they already carry a stamp) but also, as a side effect,

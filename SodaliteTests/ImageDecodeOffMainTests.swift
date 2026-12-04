@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Every Home card decoded its artwork on the main thread, and nobody noticed for months because the
 /// code said otherwise: `nonisolated static ... async` reads like "off the actor", but with

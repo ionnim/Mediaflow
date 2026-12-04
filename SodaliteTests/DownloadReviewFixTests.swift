@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Findings of the whole-branch review of Sodalite#81, each pinned before its fix.
 @MainActor

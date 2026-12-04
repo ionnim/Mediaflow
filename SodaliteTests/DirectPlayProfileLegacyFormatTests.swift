@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// RealMedia, feature-phone 3GP and Theora, offered for direct play since FFmpegBuild 3.8.0.
 ///

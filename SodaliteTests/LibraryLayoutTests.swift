@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 struct LibraryLayoutTests {
     private func lib(_ id: String, _ server: String, _ name: String = "L") -> JellyfinLibrary {

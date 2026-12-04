@@ -5,7 +5,7 @@ import QuartzCore
 import SwiftUI
 import Testing
 import UIKit
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Hosted iOS integration tests for ownership and UIKit placement. No media is loaded: `.continuing`
 /// uses an existing idle engine; the standalone case throws from mocked PlaybackInfo before load.
@@ -49,7 +49,15 @@ struct MobilePlayerCoordinatorTests {
         let portrait = PlayerTouchControls(viewModel: model, onDismiss: {}, tintColor: .white)
         let landscape = PlayerTouchControls(viewModel: model, onDismiss: {}, tintColor: .white, isLandscape: true)
 
+        #expect(!portrait.mediaOptions.contains(.quality))
+        #expect(!landscape.mediaOptions.contains(.quality))
+
+        model.activePlaybackSource = try JSONDecoder().decode(PlaybackMediaSource.self, from: Data(#"""
+        {"Id":"sd","MediaStreams":[{"Index":0,"Type":"Video","Width":640,"Height":480,"BitRate":3000000}]}
+        """#.utf8))
         #expect(model.supportsQualityChoice)
+        #expect(model.pickerQualities == [.original, .mbps2])
+        #expect(model.qualityPickerHint(.original, showsPlaybackStatus: false) == "480p")
         #expect(portrait.mediaOptions.contains(.quality))
         #expect(landscape.mediaOptions == portrait.mediaOptions)
 

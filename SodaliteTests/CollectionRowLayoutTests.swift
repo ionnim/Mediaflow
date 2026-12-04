@@ -1,7 +1,7 @@
 import Foundation
 import SwiftUI
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 @Suite("Collection row layout")
 struct CollectionRowLayoutTests {

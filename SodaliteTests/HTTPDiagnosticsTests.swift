@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// A failed request now says so once, at the `HTTPClient` funnel (Sodalite#88). The line is read by
 /// someone else, in a language neither of us picked, so what carries the meaning has to be the

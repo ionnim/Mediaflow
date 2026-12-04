@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The guide's time mathematics. Everything the grid, the ruler and the anchor agree on lives in
 /// `GuideAxis`, so it is worth pinning down without a server in the loop.

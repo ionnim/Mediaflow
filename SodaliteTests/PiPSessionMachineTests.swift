@@ -1,5 +1,5 @@
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 @Suite("PiP session machine")
 struct PiPSessionMachineTests {

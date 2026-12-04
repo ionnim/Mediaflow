@@ -58,6 +58,7 @@ final class GuideViewModel {
 
     /// Genre narrowing (#182), applied client-side on top of `filter` and the search.
     var genres: GuideGenreController { lineup.genres }
+    var genreChannelIDs: Set<String> { lineup.genreChannelIDs }
     /// Category narrowing (#201), applied client-side like the genres.
     var categories: GuideCategoryController { lineup.categories }
 

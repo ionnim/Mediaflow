@@ -6,6 +6,27 @@ struct ChangelogListView: View {
     @Environment(\.horizontalSizeClass) private var hSizeClass
 
     var body: some View {
+        page
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .hidesNavigationBarChrome()
+            .onExitCommandCompat { dismiss() }
+    }
+
+    @ViewBuilder
+    private var page: some View {
+        #if os(iOS)
+        MobileSettingsForm(title: "settings.changelog.title") {
+            ForEach(Changelog.entries) { entry in
+                Section {
+                    ForEach(entry.highlights) { highlight in
+                        HighlightRow(highlight: highlight).mobileSettingsRow()
+                    }
+                } header: {
+                    Text("Version \(entry.version)").textCase(nil)
+                }
+            }
+        }
+        #else
         ScrollView {
             VStack(spacing: 0) {
                 Text(String(
@@ -51,10 +72,7 @@ struct ChangelogListView: View {
                 endPoint: .bottom
             )
         )
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .hidesNavigationBarChrome()
-        // Belt and braces: catch the Menu button and pop back even if focus drifts off the focusable rows.
-        .onExitCommandCompat { dismiss() }
+        #endif
     }
 }
 
@@ -73,7 +91,11 @@ private struct HighlightRow: View {
                     .font(.title3)
                     .foregroundStyle(tintForKind)
             }
+            #if os(iOS)
+            .frame(width: 39, height: 39)
+            #else
             .frame(width: 50, height: 50)
+            #endif
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(highlight.title)
@@ -88,6 +110,9 @@ private struct HighlightRow: View {
 
             Spacer(minLength: 0)
         }
+        #if os(iOS)
+        .padding(.vertical, 5)
+        #else
         .padding(16)
         .background(
             RoundedRectangle(cornerRadius: 14)
@@ -99,6 +124,7 @@ private struct HighlightRow: View {
         // Focusable so the tvOS focus engine can step through rows and auto-scroll the list.
         .focusableSurface()
         .focused($isFocused)
+        #endif
     }
 
     private var tintForKind: Color {

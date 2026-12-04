@@ -56,11 +56,13 @@ struct AccentColorPickerView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 28) {
+                #if !os(iOS)
                 Text(String(
                     localized: "appearance.accentPicker.title",
                     defaultValue: "Accent Color"
                 ))
                 .font(.largeTitle.bold())
+                #endif
 
                 LazyVGrid(
                     columns: columns,
@@ -82,6 +84,11 @@ struct AccentColorPickerView: View {
             }
             .screenContentInset()
         }
+        #if os(iOS)
+        .background(MobileSettingsAppearance.background.ignoresSafeArea())
+        .tint(.primary)
+        .mobileSettingsTitle("appearance.accentPicker.title")
+        #endif
         .hidesNavigationBarChrome()
     }
 }
@@ -120,20 +127,32 @@ private struct AccentPresetTile: View {
         }
         .padding(18)
         .frame(maxWidth: .infinity)
+        #if os(iOS)
+        .mobileSettingsPanel()
+        #else
         .background(
             RoundedRectangle(cornerRadius: 18)
                 .fill(focused ? Color.Theme.focusFill : Color.white.opacity(0.05))
         )
+        #endif
         .overlay {
             RoundedRectangle(cornerRadius: 18)
                 .strokeBorder(
-                    selected ? preset.palette.control.color : .clear,
+                    selected ? selectionColor : .clear,
                     lineWidth: 3
                 )
         }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityValue(Text(selected ? selectedLabel : ""))
+    }
+
+    private var selectionColor: Color {
+        #if os(iOS)
+        .primary
+        #else
+        preset.palette.control.color
+        #endif
     }
 
     private var selectedLabel: String {

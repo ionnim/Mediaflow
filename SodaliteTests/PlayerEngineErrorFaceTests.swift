@@ -1,7 +1,7 @@
 import Testing
 import UIKit
 import AetherEngine
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Mapping from the engine's typed `PlaybackErrorInfo` (AetherEngine#376/#377/#378) onto the host's
 /// error faces. Split from the copy on purpose: the classification is testable without a locale, the

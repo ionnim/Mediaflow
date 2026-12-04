@@ -9,6 +9,8 @@ struct SeerrHorizontalMediaRow: View {
     var presentation: MediaCardPresentation = .standard
     var subtitle: LocalizedStringKey? = nil
     var onOpenSection: (() -> Void)? = nil
+    var showsRanks = false
+    var showsRatings = false
 
     // Paginate a few items before the end so new cards land before focus reaches them.
     private let prefetchThreshold = 5
@@ -40,6 +42,13 @@ struct SeerrHorizontalMediaRow: View {
                             onItemSelected?(media)
                         } content: { isFocused in
                             SeerrMediaCard(media: media, isFocused: isFocused, presentation: presentation)
+                                .overlay(alignment: .bottomLeading) {
+                                    if showsRanks {
+                                        shelfBadge((index + 1).formatted(), symbol: nil)
+                                    } else if showsRatings, let score = media.voteAverage, score > 0 {
+                                        shelfBadge(score.formatted(.number.precision(.fractionLength(1))), symbol: "star.fill")
+                                    }
+                                }
                         }
                         .onAppear {
                             if index >= items.count - prefetchThreshold {
@@ -56,6 +65,18 @@ struct SeerrHorizontalMediaRow: View {
             }
             .focusSectionCompat()
         }
+    }
+
+    private func shelfBadge(_ label: String, symbol: String?) -> some View {
+        HStack(spacing: 5) {
+            if let symbol { Image(systemName: symbol).foregroundStyle(.yellow) }
+            Text(verbatim: label).foregroundStyle(.white)
+        }
+        .font(.headline.weight(.bold).monospacedDigit())
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(.black.opacity(0.7), in: .capsule)
+        .padding(9)
     }
 
     @ViewBuilder

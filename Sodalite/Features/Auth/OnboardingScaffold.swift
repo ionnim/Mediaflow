@@ -1,5 +1,21 @@
-#if os(iOS)
 import SwiftUI
+
+/// A template mark that follows the color scheme of the sign-in screen.
+struct OnboardingLogo: View {
+    var size: CGFloat = 112
+
+    var body: some View {
+        Image(.mediaflowLogo)
+            .resizable()
+            .renderingMode(.template)
+            .aspectRatio(contentMode: .fit)
+            .frame(width: size, height: size)
+            .foregroundStyle(.primary)
+            .accessibilityHidden(true)
+    }
+}
+
+#if os(iOS)
 
 /// The iPhone and iPad shape of the sign-in screens, on Apple's own setup-screen pattern: a centred
 /// mark, a large title and a line under it, the screen's content in cards, and its actions pinned
@@ -85,32 +101,18 @@ extension OnboardingScaffold where Mark == OnboardingLogo {
     }
 }
 
-/// The app's mark. The artwork carries its own glow on a transparent ground, so it stands free
-/// rather than in an icon tile.
-struct OnboardingLogo: View {
-    var size: CGFloat = 112
-
-    var body: some View {
-        Image(AppBrand.logoName)
-            .resizable()
-            .renderingMode(.template)
-            .aspectRatio(contentMode: .fit)
-            .frame(width: size, height: size)
-            .foregroundStyle(.white)
-            .accessibilityHidden(true)
-    }
-}
-
 /// A group of rows on one flat surface, the touch counterpart of the tvOS tiles.
 struct OnboardingCard<Content: View>: View {
     @ViewBuilder let content: () -> Content
+    @Environment(\.usesMobileSettingsAppearance) private var usesMobileSettingsAppearance
 
     var body: some View {
         VStack(spacing: 0) {
             content()
         }
         .frame(maxWidth: .infinity)
-        .background(Color.Theme.restFill, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(usesMobileSettingsAppearance ? MobileSettingsAppearance.panel : Color.Theme.restFill,
+                    in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .strokeBorder(Color.Theme.panelEdge, lineWidth: 1)
@@ -138,9 +140,14 @@ struct OnboardingPrimaryButton: View {
 
     @Environment(\.appearanceTheme) private var appearanceTheme
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.usesMobileSettingsAppearance) private var usesMobileSettingsAppearance
+    @Environment(\.colorScheme) private var colorScheme
 
     /// The accent's own foreground, as on every other accent fill (Sodalite#111).
-    private var contentColor: Color { appearanceTheme.palette.foreground.color }
+    private var contentColor: Color {
+        if usesMobileSettingsAppearance { return colorScheme == .dark ? .black : .white }
+        return appearanceTheme.palette.foreground.color
+    }
 
     var body: some View {
         Button(action: action) {
@@ -199,7 +206,6 @@ struct OnboardingFootnote: View {
 #endif
 
 #if os(tvOS)
-import SwiftUI
 
 /// The Apple TV shape of the sign-in screens: the iPhone's order at television size, the mark,
 /// title and line centred on top and one column of content and actions under them, so focus only
@@ -246,19 +252,9 @@ struct TVOnboardingLayout<Mark: View, Content: View>: View {
     }
 }
 
-extension TVOnboardingLayout where Mark == TVOnboardingLogo {
+extension TVOnboardingLayout where Mark == OnboardingLogo {
     init(title: Text, subtitle: Text? = nil, @ViewBuilder content: @escaping () -> Content) {
-        self.init(title: title, subtitle: subtitle, mark: { TVOnboardingLogo() }, content: content)
-    }
-}
-
-struct TVOnboardingLogo: View {
-    var body: some View {
-        Image("Logo")
-            .resizable()
-            .aspectRatio(contentMode: .fit)
-            .frame(width: 120, height: 120)
-            .accessibilityHidden(true)
+        self.init(title: title, subtitle: subtitle, mark: { OnboardingLogo(size: 120) }, content: content)
     }
 }
 

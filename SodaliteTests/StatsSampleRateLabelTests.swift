@@ -1,5 +1,5 @@
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// AE#658. The audio sample rate row reads in kHz, with a decimal only where the rate needs one.
 @Suite("Stats sample rate label")

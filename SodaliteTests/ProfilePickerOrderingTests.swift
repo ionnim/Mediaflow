@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 struct ProfilePickerOrderingTests {
     private func user(_ id: String) -> RememberedUser {

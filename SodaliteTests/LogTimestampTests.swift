@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The stamp is a machine-readable field: it gets diffed against a Jellyfin server log, pasted into an
 /// issue, fed to an AI. So these pin the exact bytes rather than "contains a date", and they pin the

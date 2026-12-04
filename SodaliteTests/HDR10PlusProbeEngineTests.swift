@@ -1,7 +1,7 @@
 import Testing
 import Foundation
 import AetherEngine
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The half the stubbed store tests cannot reach: the engine pass itself, run with the budgets this
 /// app hands it (AE#579).

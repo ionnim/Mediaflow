@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#70: a tuner-backed live channel is read from Jellyfin's own buffered tuner stream instead
 /// of the static route that makes the server spawn a redundant copy-remux. The URL for that read comes

@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Display fallbacks and the mediaType-prefixed stable key that prevents movie/tv TMDB-id collisions in ForEach/merging.
 @MainActor

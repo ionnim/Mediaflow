@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 
-@testable import Sodalite
+@testable import Mediaflow
 
 /// A self-hosted server behind its own certificate is refused by URLSession before a byte is read,
 /// and the only way past that which is not "trust everything" is to remember the one certificate the

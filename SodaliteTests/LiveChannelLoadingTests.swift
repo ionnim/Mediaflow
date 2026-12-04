@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The channel fetch loops of the guide grid and the iPhone channel list: what survives a filter switch
 /// in the middle of paging.

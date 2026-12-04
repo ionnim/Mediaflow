@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#70, second round: the reporter's build entered the HLS direct ingest with Jellyfin's own
 /// tuner-file URL, failed there, and fell back onto the copy-remux the issue exists to remove. Both

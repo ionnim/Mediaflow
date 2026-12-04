@@ -1,21 +1,15 @@
 import Foundation
 
-/// Mobile artwork has its own catalog; the Mac and TV keep their existing assets.
 enum AppBrand {
+    nonisolated static let name = "Mediaflow"
+    nonisolated static let urlScheme = "mediaflow"
+    nonisolated static let loggingSubsystem = "com.ionnim.mediaflow"
+
     nonisolated static var displayName: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Mediaflow"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? name
     }
 
     static var welcomeTitle: String {
         String(localized: "auth.welcome.title")
-            .replacingOccurrences(of: "Sodalite", with: displayName)
-    }
-
-    static var logoName: String {
-        #if os(iOS)
-        "MediaflowLogo"
-        #else
-        "Logo"
-        #endif
     }
 }

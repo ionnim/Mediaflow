@@ -2,7 +2,7 @@ import Testing
 import Foundation
 import SwiftUI
 import AetherEngine
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#104: the live rail is a block of wall clock, and everything else about it follows.
 ///

@@ -1,7 +1,7 @@
 import Testing
 import SwiftUI
 import UIKit
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The portrait page tint (Sodalite#95). The first build averaged the artwork's bottom edge into one
 /// pixel and capped its saturation, which reads as grey or brown on nearly every backdrop: at the

@@ -1,6 +1,6 @@
 import Testing
 import SwiftUI
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The two strokes that mark focus (Sodalite#134). `MediaFocusRing` is drawn OUTSIDE the artwork it
 /// marks, `focusStroke` on a panel's own edge, and the geometry rule that keeps the first concentric

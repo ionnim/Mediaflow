@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Regenerate Sodalite.xcodeproj from project.yml.
+# Regenerate Mediaflow.xcodeproj from project.yml.
 #
 # project.yml is the single source of truth for the Xcode project. Never edit
 # build settings in the Xcode UI, they are overwritten on the next generate.
@@ -11,8 +11,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-RESOLVED="Sodalite.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+PROJECT="Mediaflow.xcodeproj"
+RESOLVED="$PROJECT/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
 BACKUP="$(mktemp)"
+trap 'rm -f "$BACKUP"' EXIT
 if [ -f "$RESOLVED" ]; then
   cp "$RESOLVED" "$BACKUP"
 fi
@@ -21,9 +23,11 @@ xcodegen generate --spec project.yml
 
 # Preserve the package traits from project.yml in the format Xcode reads.
 # Older XcodeGen versions need the project file updated after generation.
-python3 - <<'PY'
+python3 - "$PROJECT/project.pbxproj" <<'PY'
 import re
-pbx_path = "Sodalite.xcodeproj/project.pbxproj"
+import sys
+
+pbx_path = sys.argv[1]
 pbx = open(pbx_path).read()
 traits, package, inside = {}, None, False
 for line in open("project.yml").read().splitlines():
@@ -60,9 +64,7 @@ if [ -s "$BACKUP" ]; then
   mkdir -p "$(dirname "$RESOLVED")"
   cp "$BACKUP" "$RESOLVED"
 fi
-rm -f "$BACKUP"
-
-echo "Regenerated Sodalite.xcodeproj from project.yml (Package.resolved preserved)"
+echo "Regenerated $PROJECT from project.yml (Package.resolved preserved)"
 
 # The repo's hooks are tracked in Scripts/git-hooks, so a fresh clone gets them from the
 # first generate rather than from a step nobody remembers. See that folder for what they guard.

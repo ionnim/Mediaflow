@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// A row that carries a `.contextMenu` answers two readings of the same press. The click used to be
 /// decided ~10 ms in, so the row acted on the way into its own menu: on Settings > Servers an inactive

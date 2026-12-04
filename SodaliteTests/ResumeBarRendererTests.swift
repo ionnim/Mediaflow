@@ -3,7 +3,7 @@ import Foundation
 import ImageIO
 import Testing
 import UniformTypeIdentifiers
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The shelf cell aspect-fills, so anything handed to it that is not 16:9 gets centre-cropped by
 /// the home screen, and the bottom band it takes is where the resume bar lives. These pin that the

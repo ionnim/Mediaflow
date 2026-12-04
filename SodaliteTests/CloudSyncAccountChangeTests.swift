@@ -1,7 +1,7 @@
 import CloudKit
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// What an iCloud sign-out or account switch while the app runs does to the sync bookkeeping, and why
 /// a launch no longer re-uploads settings nobody changed.

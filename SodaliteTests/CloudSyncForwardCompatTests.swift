@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 @Suite("CloudSync cross-version field carrying")
 struct CloudSyncForwardCompatTests {
@@ -131,7 +131,7 @@ struct CloudSyncForwardCompatTests {
         case .auth:
             return .auth(AuthSettingsPayload(
                 updatedAt: stamp, launchBehavior: "picker", defaultUserID: "u", defaultServerID: "s",
-                profileReprompt: "off", forgottenServers: ["s": stamp]
+                forgottenServers: ["s": stamp]
             ))
         case .seerrNotifications:
             return .seerrNotifications(SeerrNotificationSettingsPayload(updatedAt: stamp, notifyPendingRequests: true))

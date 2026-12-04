@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#204: a tune asks Jellyfin for the channel's provider URL without opening a tuner first, and
 /// only a channel whose unopened answer names no playlist goes on to the open it always paid.

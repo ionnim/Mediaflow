@@ -21,7 +21,7 @@ struct SidebarProfileHeader: View {
                     .frame(width: SidebarMetrics.iconColumn, height: SidebarMetrics.iconColumn)
                 SidebarRevealedLabel(isExpanded: isExpanded) {
                     Text(user.name)
-                        .foregroundStyle(.white)
+                        .foregroundStyle(.primary)
                 }
             }
             .padding(.horizontal, SidebarMetrics.itemHorizontalPadding(isExpanded: isExpanded))

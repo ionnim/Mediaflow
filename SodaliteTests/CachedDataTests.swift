@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#117, DrHurt: "might be worth adding a cache tab in settings to allow monitoring and
 /// clearing cache in case it gets corrupted or causes issues".

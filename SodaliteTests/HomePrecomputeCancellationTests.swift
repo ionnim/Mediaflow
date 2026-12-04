@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Audit 2026-09-25 BROWSE-4. A `Task.detached` resolve doesn't inherit its parent's cancellation on
 /// its own: cancelling `genreCachesTask` (or `providerCountsTask`) used to leave the detached resolve

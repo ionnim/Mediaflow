@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The PIN cover lives on the AppRouter, but on iOS the Settings sheet is presented from inside it
 /// and both share one hosting controller. A cover cannot stack on that sheet, so the router's

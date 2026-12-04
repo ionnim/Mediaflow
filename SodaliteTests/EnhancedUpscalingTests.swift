@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 @Suite("Enhanced Upscaling (AetherEngine#846)", .serialized)
 @MainActor

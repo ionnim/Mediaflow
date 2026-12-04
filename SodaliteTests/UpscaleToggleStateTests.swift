@@ -1,5 +1,5 @@
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#223: which state the per-video Enhanced Upscaling chip shows, if any.
 @Suite("Upscale toggle state")

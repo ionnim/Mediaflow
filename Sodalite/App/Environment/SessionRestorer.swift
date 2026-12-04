@@ -1,7 +1,7 @@
 import Foundation
 import os.log
 
-private let restoreLogger = Logger(subsystem: "de.superuser404.Sodalite", category: "tvUser")
+private let restoreLogger = Logger(subsystem: AppBrand.loggingSubsystem, category: "tvUser")
 
 /// Routing verdict from SessionRestorer.restore(); AppRouter maps it onto AppState + launchPickerServer and runs the Seerr sync where wanted.
 enum RestoreOutcome {

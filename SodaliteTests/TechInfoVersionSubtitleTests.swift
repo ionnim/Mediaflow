@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#139, second round: the tech cards follow the chosen version, but nothing on the page
 /// said so, so the section read as a statement about the film. The line under the heading names the

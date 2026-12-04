@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#122. The matrix the verdict has to get right, pinned here rather than on a device.
 ///

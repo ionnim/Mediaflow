@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#127. Two switches, one per source: the community star and the critic percentage.
 /// Both default to ON, so the screen a viewer already knows does not change under them; the
@@ -134,15 +134,12 @@ struct RatingVisibilityTests {
         #expect(source.contains("showCriticRating"))
     }
 
-    @Test("both rows are wired into the appearance toggles section")
-    func rowsPresent() throws {
+    @Test("ratings and tagline have no appearance controls")
+    func rowsHidden() throws {
         let source = try sourceFile("Sodalite/Features/Support/AppearanceSettingsView.swift")
-        #expect(source.contains("settings.appearance.communityRating"))
-        #expect(source.contains("settings.appearance.criticRating"))
-        #expect(source.contains("appearance.showCommunityRating"))
-        #expect(source.contains("appearance.showCriticRating"))
-        #expect(source.contains("settings.appearance.tagline"))
-        #expect(source.contains("appearance.showTagline"))
+        #expect(!source.contains("appearance.showCommunityRating"))
+        #expect(!source.contains("appearance.showCriticRating"))
+        #expect(!source.contains("appearance.showTagline"))
     }
 
     private func sourceFile(_ relativePath: String) throws -> String {

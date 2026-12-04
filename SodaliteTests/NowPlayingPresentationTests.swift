@@ -1,5 +1,5 @@
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#140 follow-up. Which view presents the music player is the whole bug: under the sidebar
 /// the router shares its hosting controller with the album cover, so its cover was refused and the

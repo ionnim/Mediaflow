@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The file sink's file taken off the device (AE#597): offered on the tvOS export page as a download,
 /// and on iOS through the share sheet. The buffer export freezes its lines when it opens; these pin
@@ -122,9 +122,9 @@ struct PersistedLogFileTests {
         let destination = FileManager.default.temporaryDirectory.appendingPathComponent("copy-\(UUID()).txt")
         defer { try? FileManager.default.removeItem(at: destination) }
 
-        try file.writeCopy(to: destination, header: "Sodalite 1.0 (42)")
+        try file.writeCopy(to: destination, header: "Mediaflow 1.0 (42)")
 
-        #expect(try String(contentsOf: destination, encoding: .utf8) == "Sodalite 1.0 (42)\n\n[player] line\n")
+        #expect(try String(contentsOf: destination, encoding: .utf8) == "Mediaflow 1.0 (42)\n\n[player] line\n")
     }
 
     // MARK: - Serving
@@ -176,9 +176,9 @@ struct PersistedLogFileTests {
         let body = String(wire[split.upperBound...])
 
         #expect(response.status == 200)
-        #expect(headers.contains("Content-Disposition: attachment; filename=\"sodalite-persistent-log.txt\""))
+        #expect(headers.contains("Content-Disposition: attachment; filename=\"mediaflow-persistent-log.txt\""))
         #expect(headers.contains("Content-Length: \(Data(body.utf8).count)"))
-        #expect(body.hasPrefix("Sodalite 1.0 (42) - tvOS 26.6 - AppleTV14,1\nPersistent log, "))
+        #expect(body.hasPrefix("Mediaflow 1.0 (42) - tvOS 26.6 - AppleTV14,1\nPersistent log, "))
         #expect(body.hasSuffix("\n\n" + contents))
     }
 

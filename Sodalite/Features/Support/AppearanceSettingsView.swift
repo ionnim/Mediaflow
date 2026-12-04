@@ -4,6 +4,9 @@ struct AppearanceSettingsView: View {
 
     @Environment(\.dependencies) private var dependencies
     @Environment(\.appState) private var appState
+    #if os(iOS)
+    @Environment(\.colorScheme) private var colorScheme
+    #endif
     @State private var confirmHideReveals = false
 
     private var appearance: AppearancePreferences { dependencies.appearancePreferences }
@@ -11,28 +14,7 @@ struct AppearanceSettingsView: View {
     private var effectiveTheme: ResolvedAppearanceTheme { appearance.resolvedTheme }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 32) {
-                Text(String(
-                    localized: "settings.appearance.title",
-                    defaultValue: "Appearance"
-                ))
-                .font(.largeTitle)
-                .fontWeight(.bold)
-                .frame(maxWidth: .infinity)
-
-                SettingsScopeCaption()
-                    .frame(maxWidth: .infinity)
-
-                header
-                personalizationSection
-                cardsSection
-                detailPagesSection
-                spoilersSection
-                systemSection
-            }
-            .screenContentInset()
-        }
+        content
         // Inline largeTitle only; floating nav-title otherwise sits behind scroll content. Matches PlaybackSettingsView.
         .hidesNavigationBarChrome()
         .alert(
@@ -48,6 +30,111 @@ struct AppearanceSettingsView: View {
         }
     }
 
+    @ViewBuilder
+    private var content: some View {
+        #if os(iOS)
+        MobileSettingsForm(title: "settings.appearance.title") {
+            interfaceAppearanceSection
+            Section { personalizationRows }
+            cardsSection
+            detailPagesSection
+            spoilersSection
+            systemSection
+        }
+        #else
+        ScrollView {
+            VStack(spacing: 32) {
+                Text(String(
+                    localized: "settings.appearance.title",
+                    defaultValue: "Appearance"
+                ))
+                .font(.largeTitle)
+                .fontWeight(.bold)
+                .frame(maxWidth: .infinity)
+
+                header
+                VStack(spacing: 4) { personalizationRows }
+                cardsSection
+                detailPagesSection
+                spoilersSection
+                systemSection
+            }
+            .screenContentInset()
+        }
+        #endif
+    }
+
+    #if os(iOS)
+    private var interfaceAppearanceSection: some View {
+        Section {
+            HStack(alignment: .top, spacing: 16) {
+                appearanceChoice(.light, title: "appearance.scheme.light", image: "AppearancePreviewLight")
+                appearanceChoice(.dark, title: "appearance.scheme.dark", image: "AppearancePreviewDark")
+            }
+            .padding(.vertical, 16)
+            .frame(maxWidth: 360)
+            .frame(maxWidth: .infinity)
+            .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
+            .mobileSettingsRow()
+
+            Toggle("appearance.scheme.automatic", isOn: Binding(
+                get: { appearance.interfaceAppearance == .automatic },
+                set: { automatic in
+                    let current: InterfaceAppearance = colorScheme == .dark ? .dark : .light
+                    appearance.interfaceAppearance = automatic ? .automatic : current
+                }
+            ))
+            .mobileSettingsSwitch()
+            .mobileSettingsRow()
+            .accessibilityIdentifier("appearance.scheme.automatic")
+        } header: {
+            Text("appearance.scheme.title").textCase(nil)
+        }
+    }
+
+    private func appearanceChoice(_ choice: InterfaceAppearance, title: LocalizedStringKey, image: String) -> some View {
+        let isSelected = choice.colorScheme == colorScheme
+        return Button {
+            appearance.interfaceAppearance = choice
+        } label: {
+            VStack(spacing: 10) {
+                Image(image)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(height: 154)
+                    .clipShape(.rect(cornerRadius: 10))
+                    .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(.primary.opacity(0.10)) }
+                    .accessibilityHidden(true)
+                Text(title)
+                    .multilineTextAlignment(.center)
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.title3)
+                    .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+                    .accessibilityHidden(true)
+            }
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.primary)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityIdentifier("appearance.scheme.\(choice.rawValue)")
+    }
+    #endif
+
+    @ViewBuilder
+    private func group<Content: View>(_ title: LocalizedStringKey,
+                                      @ViewBuilder content: () -> Content) -> some View {
+        #if os(iOS)
+        Section { content() } header: { Text(title).textCase(nil) }
+        #else
+        VStack(alignment: .leading, spacing: 4) {
+            SettingsSectionHeader(title, topPadding: 0)
+            content()
+        }
+        #endif
+    }
+
     // MARK: - Header
 
     private var header: some View {
@@ -58,7 +145,7 @@ struct AppearanceSettingsView: View {
 
             Text(String(
                 localized: "settings.appearance.subtitle",
-                defaultValue: "Customize content, accent color, and background."
+                defaultValue: "Customize cards, accent color, and background."
             ))
             .font(.body)
             .foregroundStyle(.secondary)
@@ -68,49 +155,16 @@ struct AppearanceSettingsView: View {
         .frame(maxWidth: .infinity)
     }
 
-    // MARK: - Options (free for everyone)
+    // MARK: - Cards
 
     private var cardsSection: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            SettingsSectionHeader("settings.appearance.section.cards", topPadding: 0)
-
-            ValuePickerRow(
-                icon: "rectangle.on.rectangle.angled",
-                title: "settings.appearance.cwImage",
-                subtitle: "settings.appearance.cwImage.subtitle",
-                options: AppearancePreferences.ContinueWatchingImage.allCases,
-                selection: Binding(get: { appearance.continueWatchingImage },
-                                   set: { appearance.continueWatchingImage = $0 }),
-                label: { $0.title }
-            )
-
-            #if os(iOS)
-            if UIDevice.current.userInterfaceIdiom == .phone {
-                ValuePickerRow(
-                    icon: "iphone",
-                    title: "settings.appearance.uprightArtwork",
-                    subtitle: "settings.appearance.uprightArtwork.subtitle",
-                    options: AppearancePreferences.UprightArtwork.allCases,
-                    selection: Binding(get: { appearance.uprightArtwork },
-                                       set: { appearance.uprightArtwork = $0 }),
-                    label: { $0.title }
-                )
-            }
-            #endif
-
-            boolRow(
-                icon: "rectangle.expand.vertical",
-                title: "settings.appearance.largeCards",
-                subtitle: "settings.appearance.largeCards.subtitle",
-                value: Binding(get: { appearance.largeCards },
-                               set: { appearance.largeCards = $0 })
-            )
+        group("settings.appearance.section.cards") {
 
             // Sodalite#136. Off by default: a poster is a title rather than the thing being
             // watched, and on a Favourites row, where most series are partly watched, a capsule
             // under every one of them is noise with nothing to resume. The episode card is not
             // affected, it always draws progress.
-            boolRow(
+            SettingsToggleRow(
                 icon: "rectangle.bottomthird.inset.filled",
                 title: "settings.appearance.posterProgress",
                 subtitle: "settings.appearance.posterProgress.subtitle",
@@ -120,7 +174,7 @@ struct AppearanceSettingsView: View {
 
             // Sodalite#79. Off by default: the resolution pill is free, but filling in the picture
             // and sound pills costs a MediaStreams round trip per row.
-            boolRow(
+            SettingsToggleRow(
                 icon: "4k.tv",
                 title: "settings.appearance.posterBadges",
                 subtitle: "settings.appearance.posterBadges.subtitle",
@@ -130,7 +184,7 @@ struct AppearanceSettingsView: View {
 
             #if !os(iOS)
             // Sodalite#48. Off by default, see AppearancePreferences.showPosterRating.
-            boolRow(
+            SettingsToggleRow(
                 icon: "star.circle",
                 title: "settings.appearance.posterRating",
                 subtitle: "settings.appearance.posterRating.subtitle",
@@ -141,7 +195,7 @@ struct AppearanceSettingsView: View {
 
             // Sodalite#84. Off by default: most library images have the library's name burnt in,
             // and ours on top makes two captions. On for viewers whose images carry no text.
-            boolRow(
+            SettingsToggleRow(
                 icon: "textformat",
                 title: "settings.appearance.libraryNames",
                 subtitle: "settings.appearance.libraryNames.subtitle",
@@ -154,20 +208,11 @@ struct AppearanceSettingsView: View {
     /// Theme music is a playback preference, but what it changes is how a detail page behaves, so it
     /// is set here next to the page's other choices.
     private var detailPagesSection: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            SettingsSectionHeader("settings.playback.section.detailPages", topPadding: 0)
-
-            boolRow(
-                icon: "photo.on.rectangle",
-                title: "settings.appearance.showLogos",
-                subtitle: "settings.appearance.showLogos.subtitle",
-                value: Binding(get: { appearance.showContentLogos },
-                               set: { appearance.showContentLogos = $0 })
-            )
+        group("settings.playback.section.detailPages") {
 
             // Sodalite#145. On by default, unlike the poster corners above: a detail page already
             // holds the streams these read, so the pills cost no request.
-            boolRow(
+            SettingsToggleRow(
                 icon: "tag",
                 title: "settings.appearance.detailBadges",
                 subtitle: "settings.appearance.detailBadges.subtitle",
@@ -175,62 +220,27 @@ struct AppearanceSettingsView: View {
                                set: { appearance.showDetailBadges = $0 })
             )
 
-            // Sodalite#127. On by default, one row per source: the star is a community average,
-            // the percentage is the tomatometer, and a viewer can object to either alone.
-            boolRow(
-                icon: "star",
-                title: "settings.appearance.communityRating",
-                subtitle: "settings.appearance.communityRating.subtitle",
-                value: Binding(get: { appearance.showCommunityRating },
-                               set: { appearance.showCommunityRating = $0 })
-            )
-
-            boolRow(
-                icon: "percent",
-                title: "settings.appearance.criticRating",
-                subtitle: "settings.appearance.criticRating.subtitle",
-                value: Binding(get: { appearance.showCriticRating },
-                               set: { appearance.showCriticRating = $0 })
-            )
-
-            // Sodalite#146 round 4. Next to the scores because it is the same kind of choice: a
-            // line of scraped copy on a detail page that a viewer may not want there.
-            boolRow(
-                icon: "text.quote",
-                title: "settings.appearance.tagline",
-                subtitle: "settings.appearance.tagline.subtitle",
-                value: Binding(get: { appearance.showTagline },
-                               set: { appearance.showTagline = $0 })
-            )
-
-            ValuePickerRow(
+            SettingsToggleRow(
                 icon: "music.note",
                 title: "settings.playback.themeSongs",
                 subtitle: "settings.playback.themeSongs.subtitle",
-                options: [false, true],
-                selection: Binding(
+                value: Binding(
                     get: { playback.playThemeSongs },
                     set: {
                         playback.playThemeSongs = $0
                         dependencies.themeSongPlayer.evaluate()
                     }
-                ),
-                label: { on in
-                    on
-                        ? String(localized: "settings.playback.on", defaultValue: "On")
-                        : String(localized: "settings.playback.off", defaultValue: "Off")
-                }
+                )
             )
         }
     }
 
     private var spoilersSection: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            SettingsSectionHeader("settings.appearance.section.spoilers", topPadding: 0)
+        group("settings.appearance.section.spoilers") {
 
             // Sodalite#50. The sub-rows stay visible while protection is off: this screen has
             // no conditional rows, and rows appearing under the focused one is a tvOS focus hazard.
-            boolRow(
+            SettingsToggleRow(
                 icon: "eye.slash",
                 title: "settings.appearance.spoiler",
                 subtitle: "settings.appearance.spoiler.subtitle",
@@ -238,7 +248,7 @@ struct AppearanceSettingsView: View {
                                set: { appearance.spoilerProtectionEnabled = $0 })
             )
 
-            boolRow(
+            SettingsToggleRow(
                 icon: "tv",
                 title: "settings.appearance.spoilerEpisodes",
                 subtitle: "settings.appearance.spoilerEpisodes.subtitle",
@@ -246,7 +256,7 @@ struct AppearanceSettingsView: View {
                                set: { appearance.spoilerHideEpisodes = $0 })
             )
 
-            boolRow(
+            SettingsToggleRow(
                 icon: "film",
                 title: "settings.appearance.spoilerMovies",
                 subtitle: "settings.appearance.spoilerMovies.subtitle",
@@ -254,7 +264,7 @@ struct AppearanceSettingsView: View {
                                set: { appearance.spoilerHideMovies = $0 })
             )
 
-            boolRow(
+            SettingsToggleRow(
                 icon: "textformat",
                 title: "settings.appearance.spoilerEpisodeTitles",
                 subtitle: "settings.appearance.spoilerEpisodeTitles.subtitle",
@@ -271,6 +281,13 @@ struct AppearanceSettingsView: View {
     private var hideRevealsRow: some View {
         let prefix = "\(appState.activeUser?.id ?? "")|"
         let hasReveals = dependencies.spoilerRevealMemory.revealedKeys.contains { $0.hasPrefix(prefix) }
+        #if os(iOS)
+        return MobileSettingsAction(icon: "eye.slash.circle", title: "settings.appearance.spoilerHideReveals",
+                                    subtitle: "settings.appearance.spoilerHideReveals.subtitle") {
+            confirmHideReveals = true
+        }
+        .disabled(!hasReveals)
+        #else
         return Button { confirmHideReveals = true } label: {
             HStack(spacing: 28) {
                 Image(systemName: "eye.slash.circle")
@@ -292,17 +309,17 @@ struct AppearanceSettingsView: View {
         .buttonStyle(SettingsTileButtonStyle())
         .disabled(!hasReveals)
         .opacity(hasReveals ? 1 : 0.4)
+        #endif
     }
 
     /// Surfaces outside the app: the Top Shelf and the system's Now Playing.
     private var systemSection: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            SettingsSectionHeader("settings.appearance.section.system", topPadding: 0)
+        group("settings.appearance.section.system") {
 
             #if os(tvOS)
             // The row can show another household member's Continue Watching, because the shelf
             // extension is stuck on the Default user (Apple bug, see TopShelfEnabled).
-            boolRow(
+            SettingsToggleRow(
                 icon: "menubar.dock.rectangle",
                 title: "settings.appearance.topShelf",
                 subtitle: "settings.appearance.topShelf.subtitle",
@@ -311,9 +328,8 @@ struct AppearanceSettingsView: View {
             )
             .settingsValueScope(.device)
 
-            // Its own choice rather than a reader of the Continue Watching row above: a shelf cell
-            // is around 800pt wide against a 360pt card, and an episode still is capped at the
-            // server's image-extraction width, so the two surfaces do not want the same answer.
+            // A shelf cell is around 800pt wide, and an episode still is capped at the server's
+            // image-extraction width. The shelf keeps its own artwork choice.
             ValuePickerRow(
                 icon: "photo.on.rectangle",
                 title: "settings.appearance.topShelfImage",
@@ -326,7 +342,7 @@ struct AppearanceSettingsView: View {
             .settingsValueScope(.device)
             #endif
 
-            boolRow(
+            SettingsToggleRow(
                 icon: "music.note.tv",
                 title: "settings.appearance.nowPlayingPoster",
                 subtitle: "settings.appearance.nowPlayingPoster.subtitle",
@@ -336,67 +352,52 @@ struct AppearanceSettingsView: View {
         }
     }
 
-    private func boolRow(
-        icon: String,
-        title: LocalizedStringKey,
-        subtitle: LocalizedStringKey,
-        value: Binding<Bool>
-    ) -> some View {
-        ValuePickerRow(
-            icon: icon,
-            title: title,
-            subtitle: subtitle,
-            options: [false, true],
-            selection: value,
-            label: { on in
-                on
-                    ? String(localized: "settings.playback.on", defaultValue: "On")
-                    : String(localized: "settings.playback.off", defaultValue: "Off")
+    @ViewBuilder
+    private var personalizationRows: some View {
+        NavigationLink {
+            AccentColorPickerView()
+                .themedNavigationDestination()
+        } label: {
+            AppearanceNavigationRow(
+                icon: "paintpalette.fill",
+                title: String(localized: "appearance.accentPicker.title",
+                              defaultValue: "Accent Color"),
+                value: effectiveTheme.accent.title
+            ) {
+                Circle()
+                    .fill(effectiveTheme.palette.control.color)
+                    .frame(width: 36, height: 36)
+                    .overlay(Circle().stroke(Color.Theme.hairline, lineWidth: 1))
             }
-        )
-    }
-
-    private var personalizationSection: some View {
-        VStack(spacing: 4) {
-            NavigationLink {
-                AccentColorPickerView()
-                    .themedNavigationDestination()
-            } label: {
-                AppearanceNavigationRow(
-                    icon: "paintpalette.fill",
-                    title: String(localized: "appearance.accentPicker.title",
-                                  defaultValue: "Accent Color"),
-                    value: effectiveTheme.accent.title
-                ) {
-                    Circle()
-                        .fill(effectiveTheme.palette.control.color)
-                        .frame(width: 36, height: 36)
-                        .overlay(Circle().stroke(Color.Theme.hairline, lineWidth: 1))
-                }
-            }
-            .buttonStyle(SettingsTileButtonStyle())
-
-            NavigationLink {
-                BackgroundPickerView()
-                    .themedNavigationDestination()
-            } label: {
-                AppearanceNavigationRow(
-                    icon: "rectangle.inset.filled",
-                    title: String(localized: "appearance.backgroundPicker.title",
-                                  defaultValue: "Background"),
-                    value: effectiveTheme.background.title
-                ) {
-                    AppBackgroundView(style: effectiveTheme.background)
-                    .frame(width: 52, height: 32)
-                    .clipShape(RoundedRectangle(cornerRadius: 7))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 7)
-                            .stroke(Color.Theme.hairline, lineWidth: 1)
-                    }
-                }
-            }
-            .buttonStyle(SettingsTileButtonStyle())
         }
+        #if os(iOS)
+        .mobileSettingsRow()
+        #else
+        .buttonStyle(SettingsTileButtonStyle())
+        #endif
+
+        #if !os(iOS)
+        NavigationLink {
+            BackgroundPickerView()
+                .themedNavigationDestination()
+        } label: {
+            AppearanceNavigationRow(
+                icon: "rectangle.inset.filled",
+                title: String(localized: "appearance.backgroundPicker.title",
+                              defaultValue: "Background"),
+                value: effectiveTheme.background.title
+            ) {
+                AppBackgroundView(style: effectiveTheme.background)
+                .frame(width: 52, height: 32)
+                .clipShape(RoundedRectangle(cornerRadius: 7))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 7)
+                        .stroke(Color.Theme.hairline, lineWidth: 1)
+                }
+            }
+        }
+        .buttonStyle(SettingsTileButtonStyle())
+        #endif
     }
 }
 
@@ -424,11 +425,15 @@ private struct AppearanceNavigationRow<Preview: View>: View {
 
             Spacer()
             preview()
+            #if !os(iOS)
             Image(systemName: "chevron.right")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
+            #endif
         }
+        #if !os(iOS)
         .padding(20)
+        #endif
         .contentShape(Rectangle())
     }
 }

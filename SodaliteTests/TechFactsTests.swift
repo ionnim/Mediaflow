@@ -1,7 +1,7 @@
 import Testing
 import Foundation
 import SwiftUI
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#146 moved the four-card tech strip off the page and into More Details plus a one-line
 /// caption. The extraction is the part worth pinning: the strip could only ever show one audio track

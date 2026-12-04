@@ -17,7 +17,6 @@ struct TopBarItem: View {
     @FocusState.Binding var focus: TopBarFocus?
     let onClick: () -> Void
 
-    @Environment(\.appearanceTheme) private var appearanceTheme
     @Environment(\.appState) private var appState
 
     /// Measured width of the full title, so the visible copy can animate from zero to it.
@@ -27,12 +26,6 @@ struct TopBarItem: View {
 
     private var state: SidebarItemState {
         .resolve(isFocused: isFocused, isSelected: isSelected)
-    }
-
-    private var foreground: Color {
-        // `control`, the sidebar's colour: `navigation` is tuned for the system bar's LIGHT glass,
-        // and this bar sits on the same dark frosted panel as the rail.
-        state.usesAccentIcon ? appearanceTheme.palette.control.color : state.iconFallbackColor
     }
 
     var body: some View {
@@ -64,7 +57,9 @@ struct TopBarItem: View {
             onClick()
         }
         .accessibilityLabel(accessibilityTitle)
+        .accessibilityAddTraits(.isButton)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityIdentifier(tab.accessibilityIdentifier)
     }
 
     @ViewBuilder
@@ -77,7 +72,7 @@ struct TopBarItem: View {
             Image(systemName: tab.systemImage)
                 .symbolRenderingMode(.monochrome)
                 .font(.callout.weight(.semibold))
-                .foregroundStyle(foreground)
+                .foregroundStyle(state.labelColor)
         }
     }
 

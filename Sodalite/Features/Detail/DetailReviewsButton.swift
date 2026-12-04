@@ -1,43 +1,86 @@
+#if os(iOS) || os(tvOS)
 #if os(iOS)
 import CoreText
+#endif
 import SwiftUI
 
-struct DetailReviewsButton: View {
-    @Environment(\.appState) private var appState
-    @State private var isShowingMissingMatch = false
+extension EnvironmentValues {
+    @Entry var detailReviewsModel: DetailReviewsModel? = nil
+}
 
-    let item: JellyfinItem
+/// Keeps the editor and both community surfaces on the same per-title response.
+struct TitleDetailReviews: ViewModifier {
+    @Environment(\.appState) private var appState
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var loaded: (identity: Identity, model: DetailReviewsModel)?
+
+    let item: JellyfinItem?
     let session: ServerSession
-    let hasFullDetail: Bool
-    var afterPlayback: Binding<RatingPrompt?> = .constant(nil)
-    var artworkGlass: ArtworkGlassStyle? = nil
 
     private struct Identity: Hashable {
         let session: ObjectIdentifier
         let profile: ProfileKey
         let title: JellyfinEnhancedReviewKey
+        let token: String
     }
+
+    private var identity: Identity? {
+        guard let item, let title = JellyfinEnhancedReviewKey(item),
+              let serverID = session.server?.id, let userID = session.detailUserID(appState: appState),
+              let token = session.client.accessToken, !token.isEmpty else { return nil }
+        return Identity(session: ObjectIdentifier(session), profile: ProfileKey(serverID: serverID, userID: userID),
+                        title: title, token: token)
+    }
+
+    func body(content: Content) -> some View {
+        let identity = identity
+        let model = loaded?.identity == identity ? loaded?.model : nil
+        content
+            .environment(\.detailReviewsModel, model)
+            .task(id: identity) {
+                guard let identity else {
+                    loaded = nil
+                    return
+                }
+                if let model {
+                    await model.refresh()
+                } else {
+                    let profile = identity.profile
+                    let service = JellyfinEnhancedReviewsService(client: session.client, viewerID: profile.userID) {
+                        session.server?.id == profile.serverID && session.detailUserID(appState: appState) == profile.userID
+                    }
+                    let model = DetailReviewsModel(key: identity.title, session: session, profile: profile, service: service)
+                    loaded = (identity, model)
+                    await model.refresh()
+                }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                guard phase == .active, let model else { return }
+                Task { await model.refresh() }
+            }
+    }
+}
+
+struct DetailReviewsButton: View {
+    @Environment(\.detailReviewsModel) private var model
+    @State private var isShowingMissingMatch = false
+
+    let item: JellyfinItem
+    let hasFullDetail: Bool
+    var afterPlayback: Binding<RatingPrompt?> = .constant(nil)
+    var artworkGlass: ArtworkGlassStyle? = nil
+    var onDismiss: (() -> Void)? = nil
 
     var body: some View {
         if item.type == .movie || item.type == .series {
-            if !hasFullDetail {
+            if let model {
+                EnhancedReviewButton(model: model, afterPlayback: afterPlayback, item: item,
+                                     artworkGlass: artworkGlass, onDismiss: onDismiss)
+                    .id(ObjectIdentifier(model))
+            } else if !hasFullDetail || JellyfinEnhancedReviewKey(item) != nil {
                 // Library rows can arrive without ProviderIds.
                 GlassActionButton(title: "reviews.title", systemImage: "star",
                                   isLoading: true, artworkGlass: artworkGlass, action: {})
-            } else if let key = JellyfinEnhancedReviewKey(item) {
-                if let serverID = session.server?.id, let userID = session.detailUserID(appState: appState) {
-                    let profile = ProfileKey(serverID: serverID, userID: userID)
-                    let service = JellyfinEnhancedReviewsService(client: session.client, viewerID: userID) {
-                        session.server?.id == serverID && session.detailUserID(appState: appState) == userID
-                    }
-                    EnhancedReviewButton(item: item, key: key, session: session, profile: profile, service: service,
-                                         afterPlayback: afterPlayback, artworkGlass: artworkGlass)
-                        .id(Identity(
-                            session: ObjectIdentifier(session),
-                            profile: profile,
-                            title: key
-                        ))
-                }
             } else {
                 let rating = item.userData?.rating
                 GlassActionButton(title: "reviews.title", systemImage: rating == nil ? "star" : "star.fill",
@@ -45,41 +88,24 @@ struct DetailReviewsButton: View {
                     isShowingMissingMatch = true
                 }
                 .accessibilityValue(rating.map(RatingPickerSheet.label) ?? "")
-                    .alert("reviews.title", isPresented: $isShowingMissingMatch) {
-                        Button("common.done", role: .cancel) {}
-                    } message: {
-                        Text("reviews.missingTmdb")
-                    }
+                .alert("reviews.title", isPresented: $isShowingMissingMatch) {
+                    Button("common.done", role: .cancel) {}
+                } message: {
+                    Text("reviews.missingTmdb")
+                }
             }
         }
     }
 }
 
 private struct EnhancedReviewButton: View {
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var model: DetailReviewsModel
     @State private var isPresenting = false
+    let model: DetailReviewsModel
     @Binding var afterPlayback: RatingPrompt?
 
     let item: JellyfinItem
-    let serverID: String
     let artworkGlass: ArtworkGlassStyle?
-
-    init(
-        item: JellyfinItem,
-        key: JellyfinEnhancedReviewKey,
-        session: ServerSession,
-        profile: ProfileKey,
-        service: JellyfinEnhancedReviewsService,
-        afterPlayback: Binding<RatingPrompt?>,
-        artworkGlass: ArtworkGlassStyle?
-    ) {
-        _model = State(initialValue: DetailReviewsModel(key: key, session: session, profile: profile, service: service))
-        _afterPlayback = afterPlayback
-        self.item = item
-        serverID = profile.serverID
-        self.artworkGlass = artworkGlass
-    }
+    let onDismiss: (() -> Void)?
 
     var body: some View {
         let rating = model.ownReview?.score ?? item.userData?.rating
@@ -93,11 +119,6 @@ private struct EnhancedReviewButton: View {
             isPresenting = true
         }
         .accessibilityValue(rating.map(RatingPickerSheet.label) ?? "")
-        .task { await model.refresh() }
-        .onChange(of: scenePhase) { _, phase in
-            guard phase == .active else { return }
-            Task { await model.refresh() }
-        }
         .onChange(of: model.phase == .loading ? nil : afterPlayback?.id, initial: true) { _, pendingID in
             guard pendingID != nil, let prompt = afterPlayback else { return }
             afterPlayback = nil
@@ -105,14 +126,14 @@ private struct EnhancedReviewButton: View {
                   case .available = model.phase, model.ownReview?.score == nil else { return }
             isPresenting = true
         }
-        .sheet(isPresented: $isPresenting) {
-            DetailReviewsSheet(model: model, item: item, serverID: serverID)
+        .menuPresentation(isPresented: $isPresenting, onDismiss: onDismiss) {
+            DetailReviewsSheet(model: model, item: item, serverID: model.serverID)
         }
     }
 }
 
 @Observable
-private final class DetailReviewsModel {
+final class DetailReviewsModel {
     enum Phase: Equatable {
         case loading
         case unavailable
@@ -141,11 +162,14 @@ private final class DetailReviewsModel {
     private var hasCurrentReviews = false
     @ObservationIgnored private var comparisonRequestID: UUID?
 
-    var ownReview: JellyfinEnhancedReview? {
-        guard case .available(let reviews) = phase else { return nil }
-        return service.ownReview(in: reviews)
+    var serverID: String { profile.serverID }
+
+    var visibleReviews: [JellyfinEnhancedReview] {
+        guard case .available(let reviews) = phase else { return [] }
+        return reviews
     }
 
+    var ownReview: JellyfinEnhancedReview? { service.ownReview(in: visibleReviews) }
     var isBusy: Bool { isRefreshing || isWriting }
     var canWrite: Bool { hasCurrentReviews && !isBusy }
     var hasReviewPanel: Bool {
@@ -195,7 +219,7 @@ private final class DetailReviewsModel {
             comparisons = .loading
         }
         do {
-            let entry = try await session.loadReviewRatings(for: profile, using: service, refresh: refresh)
+            let entry = try await session.loadReviewRatings(for: profile, refresh: refresh)
             guard !Task.isCancelled, comparisonRequestID == requestID else { return }
             showComparisons(entry)
         } catch is CancellationError {
@@ -262,13 +286,21 @@ private struct DetailReviewsSheet: View {
     @State private var awaitingSavedReview = false
     @State private var reviewToDelete: JellyfinEnhancedReview?
     @State private var confirmDeletion = false
+    #if os(iOS)
     @State private var isRatingLightOn = false
+    #endif
     @FocusState private var isReviewTextFocused: Bool
 
     let model: DetailReviewsModel
     let item: JellyfinItem
     let serverID: String
+    #if os(tvOS)
+    private let contentWidth: CGFloat = 1120
+    private let horizontalInset: CGFloat = 36
+    #else
+    private let contentWidth: CGFloat = 560
     private let horizontalInset: CGFloat = 22
+    #endif
 
     init(model: DetailReviewsModel, item: JellyfinItem, serverID: String) {
         self.model = model
@@ -296,20 +328,23 @@ private struct DetailReviewsSheet: View {
                     titleCard
                     reviewPanel
                 }
-                .frame(maxWidth: 560, alignment: .leading)
+                .frame(maxWidth: contentWidth, alignment: .leading)
                 .padding(.horizontal, horizontalInset)
                 .padding(.top, 12)
                 .padding(.bottom, 28)
                 .frame(maxWidth: .infinity)
             }
             .scrollBounceBehavior(.basedOnSize, axes: .vertical)
+            #if os(iOS)
             .scrollDismissesKeyboard(.interactively)
             .refreshable { await model.refresh() }
+            #endif
 
             if model.hasReviewPanel, isSaving || (hasChanges && !awaitingSavedReview) {
                 saveBar
             }
         }
+        #if os(iOS)
         .background {
             ReviewRatingIllumination(level: draft.score ?? 0)
                 .ignoresSafeArea()
@@ -329,6 +364,9 @@ private struct DetailReviewsSheet: View {
                     .overlay { Color.Theme.surface.opacity(0.54) }
             }
         }
+        #else
+        .frame(maxWidth: 1250)
+        #endif
         .task { await model.refresh() }
         .task(id: model.hasReviewPanel) {
             guard model.hasReviewPanel else { return }
@@ -360,11 +398,15 @@ private struct DetailReviewsSheet: View {
                 .font(.title3.weight(.bold))
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
+            #if os(iOS)
             GlassCloseButton { dismiss() }
                 .tint(.white)
                 .accessibilityLabel(Text("common.close"))
+            #else
+            GlassActionButton(title: "common.close", systemImage: "xmark", action: { dismiss() })
+            #endif
         }
-        .frame(maxWidth: 560)
+        .frame(maxWidth: contentWidth)
         .padding(.horizontal, horizontalInset)
         .padding(.top, 20)
         .padding(.bottom, 8)
@@ -474,6 +516,9 @@ private struct DetailReviewsSheet: View {
                                 }
                                 .frame(width: 86, alignment: .leading)
                                 .accessibilityElement(children: .combine)
+                                #if os(tvOS)
+                                .focusable()
+                                #endif
                             }
                         }
                     }
@@ -493,6 +538,13 @@ private struct DetailReviewsSheet: View {
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
                 if let review = model.ownReview, !awaitingSavedReview {
+                    #if os(tvOS)
+                    GlassActionButton(title: "reviews.delete.title", systemImage: "trash", isDestructive: true) {
+                        reviewToDelete = review
+                        confirmDeletion = true
+                    }
+                    .disabled(!model.canWrite)
+                    #else
                     Menu {
                         Button(role: .destructive) {
                             reviewToDelete = review
@@ -508,10 +560,18 @@ private struct DetailReviewsSheet: View {
                     }
                     .accessibilityLabel(Text("reviews.actions"))
                     .disabled(!model.canWrite)
+                    #endif
                 }
             }
 
             if isEditingText {
+                #if os(tvOS)
+                TextField("reviews.text", text: $draft.text)
+                    .focused($isReviewTextFocused)
+                    .textInputAutocapitalization(.sentences)
+                    .disabled(model.isWriting)
+                    .accessibilityIdentifier("reviews.text")
+                #else
                 TextEditor(text: $draft.text)
                     .focused($isReviewTextFocused)
                     .textInputAutocapitalization(.sentences)
@@ -521,6 +581,7 @@ private struct DetailReviewsSheet: View {
                     .background(Color.Theme.restFill, in: RoundedRectangle(cornerRadius: 15))
                     .accessibilityLabel(Text("reviews.text"))
                     .disabled(model.isWriting)
+                #endif
                 HStack {
                     Button("common.cancel") {
                         draft.text = savedDraft.text
@@ -536,7 +597,10 @@ private struct DetailReviewsSheet: View {
                 .font(.footnote)
             } else {
                 if !draft.content.isEmpty {
-                    Text(verbatim: draft.content).textSelection(.enabled)
+                    Text(verbatim: draft.content)
+                        #if os(iOS)
+                        .textSelection(.enabled)
+                        #endif
                 }
                 Button {
                     isEditingText = true
@@ -545,7 +609,12 @@ private struct DetailReviewsSheet: View {
                     Label(draft.content.isEmpty ? "reviews.add" : "reviews.edit", systemImage: "square.and.pencil")
                         .font(.subheadline.weight(.semibold))
                 }
+                #if os(tvOS)
+                .buttonStyle(.glass)
+                .tint(.primary)
+                #else
                 .tint(.white)
+                #endif
                 .disabled(!model.canWrite || awaitingSavedReview)
             }
         }
@@ -578,11 +647,16 @@ private struct DetailReviewsSheet: View {
                         Text(verbatim: content)
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
+                            #if os(iOS)
                             .textSelection(.enabled)
+                            #endif
                     }
                 }
                 .padding(14)
                 .background(Color.Theme.restFillFaint, in: RoundedRectangle(cornerRadius: 16))
+                #if os(tvOS)
+                .focusable()
+                #endif
             }
         }
     }
@@ -632,15 +706,21 @@ private struct DetailReviewsSheet: View {
                 .padding(.horizontal, 26)
                 .padding(.vertical, 12)
                 .frame(minWidth: 176, minHeight: 48)
-                .foregroundStyle(.white)
+                .foregroundStyle(.primary)
             }
+            #if os(iOS)
+            .environment(\.colorScheme, .dark)
             .detailArtworkGlass()
+            #else
+            .buttonStyle(.glass)
+            .tint(.primary)
+            #endif
             .disabled(!canSave)
             .opacity(canSave || isSaving ? 1 : 0.48)
             .accessibilityIdentifier("reviews.save")
             .frame(maxWidth: .infinity)
         }
-        .frame(maxWidth: 560)
+        .frame(maxWidth: contentWidth)
         .padding(.horizontal, horizontalInset)
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity)
@@ -673,6 +753,7 @@ private struct DetailReviewsSheet: View {
     }
 }
 
+#if os(iOS)
 private struct ReviewRatingPicker: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -965,6 +1046,50 @@ private struct ReviewRatingDust: View {
         .allowsHitTesting(false)
     }
 }
+
+#else
+private struct ReviewRatingPicker: View {
+    @Binding var score: Double?
+    let originalScore: Double?
+
+    @FocusState private var focusedScore: Int?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                ForEach(JellyfinEnhancedReviewDraft.scores, id: \.self) { value in
+                    Button {
+                        score = Double(value)
+                    } label: {
+                        Image(systemName: Double(value) <= (score ?? 0) ? "star.fill" : "star")
+                            .font(.title3.weight(.semibold))
+                            .foregroundStyle(Double(value) <= (score ?? 0) ? Color.yellow : Color.primary)
+                            .frame(width: 40, height: 40)
+                    }
+                    .buttonStyle(.glass)
+                    .buttonBorderShape(.circle)
+                    .tint(.primary)
+                    .focused($focusedScore, equals: value)
+                    .accessibilityLabel(Text(RatingPickerSheet.label(Double(value))))
+                    .accessibilityAddTraits(score == Double(value) ? .isSelected : [])
+                }
+            }
+            .accessibilityIdentifier("reviews.score")
+
+            HStack(spacing: 20) {
+                Text(verbatim: score.map(RatingPickerSheet.label) ?? String(localized: "rating.none"))
+                    .font(.headline.monospacedDigit())
+                if score != nil {
+                    Button("rating.clear") { score = nil }
+                        .buttonStyle(.glass)
+                        .tint(.primary)
+                }
+            }
+        }
+        .onAppear { focusedScore = RatingPickerSheet.initialStar(for: originalScore) }
+    }
+}
+#endif
 
 private struct ReviewPoster: View {
     @Environment(\.dependencies) private var dependencies

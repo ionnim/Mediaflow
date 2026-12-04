@@ -159,6 +159,10 @@ final class PlayerViewModel {
 
     enum ControlsFocus: Hashable {
         case progressBar
+        #if os(tvOS)
+        case playPauseButton
+        case detailsButton
+        #endif
         case restartButton
         case skipSegmentButton
         case nextEpisodeButton
@@ -232,6 +236,9 @@ final class PlayerViewModel {
 
     enum TrackDropdown: Equatable {
         case none
+        #if os(tvOS)
+        case details(page: Int?) // nil until the viewer reveals spoiler-protected text
+        #endif
         case chapter(highlighted: Int)  // index into chapters
         case episode(highlighted: Int)  // index into seasonEpisodes
         case audio(highlighted: Int)   // index into audioMenuRows
@@ -266,7 +273,7 @@ final class PlayerViewModel {
     var activeSpeedIndex: Int = 2
 
     var visibleSpeedIndex: Int? {
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         if isHoldingDoubleSpeed { return nil }
         #endif
         guard Self.speedOptions.indices.contains(activeSpeedIndex),
@@ -1398,7 +1405,7 @@ final class PlayerViewModel {
     func startPlayback() async {
         // A launch cancelled before it ran (stop, remove or zap in the same turn) must not undo that stop.
         guard !Task.isCancelled else { return }
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         endDoubleSpeedHold()
         #endif
         sessionGeneration += 1
@@ -1932,7 +1939,7 @@ final class PlayerViewModel {
     /// opt into a 90s timeout so the position write survives a slow origin.
     func stopPlayback() {
         guard !didStopPlayback else { return }
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         endDoubleSpeedHold()
         #endif
         didStopPlayback = true
@@ -2920,7 +2927,7 @@ final class PlayerViewModel {
         errorMessage = String(
             format: String(
                 localized: "player.error.serverLost.body",
-                defaultValue: "Sodalite can no longer reach %@. Playback was paused, your position is kept."
+                defaultValue: "Mediaflow can no longer reach %@. Playback was paused, your position is kept."
             ),
             host
         )
@@ -3004,26 +3011,25 @@ final class PlayerViewModel {
     /// file every rung already fits (Sodalite#87).
     var supportsQualityChoice: Bool { !isLiveSession && !isLocalSession && pickerQualities.count > 1 }
 
-    /// The rungs the player's picker offers for the file on screen: Original, and only the rungs that
-    /// actually transcode it. A rung the file fits under plays the original, so choosing it changes
-    /// nothing (Sodalite#87).
+    /// The uncapped source and the limits that can reduce its bitrate (Sodalite#87).
     var pickerQualities: [StreamingQuality] {
         // A channel's cap applies to upcoming programmes too, so choices stay available even when
         // the current video already fits every rung.
-        let sourceBitrate = libraryChannel == nil ? activePlaybackSource?.bitrate : nil
-        return Self.pickerQualities(sourceBitrate: sourceBitrate, canTranscodeVideo: canTranscodeVideo)
-    }
-
-    static func pickerQualities(sourceBitrate: Int?, canTranscodeVideo: Bool = true) -> [StreamingQuality] {
-        StreamingQuality.allCases.filter {
-            $0 == .original || (canTranscodeVideo && $0.bites(sourceBitrate: sourceBitrate))
+        if libraryChannel != nil {
+            return canTranscodeVideo ? StreamingQuality.allCases : [.original]
         }
+        return StreamingQuality.pickerQualities(sourceBitrate: transcodeSourceFacts.bitrate,
+                                                canTranscodeVideo: canTranscodeVideo,
+                                                activeCap: activePlayMethod == .transcode ? effectiveStreamingQuality : nil)
     }
 
     /// The row the picker marks: a rung that does not bite plays the original, so Original is what runs.
     var displayedStreamingQuality: StreamingQuality {
         guard libraryChannel == nil else { return effectiveStreamingQuality }
-        return Self.displayedQuality(effective: effectiveStreamingQuality, sourceBitrate: activePlaybackSource?.bitrate)
+        guard let bitrate = transcodeSourceFacts.bitrate else {
+            return activePlayMethod == .transcode ? effectiveStreamingQuality : .original
+        }
+        return Self.displayedQuality(effective: effectiveStreamingQuality, sourceBitrate: bitrate)
     }
 
     static func displayedQuality(effective: StreamingQuality, sourceBitrate: Int?) -> StreamingQuality {
@@ -3034,7 +3040,8 @@ final class PlayerViewModel {
     /// no ffmpeg outlives it, then run the session again from the same second. Same shape as
     /// `retryAfterOutage`; the prefetch is dropped because it was fetched at the old rung.
     func selectStreamingQuality(_ quality: StreamingQuality) {
-        guard supportsQualityChoice, quality != effectiveStreamingQuality else { return }
+        // A second selection can arrive while a reload has cleared the source facts.
+        guard !isLiveSession, !isLocalSession, canTranscodeVideo, quality != effectiveStreamingQuality else { return }
         if libraryChannel != nil {
             streamingQuality = quality
             // Tuning back in after a pause already performs a fresh load with the selected cap.
@@ -3042,7 +3049,7 @@ final class PlayerViewModel {
             return
         }
         // Neither rung transcodes this file: both play the original, so there is nothing to reopen.
-        if activePlayMethod != .transcode, let bitrate = activePlaybackSource?.bitrate,
+        if activePlayMethod != .transcode, let bitrate = activePlaybackSource?.bitrate, bitrate > 0,
            !effectiveStreamingQuality.bites(sourceBitrate: bitrate), !quality.bites(sourceBitrate: bitrate) {
             streamingQuality = quality
             return
@@ -3089,9 +3096,21 @@ final class PlayerViewModel {
     /// The library file's facts the quality picker estimates from (Sodalite#87). Under a transcode
     /// Jellyfin's source still describes the file, which is what an estimate needs.
     var transcodeSourceFacts: TranscodeSourceFacts {
-        let video = activePlaybackSource?.mediaStreams?.first { $0.type == .video }
-        return TranscodeSourceFacts(bitrate: activePlaybackSource?.bitrate, width: video?.width,
-                                    frameRate: video?.realFrameRate ?? video?.averageFrameRate)
+        let facts = PlaybackSourceFacts.resolve(session: activePlaybackSource, item: item,
+                                                selectedMediaSourceID: activePlaybackSource?.id ?? mediaSourceID,
+                                                allowsPrimaryFallback: false)
+        let video = facts.stream(ofType: .video)
+        let engineHasSource = !isLoading && activePlayMethod != .transcode
+        let duration = engineHasSource && player.duration > 0
+            ? player.duration : Double(item.runTimeTicks ?? 0) / 10_000_000
+        let bitrate = [facts.bitrate, TranscodeSourceFacts.averageBitrate(sizeBytes: facts.sizeBytes, duration: duration),
+                       video?.bitRate, engineHasSource ? Int(exactly: player.sourceVideoBitrate) : nil]
+            .compactMap { $0 }.first { $0 > 0 }
+        let width = (video?.width).flatMap { $0 > 0 ? $0 : nil } ?? (engineHasSource ? Int(player.sourceVideoWidth) : nil)
+        let height = (video?.height).flatMap { $0 > 0 ? $0 : nil } ?? (engineHasSource ? Int(player.sourceVideoHeight) : nil)
+        return TranscodeSourceFacts(bitrate: bitrate, width: width, height: height,
+                                    frameRate: video?.realFrameRate ?? video?.averageFrameRate
+                                        ?? (engineHasSource ? player.sourceVideoFrameRate : nil))
     }
 
     @ObservationIgnored let transcodeCodecMemory = TranscodeCodecMemory(defaults: .standard)
@@ -3105,10 +3124,10 @@ final class PlayerViewModel {
             fetch: TranscodeCodecProbe.fetchPlaylist)
     }
 
-    func qualityPickerHint(_ quality: StreamingQuality, showsTranscodeLabel: Bool = true) -> String? {
+    func qualityPickerHint(_ quality: StreamingQuality, showsPlaybackStatus: Bool = true) -> String? {
         quality.pickerHint(source: transcodeSourceFacts,
                            serverEncodesHEVC: transcodeCodecMemory.encodesHEVC(server: playbackService.baseURL?.host()),
-                           showsTranscodeLabel: showsTranscodeLabel)
+                           showsPlaybackStatus: showsPlaybackStatus)
     }
 
     /// The language being heard: the engine's, and under a transcode, where Jellyfin drops the stream
@@ -3781,7 +3800,7 @@ final class PlayerViewModel {
     func selectSpeed(index: Int) {
         let clamped = max(0, min(Self.speedOptions.count - 1, index))
         activeSpeedIndex = clamped
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         if isHoldingDoubleSpeed { return }
         #endif
         player.setRate(Self.speedOptions[clamped])
@@ -4175,7 +4194,7 @@ final class PlayerViewModel {
     }
 
     private static let subtitleLog = Logger(
-        subsystem: "de.superuser404.Sodalite",
+        subsystem: AppBrand.loggingSubsystem,
         category: "Subtitles"
     )
 
@@ -4299,6 +4318,24 @@ final class PlayerViewModel {
         }
     }
 
+    #if os(iOS) || os(tvOS)
+    private(set) var isHoldingDoubleSpeed = false
+
+    func beginDoubleSpeedHold() {
+        guard !isHoldingDoubleSpeed, !isTearingDown, !isInputLocked, !isPlayingPreroll,
+              player.state == .playing || player.state == .paused else { return }
+        isHoldingDoubleSpeed = true
+        // AetherEngine stores a nonzero resume rate when paused and leaves the frame parked.
+        player.setRate(2)
+    }
+
+    func endDoubleSpeedHold() {
+        guard isHoldingDoubleSpeed else { return }
+        isHoldingDoubleSpeed = false
+        player.setRate(Self.speedOptions[activeSpeedIndex])
+    }
+    #endif
+
     #if os(iOS)
     // MARK: - AirPlay without a picture (AetherEngine#1070)
 
@@ -4334,22 +4371,6 @@ final class PlayerViewModel {
                 }
             }
             .store(in: &cancellables)
-    }
-
-    private(set) var isHoldingDoubleSpeed = false
-
-    func beginDoubleSpeedHold() {
-        guard !isHoldingDoubleSpeed, !isTearingDown, !isInputLocked, !isPlayingPreroll,
-              player.state == .playing || player.state == .paused else { return }
-        isHoldingDoubleSpeed = true
-        // AetherEngine stores a nonzero resume rate when paused and leaves the frame parked.
-        player.setRate(2)
-    }
-
-    func endDoubleSpeedHold() {
-        guard isHoldingDoubleSpeed else { return }
-        isHoldingDoubleSpeed = false
-        player.setRate(Self.speedOptions[activeSpeedIndex])
     }
 
     enum PlayerHUDKind: Equatable {
@@ -4514,6 +4535,12 @@ final class PlayerViewModel {
     /// iOS calls it directly from the SwiftUI track buttons.
     func activateControl(_ focus: ControlsFocus) {
         switch focus {
+        #if os(tvOS)
+        case .playPauseButton: togglePlayPause()
+        case .detailsButton:
+            cancelControlsHide()
+            trackDropdown = .details(page: spoilerPolicy.isHidden(item, surface: .text) ? nil : 0)
+        #endif
         case .restartButton: restartFromBeginning()
         case .skipSegmentButton: skipActiveSegment()
         case .nextEpisodeButton: Task { await playNextEpisode() }
@@ -4603,6 +4630,13 @@ final class PlayerViewModel {
 
     func confirmDropdownSelection() {
         switch trackDropdown {
+        #if os(tvOS)
+        case .details(page: nil):
+            trackDropdown = .details(page: 0)
+        case .details:
+            trackDropdown = .none
+            scheduleControlsHide()
+        #endif
         case .chapter(let idx):
             selectChapter(at: idx)
             trackDropdown = .none
@@ -4689,6 +4723,9 @@ final class PlayerViewModel {
         case .picture: trackDropdown = .picture(highlighted: index)
         case .episode: trackDropdown = .episode(highlighted: index)
         case .chapter: trackDropdown = .chapter(highlighted: index)
+        #if os(tvOS)
+        case .details: return
+        #endif
         case .none: return
         }
         confirmDropdownSelection()
@@ -4702,6 +4739,13 @@ final class PlayerViewModel {
     func formatSeconds(_ seconds: Double) -> String {
         seconds.clockDisplay(padMinutes: true)
     }
+
+    #if os(tvOS)
+    var playerDetailsBlocks: [String] {
+        let synopsis = item.overview?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return synopsis.isEmpty ? [String(localized: "detail.noDescription")] : TextBlockSplitter.split(synopsis)
+    }
+    #endif
 }
 
 enum PlayerEngineError: LocalizedError {

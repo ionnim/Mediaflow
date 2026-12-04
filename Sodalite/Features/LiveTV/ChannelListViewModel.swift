@@ -10,9 +10,6 @@ final class ChannelListViewModel {
     /// The channel and program loader this list shares with the guide (LTM-R203).
     private let lineup: LiveLineup
     var channels: [JellyfinChannel] { lineup.channels }
-    var channelGroups: [LiveTVChannelGroup<JellyfinChannel>] {
-        LiveTVChannelGroup.group(channels, by: lineup.genre(for:))
-    }
     var programsByChannel: [String: [JellyfinProgram]] { lineup.programsByChannel }
     var isLoading: Bool { lineup.isLoadingChannels }
     var loadError: String? { lineup.loadError }
@@ -28,6 +25,7 @@ final class ChannelListViewModel {
     var timers: LiveTimerStore { lineup.timers }
     /// Genre narrowing (#182), shared with the guide grid.
     var genres: GuideGenreController { lineup.genres }
+    var genreChannelIDs: Set<String> { lineup.genreChannelIDs }
     /// Category narrowing (#201), shared with the guide grid.
     var categories: GuideCategoryController { lineup.categories }
 
@@ -58,10 +56,6 @@ final class ChannelListViewModel {
         guard !didLoad else { return }
         didLoad = true
         await lineup.fetchChannels()
-    }
-
-    func loadChannelGenres() async {
-        await lineup.loadProviderGenres()
     }
 
     /// LTM-206: the list outlives its window (a Mac app left running overnight), so the window is

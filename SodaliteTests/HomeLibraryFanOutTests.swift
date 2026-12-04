@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#122. `getLibraries` used to be awaited in front of the row fan-out, and nothing in the
 /// fan-out waits on it: its result only reconciles the row config, and the failure path already had

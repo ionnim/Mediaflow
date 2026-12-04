@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// #201: the category chips answer "what airs now" through the program query, and the Radio chip
 /// follows the channels' own ChannelType, because Jellyfin's channel filters do neither.

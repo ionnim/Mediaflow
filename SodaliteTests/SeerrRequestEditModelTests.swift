@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Audit 2026-09-25 CL-1. Seerr's `PUT /request/{id}` is OpenAPI-validated with `required: [mediaType]`
 /// and then ASSIGNS serverId/profileId/rootFolder/languageProfileId/tags from the body (seerr-team/seerr

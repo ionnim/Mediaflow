@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The overlay scrolls on tvOS only because the text arrives in blocks the focus engine can step
 /// through, so the two properties that carry that are pinned here: no block taller than a screen,

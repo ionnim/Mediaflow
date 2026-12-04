@@ -17,41 +17,7 @@ struct CachedDataView: View {
     @State private var confirmClear = false
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 4) {
-                header
-
-                sizeRow(
-                    icon: "square.grid.2x2",
-                    title: "settings.cachedData.rows.title",
-                    subtitle: "settings.cachedData.rows.subtitle",
-                    bytes: footprint?.feedAndLists
-                )
-
-                sizeRow(
-                    icon: "arrow.down.circle",
-                    title: "settings.cachedData.responses.title",
-                    subtitle: "settings.cachedData.responses.subtitle",
-                    bytes: footprint?.serverResponses
-                )
-
-                sizeRow(
-                    icon: "photo",
-                    title: "settings.cachedData.artwork.title",
-                    subtitle: "settings.cachedData.artwork.subtitle",
-                    bytes: footprint?.artwork
-                )
-
-                clearRow
-
-                Text("settings.cachedData.footnote", bundle: .main)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 20)
-                    .padding(.top, 8)
-            }
-            .screenContentInset()
-        }
+        content
         .hidesNavigationBarChrome()
         .task { await refresh() }
         .alert(
@@ -66,6 +32,65 @@ struct CachedDataView: View {
         } message: {
             Text("settings.cachedData.clear.confirm.message", bundle: .main)
         }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        #if os(iOS)
+        MobileSettingsForm(title: "settings.mobile.storage") {
+            Section { sizeRows }
+            Section {
+                MobileSettingsAction(icon: "trash", title: "settings.cachedData.clear.title",
+                                     subtitle: "settings.cachedData.clear.subtitle", role: .destructive) {
+                    confirmClear = true
+                }
+                .disabled(footprint?.isEmpty == true)
+            } footer: {
+                Text("settings.cachedData.footnote")
+            }
+        }
+        #else
+        ScrollView {
+            VStack(alignment: .leading, spacing: 4) {
+                header
+
+                sizeRows
+
+                clearRow
+
+                Text("settings.cachedData.footnote", bundle: .main)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 8)
+            }
+            .screenContentInset()
+        }
+        #endif
+    }
+
+    @ViewBuilder
+    private var sizeRows: some View {
+        sizeRow(
+            icon: "square.grid.2x2",
+            title: "settings.cachedData.rows.title",
+            subtitle: "settings.cachedData.rows.subtitle",
+            bytes: footprint?.feedAndLists
+        )
+
+        sizeRow(
+            icon: "arrow.down.circle",
+            title: "settings.cachedData.responses.title",
+            subtitle: "settings.cachedData.responses.subtitle",
+            bytes: footprint?.serverResponses
+        )
+
+        sizeRow(
+            icon: "photo",
+            title: "settings.cachedData.artwork.title",
+            subtitle: "settings.cachedData.artwork.subtitle",
+            bytes: footprint?.artwork
+        )
     }
 
     private var header: some View {
@@ -91,6 +116,15 @@ struct CachedDataView: View {
         subtitle: LocalizedStringKey,
         bytes: Int?
     ) -> some View {
+        #if os(iOS)
+        MobileSettingsControl(subtitle: subtitle) {
+            LabeledContent {
+                Text(Self.size(bytes)).monospacedDigit()
+            } label: {
+                Label(title, systemImage: icon)
+            }
+        }
+        #else
         HStack(spacing: 28) {
             Image(systemName: icon)
                 .font(.title2)
@@ -113,6 +147,7 @@ struct CachedDataView: View {
         }
         .padding(20)
         .accessibilityElement(children: .combine)
+        #endif
     }
 
     private var clearRow: some View {

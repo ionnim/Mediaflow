@@ -34,7 +34,34 @@ extension View {
     func themedPresentationBackground() -> some View {
         modifier(ThemedPresentationBackgroundModifier())
     }
+
+    @ViewBuilder
+    func mobileDarkPageBackground() -> some View {
+        #if os(iOS)
+        modifier(MobileDarkPageBackgroundModifier())
+        #else
+        self
+        #endif
+    }
 }
+
+#if os(iOS)
+/// Gives pages with native list or sheet backgrounds the same dark surface as the tab shell.
+private struct MobileDarkPageBackgroundModifier: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.pageBackground) private var pageBackground
+
+    func body(content: Content) -> some View {
+        content
+            .scrollContentBackground(colorScheme == .dark ? .hidden : .automatic)
+            .background {
+                if colorScheme == .dark {
+                    pageBackground.ignoresSafeArea()
+                }
+            }
+    }
+}
+#endif
 
 private struct IsolatedThemedSurface<Content: View>: View {
     let theme: ResolvedAppearanceTheme

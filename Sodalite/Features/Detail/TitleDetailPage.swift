@@ -25,6 +25,9 @@ struct TitleDetailPage<Title: View, Actions: View, Metadata: View, Sections: Vie
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.pageBackground) private var pageBackground
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    #if os(iOS)
+    @Environment(\.colorScheme) private var colorScheme
+    #endif
 
     private var portrait: Bool {
         #if os(iOS)
@@ -123,6 +126,11 @@ struct TitleDetailPage<Title: View, Actions: View, Metadata: View, Sections: Vie
         GeometryReader { geometry in
             let first = (portrait ? portraitBackdrop ?? backdrop : backdrop) ?? poster
             let fallback = first == poster ? backdrop : poster
+            #if os(iOS)
+            let darkPage = colorScheme == .dark
+            #else
+            let darkPage = false
+            #endif
             AsyncCachedImage(url: first, fallbackURL: fallback) { image, size in
                 let fill = image.resizable().scaledToFill()
                     .frame(width: geometry.size.width, height: geometry.size.height)
@@ -138,13 +146,13 @@ struct TitleDetailPage<Title: View, Actions: View, Metadata: View, Sections: Vie
                     fill
                 }
             } placeholder: {
-                Color(white: 0.12)
+                darkPage ? pageBackground : Color(white: 0.12)
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
             .overlay {
                 if !portrait {
                     LinearGradient(stops: [
-                        .init(color: Color(white: 0.05), location: 0),
+                        .init(color: darkPage ? pageBackground : Color(white: 0.05), location: 0),
                         .init(color: .black.opacity(0.86), location: 0.27),
                         .init(color: .clear, location: 0.78)
                     ], startPoint: .leading, endPoint: .trailing)

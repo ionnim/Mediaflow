@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Audit 2026-09-25 BROWSE-8. A playlist can hold the same item twice (an imported .m3u, or one
 /// built before the server's own add-dedupe), and PlaylistDetailView's ForEach used to key on the

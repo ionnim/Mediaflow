@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The library grid's filter menu (Sodalite#252): how a choice becomes a query on each server.
 @MainActor

@@ -13,8 +13,9 @@ enum HomeHeroMode: String, CaseIterable {
 
     private static func key(scope: String) -> String { "homeHeroMode.\(scope)" }
 
-    static func stored(scope: String) -> HomeHeroMode {
-        rawStored(scope: scope).flatMap(HomeHeroMode.init(rawValue:)) ?? .default
+    static func stored(scope: String, mobile: Bool = false) -> HomeHeroMode {
+        let mode = rawStored(scope: scope).flatMap(HomeHeroMode.init(rawValue:)) ?? .default
+        return mobile && mode == .off ? .default : mode
     }
 
     static func setStored(_ mode: HomeHeroMode, scope: String) {

@@ -1,5 +1,5 @@
 name: Feature request
-description: Suggest something Sodalite could do that it doesn't already
+description: Suggest a feature for Mediaflow
 labels: ["enhancement"]
 body:
   - type: markdown

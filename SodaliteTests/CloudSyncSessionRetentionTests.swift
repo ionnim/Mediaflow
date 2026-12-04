@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#45. A server record carries per-profile Jellyseerr sessions, and a device where nobody
 /// signed into Jellyseerr collects none. Treating that as "there are none" let such a device sign

@@ -115,7 +115,20 @@ enum OpenSourceLicenses {
             notice: "combine-schedulers, swift-concurrency-extras, xctest-dynamic-overlay. Copyright (c) Point-Free, Inc.",
             textResource: "LicenseText-MIT"
         ),
-    ]
+    ] + assistantRuntimes
+
+    private static var assistantRuntimes: [OpenSourceComponent] {
+        #if os(iOS)
+        [
+            .init(name: "llama.cpp", licenseName: "MIT", url: "https://github.com/ggml-org/llama.cpp",
+                  notice: "Copyright (c) 2023-2026 The ggml authors", textResource: "LicenseText-MIT"),
+            .init(name: "LiteRT-LM", licenseName: "Apache 2.0", url: "https://github.com/google-ai-edge/LiteRT-LM",
+                  notice: "Copyright 2026 Google LLC", textResource: "LicenseText-Apache-2.0"),
+        ]
+        #else
+        []
+        #endif
+    }
 
     static func text(for component: OpenSourceComponent) -> String? {
         guard let resource = component.textResource,

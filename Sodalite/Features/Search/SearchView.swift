@@ -1,5 +1,82 @@
 import SwiftUI
 
+#if os(iOS) || os(tvOS)
+enum MobileSearchLibrarySection {
+    case unwatched, newReleases, genre(JellyfinGenre)
+
+    var id: String {
+        switch self {
+        case .unwatched: "search-watch-next"
+        case .newReleases: "search-new-releases"
+        case .genre(let genre): "search-genre-\(genre.id)"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .unwatched: String(localized: "search.mobile.watchNext")
+        case .newReleases: String(localized: "search.mobile.newReleases")
+        case .genre(let genre): genre.name
+        }
+    }
+
+    var sort: LibrarySort {
+        switch self {
+        case .unwatched: LibrarySort(key: .rating, descending: true)
+        case .newReleases: LibrarySort(key: .releaseDate, descending: true)
+        case .genre: .default
+        }
+    }
+
+    func sortScope(profile: ProfileKey?) -> LibrarySortScope? {
+        guard case .genre(let genre) = self, let profile else { return nil }
+        return .genre(name: genre.name, scope: profile.storageScope)
+    }
+
+    func query(limit: Int, includesDescription: Bool = false) -> ItemQuery {
+        let fields = JellyfinEndpoint.homeRowFields + (includesDescription ? ",Overview,Genres" : "")
+        var query = ItemQuery(includeItemTypes: [.movie, .series], limit: limit, fields: fields)
+        switch self {
+        case .unwatched:
+            query.includeItemTypes = [.movie]
+            query.filters = ["IsUnplayed"]
+        case .newReleases:
+            query.maxPremiereDate = .now
+        case .genre(let genre):
+            genre.apply(to: &query, useIDs: true)
+        }
+        return sort.applied(to: query)
+    }
+
+    func destination(profile: ProfileKey?) -> some View {
+        #if os(iOS)
+        let showsMediaList = switch self {
+        case .unwatched: true
+        default: false
+        }
+        #endif
+        let cacheScope: FilterCacheScope?
+        let isGenre: Bool
+        if case .genre = self { isGenre = true } else { isGenre = false }
+        if case .genre(let genre) = self, let profile {
+            cacheScope = FilterCacheScope(key: FilterCacheKey.Home.genre(name: genre.name),
+                                          identity: CacheIdentity(serverID: profile.serverID, userID: profile.userID))
+        } else {
+            cacheScope = nil
+        }
+        #if os(tvOS)
+        return FilteredGridView(title: title, query: query(limit: 50), cacheScope: cacheScope,
+                                sortScope: sortScope(profile: profile), initialSort: sort,
+                                usesBackdropFallback: isGenre)
+        #else
+        return FilteredGridView(title: title, query: query(limit: 50), cacheScope: cacheScope, sortScope: sortScope(profile: profile),
+                                usesMobileBrowseStyle: true, initialSort: sort, showsMobileMediaList: showsMediaList,
+                                usesBackdropFallback: isGenre)
+        #endif
+    }
+}
+#endif
+
 struct SearchView: View {
     @Environment(\.appState) private var appState
     @Environment(\.dependencies) private var dependencies
@@ -16,6 +93,23 @@ struct SearchView: View {
     /// Drives the iOS bar's Cancel button: the keyboard covers the tab bar, so without it Return was
     /// the only way out of the field (Sodalite#208).
     @State private var isSearchFieldEditing = false
+    #if os(tvOS)
+    @Environment(\.shellPageIsShown) private var pageIsShown
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var televisionShelves: TelevisionShelves?
+
+    private struct TelevisionShelves {
+        let profile: ProfileKey
+        let loadedAt: Date
+        let unwatched: [JellyfinItem]
+        let newReleases: [JellyfinItem]
+        let genres: [JellyfinGenre]
+    }
+
+    private var televisionShelfProfile: ProfileKey? {
+        pageIsShown && destination == nil && scenePhase == .active ? appState.profileKey : nil
+    }
+    #endif
 
     private var seerrBrowsingEnabled: Bool {
         SeerrSurfacePolicy.browsingEnabled(
@@ -32,7 +126,7 @@ struct SearchView: View {
         case play(JellyfinItem, fromBeginning: Bool)
         case catalog(SeerrMedia)
         case person(PersonRoute)
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         case librarySection(MobileSearchLibrarySection)
         #endif
 
@@ -42,7 +136,7 @@ struct SearchView: View {
             case .play(let item, let fromBeginning): "play-\(item.id)-\(fromBeginning)"
             case .catalog(let media): "catalog-\(media.stableKey)"
             case .person(let route): "person-\(route.id)"
-            #if os(iOS)
+            #if os(iOS) || os(tvOS)
             case .librarySection(let section): section.id
             #endif
             }
@@ -117,7 +211,7 @@ struct SearchView: View {
                         jellyfinPersonID: route.jellyfinPersonID,
                         personName: route.name
                     )
-                #if os(iOS)
+                #if os(iOS) || os(tvOS)
                 case .librarySection(let section):
                     section.destination(profile: appState.profileKey)
                 #endif
@@ -130,6 +224,9 @@ struct SearchView: View {
         // would only push the results down, so it is zeroed here.
         .environment(\.shellBarInset, 0)
         .padding(.top, shellBarInset)
+        .task(id: televisionShelfProfile) {
+            if let profile = televisionShelfProfile { await loadTelevisionShelves(profile) }
+        }
         #endif
         .onAppear(perform: bootstrap)
         #if os(iOS)
@@ -249,25 +346,38 @@ struct SearchView: View {
 
     @ViewBuilder
     private func resultsArea(vm: SearchViewModel) -> some View {
-        let isEmpty = vm.jellyfinResults.isEmpty && vm.seerrResults.isEmpty && vm.peopleResults.isEmpty
         #if os(tvOS)
+        let query = vm.query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let shelves = televisionShelves?.profile == appState.profileKey ? televisionShelves : nil
+        let genres = query.count >= 2 ? shelves?.genres.filter { $0.matchesSearch(query) } ?? [] : []
+        let library = televisionLibraryMatches(vm.jellyfinResults, query: query, shelves: shelves)
+        let catalog = SeerrLibraryDedupe.removing(vm.seerrResults, matching: library)
+        let isEmpty = library.isEmpty && catalog.isEmpty && vm.peopleResults.isEmpty && genres.isEmpty
         // One scroll view for hits and empty states alike. Once the results host shows a scroll view,
         // UISearchController moves the field and keys into a container that scrolls with it, and when
         // the scroll view goes away again it lays the field out from the top of the screen, ignoring
         // the safe area: the field slid behind the top bar and the line above the keys (measured on an
         // Apple TV: field at y=0 instead of 157 after the hits gave way to an empty state).
         ScrollView(.vertical, showsIndicators: false) {
-            if isEmpty {
+            if query.isEmpty, let shelves, !shelves.unwatched.isEmpty || !shelves.newReleases.isEmpty || !shelves.genres.isEmpty {
+                televisionDiscovery(shelves)
+            } else if isEmpty {
                 emptyState(vm: vm)
                     .containerRelativeFrame(.vertical)
             } else {
-                resultsStack(vm: vm)
+                VStack(alignment: .leading, spacing: 20) {
+                    if !genres.isEmpty {
+                        televisionGenres(genres)
+                    }
+                    resultsStack(vm: vm, library: library, catalog: catalog)
+                }
             }
         }
         .scrollDismissesKeyboard(.immediately)
         .drivesShellBar()
         .background(SearchKeyboardFocuser(request: pageFocusRequest))
         #else
+        let isEmpty = vm.jellyfinResults.isEmpty && vm.seerrResults.isEmpty && vm.peopleResults.isEmpty
         if isEmpty {
             emptyState(vm: vm)
         } else {
@@ -275,6 +385,75 @@ struct SearchView: View {
         }
         #endif
     }
+
+    #if os(tvOS)
+    private func televisionLibraryMatches(_ results: [JellyfinItem], query: String,
+                                          shelves: TelevisionShelves?) -> [JellyfinItem] {
+        guard query.count >= 2, let shelves else { return results }
+        var seen = Set(results.map(\.originKey))
+        let additional = (shelves.unwatched + shelves.newReleases).filter { item in
+            let matches = item.overview?.localizedStandardContains(query) == true
+                || item.displayGenres.contains { $0.localizedStandardContains(query) }
+            return matches && seen.insert(item.originKey).inserted
+        }
+        return results + additional
+    }
+
+    private func televisionDiscovery(_ shelves: TelevisionShelves) -> some View {
+        LazyVStack(alignment: .leading, spacing: 32) {
+            if !shelves.unwatched.isEmpty {
+                televisionShelf(.unwatched, items: shelves.unwatched, subtitle: "search.mobile.watchNext.subtitle")
+            }
+            if !shelves.newReleases.isEmpty {
+                televisionShelf(.newReleases, items: shelves.newReleases, subtitle: "search.mobile.newReleases.subtitle")
+            }
+            if !shelves.genres.isEmpty {
+                televisionGenres(shelves.genres)
+            }
+        }
+        .padding(.vertical, 28)
+    }
+
+    private func televisionShelf(_ section: MobileSearchLibrarySection, items: [JellyfinItem],
+                                 subtitle: LocalizedStringKey) -> some View {
+        HorizontalMediaRow(
+            title: LocalizedStringKey(section.title), items: items,
+            imageURLProvider: { dependencies.jellyfinImageService.posterURL(for: $0) },
+            onItemSelected: { destination = .library($0) }, cardStyle: .poster,
+            presentation: .artworkOnly, subtitle: subtitle,
+            onOpenSection: { destination = .librarySection(section) }
+        )
+    }
+
+    private func televisionGenres(_ genres: [JellyfinGenre]) -> some View {
+        TagRow(title: "search.mobile.genres", tags: genres.map { TagCardData(genre: $0, backdropURL: nil) }) {
+            destination = .librarySection(.genre($0.genre))
+        }
+    }
+
+    private func loadTelevisionShelves(_ profile: ProfileKey) async {
+        if let shelves = televisionShelves, shelves.profile == profile,
+           Date.now.timeIntervalSince(shelves.loadedAt) < 300 { return }
+        let identity = CacheIdentity(serverID: profile.serverID, userID: profile.userID)
+        let library = dependencies.jellyfinLibraryService
+        let client = dependencies.jellyfinClient
+        let token = client.accessToken
+        async let unwatched = try? library.getItems(userID: profile.userID,
+            query: MobileSearchLibrarySection.unwatched.query(limit: 10, includesDescription: true)).items
+        async let recent = try? library.getItems(userID: profile.userID,
+            query: MobileSearchLibrarySection.newReleases.query(limit: 14, includesDescription: true)).items
+        async let genreSource = try? library.getGenreCatalogSource(userID: profile.userID)
+        let (unwatchedItems, recentItems, genreItems) = await (unwatched, recent, genreSource)
+        guard !Task.isCancelled, appState.profileKey == profile, client.accessToken == token else { return }
+        guard unwatchedItems != nil || recentItems != nil || genreItems != nil else { return }
+        let genres = genreItems.map { FilterCache.shared.prepareGenreCatalog($0, identity: identity) }
+            ?? FilterCache.shared.genreCatalog(identity: identity) ?? []
+        let previous = televisionShelves?.profile == profile ? televisionShelves : nil
+        televisionShelves = TelevisionShelves(profile: profile, loadedAt: .now,
+            unwatched: unwatchedItems ?? previous?.unwatched ?? [],
+            newReleases: recentItems ?? previous?.newReleases ?? [], genres: genres)
+    }
+    #endif
 
     #if !os(tvOS)
     private func resultsView(vm: SearchViewModel) -> some View {
@@ -287,18 +466,21 @@ struct SearchView: View {
     }
     #endif
 
-    private func resultsStack(vm: SearchViewModel) -> some View {
-        LazyVStack(alignment: .leading, spacing: 40) {
-            if !vm.jellyfinResults.isEmpty {
-                librarySection(items: vm.jellyfinResults)
+    private func resultsStack(vm: SearchViewModel, library: [JellyfinItem]? = nil,
+                              catalog: [SeerrMedia]? = nil) -> some View {
+        let library = library ?? vm.jellyfinResults
+        let catalog = catalog ?? vm.seerrResults
+        return LazyVStack(alignment: .leading, spacing: 40) {
+            if !library.isEmpty {
+                librarySection(items: library)
             }
             // People sit between the two title rows: what the library already owns stays on top,
             // and the person leads into the catalog titles they belong to.
             if !vm.peopleResults.isEmpty {
                 peopleSection(people: vm.peopleResults)
             }
-            if !vm.seerrResults.isEmpty {
-                catalogSection(items: vm.seerrResults)
+            if !catalog.isEmpty {
+                catalogSection(items: catalog)
             }
             if vm.isSearching {
                 HStack {

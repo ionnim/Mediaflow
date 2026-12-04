@@ -1,7 +1,7 @@
 import Testing
 import Foundation
 import AetherEngine
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The row order used to be spelled out as magic indices in four places, and a fifth spot opened the
 /// menu on the layout that existed before the secondary header was added.

@@ -451,8 +451,6 @@ struct AuthSettingsPayload: Codable, Equatable {
     /// default server's pin) so a device on an older build keeps working; never applied on this build.
     var defaultUserID: String?
     var defaultServerID: String?
-    /// Shipped after the payload, so a missing value means keep-current, not "off".
-    var profileReprompt: String?
     /// Servers removed on purpose, keyed by server id with the moment of removal. It rides the auth
     /// record rather than the server record because the server record is exactly what a removal
     /// deletes: a tombstone inside it would go down with the thing it is meant to outlive.

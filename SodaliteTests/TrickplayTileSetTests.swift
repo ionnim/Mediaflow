@@ -1,6 +1,6 @@
 import Testing
 import CoreGraphics
-@testable import Sodalite
+@testable import Mediaflow
 
 struct TrickplayTileSetTests {
     private func info(tileW: Int = 10, tileH: Int = 10, count: Int = 240) -> TrickplayInfo {

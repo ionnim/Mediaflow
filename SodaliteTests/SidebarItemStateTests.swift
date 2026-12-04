@@ -1,10 +1,8 @@
 import Testing
 import SwiftUI
-@testable import Sodalite
+@testable import Mediaflow
 
-/// Sodalite#140. The rail has three states and exactly one rule between them: focus wins. Pinned
-/// here because the fills come from two different families in `Color.Theme` and mixing them is the
-/// documented mistake.
+/// Navigation uses the same neutral glyphs over Liquid Glass in both color schemes.
 struct SidebarItemStateTests {
 
     @Test("focus beats selection, including on the selected row")
@@ -15,21 +13,17 @@ struct SidebarItemStateTests {
         #expect(SidebarItemState.resolve(isFocused: false, isSelected: false) == .rest)
     }
 
-    @Test("the focused row inverts, so it carries no accent")
+    @Test("the focused row uses dark glyphs on a bright pill")
     func focusedRowInverts() {
         #expect(SidebarItemState.focused.fill == .white)
         #expect(SidebarItemState.focused.labelColor == .black)
-        #expect(SidebarItemState.focused.usesAccentIcon == false)
     }
 
-    @Test("rest and selected carry the accent and differ only in their fill")
-    func restAndSelectedCarryTheAccent() {
-        #expect(SidebarItemState.rest.usesAccentIcon)
-        #expect(SidebarItemState.selected.usesAccentIcon)
-        #expect(SidebarItemState.rest.labelColor == .white)
-        #expect(SidebarItemState.selected.labelColor == .white)
-        // Focus goes WHITE here, so the resting family is restFill, never restFillStrong.
-        #expect(SidebarItemState.selected.fill == Color.Theme.restFill)
+    @Test("resting and selected rows use a system foreground")
+    func restAndSelectedUseSystemForeground() {
+        #expect(SidebarItemState.rest.labelColor == .primary)
+        #expect(SidebarItemState.selected.labelColor == .primary)
+        #expect(SidebarItemState.selected.fill == .primary.opacity(0.12))
         #expect(SidebarItemState.rest.fill == Color.clear)
     }
 }

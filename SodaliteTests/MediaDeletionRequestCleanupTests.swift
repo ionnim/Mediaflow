@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Removing a title from Radarr/Sonarr leaves its request standing, and Jellyseerr's availability
 /// sync only ever revisits *available* titles, so that leftover request reports a pipeline state

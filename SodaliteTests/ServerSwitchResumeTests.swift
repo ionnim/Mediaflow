@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// A server restored from iCloud arrives with its remembered profiles (tokens included) but with no
 /// session slot of its own: that slot is device-local and never syncs. Switching to such a server used

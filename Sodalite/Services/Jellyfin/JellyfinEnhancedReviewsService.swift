@@ -16,11 +16,13 @@ nonisolated struct JellyfinEnhancedReviewKey: Codable, Hashable, Sendable {
     }
 }
 
-nonisolated struct JellyfinEnhancedReview: Decodable, Equatable, Sendable {
+nonisolated struct JellyfinEnhancedReview: Decodable, Equatable, Identifiable, Sendable {
     let userId: String
     let userName: String
     let content: String?
+    var id: String { userId }
     var score: Double? { rating.map { $0 * 2 } }
+    var date: Date? { createdAt.flatMap(ISODateParser.parse) ?? updatedAt.flatMap(ISODateParser.parse) }
 
     private let rating: Double?
     private let createdAt: String?
@@ -51,11 +53,13 @@ nonisolated struct JellyfinEnhancedPersonalRating: Codable, Identifiable, Sendab
     }
 }
 
-nonisolated struct JellyfinEnhancedActivityReview: Decodable, Sendable {
-    struct Title: Decodable, Hashable, Sendable {
+nonisolated struct JellyfinEnhancedActivityReview: Codable, Sendable {
+    struct Title: Codable, Hashable, Sendable {
         let id: String
         let name: String
         let type: String
+        let hasPrimaryImage: Bool?
+        let hasThumbImage: Bool?
 
         var supportsDetailNavigation: Bool { type == "Movie" || type == "Series" }
 
@@ -64,14 +68,17 @@ nonisolated struct JellyfinEnhancedActivityReview: Decodable, Sendable {
             id = try fields.value(String.self, "id")
             name = try fields.value(String.self, "name")
             type = try fields.value(String.self, "type")
+            hasPrimaryImage = try fields.optional(Bool.self, "hasPrimaryImage")
+            hasThumbImage = try fields.optional(Bool.self, "hasThumbImage")
         }
     }
 
     let title: Title
     let userID: String
     let userName: String
+    let userHasPrimaryImage: Bool?
     let content: String?
-    let date: Date
+    var date: Date { Date(timeIntervalSince1970: timestamp / 1_000) }
     var id: String { "\(userID)|\(title.id)|\(date.timeIntervalSince1970)" }
     var score: Double? { rating.map { $0 * 2 } }
 
@@ -81,7 +88,14 @@ nonisolated struct JellyfinEnhancedActivityReview: Decodable, Sendable {
 
     private let rating: Double?
     private let activityType: String
+    private let timestamp: Double
     fileprivate var isReview: Bool { activityType == "reviewed" }
+
+    private enum CodingKeys: String, CodingKey {
+        case title = "item"
+        case userID = "userId"
+        case userName, userHasPrimaryImage, content, timestamp, rating, activityType
+    }
 
     init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: ActivityField.self)
@@ -89,8 +103,9 @@ nonisolated struct JellyfinEnhancedActivityReview: Decodable, Sendable {
         title = try fields.value(Title.self, "item")
         userID = try fields.value(String.self, "userId")
         userName = try fields.value(String.self, "userName")
+        userHasPrimaryImage = try fields.optional(Bool.self, "userHasPrimaryImage")
         content = try fields.optional(String.self, "content")
-        date = Date(timeIntervalSince1970: try fields.value(Double.self, "timestamp") / 1_000)
+        timestamp = try fields.value(Double.self, "timestamp")
         rating = try fields.optional(Double.self, "rating")
     }
 }
@@ -200,13 +215,12 @@ final class JellyfinEnhancedReviewsService {
 
     /// Activity identifies recent candidates. Use the actual top-level review for the score:
     /// Enhanced can attach a season/episode review to the parent series in the activity feed.
-    func recentPersonalRatings(limit: Int? = nil) async throws -> [JellyfinEnhancedPersonalRating]? {
-        guard let activity = try await activityReviews() else { return nil }
+    func personalRatings(from activity: [JellyfinEnhancedActivityReview]) async throws -> [JellyfinEnhancedPersonalRating] {
         var seenIDs = Set<String>()
         let ids = activity.filter {
             $0.isBy(viewerID) && $0.title.supportsDetailNavigation
                 && seenIDs.insert(normalizedReviewID($0.title.id)).inserted
-        }.prefix(max(0, limit ?? activity.count)).map(\.title.id)
+        }.map(\.title.id)
         var itemsByID: [String: JellyfinItem] = [:]
         for start in stride(from: 0, to: ids.count, by: 50) {
             let page = Array(ids[start..<min(start + 50, ids.count)])

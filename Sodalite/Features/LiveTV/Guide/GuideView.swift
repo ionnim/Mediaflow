@@ -96,8 +96,7 @@ struct GuideView: View {
             }
     }
 
-    /// Hero and controls render in every state that has a channel list at all, so the chrome does
-    /// not jump when a filter empties the grid: only the canvas area swaps.
+    /// Keep guide controls available when filtering swaps the grid for an empty state.
     @ViewBuilder
     private var content: some View {
         if model.channels.isEmpty, let error = model.loadError {
@@ -110,9 +109,11 @@ struct GuideView: View {
             }
         } else {
             VStack(spacing: 0) {
+                #if os(tvOS)
                 GuideHeroView(program: model.heroProgram, channel: model.heroChannel,
                               metrics: model.metrics, tint: tint,
                               libraryChannel: model.heroChannel.flatMap { model.libraryChannel(for: $0.id) })
+                #endif
                 GuideControlsView(model: model, metrics: model.metrics, tint: tint,
                                   isFocusable: !chromeFocusSuppressed)
                 canvas
@@ -160,7 +161,11 @@ struct GuideView: View {
                     watchLive(LivePlaybackContext(channel: channel, program: program))
                 },
                 onToggleFavorite: { channel in
+                    #if os(tvOS)
+                    model.timers.toggleFavorite(channelID: channel.id)
+                    #else
                     if !channel.isLibraryChannel { model.timers.toggleFavorite(channelID: channel.id) }
+                    #endif
                 },
                 onGridFocused: onGridFocused)
             // Keep the top safe area so the grid starts below the tab bar.

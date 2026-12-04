@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#214: a Seerr backed by Plex answers /auth/jellyfin with HTTP 500 "Jellyfin login is
 /// disabled", so typed credentials have to reach /auth/local there.

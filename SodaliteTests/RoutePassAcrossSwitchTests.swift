@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Holds a probe until the test lets it go, then lets every later probe through at once.
 actor ProbeLatch {

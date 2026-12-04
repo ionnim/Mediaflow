@@ -181,6 +181,15 @@ extension HomeRowConfig {
     /// aggregated Collections row would pour all of them into one.
     static let perLibraryLatestTypes: Set<String> = ["movies", "tvshows", "boxsets"]
 
+    static func splitLatestLibraries(_ libraries: [JellyfinLibrary]) -> [JellyfinLibrary] {
+        let splitTypes = Set(
+            Dictionary(grouping: libraries) { $0.collectionType ?? "" }
+                .filter { $0.value.count > 1 }
+                .keys
+        )
+        return libraries.filter { splitTypes.contains($0.collectionType ?? "") }
+    }
+
     /// The aggregated row a per-library row splits its library out of.
     static func aggregatedLatestRow(forCollectionType collectionType: String?) -> HomeRowType? {
         switch collectionType {
@@ -210,12 +219,7 @@ extension HomeRowConfig {
             perLibraryLatestTypes.contains($0.collectionType ?? "")
         }
         let liveIDs = Set(latestLibs.map(\.id))
-        let splitTypes = Set(
-            Dictionary(grouping: latestLibs) { $0.collectionType ?? "" }
-                .filter { $0.value.count > 1 }
-                .keys
-        )
-        let splitLibs = latestLibs.filter { splitTypes.contains($0.collectionType ?? "") }
+        let splitLibs = splitLatestLibraries(latestLibs)
         let splitIDs = Set(splitLibs.map(\.id))
         let hadCollectionRows = stored.contains { $0.type == .libraryLatest && $0.collectionType == "boxsets" }
 
@@ -336,5 +340,133 @@ extension HomeRowConfig {
             order += 1
         }
         return applyingSplitDefault(result)
+    }
+}
+
+enum MobileHomeSection: Hashable, Sendable {
+    case row(HomeRowType)
+    case libraryLatest(String)
+    case requests, assistant, recommendedMovies, recentlyWatched
+
+    var id: String {
+        switch self {
+        case .row(let type): type.rawValue
+        case .libraryLatest(let id): "libraryLatest:\(id)"
+        case .requests: "requests"
+        case .assistant: "assistant"
+        case .recommendedMovies: "recommendedMovies"
+        case .recentlyWatched: "recentlyWatched"
+        }
+    }
+}
+
+/// Keeps the mobile Home's choices separate from the classic rows in the same profile.
+/// A classic row that happened to be enabled never makes a new shelf appear on a phone.
+struct MobileHomeLayout: Codable, Equatable, Sendable {
+    private struct Entry: Codable, Equatable, Sendable {
+        let id: String
+        let isEnabled: Bool
+    }
+
+    struct Option: Identifiable, Sendable {
+        let section: MobileHomeSection
+        var library: JellyfinLibrary? = nil
+        var isEnabled: Bool
+
+        var id: String { section.id }
+
+        /// Rows with their own UI (including the shared Search premieres and providers) load separately.
+        func fetchConfig(at index: Int) -> HomeRowConfig? {
+            switch section {
+            case .row(.upcoming), .row(.discoverProviders): nil
+            case .row(let type): HomeRowConfig(type: type, isEnabled: isEnabled, sortOrder: index)
+            case .libraryLatest(let id): HomeRowConfig(
+                type: .libraryLatest, isEnabled: isEnabled, sortOrder: index, libraryID: id,
+                libraryName: library?.name, collectionType: library?.collectionType
+            )
+            default: nil
+            }
+        }
+    }
+
+    private static let shownByDefault: [MobileHomeSection] = [
+        .row(.continueWatching), .requests, .row(.recentlyAdded), .assistant, .recommendedMovies, .recentlyWatched,
+    ]
+
+    private static let optionalRows: [HomeRowType] = [
+        .nextUp, .upcoming, .favorites, .latestShows, .recentlyReleasedMovies, .recentlyReleasedShows,
+        .discoverProviders, .genres, .topRatedMovies, .topRatedShows,
+    ]
+
+    private var entries: [Entry] = []
+
+    func options(libraries: [JellyfinLibrary]) -> [Option] {
+        let videoLibraries = libraries.filter { $0.collectionType == "movies" || $0.collectionType == "tvshows" }
+        let available = Self.shownByDefault.map { Option(section: $0, isEnabled: true) }
+            + Self.optionalRows.map { Option(section: .row($0), isEnabled: false) }
+            + HomeRowConfig.splitLatestLibraries(videoLibraries).map {
+                Option(section: .libraryLatest($0.id), library: $0, isEnabled: false)
+            }
+        var remaining = Dictionary(available.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var ordered = entries.compactMap { entry -> Option? in
+            guard var option = remaining.removeValue(forKey: entry.id) else { return nil }
+            option.isEnabled = entry.isEnabled
+            return option
+        }
+        ordered += available.compactMap { remaining.removeValue(forKey: $0.id) }
+        return ordered
+    }
+
+    mutating func update(_ options: [Option]) {
+        let updated = options.map { Entry(id: $0.id, isEnabled: $0.isEnabled) }
+        let ids = Set(updated.map(\.id))
+        // A temporarily hidden or unreachable library keeps the user's choice.
+        entries = updated + entries.filter { !ids.contains($0.id) }
+    }
+
+    mutating func moveEnabledSections(
+        from source: IndexSet, to destination: Int, visibleIDs: [String], libraries: [JellyfinLibrary]
+    ) -> Bool {
+        let options = self.options(libraries: libraries)
+        let movable = Set(visibleIDs)
+        let currentOrder = options.filter { $0.isEnabled && movable.contains($0.id) }.map(\.id)
+        // The indices belong to the visible list, which can change if libraries refresh.
+        guard currentOrder == visibleIDs, let last = source.last, last < currentOrder.count,
+              (0...currentOrder.count).contains(destination) else { return false }
+
+        var reordered = currentOrder
+        reordered.move(fromOffsets: source, toOffset: destination)
+        guard reordered != currentOrder else { return false }
+
+        // Permute the dragged sections within their slots so hidden or unavailable rows keep their places.
+        let storedIDs = Set(entries.map(\.id))
+        let newEntries = options.filter { !storedIDs.contains($0.id) }
+            .map { Entry(id: $0.id, isEnabled: $0.isEnabled) }
+        var next = reordered.makeIterator()
+        entries = (entries + newEntries).map { entry in
+            guard movable.contains(entry.id), let id = next.next() else { return entry }
+            return Entry(id: id, isEnabled: entry.isEnabled)
+        }
+        return true
+    }
+
+    private static func key(_ scope: String) -> String { "mobileHomeLayout.\(scope)" }
+
+    static func load(scope: String) -> Self {
+        guard let data = rawData(scope: scope), let layout = try? JSONDecoder().decode(Self.self, from: data) else {
+            return Self()
+        }
+        return layout
+    }
+
+    func save(scope: String) {
+        guard let data = try? JSONEncoder().encode(self) else { return }
+        Self.setRawData(data, scope: scope)
+    }
+
+    static func rawData(scope: String) -> Data? { UserDefaults.standard.data(forKey: key(scope)) }
+
+    static func setRawData(_ data: Data, scope: String) {
+        UserDefaults.standard.set(data, forKey: key(scope))
     }
 }

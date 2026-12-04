@@ -1,6 +1,6 @@
 import Testing
 import SwiftUI
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Characterizes the `episodeLabel` cascade: episode title > series name > bare S/E > nil.
 @MainActor

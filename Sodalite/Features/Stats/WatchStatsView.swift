@@ -9,16 +9,7 @@ struct WatchStatsView: View {
     @State private var selectedItem: JellyfinItem?
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 40) {
-                Text("stats.title")
-                    .font(.title2)
-                    .fontWeight(.bold)
-                    .frame(maxWidth: .infinity)
-                content
-            }
-            .screenContentInset()
-        }
+        page
         .detailDestination(item: $selectedItem) { item in
             DetailRouterView(item: item)
         }
@@ -45,17 +36,46 @@ struct WatchStatsView: View {
     }
 
     @ViewBuilder
+    private var page: some View {
+        #if os(iOS)
+        MobileSettingsForm(title: "settings.stats.title") {
+            content
+        }
+        #else
+        ScrollView {
+            VStack(alignment: .leading, spacing: 40) {
+                Text("stats.title")
+                    .font(.title2)
+                    .fontWeight(.bold)
+                    .frame(maxWidth: .infinity)
+                content
+            }
+            .screenContentInset()
+        }
+        #endif
+    }
+
+    @ViewBuilder
     private var content: some View {
         if let vm = viewModel, let stats = vm.stats {
             if stats.isEmpty {
                 emptyState
+                #if os(iOS)
+                    .mobileSettingsRow()
+                #endif
             } else {
                 statsContent(vm: vm, stats: stats)
             }
         } else if let message = viewModel?.errorMessage {
             errorState(message: message)
+            #if os(iOS)
+                .mobileSettingsRow()
+            #endif
         } else {
             loadingState
+            #if os(iOS)
+                .mobileSettingsRow()
+            #endif
         }
     }
 
@@ -101,7 +121,29 @@ struct WatchStatsView: View {
 
     // MARK: - Content
 
+    @ViewBuilder
     private func statsContent(vm: WatchStatsViewModel, stats: WatchStats) -> some View {
+        #if os(iOS)
+        Section {
+            watchTimeHeadline(stats).mobileSettingsRow()
+            countGrid(stats).mobileSettingsRow()
+        }
+        if !stats.topGenres.isEmpty {
+            Section { topGenres(stats).mobileSettingsRow() }
+        }
+        if !stats.mostRewatched.isEmpty {
+            Section {
+                itemRail(title: "stats.mostRewatched", items: stats.mostRewatched, vm: vm)
+                    .mobileSettingsRow()
+            }
+        }
+        if !stats.recentlyWatched.isEmpty {
+            Section {
+                itemRail(title: "stats.recentlyWatched", items: stats.recentlyWatched, vm: vm)
+                    .mobileSettingsRow()
+            }
+        }
+        #else
         VStack(alignment: .leading, spacing: 48) {
             watchTimeHeadline(stats)
             countGrid(stats)
@@ -113,6 +155,7 @@ struct WatchStatsView: View {
                 itemRail(title: "stats.recentlyWatched", items: stats.recentlyWatched, vm: vm)
             }
         }
+        #endif
     }
 
     private func watchTimeHeadline(_ stats: WatchStats) -> some View {

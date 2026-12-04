@@ -1,6 +1,6 @@
 import CoreGraphics
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The tab switch in both tvOS shells: a page leaves towards the side its tab sits on and the new
 /// one arrives from the other. Got backwards, every switch reads as moving against the bar.

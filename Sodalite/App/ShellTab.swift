@@ -34,6 +34,13 @@ enum ShellTab: Hashable, Sendable {
         if case .app(let tab) = self { tab } else { nil }
     }
 
+    var accessibilityIdentifier: String {
+        switch self {
+        case .app(let tab): tab.rawValue
+        case .library(let library): "library:\(library.originKey)"
+        }
+    }
+
     var systemImage: String {
         switch self {
         case .app(let tab): tab.systemImage

@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 @Suite("Appearance surface structure")
 struct AppearanceSurfaceStructureTests {
@@ -145,8 +145,10 @@ struct AppearanceSurfaceStructureTests {
         let source = try sourceFile(
             "Sodalite/Features/Settings/DualURLEditSheet.swift"
         )
+        let form = try sourceFile("Sodalite/Platforms/iOS/MobileSettingsRoot.swift")
         #expect(source.contains("ThemeNavigationStack {"))
-        #expect(source.contains(".scrollContentBackground(.hidden)"))
+        #expect(source.contains("MobileSettingsForm(title: title)"))
+        #expect(form.contains(".scrollContentBackground(.hidden)"))
         #expect(source.contains(".themedPresentationBackground()"))
     }
 
@@ -178,7 +180,8 @@ struct AppearanceSurfaceStructureTests {
         let launchPicker = try sourceFile("Sodalite/Features/Auth/LaunchProfilePickerView.swift")
         let switchSheet = try sourceFile("Sodalite/Features/Auth/ServerSwitchSheet.swift")
 
-        #expect(router.contains("context: .reprompt"))
+        #expect(router.contains("context: .chooser"))
+        #expect(router.contains("context: .switchServer"))
         #expect(router.contains(".themedPresentationBackground()"))
         #expect(launchPicker.contains("ServerDiscoveryView(addMode: true)"))
         #expect(launchPicker.contains(".themedPresentationBackground()"))

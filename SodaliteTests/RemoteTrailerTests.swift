@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#195. Jellyfin's `RemoteTrailers` come from TMDB as YouTube links, and the embed page
 /// interpolates the id it is handed, so the parser is both the feature's gate and its input check.

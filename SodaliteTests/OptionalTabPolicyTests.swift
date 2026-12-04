@@ -1,5 +1,5 @@
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#141: finishing "Add another profile" rebuilt the tvOS tab list twice, which throws the
 /// Settings tab's navigation stack away (device-verified in Sodalite#62) and left the reporter on
@@ -36,18 +36,19 @@ struct OptionalTabPolicyTests {
         return published
     }
 
-    private let full: [AppTab] = [.home, .liveTV, .music, .catalog, .search, .settings]
+    private let base: [AppTab] = [.home, .mediaLibrary, .catalog, .liveTV, .search, .settings]
+    private let full: [AppTab] = [.home, .mediaLibrary, .catalog, .liveTV, .music, .search, .settings]
 
     // MARK: - The assembled sets
 
     @Test("the base set is every tab that does not depend on a server probe")
     func baseSet() {
-        #expect(AppTab.baseTabs == [.home, .liveTV, .catalog, .search, .settings])
+        #expect(AppTab.baseTabs == base)
     }
 
-    @Test("Live TV sits after Home, Music after Live TV and before Catalog")
+    @Test("The Apple TV keeps the iPad order and inserts Music before Search")
     func probedOrder() {
-        #expect(AppTab.probedTabs(hasMusic: false) == [.home, .liveTV, .catalog, .search, .settings])
+        #expect(AppTab.probedTabs(hasMusic: false) == base)
         #expect(AppTab.probedTabs(hasMusic: true) == full)
     }
 
@@ -75,7 +76,7 @@ struct OptionalTabPolicyTests {
             activeServerID: "server-a",
             hasMusic: false
         )
-        #expect(published == [[.home, .liveTV, .catalog, .search, .settings]])
+        #expect(published == [base])
     }
 
     @Test("a login that landed on another server drops the stale tabs before probing")

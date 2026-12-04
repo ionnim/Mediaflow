@@ -1,5 +1,5 @@
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 // Not #if os(iOS): the SodaliteTests target builds for tvOS, so an iOS-guarded test never runs.
 // PlayerLockProgress is a pure, cross-platform helper (Sodalite/Player/), so these tests run on tvOS.

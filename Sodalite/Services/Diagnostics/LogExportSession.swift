@@ -124,8 +124,8 @@ nonisolated struct LogExportSession: Sendable {
     /// Two names because they are two different files, and a reporter who downloads the one after
     /// reading the other must be able to tell them apart (Sodalite#164: both used to arrive as
     /// `sodalite-log.txt`, and the one the page offered to download was not the one it showed).
-    static let persistedLogName = "sodalite-persistent-log.txt"
-    static let sessionLogName = "sodalite-session-log.txt"
+    static let persistedLogName = "mediaflow-persistent-log.txt"
+    static let sessionLogName = "mediaflow-session-log.txt"
 
     var expiresAt: Date { capturedAt.addingTimeInterval(lifetime) }
 
@@ -164,7 +164,7 @@ nonisolated struct LogExportSession: Sendable {
     /// lines, which are English themselves.
     var document: String {
         let header = """
-        Sodalite \(environment.appVersion) (\(environment.build)) - \
+        \(AppBrand.displayName) \(environment.appVersion) (\(environment.build)) - \
         \(environment.systemName) \(environment.systemVersion) - \(environment.hardware)
         \(lines.count) lines captured \(LogTimestamp.stamp(capturedAt))
         """
@@ -178,7 +178,7 @@ nonisolated struct LogExportSession: Sendable {
     var persistedLogHeader: String? {
         guard let persistedLog else { return nil }
         return """
-        Sodalite \(environment.appVersion) (\(environment.build)) - \
+        \(AppBrand.displayName) \(environment.appVersion) (\(environment.build)) - \
         \(environment.systemName) \(environment.systemVersion) - \(environment.hardware)
         Persistent log, \(persistedLog.length) bytes, captured \(LogTimestamp.stamp(capturedAt))
         """

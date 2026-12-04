@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// A page where `LossyList` dropped an element is still a full page for the pagers (audit FR-DAT-1).
 @MainActor

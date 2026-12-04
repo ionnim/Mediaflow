@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#198: the Upcoming row's selection rules, its date handling and its two sources.
 @MainActor

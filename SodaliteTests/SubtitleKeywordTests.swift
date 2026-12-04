@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// One descriptor list and one bitmap predicate for the subtitle code. Audit 2026-11-17 PUI-R202, PCORE-R203.
 @MainActor

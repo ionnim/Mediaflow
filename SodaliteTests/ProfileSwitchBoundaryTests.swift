@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Audit 2026-09-25, SESSION-3 and SESSION-4. A same-server profile switch cancels nothing, so work
 /// that was started for profile A and comes back after the switch to B must see that A is no longer

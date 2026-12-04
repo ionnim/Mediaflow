@@ -1,7 +1,7 @@
 import Testing
 import Foundation
 import CoreGraphics
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The row the bottom edge cuts through fades out instead of ending in a hard chop. The first
 /// attempt was a gradient mask on the controller's view, which was invisible on the device: the

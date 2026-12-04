@@ -2,9 +2,7 @@ import SwiftUI
 import UIKit
 
 enum MobileSettingsAppearance {
-    static let background = Color(uiColor: UIColor { traits in
-        traits.userInterfaceStyle == .dark ? UIColor(white: 0.11, alpha: 1) : .systemGroupedBackground
-    })
+    static let background = Color.Theme.mobilePageBackground(light: .systemGroupedBackground)
     static let panel = Color(uiColor: UIColor { traits in
         traits.userInterfaceStyle == .dark ? UIColor(white: 0.17, alpha: 1) : .secondarySystemGroupedBackground
     })
@@ -18,9 +16,42 @@ extension EnvironmentValues {
 extension View {
     func mobileSettingsForm() -> some View {
         formStyle(.grouped)
-            .scrollContentBackground(.hidden)
+            .mobileSettingsAppearance()
+    }
+
+    func mobileSettingsAppearance() -> some View {
+        scrollContentBackground(.hidden)
             .background(MobileSettingsAppearance.background.ignoresSafeArea())
             .environment(\.usesGroupedSettingsControls, true)
+            .environment(\.usesMobileSettingsAppearance, true)
+            .tint(.primary)
+    }
+
+    func mobileSettingsRow() -> some View {
+        listRowBackground(MobileSettingsAppearance.panel)
+    }
+
+    func mobileSettingsPanel() -> some View {
+        background(MobileSettingsAppearance.panel, in: .rect(cornerRadius: 24))
+    }
+
+    func mobileSettingsSwitch() -> some View {
+        toggleStyle(.switch).tint(.green)
+    }
+
+    func mobileSettingsTitle(_ title: LocalizedStringKey) -> some View {
+        navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+struct MobileSettingsForm<Content: View>: View {
+    let title: LocalizedStringKey
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        Form(content: content)
+            .mobileSettingsForm()
+            .mobileSettingsTitle(title)
     }
 }
 
@@ -40,12 +71,30 @@ struct MobileSettingsControl<Control: View>: View {
             if valueScope == .device { DeviceScopeMark() }
         }
         .padding(.vertical, 6)
-        .listRowBackground(MobileSettingsAppearance.panel)
+        .mobileSettingsRow()
+    }
+}
+
+struct MobileSettingsAction: View {
+    let icon: String
+    let title: LocalizedStringKey
+    let subtitle: LocalizedStringKey
+    var role: ButtonRole? = nil
+    let action: () -> Void
+
+    var body: some View {
+        MobileSettingsControl(subtitle: subtitle) {
+            Button(role: role, action: action) {
+                Label(title, systemImage: icon)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+        }
     }
 }
 
 enum MobileSettingsPage: Hashable {
-    case account, profiles, appearance, shelves, tabs, parental, administration
+    case account, profiles, appearance, shelves, assistant, library, tabs, parental, administration
     case playback, subtitles, playerControls, downloads, storage
     case servers, seerr, cloud
     case statistics, changelog, licenses, diagnostics
@@ -55,12 +104,14 @@ enum MobileSettingsPage: Hashable {
         case .account: "settings.mobile.profile.mine"
         case .profiles: "settings.mobile.profile.manage"
         case .appearance: "settings.appearance.title"
-        case .shelves: "settings.mobile.library.customize"
+        case .shelves: "settings.mobile.home.title"
+        case .assistant: "settings.assistant.title"
+        case .library: "settings.mobile.library.customize"
         case .tabs: "settings.tabs.title"
         case .parental: "settings.parental.title"
         case .administration: "settings.mobile.administration"
         case .playback: "settings.playback.title"
-        case .subtitles: "settings.mobile.subtitles"
+        case .subtitles: "player.subtitles"
         case .playerControls: "settings.playerControls.title"
         case .downloads: "settings.downloads.title"
         case .storage: "settings.mobile.storage"
@@ -74,27 +125,29 @@ enum MobileSettingsPage: Hashable {
         }
     }
 
-    var icon: String {
+    var icon: (symbol: String, tint: Color) {
         switch self {
-        case .account: "person.crop.circle"
-        case .profiles: "person.2.fill"
-        case .appearance: "sun.max"
-        case .shelves: "square.grid.2x2"
-        case .tabs: "rectangle.3.group"
-        case .parental: "lock.shield"
-        case .administration: "shield.lefthalf.filled"
-        case .playback: "play.circle"
-        case .subtitles: "captions.bubble"
-        case .playerControls: "slider.horizontal.3"
-        case .downloads: "arrow.down.circle"
-        case .storage: "internaldrive"
-        case .servers: "server.rack"
-        case .seerr: "tray.and.arrow.down"
-        case .cloud: "icloud"
-        case .statistics: "chart.bar.xaxis"
-        case .changelog: "sparkles"
-        case .licenses: "doc.text"
-        case .diagnostics: "stethoscope"
+        case .account: ("person.crop.circle", .blue)
+        case .profiles: ("person.2.fill", .blue)
+        case .appearance: ("sun.max.fill", .orange)
+        case .shelves: ("square.grid.2x2.fill", .blue)
+        case .assistant: ("sparkles", .purple)
+        case .library: ("rectangle.stack.fill", .blue)
+        case .tabs: ("rectangle.3.group.fill", .indigo)
+        case .parental: ("lock.shield.fill", .red)
+        case .administration: ("shield.lefthalf.filled", .red)
+        case .playback: ("play.circle.fill", .purple)
+        case .subtitles: ("captions.bubble.fill", .cyan)
+        case .playerControls: ("slider.horizontal.3", .purple)
+        case .downloads: ("arrow.down.circle.fill", .indigo)
+        case .storage: ("internaldrive.fill", .gray)
+        case .servers: ("server.rack", .teal)
+        case .seerr: ("tray.and.arrow.down.fill", .orange)
+        case .cloud: ("icloud.fill", .blue)
+        case .statistics: ("chart.bar.xaxis", .teal)
+        case .changelog: ("sparkles", .blue)
+        case .licenses: ("doc.text.fill", .gray)
+        case .diagnostics: ("stethoscope", .gray)
         }
     }
 
@@ -197,7 +250,7 @@ struct MobileSettingsRoot: View {
 
     private var groups: [(title: LocalizedStringKey, pages: [MobileSettingsPage])] {
         [
-            ("settings.mobile.personalization", [.appearance, .shelves, .tabs]
+            ("settings.mobile.personalization", [.appearance, .shelves, .assistant, .library, .tabs]
                 + (canManageRequests ? [.administration] : []) + [.parental]),
             ("tab.settings", [.playback, .subtitles, .playerControls, .downloads, .storage]),
             ("settings.mobile.services", [.servers, .seerr, .cloud]),
@@ -248,7 +301,7 @@ struct MobileSettingsRoot: View {
                 if pages.last == .diagnostics, !version.isEmpty {
                     Divider().padding(.leading, 59).padding(.trailing, 16)
                     HStack(spacing: 12) {
-                        icon("info.circle")
+                        icon("info.circle.fill", tint: .gray)
                         Text("settings.about.version")
                         Spacer()
                         Text(verbatim: version).foregroundStyle(.secondary)
@@ -257,7 +310,7 @@ struct MobileSettingsRoot: View {
                     .frame(minHeight: 56)
                 }
             }
-            .background(MobileSettingsAppearance.panel, in: .rect(cornerRadius: 24))
+            .mobileSettingsPanel()
         }
     }
 
@@ -271,7 +324,7 @@ struct MobileSettingsRoot: View {
                         Text("settings.mobile.profile.summary").font(.subheadline).foregroundStyle(.secondary)
                     }
                 } else {
-                    icon(page.icon)
+                    icon(page.icon.symbol, tint: page.icon.tint)
                     Text(page.title)
                 }
                 Spacer(minLength: 8)
@@ -285,11 +338,11 @@ struct MobileSettingsRoot: View {
         .buttonStyle(.plain)
     }
 
-    private func icon(_ symbol: String) -> some View {
+    private func icon(_ symbol: String, tint: Color) -> some View {
         Image(systemName: symbol).font(.body.weight(.semibold))
-            .foregroundStyle(.primary)
+            .foregroundStyle(.white)
             .frame(width: 32, height: 32)
-            .background(.primary.opacity(0.06), in: .rect(cornerRadius: 8))
+            .background(tint.gradient, in: .rect(cornerRadius: 8))
             .accessibilityHidden(true)
     }
 
@@ -328,9 +381,11 @@ struct MobileSettingsRoot: View {
         case .profiles: ProfileSettingsView()
         case .appearance: AppearanceSettingsView()
         case .shelves: HomeCustomizeView()
+        case .assistant: AssistantModelSettingsView()
+        case .library: HomeCustomizeView(librariesOnly: true)
         case .tabs: TabVisibilitySettingsView()
         case .parental: ParentalControlsSettingsView()
-        case .administration: MobileRequestAdministration()
+        case .administration: RequestAdministrationSettingsView()
         case .playback: PlaybackSettingsView()
         case .subtitles: PlaybackSettingsView(subtitlesOnly: true)
         case .playerControls: PlayerControlsSettingsView()
@@ -347,7 +402,7 @@ struct MobileSettingsRoot: View {
     }
 
     private var account: some View {
-        Form {
+        MobileSettingsForm(title: "settings.mobile.profile.mine") {
             Section {
                 HStack(spacing: 14) {
                     avatar(diameter: 60)
@@ -358,49 +413,24 @@ struct MobileSettingsRoot: View {
                         }
                     }
                 }
+                .mobileSettingsRow()
                 if let server = appState.activeServer {
                     if let version = server.version {
                         LabeledContent("settings.about.serverVersion", value: version)
+                            .mobileSettingsRow()
                     }
                     if let host = server.url.host {
                         LabeledContent("settings.about.serverAddress", value: host)
+                            .mobileSettingsRow()
                     }
                 }
             }
             Section {
                 Button("settings.logout", role: .destructive, action: onLogout)
+                    .mobileSettingsRow()
                 Button("settings.reset.button", role: .destructive, action: onReset).disabled(isResetting)
+                    .mobileSettingsRow()
             }
-        }
-        .mobileSettingsForm()
-        .navigationTitle("settings.mobile.profile.mine")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-private struct MobileRequestAdministration: View {
-    @Environment(\.appState) private var appState
-    @Environment(\.dependencies) private var dependencies
-    @State private var model: CatalogViewModel?
-
-    var body: some View {
-        Group {
-            if let model, appState.activeSeerrUser?.canManageRequests == true {
-                CatalogAllRequestsView(viewModel: model)
-            } else {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-        }
-        .navigationTitle("settings.mobile.administration")
-        .navigationBarTitleDisplayMode(.inline)
-        .task(id: appState.activeSeerrUser?.id) {
-            guard appState.activeSeerrUser?.canManageRequests == true else { model = nil; return }
-            let viewModel = CatalogViewModel(discoverService: dependencies.seerrDiscoverService,
-                                            requestService: dependencies.seerrRequestService,
-                                            mediaService: dependencies.seerrMediaService)
-            model = viewModel
-            await viewModel.loadAllRequests()
-            await viewModel.refreshAllRequestsCounts()
         }
     }
 }

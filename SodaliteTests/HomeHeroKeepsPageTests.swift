@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Closing a detail page can refetch Home. In Favorites mode that reshuffled the banner, and any new
 /// list sent it to its first page, so the viewer came back to another title with focus on its Play

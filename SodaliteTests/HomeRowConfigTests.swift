@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// A fresh install and the Customize "Reset to default" button must land on the same home page.
 /// Both used to diverge on multi-library servers because only reconciliation applied the
@@ -10,6 +10,81 @@ import Foundation
 struct HomeRowConfigTests {
     private func library(_ id: String, _ name: String, _ type: String) -> JellyfinLibrary {
         JellyfinLibrary(id: id, name: name, collectionType: type, imageTags: nil)
+    }
+
+    @Test func mobileHomeDefaultsAndAvailableSectionsMatchTheMobilePage() {
+        let libraries = [
+            library("m1", "Movies", "movies"), library("m2", "More movies", "movies"),
+            library("c1", "Collections", "boxsets"), library("c2", "More collections", "boxsets"),
+        ]
+        let options = MobileHomeLayout().options(libraries: libraries)
+        #expect(options.filter(\.isEnabled).map(\.section) == [
+            .row(.continueWatching), .requests, .row(.recentlyAdded), .assistant, .recommendedMovies, .recentlyWatched,
+        ])
+        let sections = Set(options.map(\.section))
+        #expect(sections.isDisjoint(with: [
+            .row(.myMedia), .row(.favoriteEpisodes), .row(.collections), .row(.playlists),
+            .row(.allMovies), .row(.allSeries), .row(.latestMovies), .libraryLatest("c1"), .libraryLatest("c2"),
+        ]))
+        #expect(options.first { $0.section == .row(.favorites) }?.isEnabled == false)
+        #expect(options.first { $0.section == .row(.genres) }?.isEnabled == false)
+        #expect(options.first { $0.section == .row(.upcoming) }?.isEnabled == false)
+        #expect(options.first { $0.section == .libraryLatest("m1") }?.isEnabled == false)
+    }
+
+    @Test func aTemporarilyMissingLibraryRetainsItsMobileShelfChoice() throws {
+        let libraries = [library("t1", "Shows", "tvshows"), library("t2", "More shows", "tvshows")]
+        var layout = MobileHomeLayout()
+        var options = layout.options(libraries: libraries)
+        let row = try #require(options.firstIndex { $0.section == .libraryLatest("t1") })
+        options[row].isEnabled = true
+        layout.update(options)
+        layout.update(layout.options(libraries: []))
+
+        let restored = try #require(layout.options(libraries: libraries).first { $0.section == .libraryLatest("t1") })
+        #expect(restored.isEnabled)
+        #expect(restored.fetchConfig(at: 0)?.libraryID == "t1")
+    }
+
+    @Test func reorderingMobileSectionsPersistsAndKeepsHiddenDefaultsInPlace() {
+        var layout = MobileHomeLayout()
+        let initial = layout.options(libraries: [])
+        // Requests are hidden in Customize when the Catalog tab is disabled.
+        let visible = initial.filter { $0.isEnabled && $0.section != .requests }.map(\.id)
+        let moved = layout.moveEnabledSections(from: IndexSet(integer: 0), to: visible.count, visibleIDs: visible, libraries: [])
+        #expect(moved)
+
+        let scope = "mobile-reorder-\(UUID().uuidString)"
+        layout.save(scope: scope)
+        let restored = MobileHomeLayout.load(scope: scope).options(libraries: [])
+        #expect(restored.filter(\.isEnabled).map(\.section) == [
+            .row(.recentlyAdded), .requests, .assistant, .recommendedMovies, .recentlyWatched, .row(.continueWatching),
+        ])
+        #expect(restored.filter { !$0.isEnabled }.map(\.id) == initial.filter { !$0.isEnabled }.map(\.id))
+    }
+
+    @Test func reorderingMobileSectionsKeepsTemporarilyUnavailableLibraryInPlace() throws {
+        let libraries = [library("t1", "Shows", "tvshows"), library("t2", "More shows", "tvshows")]
+        var layout = MobileHomeLayout()
+        var options = layout.options(libraries: libraries)
+        let index = try #require(options.firstIndex { $0.section == .libraryLatest("t1") })
+        var hidden = options.remove(at: index)
+        hidden.isEnabled = true
+        options.insert(hidden, at: 1)
+        layout.update(options)
+
+        let visible = layout.options(libraries: []).filter(\.isEnabled).map(\.id)
+        let moved = layout.moveEnabledSections(from: IndexSet(integer: 2), to: 0, visibleIDs: visible, libraries: [])
+        #expect(moved)
+        let restored = layout.options(libraries: libraries).filter(\.isEnabled).map(\.section)
+        #expect(Array(restored.prefix(4)) == [.row(.recentlyAdded), .libraryLatest("t1"), .row(.continueWatching), .requests])
+    }
+
+    @Test func mobileCarouselFallsBackFromPreviouslyStoredOffMode() {
+        let scope = "mobile-carousel-\(UUID().uuidString)"
+        HomeHeroMode.setStored(.off, scope: scope)
+        #expect(HomeHeroMode.stored(scope: scope, mobile: true) == .default)
+        #expect(HomeHeroMode.stored(scope: scope) == .off)
     }
 
     /// Reconciling the fresh-install default against a multi-library server must equal what

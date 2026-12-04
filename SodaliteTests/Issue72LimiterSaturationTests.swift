@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Sodalite
+@testable import Mediaflow
 
 /// Sodalite#72, the measurement the issue asks for before a fix is chosen: "how often the limiter
 /// is actually saturated at the moment of a tap".

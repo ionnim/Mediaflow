@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Sodalite
+@testable import Mediaflow
 
 /// The gate exists because Jellyfin keys an open live stream by channel: an open that overtakes our
 /// own close of that channel orphans a tuner (or the close lands on the stream that is now playing).
