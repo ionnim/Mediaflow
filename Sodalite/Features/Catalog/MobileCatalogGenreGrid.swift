@@ -1,5 +1,6 @@
 import SwiftUI
 
+#if os(iOS) || os(tvOS)
 struct MobileCatalogGenreGrid: View {
     let genres: [SeerrGenreSlide]
     let isMovie: Bool
@@ -113,6 +114,8 @@ private struct MobileCatalogGenreTile: View {
             }
     }
 }
+
+#endif
 
 struct MobileGenreTile: View {
     let title: String
