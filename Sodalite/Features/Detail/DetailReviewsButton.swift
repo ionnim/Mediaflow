@@ -1,7 +1,5 @@
 #if os(iOS) || os(tvOS)
-#if os(iOS)
 import CoreText
-#endif
 import SwiftUI
 
 extension EnvironmentValues {
@@ -70,32 +68,78 @@ struct DetailReviewsButton: View {
     var afterPlayback: Binding<RatingPrompt?> = .constant(nil)
     var artworkGlass: ArtworkGlassStyle? = nil
     var onDismiss: (() -> Void)? = nil
+    #if os(tvOS)
+    var legacyRating: Double? = nil
+    var onLegacyRating: ((RatingPrompt) -> Void)? = nil
+    #endif
 
     var body: some View {
         if item.type == .movie || item.type == .series {
             if let model {
-                EnhancedReviewButton(model: model, afterPlayback: afterPlayback, item: item,
-                                     artworkGlass: artworkGlass, onDismiss: onDismiss)
-                    .id(ObjectIdentifier(model))
+                #if os(tvOS)
+                if case .unavailable = model.phase, let onLegacyRating {
+                    legacyRatingButton(onLegacyRating)
+                } else {
+                    enhancedReviewButton(model)
+                }
+                #else
+                enhancedReviewButton(model)
+                #endif
             } else if !hasFullDetail || JellyfinEnhancedReviewKey(item) != nil {
                 // Library rows can arrive without ProviderIds.
                 GlassActionButton(title: "reviews.title", systemImage: "star",
                                   isLoading: true, artworkGlass: artworkGlass, action: {})
             } else {
-                let rating = item.userData?.rating
-                GlassActionButton(title: "reviews.title", systemImage: rating == nil ? "star" : "star.fill",
-                                  artworkGlass: artworkGlass, symbolColor: rating != nil ? .yellow : nil) {
-                    isShowingMissingMatch = true
+                #if os(tvOS)
+                if let onLegacyRating {
+                    legacyRatingButton(onLegacyRating)
+                } else {
+                    missingMatchButton
                 }
-                .accessibilityValue(rating.map(RatingPickerSheet.label) ?? "")
-                .alert("reviews.title", isPresented: $isShowingMissingMatch) {
-                    Button("common.done", role: .cancel) {}
-                } message: {
-                    Text("reviews.missingTmdb")
-                }
+                #else
+                missingMatchButton
+                #endif
             }
         }
     }
+
+    private func enhancedReviewButton(_ model: DetailReviewsModel) -> some View {
+        EnhancedReviewButton(model: model, afterPlayback: afterPlayback, item: item,
+                             artworkGlass: artworkGlass, onDismiss: onDismiss)
+            .id(ObjectIdentifier(model))
+    }
+
+    private var missingMatchButton: some View {
+        let rating = item.userData?.rating
+        return GlassActionButton(title: "reviews.title", systemImage: rating == nil ? "star" : "star.fill",
+                                 artworkGlass: artworkGlass, symbolColor: rating != nil ? .yellow : nil) {
+            isShowingMissingMatch = true
+        }
+        .accessibilityValue(rating.map(RatingPickerSheet.label) ?? "")
+        .alert("reviews.title", isPresented: $isShowingMissingMatch) {
+            Button("common.done", role: .cancel) {}
+        } message: {
+            Text("reviews.missingTmdb")
+        }
+    }
+
+    #if os(tvOS)
+    private func legacyRatingButton(_ action: @escaping (RatingPrompt) -> Void) -> some View {
+        let rating = legacyRating
+        return GlassActionButton(title: rating == nil ? "detail.rate" : "detail.rating",
+                                 systemImage: rating == nil ? "star" : "star.fill",
+                                 subtitle: rating.map(RatingPickerSheet.label), artworkGlass: artworkGlass,
+                                 symbolColor: rating != nil ? .yellow : nil) {
+            action(RatingPrompt(itemID: item.id))
+        }
+        .accessibilityValue(rating.map(RatingPickerSheet.label) ?? "")
+        .onChange(of: afterPlayback.wrappedValue?.id, initial: true) { _, _ in
+            guard let prompt = afterPlayback.wrappedValue, prompt.itemID == item.id else { return }
+            afterPlayback.wrappedValue = nil
+            if rating == nil { action(prompt) }
+        }
+    }
+    #endif
 }
 
 private struct EnhancedReviewButton: View {
@@ -214,7 +258,6 @@ final class DetailReviewsModel {
         let cached = session.cachedReviewRatings(for: profile)
         if let cached {
             showComparisons(cached)
-            if !refresh, cached.isFresh { return }
         } else {
             comparisons = .loading
         }
@@ -286,9 +329,7 @@ private struct DetailReviewsSheet: View {
     @State private var awaitingSavedReview = false
     @State private var reviewToDelete: JellyfinEnhancedReview?
     @State private var confirmDeletion = false
-    #if os(iOS)
     @State private var isRatingLightOn = false
-    #endif
     @FocusState private var isReviewTextFocused: Bool
 
     let model: DetailReviewsModel
@@ -346,14 +387,8 @@ private struct DetailReviewsSheet: View {
         }
         #if os(iOS)
         .background {
-            ReviewRatingIllumination(level: draft.score ?? 0)
-                .ignoresSafeArea()
-                .opacity(isRatingLightOn ? 1 : 0)
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.65), value: isRatingLightOn)
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.34), value: draft.score)
+            ratingLight.ignoresSafeArea()
         }
-        .onAppear { isRatingLightOn = true }
-        .preferredColorScheme(.dark)
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
         .presentationBackground {
@@ -366,7 +401,12 @@ private struct DetailReviewsSheet: View {
         }
         #else
         .frame(maxWidth: 1250)
+        .background {
+            ratingLight.clipShape(.rect(cornerRadius: 28))
+        }
         #endif
+        .onAppear { isRatingLightOn = true }
+        .preferredColorScheme(.dark)
         .task { await model.refresh() }
         .task(id: model.hasReviewPanel) {
             guard model.hasReviewPanel else { return }
@@ -390,6 +430,13 @@ private struct DetailReviewsSheet: View {
         } message: { _ in
             Text("reviews.delete.message")
         }
+    }
+
+    private var ratingLight: some View {
+        ReviewRatingIllumination(level: draft.score ?? 0)
+            .opacity(isRatingLightOn ? 1 : 0)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.65), value: isRatingLightOn)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.34), value: draft.score)
     }
 
     private var header: some View {
@@ -753,15 +800,20 @@ private struct DetailReviewsSheet: View {
     }
 }
 
-#if os(iOS)
 private struct ReviewRatingPicker: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.isEnabled) private var isEnabled
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @ScaledMetric(relativeTo: .title) private var figureHeight: CGFloat = 216
     @GestureState private var dragFraction: Double?
     @State private var feedbackCount = 0
+    #else
+    @ScaledMetric(relativeTo: .title) private var figureHeight: CGFloat = 200
+    @FocusState private var isScoreFocused: Bool
+    @State private var showsScores = false
+    #endif
 
     @Binding var score: Double?
     let originalScore: Double?
@@ -797,8 +849,12 @@ private struct ReviewRatingPicker: View {
 
             slider
         }
+        #if os(tvOS)
+        .defaultFocus($isScoreFocused, true)
+        #endif
     }
 
+    #if os(iOS)
     private var slider: some View {
         let options = choices
         let selected = options.firstIndex(of: score) ?? 0
@@ -879,11 +935,104 @@ private struct ReviewRatingPicker: View {
     private func trackFraction(at x: CGFloat, inset: CGFloat, travel: CGFloat) -> Double {
         Double(min(1, max(0, (x - inset) / travel)))
     }
+    #else
+    private var slider: some View {
+        let options = choices
+        let selected = options.firstIndex(of: score) ?? 0
+        let last = options.count - 1
+        return Button {
+            showsScores = true
+        } label: {
+            HStack(spacing: 18) {
+                sliderArrow("chevron.left", enabled: selected > 0)
+                VStack(spacing: 5) {
+                    GeometryReader { geometry in
+                        let trackHeight: CGFloat = 42
+                        let thumbDiameter: CGFloat = 34
+                        let inset = trackHeight / 2
+                        let travel = max(1, geometry.size.width - inset * 2)
+                        let thumbX = inset + CGFloat(selected) / CGFloat(last) * travel
+
+                        ZStack(alignment: .leading) {
+                            Capsule()
+                                .fill(.black.opacity(reduceTransparency ? 0.40 : 0.20))
+                                .overlay { Capsule().strokeBorder(.white.opacity(0.10)) }
+                                .focusStroke(Capsule(), isFocused: isScoreFocused)
+
+                            Circle()
+                                .fill(.white.opacity(reduceTransparency ? 1 : 0.90))
+                                .frame(width: thumbDiameter, height: thumbDiameter)
+                                .glassEffect(reduceTransparency ? .identity : .clear, in: .circle)
+                                .offset(x: thumbX - thumbDiameter / 2)
+                                .animation(reduceMotion ? nil : .smooth(duration: 0.18), value: selected)
+                        }
+                    }
+                    .frame(height: 42)
+
+                    HStack {
+                        Text(verbatim: "–")
+                        Spacer()
+                        Text(10, format: .number)
+                    }
+                    .font(.caption.monospacedDigit().weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 12)
+                }
+                sliderArrow("chevron.right", enabled: selected < last)
+            }
+            .padding(.horizontal, 20)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(BareButtonStyle())
+        .focused($isScoreFocused)
+        .onMoveCommand { direction in
+            switch direction {
+            case .left: select(selected - 1, from: options)
+            case .right: select(selected + 1, from: options)
+            default: break
+            }
+        }
+        .accessibilityLabel(Text("rating.title"))
+        .accessibilityValue(Text(score.map(RatingPickerSheet.label) ?? String(localized: "rating.none")))
+        .accessibilityIdentifier("reviews.score")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: select(selected + 1, from: options)
+            case .decrement: select(selected - 1, from: options)
+            @unknown default: break
+            }
+        }
+        .menuPresentation(isPresented: $showsScores, onDismiss: { isScoreFocused = true }) {
+            CatalogPickerSheet(
+                title: LocalizedStringKey("rating.title"),
+                options: options.enumerated().map { index, value in
+                    .init(id: String(index), label: value.map(RatingPickerSheet.label) ?? String(localized: "rating.none"))
+                },
+                selectedID: String(selected),
+                onSelect: { id in
+                    if let index = Int(id) { select(index, from: options) }
+                    showsScores = false
+                },
+                onCancel: { showsScores = false }
+            )
+        }
+    }
+
+    private func sliderArrow(_ systemName: String, enabled: Bool) -> some View {
+        Image(systemName: systemName)
+            .font(.callout.weight(.semibold))
+            .foregroundStyle(.primary.opacity(enabled && isScoreFocused ? 0.9 : 0.28))
+            .padding(.bottom, 30)
+            .accessibilityHidden(true)
+    }
+    #endif
 
     private func select(_ index: Int, from options: [Double?]) {
         guard isEnabled, options.indices.contains(index), options[index] != score else { return }
         score = options[index]
+        #if os(iOS)
         feedbackCount &+= 1
+        #endif
     }
 }
 
@@ -1046,50 +1195,6 @@ private struct ReviewRatingDust: View {
         .allowsHitTesting(false)
     }
 }
-
-#else
-private struct ReviewRatingPicker: View {
-    @Binding var score: Double?
-    let originalScore: Double?
-
-    @FocusState private var focusedScore: Int?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 8) {
-                ForEach(JellyfinEnhancedReviewDraft.scores, id: \.self) { value in
-                    Button {
-                        score = Double(value)
-                    } label: {
-                        Image(systemName: Double(value) <= (score ?? 0) ? "star.fill" : "star")
-                            .font(.title3.weight(.semibold))
-                            .foregroundStyle(Double(value) <= (score ?? 0) ? Color.yellow : Color.primary)
-                            .frame(width: 40, height: 40)
-                    }
-                    .buttonStyle(.glass)
-                    .buttonBorderShape(.circle)
-                    .tint(.primary)
-                    .focused($focusedScore, equals: value)
-                    .accessibilityLabel(Text(RatingPickerSheet.label(Double(value))))
-                    .accessibilityAddTraits(score == Double(value) ? .isSelected : [])
-                }
-            }
-            .accessibilityIdentifier("reviews.score")
-
-            HStack(spacing: 20) {
-                Text(verbatim: score.map(RatingPickerSheet.label) ?? String(localized: "rating.none"))
-                    .font(.headline.monospacedDigit())
-                if score != nil {
-                    Button("rating.clear") { score = nil }
-                        .buttonStyle(.glass)
-                        .tint(.primary)
-                }
-            }
-        }
-        .onAppear { focusedScore = RatingPickerSheet.initialStar(for: originalScore) }
-    }
-}
-#endif
 
 private struct ReviewPoster: View {
     @Environment(\.dependencies) private var dependencies

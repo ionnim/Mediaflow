@@ -1,0 +1,6 @@
+#include "Mediaflow-iOS-Debug.xcconfig"
+
+MEDIAFLOW_TVOS_DEVELOPMENT_TEAM = $(MEDIAFLOW_IOS_DEVELOPMENT_TEAM)
+MEDIAFLOW_TVOS_BUNDLE_IDENTIFIER = com.ionnim.mediaflow
+
+#include? "Mediaflow-tvOS-Local.xcconfig"

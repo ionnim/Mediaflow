@@ -4,14 +4,15 @@ import SwiftUI
 /// Where focus can sit inside the top bar. The content's own focus stays the content's business.
 enum TopBarFocus: Hashable {
     case item(ShellTab)
+    case profile
 }
 
-/// One tab in the top bar: its icon always, its title only while it is the selected tab. The title
-/// opens and closes by width, the way the player's transport pills reveal theirs, so the bar breathes
-/// instead of jumping. Each item carries its own pill and fades it, the way the transport pills do.
+/// The main destinations use the iPad's text tabs. The compact bar keeps icons when there are
+/// more destinations, and reveals the name of the selected one.
 struct TopBarItem: View {
     let tab: ShellTab
     let isSelected: Bool
+    let showsTitle: Bool
     /// The bar holds focus, so the active item is the white focus pill rather than the resting one.
     let barIsFocused: Bool
     @FocusState.Binding var focus: TopBarFocus?
@@ -30,20 +31,26 @@ struct TopBarItem: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            icon
-            title
-                .frame(width: isSelected ? (labelWidth > 0 ? labelWidth : nil) : 0, alignment: .leading)
-                .opacity(isSelected ? 1 : 0)
-                .clipped()
+            if showsTitle {
+                title
+            } else {
+                icon
+                title
+                    .frame(width: isSelected ? (labelWidth > 0 ? labelWidth : nil) : 0, alignment: .leading)
+                    .opacity(isSelected ? 1 : 0)
+                    .clipped()
+            }
         }
         .padding(.horizontal, TopBarMetrics.itemHorizontalPadding)
         .frame(height: TopBarMetrics.itemHeight)
         .fixedSize(horizontal: true, vertical: false)
         // A hidden full-size copy measures the title even while the visible one is closed.
         .background(alignment: .leading) {
-            title
-                .hidden()
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { labelWidth = $0 }
+            if !showsTitle {
+                title
+                    .hidden()
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { labelWidth = $0 }
+            }
         }
         // Always present and only recoloured: one pill handed between items by matched geometry
         // jumped to the new item a frame early and dragged the title's position with it (measured).
@@ -90,8 +97,10 @@ struct TopBarItem: View {
         }
         .font(.callout.weight(.semibold))
         .lineLimit(1)
-        .padding(.leading, TopBarMetrics.labelSpacing)
-        .fixedSize()
+        .minimumScaleFactor(0.82)
+        .frame(maxWidth: 200)
+        .padding(.leading, showsTitle ? 0 : TopBarMetrics.labelSpacing)
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     private var titleText: Text {

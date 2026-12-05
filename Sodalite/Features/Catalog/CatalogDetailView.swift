@@ -736,22 +736,22 @@ struct CatalogDetailView: View {
         let studios = movieDetail?.productionCompanies ?? tvDetail?.productionCompanies ?? []
         let networks = tvDetail?.networks ?? []
         let countries = movieDetail?.productionCountries ?? tvDetail?.productionCountries ?? []
-        let releaseDate = movieDetail?.releaseDate ?? tvDetail?.firstAirDate ?? media.releaseDate ?? media.firstAirDate
-        let releases = movieDetail?.releases?.results
-        let releaseRegion = releases?.first { $0.iso31661 == deviceRegion } ?? releases?.first { $0.iso31661 == "US" }
-        let dates = releaseRegion?.releaseDates ?? []
-        let digital = TechFacts.premiereText(dates.first { $0.type == 4 }?.releaseDate)
-        let physical = TechFacts.premiereText(dates.first { $0.type == 5 }?.releaseDate)
+        let premiere = [movieDetail?.releaseDate, tvDetail?.firstAirDate, media.releaseDate, media.firstAirDate]
+            .lazy.compactMap(TechFacts.premiereText).first
+        let releaseRows: [TechFacts.Row]
+        if media.mediaType == .movie {
+            releaseRows = TechFacts.MovieReleases(releases: movieDetail?.releases, region: appState.seerrDiscoverRegion,
+                                                 fallbackPremiere: premiere).rows
+        } else {
+            releaseRows = premiere.map { [TechFacts.Row(id: "premiere", label: .key("detail.tech.premiere"), value: $0)] } ?? []
+        }
         let rows: [(String, LocalizedStringKey, String?)] = [
-            ("premiere", "detail.tech.premiere", TechFacts.premiereText(releaseDate)),
             ("certification", "detail.title.certification", metadataCertification),
             ("countries", "detail.title.originRegion", countries.compactMap(\.name).joined(separator: ", ")),
             ("studios", "detail.studios", (studios.isEmpty ? networks : studios).compactMap(\.name).joined(separator: ", ")),
-            ("digital", "catalog.title.digitalRelease", digital),
-            ("physical", "catalog.title.physicalRelease", physical),
             ("runtime", "detail.title.runtime", runtimeLabel)
         ]
-        let facts = rows.compactMap { id, label, value -> TechFacts.Row? in
+        let facts = releaseRows + rows.compactMap { id, label, value -> TechFacts.Row? in
             guard let value, !value.isEmpty else { return nil }
             return TechFacts.Row(id: id, label: .key(label), value: value)
         } + TechFacts.MovieFinances(budget: movieDetail?.budget, revenue: movieDetail?.revenue).rows

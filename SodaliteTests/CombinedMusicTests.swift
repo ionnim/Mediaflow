@@ -74,8 +74,4 @@ struct CombinedMusicTests {
         #expect(model.albums.map(\.serverID) == ["srv-b", "srv-x"])
     }
 
-    @Test func musicSitsWithTheOtherMediaTabs() {
-        #expect(AppTab.probedTabs(hasMusic: true)
-            == [.home, .mediaLibrary, .catalog, .liveTV, .music, .search, .settings])
-    }
 }

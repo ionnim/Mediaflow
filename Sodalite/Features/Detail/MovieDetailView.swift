@@ -5,6 +5,9 @@ struct MovieDetailView: View {
     @Environment(\.dependencies) private var dependencies
     @Environment(\.pageBackground) private var pageBackground
     @Environment(\.serverSession) private var serverSessionOverride
+    #if os(tvOS)
+    @Environment(\.tvHeroTrailerHandoff) private var heroTrailer
+    #endif
     /// The item's own server in a combined Home, the active one otherwise (Sodalite#85).
     private var session: ServerSession { .forDetail(serverSessionOverride, dependencies) }
     private var sessionUserID: String? { session.detailUserID(appState: appState) }
@@ -31,9 +34,10 @@ struct MovieDetailView: View {
     @State private var trackChoice: TrackPickerChoice?
     /// The film just played to its end unrated; the prompt goes up once the player has closed.
     @State private var ratingPromptAfterPlayer: RatingPrompt?
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     @State private var reviewPromptAfterPlayback: RatingPrompt?
-    #else
+    #endif
+    #if !os(iOS)
     @State private var ratingPrompt: RatingPrompt?
     #endif
     /// Which version the page describes and Play starts; the viewer sets it from the version button (Sodalite#139).
@@ -128,6 +132,11 @@ struct MovieDetailView: View {
         .titleDetailChrome(title: dependencies.spoilerPolicy(userID: appState.activeUser?.id).displayName(of: viewModel?.item ?? item),
                            tmdbID: (viewModel?.item ?? item).tmdbID, isSeries: false)
         .downloadRungDialog(target: $downloadTarget)
+        #if os(tvOS)
+        .onChange(of: showPlayer || showExtra) { _, isPlaying in
+            if isPlaying { heroTrailer?.stop() }
+        }
+        #endif
         .onChange(of: showPlayer) { _, isShowing in
             guard !isShowing else { return }
             streamFromServer = false
@@ -311,29 +320,7 @@ struct MovieDetailView: View {
             )
                 .detailCoverPush()
         }
-        .onAppear {
-            if let initialSourceID, viewModel == nil {
-                versionPick.choose(sourceID: initialSourceID, forItemID: item.id)
-            }
-            if viewModel == nil, let userID = sessionUserID {
-                viewModel = DetailViewModel(
-                    item: item,
-                    itemService: session.itemService,
-                    imageService: dependencies.jellyfinImageService,
-                    userID: userID,
-                    libraryService: session.libraryService,
-                    playbackService: session.playbackService,
-                    seerrMediaService: catalogSimilarService,
-                    ratingsService: titleMetadataService,
-                    fetchExternalScores: dependencies.appearancePreferences.showCommunityRating
-                        || dependencies.appearancePreferences.showCriticRating,
-                    streamingQuality: { [dependencies] in dependencies.playbackPreferences.defaultStreamingQuality() }
-                )
-                Task { await viewModel?.loadFullDetail() }
-            }
-            // Open the animation gate once the cover's present transition has settled.
-            deferOnMain(by: 0.35) { didSettleIn = true }
-        }
+        .onAppear(perform: prepareDetailOnAppear)
         #if !os(iOS)
         .menuPresentation(item: $ratingPrompt) { prompt in
             RatingPickerSheet(
@@ -401,6 +388,33 @@ struct MovieDetailView: View {
         }
     }
 
+    private func prepareDetailOnAppear() {
+        if viewModel == nil {
+            if let initialSourceID {
+                versionPick.choose(sourceID: initialSourceID, forItemID: item.id)
+            }
+            if let userID = sessionUserID {
+                let model = DetailViewModel(
+                    item: item,
+                    itemService: session.itemService,
+                    imageService: dependencies.jellyfinImageService,
+                    userID: userID,
+                    libraryService: session.libraryService,
+                    playbackService: session.playbackService,
+                    seerrMediaService: catalogSimilarService,
+                    ratingsService: titleMetadataService,
+                    fetchExternalScores: dependencies.appearancePreferences.showCommunityRating
+                        || dependencies.appearancePreferences.showCriticRating,
+                    streamingQuality: { [dependencies] in dependencies.playbackPreferences.defaultStreamingQuality() }
+                )
+                viewModel = model
+                Task { await model.loadFullDetail() }
+            }
+        }
+        // Open the animation gate once the cover's present transition has settled.
+        deferOnMain(by: 0.35) { didSettleIn = true }
+    }
+
     private func contentView(vm: DetailViewModel) -> some View {
         let title = dependencies.spoilerPolicy(userID: appState.activeUser?.id).displayName(of: vm.item)
         let showsExtras = !vm.localTrailers.isEmpty || !vm.specialFeatures.isEmpty
@@ -436,7 +450,9 @@ struct MovieDetailView: View {
                                     afterPlayback: $reviewPromptAfterPlayback, artworkGlass: .icon)
                 #elseif os(tvOS)
                 DetailReviewsButton(item: vm.item, hasFullDetail: vm.hasFullDetail,
-                                    artworkGlass: .icon, onDismiss: { focusedAction = .review })
+                                    afterPlayback: $reviewPromptAfterPlayback, artworkGlass: .icon,
+                                    onDismiss: { focusedAction = .review }, legacyRating: vm.rating,
+                                    onLegacyRating: { ratingPrompt = $0 })
                     .focused($focusedAction, equals: .review)
                 #endif
             }
@@ -484,7 +500,7 @@ struct MovieDetailView: View {
                     .readsPersonDirectory(session: session, userID: sessionUserID) { castDirectory = $0 }
             }
 
-            #if os(iOS)
+            #if os(iOS) || os(tvOS)
             TitleReviewsSection(item: vm.item, title: title, backdrop: vm.backdropURL(for: vm.item),
                                 poster: vm.heroPosterURL(for: vm.item))
             #endif
@@ -728,15 +744,17 @@ struct MovieDetailView: View {
             .focused($focusedAction, equals: .watched)
 
             #if !os(iOS)
-            // Sodalite#48: the viewer's own score, Jellyfin's UserData.Rating, so Scrob and the like see it.
-            GlassActionButton(
-                title: vm.rating == nil ? "detail.rate" : "detail.rating",
-                systemImage: vm.rating == nil ? "star" : "star.fill",
-                subtitle: vm.rating.map(RatingPickerSheet.label),
-                symbolColor: vm.rating != nil ? .yellow : nil,
-                action: { ratingPrompt = RatingPrompt(itemID: vm.item.id) }
-            )
-            .focused($focusedAction, equals: .rating)
+            if showsBasicRating(for: vm.item) {
+                // Movies on tvOS use the dedicated rating action above, including its basic fallback.
+                GlassActionButton(
+                    title: vm.rating == nil ? "detail.rate" : "detail.rating",
+                    systemImage: vm.rating == nil ? "star" : "star.fill",
+                    subtitle: vm.rating.map(RatingPickerSheet.label),
+                    symbolColor: vm.rating != nil ? .yellow : nil,
+                    action: { ratingPrompt = RatingPrompt(itemID: vm.item.id) }
+                )
+                .focused($focusedAction, equals: .rating)
+            }
             #endif
 
             #if os(iOS)
@@ -784,13 +802,23 @@ struct MovieDetailView: View {
         // Give the player dismissal time to uncover the detail before presenting the rating.
         deferOnMain(by: 0.6) {
             guard viewModel?.item.id == prompt.itemID else { return }
-            #if os(iOS)
+            #if os(iOS) || os(tvOS)
             reviewPromptAfterPlayback = prompt
             #else
             ratingPrompt = prompt
             #endif
         }
     }
+
+    #if !os(iOS)
+    private func showsBasicRating(for item: JellyfinItem) -> Bool {
+        #if os(tvOS)
+        item.type != .movie
+        #else
+        true
+        #endif
+    }
+    #endif
 
     private func hasProgress(vm: DetailViewModel) -> Bool {
         vm.effectiveState(of: vm.item).positionTicks > 0

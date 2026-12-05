@@ -13,7 +13,7 @@ struct CloudSyncSettingsView: View {
     /// Read from the service, not copied on appear: sync can switch itself off while this screen is up
     /// (another device deleted the iCloud data, an account change), and a copy kept showing "On" over
     /// a service that was off, so turning it back on meant leaving the screen first.
-    private var isEnabled: Bool { dependencies.cloudSync?.isEnabled ?? true }
+    private var isEnabled: Bool { dependencies.cloudSync?.isEnabled ?? false }
 
     var body: some View {
         content
@@ -91,9 +91,7 @@ struct CloudSyncSettingsView: View {
             subtitle: "settings.cloudSync.enabled.subtitle",
             value: Binding(get: { isEnabled }, set: { dependencies.cloudSync?.setEnabled($0) })
         )
-        #if os(iOS)
         .disabled(dependencies.cloudSync == nil)
-        #endif
     }
 
     @ViewBuilder
@@ -122,7 +120,7 @@ struct CloudSyncSettingsView: View {
             icon: "trash",
             title: "settings.cloudSync.delete.title",
             subtitle: "settings.cloudSync.delete.subtitle",
-            disabled: false, role: .destructive
+            disabled: dependencies.cloudSync == nil, role: .destructive
         ) { confirmDelete = true }
     }
 

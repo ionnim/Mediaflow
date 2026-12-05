@@ -44,6 +44,7 @@ struct AppRouter: View {
     /// what tells an unreachable server apart from a device with no network (Sodalite#122).
     @State private var pathObserver = NetworkPathObserver()
 
+    #if !os(tvOS)
     /// Whether the fullscreen music player is up, and who may present it (the router only while
     /// nothing above it has claimed it).
     private var nowPlaying: NowPlayingPresentation {
@@ -56,6 +57,7 @@ struct AppRouter: View {
     private var activeSessionIdentity: String {
         "\(appState.activeServer?.id ?? "none")|\(appState.activeUser?.id ?? "none")"
     }
+    #endif
 
     /// A background launch (BGAppRefresh, a silent push) must not spend its budget on the foreground
     /// refresh; the real foreground runs it from `didBecomeActive`.
@@ -109,34 +111,38 @@ struct AppRouter: View {
 
     var body: some View {
         ZStack {
-            if appState.isAuthenticated {
-                #if os(iOS)
-                TabRootView(isPresentingAppCover: appState.isLoading || appState.isResolvingDeepLink
-                            || showWhatsNew || profileCover != nil || deepLinkPresentation != nil || nowPlaying.isPresented)
-                #else
-                TabRootView()
-                #endif
-            } else {
-                Group {
-                    if let server = launchPickerServer {
-                        LaunchProfilePickerView(server: server)
-                    } else {
-                        ServerDiscoveryView()
+            Group {
+                if appState.isAuthenticated {
+                    #if os(iOS)
+                    TabRootView(isPresentingAppCover: appState.isLoading || appState.isResolvingDeepLink
+                                || showWhatsNew || profileCover != nil || deepLinkPresentation != nil || nowPlaying.isPresented)
+                    #else
+                    TabRootView()
+                    #endif
+                } else {
+                    Group {
+                        if let server = launchPickerServer {
+                            LaunchProfilePickerView(server: server)
+                        } else {
+                            ServerDiscoveryView()
+                        }
                     }
+                    .themedRootBackground()
+                    #if os(iOS)
+                    .environment(\.colorScheme, .dark)
+                    #endif
                 }
-                .themedRootBackground()
-                #if os(iOS)
-                .environment(\.colorScheme, .dark)
-                #endif
             }
-
-            // Now-Playing is surfaced in the Music tab + track tap (not a global bar, which covered detail action buttons); both bump the coordinator's presentation request, observed below.
+            #if os(tvOS)
+            .disabled(appState.isLoading)
+            .accessibilityHidden(appState.isLoading)
+            #endif
 
             // Splash overlays until restore finishes AND the minimum display time elapses, then cross-fades out (avoids a jarring snap on a <100ms restore).
             if appState.isLoading {
                 SplashView()
                     .transition(.opacity)
-                    #if os(iOS)
+                    #if os(iOS) || os(tvOS)
                     // Keep the outgoing splash above the destination until its opacity reaches zero.
                     .zIndex(1)
                     #endif
@@ -151,7 +157,7 @@ struct AppRouter: View {
                             .tint(.white)
                     }
                     .transition(.opacity)
-                    #if os(iOS)
+                    #if os(iOS) || os(tvOS)
                     .zIndex(2)
                     #endif
             }
@@ -169,7 +175,7 @@ struct AppRouter: View {
             }
             #endif
         }
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         .animation(.easeInOut(duration: 0.55), value: appState.isLoading)
         #else
         .animation(.easeOut(duration: 0.4), value: appState.isLoading)
@@ -335,6 +341,7 @@ struct AppRouter: View {
         .detailCoverModal(item: $deepLinkPresentation) { presentation in
             DetailRouterView(item: presentation.item, autoPlay: presentation.autoPlay)
         }
+        #if !os(tvOS)
         // The router's own player cover, for a track started where nothing is presented above it
         // (the Music tab's card and track list). A surface that IS presented above it hosts its own
         // via `nowPlayingCoverHost()`, because a cover cannot stack on a cover from the same hosting
@@ -353,6 +360,7 @@ struct AppRouter: View {
                 dependencies.musicPlaybackCoordinator.stop()
             }
         }
+        #endif
         .fullScreenCoverCompat(isPresented: $showWhatsNew) {
             if let entry = Changelog.latest {
                 WhatsNewView(entry: entry) {
@@ -395,8 +403,11 @@ struct AppRouter: View {
         .onChange(of: appState.requestProfilePicker) { _, requested in
             guard requested else { return }
             appState.requestProfilePicker = false
-            guard profileCover == nil, deepLinkPresentation == nil, !nowPlaying.isPresented, !showWhatsNew,
+            guard profileCover == nil, deepLinkPresentation == nil, !showWhatsNew,
                   let server = appState.activeServer else { return }
+            #if !os(tvOS)
+            guard !nowPlaying.isPresented else { return }
+            #endif
             profileCover = ProfileCoverRequest(server: server, context: .chooser)
         }
         .onChange(of: appState.isLoading) { _, isLoading in

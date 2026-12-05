@@ -107,8 +107,13 @@ struct TitleDetailAbout: View {
     @Environment(\.titleDetailLocalScore) private var localScore
     #if os(iOS)
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @ScaledMetric(relativeTo: .body) private var tabletCardHeight: CGFloat = 178
-    @ScaledMetric(relativeTo: .body) private var tabletScoreWidth: CGFloat = 120
+    @ScaledMetric(relativeTo: .body) private var wideCardHeight: CGFloat = 178
+    @ScaledMetric(relativeTo: .body) private var wideScoreWidth: CGFloat = 120
+    private let wideSynopsisMinimum: CGFloat = 300
+    #elseif os(tvOS)
+    private let wideCardHeight: CGFloat = 290
+    private let wideScoreWidth: CGFloat = 184
+    private let wideSynopsisMinimum: CGFloat = 460
     #endif
 
     private var metrics: LayoutMetrics { LayoutMetrics.current(sizeClass) }
@@ -119,10 +124,10 @@ struct TitleDetailAbout: View {
                 MediaRowHeading(title: Text(isSeries ? "detail.title.aboutSeries" : "detail.title.aboutMovie"),
                                 subtitle: "detail.title.about.subtitle")
                     .padding(.horizontal, metrics.rowInset)
-                #if os(iOS)
-                if UIDevice.current.userInterfaceIdiom == .pad && !dynamicTypeSize.isAccessibilitySize {
+                #if os(iOS) || os(tvOS)
+                if showsWideOverview {
                     ViewThatFits(in: .horizontal) {
-                        tabletOverview
+                        wideOverview
                         stackedOverview
                     }
                 } else {
@@ -134,7 +139,7 @@ struct TitleDetailAbout: View {
             }
 
             if !facts.sections.isEmpty {
-                TitleDetailFacts(sections: facts.sections)
+                TitleDetailFacts(sections: facts.sections, prefersTelevisionColumns: true)
                     .padding(.horizontal, metrics.rowInset)
             }
         }
@@ -153,13 +158,27 @@ struct TitleDetailAbout: View {
         }
     }
 
-    #if os(iOS)
-    private var tabletOverview: some View {
-        HStack(alignment: .top, spacing: metrics.itemSpacing) {
-            synopsisCard(height: tabletCardHeight)
-                .frame(minWidth: 300, idealWidth: 300, maxWidth: .infinity, alignment: .leading)
+    #if os(iOS) || os(tvOS)
+    private var showsWideOverview: Bool {
+        #if os(tvOS)
+        true
+        #else
+        UIDevice.current.userInterfaceIdiom == .pad && !dynamicTypeSize.isAccessibilitySize
+        #endif
+    }
+
+    private var wideOverview: some View {
+        #if os(tvOS)
+        let spacing: CGFloat = 48
+        #else
+        let spacing = metrics.itemSpacing
+        #endif
+        return HStack(alignment: .top, spacing: spacing) {
+            synopsisCard(height: wideCardHeight)
+                .frame(minWidth: wideSynopsisMinimum, idealWidth: wideSynopsisMinimum, maxWidth: .infinity,
+                       alignment: .leading)
             if showsScores {
-                scoreCards(width: tabletScoreWidth, height: tabletCardHeight)
+                scoreCards(width: wideScoreWidth, height: wideCardHeight)
             }
         }
         .padding(.horizontal, metrics.rowInset)
@@ -261,20 +280,21 @@ struct TitleDetailAbout: View {
 
 struct TitleDetailFacts: View {
     let sections: [TechFacts.Section]
+    var prefersTelevisionColumns = false
 
     #if os(iOS)
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     #endif
 
     var body: some View {
-        #if os(iOS)
-        if UIDevice.current.userInterfaceIdiom == .pad && !dynamicTypeSize.isAccessibilitySize {
+        #if os(iOS) || os(tvOS)
+        if showsColumns {
             ViewThatFits(in: .horizontal) {
-                columnsRow(tabletColumns)
-                if tabletColumns.count == 3 {
+                columnsRow(wideColumns)
+                if wideColumns.count == 3 {
                     VStack(alignment: .leading, spacing: 28) {
-                        columnsRow(Array(tabletColumns.prefix(2)))
-                        sectionList(tabletColumns[2])
+                        columnsRow(Array(wideColumns.prefix(2)))
+                        sectionList(wideColumns[2])
                             .frame(idealWidth: 220, maxWidth: .infinity, alignment: .leading)
                     }
                 }
@@ -288,8 +308,16 @@ struct TitleDetailFacts: View {
         #endif
     }
 
-    #if os(iOS)
-    private var tabletColumns: [[TechFacts.Section]] {
+    #if os(iOS) || os(tvOS)
+    private var showsColumns: Bool {
+        #if os(tvOS)
+        prefersTelevisionColumns
+        #else
+        UIDevice.current.userInterfaceIdiom == .pad && !dynamicTypeSize.isAccessibilitySize
+        #endif
+    }
+
+    private var wideColumns: [[TechFacts.Section]] {
         let information = sections.filter { $0.id == "about" }
         let languages = sections.filter { $0.id == "languages" }
         let video = sections.filter { $0.id == "video" }

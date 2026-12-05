@@ -605,7 +605,7 @@ struct RememberedProfileCard: View {
             font: .system(size: 52, weight: .semibold, design: .rounded)
         )
         .overlay(
-            // Green idle ring on the active profile; suppressed when focused (focus-tint ring takes over).
+            // Green idle ring on the active profile; suppressed when the focus ring takes over.
             Circle()
                 .strokeBorder(.green, lineWidth: 4)
                 .padding(-3)
@@ -615,7 +615,7 @@ struct RememberedProfileCard: View {
             // Not `.focusStroke`: padded outward, so it rings the avatar rather than sitting on its
             // edge. A circle offset outward is still a circle, so there is no radius to keep in step.
             Circle()
-                .strokeBorder(.tint, lineWidth: FocusStroke.width)
+                .strokeBorder(FocusStroke.style, lineWidth: FocusStroke.width)
                 .padding(-FocusStroke.width)
                 .opacity(isFocused ? 1 : 0)
         )

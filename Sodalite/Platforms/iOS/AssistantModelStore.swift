@@ -35,7 +35,11 @@ final class AssistantModelStore {
     }
 
     private(set) var selected: AssistantModel?
+    private(set) var selectedIndex: AssistantModel?
     private(set) var revision = UUID()
+    var showsSearchDiagnostics: Bool {
+        didSet { defaults.set(showsSearchDiagnostics, forKey: Self.searchDiagnosticsKey) }
+    }
     private var statuses: [AssistantModel: Status] = [:]
     @ObservationIgnored private var attempts: [AssistantModel: UUID] = [:]
     @ObservationIgnored private var verification: [AssistantTransferTag: Task<Void, Never>] = [:]
@@ -48,6 +52,8 @@ final class AssistantModelStore {
     private let defaults: UserDefaults
 
     private static let selectionKey = "assistant.localModel.selection"
+    private static let indexSelectionKey = "assistant.libraryIndex.selection"
+    private static let searchDiagnosticsKey = "assistant.search.diagnostics"
     private static let attemptsKey = "assistant.localModel.transfers"
     private static let receiptsKey = "assistant.localModel.verified"
 
@@ -56,6 +62,7 @@ final class AssistantModelStore {
         self.directory = directory
         self.defaults = defaults
         self.files = files
+        self.showsSearchDiagnostics = defaults.bool(forKey: Self.searchDiagnosticsKey)
         try? Self.prepareDirectory(directory)
         let transfer = AssistantModelTransfer(directory: directory)
         configuration.httpCookieStorage = nil
@@ -70,11 +77,17 @@ final class AssistantModelStore {
                 statuses[model] = .installed
             }
         }
-        if let key = defaults.string(forKey: Self.selectionKey), let model = AssistantModel(rawValue: key),
+        if let key = defaults.string(forKey: Self.selectionKey), let model = AssistantModel(rawValue: key), model != .harrier,
            status(of: model) == .installed {
             selected = model
         } else {
             defaults.removeObject(forKey: Self.selectionKey)
+        }
+        if defaults.string(forKey: Self.indexSelectionKey) == AssistantModel.harrier.rawValue,
+           status(of: .harrier) == .installed {
+            selectedIndex = .harrier
+        } else {
+            defaults.removeObject(forKey: Self.indexSelectionKey)
         }
         for (key, value) in defaults.dictionary(forKey: Self.attemptsKey) as? [String: String] ?? [:] {
             guard let model = AssistantModel(rawValue: key), let attempt = UUID(uuidString: value),
@@ -105,11 +118,23 @@ final class AssistantModelStore {
     }
 
     func select(_ model: AssistantModel?) {
-        if let model, installedURL(for: model) == nil { return }
+        if let model, model == .harrier || installedURL(for: model) == nil { return }
         guard model != selected else { return }
         selected = model
         defaults.set(model?.rawValue, forKey: Self.selectionKey)
         revision = UUID()
+    }
+
+    func selectIndex(_ model: AssistantModel?) {
+        if let model, model != .harrier || installedURL(for: model) == nil { return }
+        guard selectedIndex != model else { return }
+        selectedIndex = model
+        defaults.set(model?.rawValue, forKey: Self.indexSelectionKey)
+        revision = UUID()
+    }
+
+    func isSelected(_ model: AssistantModel) -> Bool {
+        model == .harrier ? selectedIndex == model : selected == model
     }
 
     func download(_ model: AssistantModel) {
@@ -164,10 +189,14 @@ final class AssistantModelStore {
         let file = fileURL(for: asset)
         if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
         if selected == model { select(nil) }
+        if selectedIndex == model { selectIndex(nil) }
         statuses[model] = .available
         receipts[model.rawValue] = nil
         defaults.set(receipts, forKey: Self.receiptsKey)
         Task { await AssistantInference.shared.removeCache(for: file) }
+        if model == .harrier, asset.sha256 == model.asset.sha256 {
+            Task { await MobileMovieLibraryIndex.shared.removeCachedVectors() }
+        }
     }
 
     private func restoreDownloads() async {

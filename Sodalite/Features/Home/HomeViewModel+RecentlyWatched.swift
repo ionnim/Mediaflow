@@ -8,7 +8,7 @@ extension HomeViewModel {
     static let recommendationLimit = 10
 
     func recallRecommendedMovies() {
-        guard usesHomeHistory else { return }
+        guard surface == .mobileHome else { return }
         recommendedMovies = FilterCache.shared.homeFilterItems(
             filterKey: Self.recommendationCacheKey, identity: feedIdentity
         )
@@ -41,18 +41,10 @@ extension HomeViewModel {
     }
 
     func recallRecentlyWatched() {
-        guard usesHomeHistory else { return }
+        guard surface == .mobileHome else { return }
         recentlyWatched = FilterCache.shared.homeFilterItems(
             filterKey: Self.watchedCacheKey, identity: feedIdentity
         ) ?? []
-    }
-
-    var usesHomeHistory: Bool {
-        #if os(tvOS)
-        surface == .standard
-        #else
-        surface == .mobileHome
-        #endif
     }
 
     func loadRecentlyWatched(limit: Int = HomeViewModel.historyLimit) async -> [JellyfinItem]? {

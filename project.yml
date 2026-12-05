@@ -65,6 +65,8 @@ targets:
     type: application
     platform: tvOS
     productName: Mediaflow
+    configFiles:
+      Debug: SupportingFiles/Mediaflow-tvOS-Debug.xcconfig
     sources:
       - path: Sodalite
         name: Mediaflow
@@ -82,12 +84,17 @@ targets:
         TARGETED_DEVICE_FAMILY: "3"
         ASSETCATALOG_COMPILER_APPICON_NAME: "App Icon & Top Shelf Image"
         ASSETCATALOG_COMPILER_BRAND_ASSETS_NAME: "App Icon & Top Shelf Image"
+        INFOPLIST_KEY_UILaunchStoryboardName: MediaflowLaunchScreen
         # UIBackgroundModes lives in SupportingFiles/Info.plist for both app targets: with
         # INFOPLIST_FILE set, that file wins and an INFOPLIST_KEY_UIBackgroundModes here is
         # silently ignored (which is how remote-notification went missing for cloud sync).
       configs:
         Debug:
+          "CODE_SIGN_ENTITLEMENTS[sdk=appletvos*]": SupportingFiles/Mediaflow-tvOS-Debug.entitlements
+          "DEVELOPMENT_TEAM[sdk=appletvos*]": "$(MEDIAFLOW_TVOS_DEVELOPMENT_TEAM)"
           ENABLE_PREVIEWS: YES
+          "PRODUCT_BUNDLE_IDENTIFIER[sdk=appletvos*]": "$(MEDIAFLOW_TVOS_BUNDLE_IDENTIFIER)"
+          "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=appletvos*]": "$(inherited) MEDIAFLOW_TVOS_LOCAL"
         Release:
           ENABLE_PREVIEWS: NO
           ENABLE_XOJIT_PREVIEWS: NO
@@ -145,6 +152,7 @@ targets:
         excludes:
           - "Platforms/iOS/**"
           - "Platforms/tvOS/**"
+          - "Branding/**"
       - path: SodaliteTopShelf/Shared
     settings:
       groups:
@@ -178,6 +186,8 @@ targets:
   MediaflowTopShelf:
     type: com.apple.product-type.tv-app-extension
     platform: tvOS
+    configFiles:
+      Debug: SupportingFiles/Mediaflow-tvOS-Debug.xcconfig
     sources:
       - path: SodaliteTopShelf
         name: MediaflowTopShelf
@@ -194,6 +204,12 @@ targets:
         LM_SKIP_METADATA_EXTRACTION: YES
         OTHER_LDFLAGS: -e _NSExtensionMain
         TARGETED_DEVICE_FAMILY: "3"
+      configs:
+        Debug:
+          "CODE_SIGN_ENTITLEMENTS[sdk=appletvos*]": SupportingFiles/MediaflowTopShelf-tvOS-Debug.entitlements
+          "DEVELOPMENT_TEAM[sdk=appletvos*]": "$(MEDIAFLOW_TVOS_DEVELOPMENT_TEAM)"
+          "PRODUCT_BUNDLE_IDENTIFIER[sdk=appletvos*]": "$(MEDIAFLOW_TVOS_BUNDLE_IDENTIFIER).TopShelf"
+          "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=appletvos*]": "$(inherited) MEDIAFLOW_TVOS_LOCAL"
   MediaflowTests:
     type: bundle.unit-test
     platform: tvOS

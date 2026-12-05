@@ -1,7 +1,9 @@
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import CoreText
-import MediaflowAI
 import SwiftUI
+#if os(iOS)
+import MediaflowAI
+#endif
 
 extension MobileHomeSection {
     var title: LocalizedStringKey {
@@ -64,6 +66,7 @@ struct MobileHomeRecommendations: View {
                                     onOpenSection: onOpenSection) { width, animated in
                 ForEach(Array(items.prefix(MobileBrowse.rankedPreviewLimit).enumerated()), id: \.element.originKey) { index, item in
                     MobileRankedPosterCard(rank: index + 1, title: item.name, width: width, animated: animated,
+                                           opensMenuOnHold: true,
                                            onSelect: { onSelect(item) }) {
                         MediaCard(item: item, imageURL: imageURL(item), presentation: .artworkOnly,
                                   artworkSize: CGSize(width: width, height: width * 1.5))
@@ -87,11 +90,14 @@ struct MobileRankedPosterShelf<Cards: View>: View {
     @ViewBuilder let cards: (CGFloat, Bool) -> Cards
 
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.shellPaysLeadingInset) private var shellPaysLeading
 
     var body: some View {
+        let metrics = LayoutMetrics.current(sizeClass)
         VStack(alignment: .leading, spacing: 12) {
             MediaRowHeading(title: title, subtitle: subtitle, action: onOpenSection)
-                .padding(.horizontal, LayoutMetrics.current(sizeClass).rowInset)
+                .padding(.leading, metrics.rowLeading(shellPaysLeading: shellPaysLeading))
+                .padding(.trailing, metrics.rowInset)
             MobileRankedPosterRow(isShown: isShown, cards: cards)
         }
     }
@@ -102,6 +108,7 @@ struct MobileRankedPosterRow<Cards: View>: View {
     @ViewBuilder let cards: (CGFloat, Bool) -> Cards
 
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.shellPaysLeadingInset) private var shellPaysLeading
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @State private var isInViewport = false
@@ -111,6 +118,16 @@ struct MobileRankedPosterRow<Cards: View>: View {
         let width = metrics.posterSize.width * 1.44
         let animated = isShown && isInViewport && scenePhase == .active && !reduceMotion
 
+        #if os(tvOS)
+        RowScrollView(leading: metrics.rowLeading(shellPaysLeading: shellPaysLeading), trailing: metrics.rowInset,
+                      vertical: metrics.rowVerticalPadding) {
+            LazyHStack(spacing: metrics.itemSpacing) {
+                cards(width, animated)
+            }
+        }
+        .focusSection()
+        .onScrollVisibilityChange(threshold: 0.1) { isInViewport = $0 }
+        #else
         ScrollView(.horizontal) {
             LazyHStack(spacing: 12) {
                 cards(width, animated)
@@ -119,6 +136,7 @@ struct MobileRankedPosterRow<Cards: View>: View {
         }
         .scrollIndicators(.hidden)
         .onScrollVisibilityChange(threshold: 0.1) { isInViewport = $0 }
+        #endif
     }
 }
 
@@ -127,15 +145,27 @@ struct MobileRankedPosterCard<Artwork: View>: View {
     let title: String
     let width: CGFloat
     let animated: Bool
+    var opensMenuOnHold = false
     let onSelect: () -> Void
     @ViewBuilder let artwork: () -> Artwork
 
     var body: some View {
+        #if os(tvOS)
+        FocusableCard(opensMenuOnHold: opensMenuOnHold, action: onSelect, exposesButtonSemantics: true) { isFocused in
+            MobileRankedPosterArtwork(rank: rank, width: width, animated: animated) {
+                artwork()
+                    .focusStroke(cornerRadius: MediaCardPresentation.artworkOnly.cornerRadius(for: .poster),
+                                 isFocused: isFocused)
+            }
+        }
+        .accessibilityLabel(Text(verbatim: "\(rank). \(title)"))
+        #else
         Button(action: onSelect) {
             MobileRankedPosterArtwork(rank: rank, width: width, animated: animated, artwork: artwork)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text(verbatim: "\(rank). \(title)"))
+        #endif
     }
 }
 
@@ -205,8 +235,8 @@ private struct RecommendationNumber: View {
 enum MobileRankedNumberStyle {
     typealias GradientEndpoints = (start: CGPoint, end: CGPoint)
 
-    static let colors = [MobileAssistantPalette.pink, MobileAssistantPalette.violet,
-                         MobileAssistantPalette.blue, MobileAssistantPalette.pink]
+    static let colors = [HomeAssistantPalette.pink, HomeAssistantPalette.violet,
+                         HomeAssistantPalette.blue, HomeAssistantPalette.pink]
     static let gradient = Gradient(colors: colors)
     static let lineWidth: CGFloat = 3
 
@@ -242,12 +272,6 @@ enum MobileRankedNumberStyle {
     }
 }
 
-private enum MobileAssistantPalette {
-    static let pink = Color(red: 0.87, green: 0.34, blue: 0.72)
-    static let violet = Color(red: 0.42, green: 0.32, blue: 0.93)
-    static let blue = Color(red: 0.23, green: 0.66, blue: 0.87)
-}
-
 struct MobileHomeEmptyRow: View {
     let title: LocalizedStringKey
     var subtitle: LocalizedStringKey? = nil
@@ -257,9 +281,10 @@ struct MobileHomeEmptyRow: View {
     var noticeAction: MobileHomeNotice.Action? = nil
 
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.shellPaysLeadingInset) private var shellPaysLeading
 
     var body: some View {
-        let inset = LayoutMetrics.current(sizeClass).rowInset
+        let metrics = LayoutMetrics.current(sizeClass)
         VStack(alignment: .leading, spacing: 10) {
             MediaRowHeading(title: verbatimTitle.map { Text(verbatim: $0) } ?? Text(title),
                             subtitle: subtitle, action: onOpenSection)
@@ -267,7 +292,9 @@ struct MobileHomeEmptyRow: View {
                 MobileHomeNotice(message: message, action: noticeAction)
             }
         }
-        .padding(.horizontal, inset)
+        .padding(.leading, metrics.rowLeading(shellPaysLeading: shellPaysLeading))
+        .padding(.trailing, metrics.rowInset)
+        .focusSectionCompat()
     }
 }
 
@@ -294,6 +321,12 @@ struct MobileHomeNotice: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if let action {
+                #if os(tvOS)
+                Button(action.title, action: action.perform)
+                    .buttonStyle(.glass)
+                    .tint(.primary)
+                    .fixedSize(horizontal: !dynamicTypeSize.isAccessibilitySize, vertical: false)
+                #else
                 Button(action: action.perform) {
                     Text(action.title)
                         .font(.subheadline.weight(.semibold))
@@ -304,6 +337,7 @@ struct MobileHomeNotice: View {
                 .buttonBorderShape(.capsule)
                 .tint(.white)
                 .fixedSize(horizontal: !dynamicTypeSize.isAccessibilitySize, vertical: false)
+                #endif
             }
         }
         .padding(14)
@@ -413,7 +447,7 @@ struct MobileHomeRequestsRow: View {
                 .padding(.leading, leading)
                 .padding(.trailing, metrics.rowInset)
 
-            RowScrollView(leading: leading, trailing: metrics.rowInset, vertical: 2) {
+            RowScrollView(leading: leading, trailing: metrics.rowInset, vertical: shelfVerticalPadding) {
                 LazyHStack(spacing: metrics.itemSpacing) {
                     ForEach(slots.indices, id: \.self) { index in
                         let media = slots[index]
@@ -435,7 +469,16 @@ struct MobileHomeRequestsRow: View {
                     }
                 }
             }
+            .focusSectionCompat()
         }
+    }
+
+    private var shelfVerticalPadding: CGFloat {
+        #if os(tvOS)
+        LayoutMetrics.current(sizeClass).rowVerticalPadding
+        #else
+        2
+        #endif
     }
 
     private func load(_ refresh: Refresh) async {
@@ -524,114 +567,7 @@ struct MobileHomeRequestsRow: View {
     }
 }
 
-struct MobileHomeResumeCard: View {
-    let item: JellyfinItem
-    let imageURL: URL?
-    let fallbackURL: URL?
-    let showsSeriesArtwork: Bool
-    let onOpen: (JellyfinItem) -> Void
-
-    @Environment(\.dependencies) private var dependencies
-    @Environment(\.horizontalSizeClass) private var sizeClass
-    @Environment(\.playMediaItem) private var playMediaItem
-
-    var body: some View {
-        let metrics = LayoutMetrics.current(sizeClass)
-        let tabletScale: CGFloat = UIDevice.current.userInterfaceIdiom == .pad ? 0.85 : 1
-        let width = metrics.landscapeSize.width * 1.32 * dependencies.appearancePreferences.cardScale * tabletScale
-        let shape = RoundedRectangle(cornerRadius: ArtworkCorner.radius)
-        FocusableCard(opensMenuOnHold: true, action: { onOpen(item) }, exposesButtonSemantics: true) { focused in
-            MediaCard(item: item, imageURL: imageURL, fallbackURL: fallbackURL, style: .landscape,
-                      isFocused: focused, showsSeriesArtwork: showsSeriesArtwork,
-                      presentation: .imageOnly, artworkSize: CGSize(width: width, height: width * 0.75))
-        }
-        .mediaContextMenu(for: item, open: onOpen)
-        .overlay(alignment: .bottom) {
-            controls
-                .frame(minHeight: width * 0.20)
-                .background {
-                    Rectangle()
-                        .fill(.regularMaterial)
-                        .environment(\.colorScheme, .dark)
-                        .overlay(.black.opacity(0.27))
-                        .mask {
-                            LinearGradient(stops: [
-                                .init(color: .clear, location: 0),
-                                .init(color: .black, location: 0.43)
-                            ], startPoint: .top, endPoint: .bottom)
-                        }
-                        .allowsHitTesting(false)
-                }
-        }
-        .clipShape(shape)
-        .overlay { shape.strokeBorder(.white.opacity(0.14)).allowsHitTesting(false) }
-    }
-
-    private var controls: some View {
-        let info = MobileHomeResumeInfo(item: item)
-        return HStack(spacing: 6) {
-            if let playMediaItem, PlayMediaItemAction.plays(item) {
-                Button {
-                    playMediaItem(item)
-                } label: {
-                    Image(systemName: "play.fill")
-                        .font(.footnote.weight(.semibold))
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Text(info.actionTitle))
-            }
-
-            if let fraction = info.fraction {
-                Capsule()
-                    .fill(.white.opacity(0.28))
-                    .frame(width: 34, height: 4)
-                    .overlay(alignment: .leading) { Capsule().fill(.white).frame(width: 34 * fraction) }
-                    .accessibilityLabel(Text(fraction, format: .percent.precision(.fractionLength(0))))
-            }
-
-            if !info.details.isEmpty {
-                Text(verbatim: info.details)
-                    .font(.caption.monospacedDigit())
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-            }
-
-            Spacer(minLength: 0)
-            MobileHomeMediaMenu(item: item, onOpen: onOpen)
-        }
-        .foregroundStyle(.white)
-    }
-}
-
-private struct MobileHomeResumeInfo {
-    let item: JellyfinItem
-
-    private var position: Int64 { item.userData?.playbackPositionTicks ?? 0 }
-    var actionTitle: LocalizedStringResource { position > 0 ? "detail.resume" : "detail.play" }
-
-    var fraction: Double? {
-        if let fraction = ResumeIndicator.fraction(playedPercentage: item.userData?.playedPercentage,
-                                                   playbackPositionTicks: position) {
-            return fraction
-        }
-        guard position > 0, let total = item.runTimeTicks, total > 0 else { return nil }
-        return min(1, Double(position) / Double(total))
-    }
-
-    var details: String {
-        let episode = item.type == .episode
-            ? EpisodeMetadataFormatter.seasonEpisode(season: item.parentIndexNumber, episode: item.indexNumber)
-            : ""
-        let duration = position > 0 ? item.resumeRemainingTicks : item.runTimeTicks
-        return [episode, duration?.ticksToDurationDisplay ?? ""]
-            .filter { !$0.isEmpty }
-            .joined(separator: EpisodeMetadataFormatter.separator)
-    }
-}
-
-private struct MobileHomeMediaMenu: View {
+struct MobileHomeMediaMenu: View {
     let item: JellyfinItem
     let onOpen: (JellyfinItem) -> Void
 
@@ -644,15 +580,22 @@ private struct MobileHomeMediaMenu: View {
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
+        #if os(tvOS)
+        .buttonStyle(.glass)
+        .tint(.primary)
+        #else
         .buttonStyle(.plain)
+        #endif
         .accessibilityLabel(Text("player.moreOptions"))
     }
 }
 
+#if os(iOS)
 struct MobileHomeAssistant: View {
     let isShown: Bool
-    let revision: Int
-    let loadSuggestions: ([MobileMovieRecommendations.Feedback]) async throws -> MobileMovieRecommendations.Batch
+    let profile: ProfileKey
+    let search: MobileAssistantSearch
+    let loadSuggestions: MobileAssistantSearch.Loader
     let imageURL: (JellyfinItem) -> URL?
     let onSelect: (JellyfinItem) -> Void
 
@@ -660,20 +603,11 @@ struct MobileHomeAssistant: View {
     @Environment(\.scenePhase) private var scenePhase
     @ScaledMetric(relativeTo: .title2) private var minimumBannerHeight: CGFloat = 216
     @State private var isVisible = false
-    @State private var result: MobileMovieRecommendations.Batch?
-    @State private var suggestionIndex: Int?
-    @State private var reusedResult = false
-    @State private var feedback: [MobileMovieRecommendations.Feedback] = []
     @State private var showsDiagnostics = false
-    @State private var requestID: UUID?
-    @State private var message: LocalizedStringKey?
 
     private var usesTabletBanner: Bool { UIDevice.current.userInterfaceIdiom == .pad }
-
-    private var suggestion: JellyfinItem? {
-        guard let result, let suggestionIndex, result.items.indices.contains(suggestionIndex) else { return nil }
-        return result.items[suggestionIndex]
-    }
+    private var isCurrentProfile: Bool { search.profile == profile }
+    private var suggestion: JellyfinItem? { isCurrentProfile ? search.suggestion : nil }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -682,24 +616,9 @@ struct MobileHomeAssistant: View {
             if let suggestion {
                 reactionButtons(for: suggestion)
             }
-            if let result {
-                diagnostics(for: result)
+            if AssistantModelStore.shared.showsSearchDiagnostics {
+                diagnostics
             }
-        }
-        .task(id: requestID) {
-            if let requestID { await load(requestID: requestID) }
-        }
-        .onChange(of: isShown) { _, shown in
-            if !shown { requestID = nil }
-        }
-        .onChange(of: scenePhase) { _, phase in
-            if phase != .active { requestID = nil }
-        }
-        .onChange(of: revision) { _, _ in
-            requestID = nil
-            result = nil
-            suggestionIndex = nil
-            message = nil
         }
     }
 
@@ -714,10 +633,7 @@ struct MobileHomeAssistant: View {
             }
             .background {
                 let animate = suggestion == nil && isShown && isVisible && !reduceMotion && scenePhase == .active
-                TimelineView(.animation(minimumInterval: 1.0 / 24, paused: !animate)) { context in
-                    artwork(time: animate ? context.date.timeIntervalSinceReferenceDate : 0)
-                }
-                .accessibilityHidden(true)
+                HomeAssistantArtwork(animates: animate)
             }
             .foregroundStyle(.white)
             .clipShape(.rect(cornerRadius: 22))
@@ -725,10 +641,14 @@ struct MobileHomeAssistant: View {
             .onScrollVisibilityChange(threshold: 0.2) { isVisible = $0 }
     }
 
-    private func diagnostics(for batch: MobileMovieRecommendations.Batch) -> some View {
-        let reset: (() -> Void)? = feedback.isEmpty ? nil : { clearFeedback() }
-        return MobileAssistantDiagnostics(batch: batch, cardIndex: suggestionIndex, reusedResult: reusedResult,
-                                         isExpanded: $showsDiagnostics, resetFeedback: reset)
+    private var diagnostics: some View {
+        let reset: (() -> Void)? = isCurrentProfile && search.canReset && !search.searching
+            ? { search.reset(for: profile, load: loadSuggestions) } : nil
+        return MobileAssistantDiagnostics(
+            batch: isCurrentProfile ? search.result : nil, isExpanded: $showsDiagnostics, resetFeedback: reset,
+            metrics: isCurrentProfile ? search.metrics : nil, searching: isCurrentProfile && search.searching,
+            selectedModel: AssistantModelStore.shared.selected
+        )
     }
 
     @ViewBuilder
@@ -752,16 +672,23 @@ struct MobileHomeAssistant: View {
                 .accessibilityHidden(true)
             Text("home.mobile.assistant.prompt")
                 .font(.title2.weight(.semibold))
-            Text(message ?? "home.mobile.assistant.subtitle")
+            Text(LocalizedStringKey(invitationMessage))
                 .font(.subheadline)
                 .foregroundStyle(.white.opacity(0.82))
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: 260)
-            if requestID != nil {
+            if isCurrentProfile && search.searching {
                 loadingLabel
             } else {
-                Button(action: startRequest) {
-                    assistantButtonLabel("home.mobile.assistant.action")
+                let canReset = isCurrentProfile && search.messageKey == "home.mobile.assistant.feedback.empty"
+                Button {
+                    if canReset {
+                        search.reset(for: profile, load: loadSuggestions)
+                    } else {
+                        search.start(for: profile, load: loadSuggestions)
+                    }
+                } label: {
+                    assistantButtonLabel(canReset ? "home.mobile.assistant.feedback.reset" : "home.mobile.assistant.action")
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("home.assistant.find")
@@ -771,9 +698,18 @@ struct MobileHomeAssistant: View {
         .multilineTextAlignment(.center)
     }
 
+    private var invitationMessage: String {
+        guard isCurrentProfile else { return "home.mobile.assistant.subtitle" }
+        if search.buildingIndex { return "home.mobile.assistant.index.first" }
+        return search.messageKey ?? "home.mobile.assistant.subtitle"
+    }
+
     @ViewBuilder
     private var loadingLabel: some View {
-        let label = Text("home.mobile.assistant.loading")
+        let title: LocalizedStringKey = if search.paused { "home.mobile.assistant.background.waiting" }
+            else if search.buildingIndex { "home.mobile.assistant.index.loading" }
+            else { "home.mobile.assistant.loading" }
+        let label = Text(title)
             .font(.footnote.weight(.semibold))
             .frame(minHeight: 44)
         if isVisible && isShown && scenePhase == .active && !reduceMotion {
@@ -794,27 +730,6 @@ struct MobileHomeAssistant: View {
                           artworkSize: geometry.size)
             }
             .buttonStyle(.plain)
-            .overlay(alignment: .bottom) {
-                HStack {
-                    if let result, result.items.count > 1 {
-                        Button(action: nextSuggestion) {
-                            assistantButtonLabel("home.mobile.assistant.next")
-                        }
-                        .accessibilityIdentifier("home.assistant.next")
-                    }
-                    Button {
-                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.3)) { suggestionIndex = nil }
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.footnote.weight(.semibold))
-                            .frame(width: 44, height: 44)
-                            .background(.black.opacity(0.55), in: Circle())
-                    }
-                    .accessibilityLabel(Text("common.close"))
-                }
-                .buttonStyle(.plain)
-                .padding(18)
-            }
         }
     }
 
@@ -823,184 +738,72 @@ struct MobileHomeAssistant: View {
             .font(.footnote.weight(.semibold))
             .padding(.horizontal, 18)
             .frame(minHeight: 44)
-            .background(suggestion == nil ? .white.opacity(0.16) : .black.opacity(0.55), in: Capsule())
+            .background(.white.opacity(0.16), in: Capsule())
             .overlay { Capsule().strokeBorder(.white.opacity(0.32)) }
     }
 
     private func reactionButtons(for item: JellyfinItem) -> some View {
-        let liked = feedback.contains { $0.item.originKey == item.originKey && $0.reaction == .like }
-        return HStack(spacing: 8) {
+        HStack(spacing: 8) {
             Button {
-                react(.like, to: item)
+                search.react(.like, to: item, for: profile, load: loadSuggestions)
             } label: {
-                Label("home.mobile.assistant.like", systemImage: liked ? "hand.thumbsup.fill" : "hand.thumbsup")
+                Label("home.mobile.assistant.similar", systemImage: "hand.thumbsup")
                     .frame(minHeight: 44)
             }
-            .foregroundStyle(liked ? Color.green : Color.primary)
-            .accessibilityAddTraits(liked ? .isSelected : [])
+            .foregroundStyle(.primary)
             .accessibilityIdentifier("home.assistant.like")
 
             Button {
-                react(.dislike, to: item)
+                search.react(.dislike, to: item, for: profile, load: loadSuggestions)
             } label: {
                 Label("home.mobile.assistant.dislike", systemImage: "hand.thumbsdown")
                     .frame(minHeight: 44)
             }
             .foregroundStyle(.primary)
             .accessibilityIdentifier("home.assistant.dislike")
+
+            Spacer(minLength: 0)
+            Button {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.3)) { search.closeCard() }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.footnote.weight(.semibold))
+                    .frame(minWidth: 44, minHeight: 44)
+            }
+            .accessibilityLabel(Text("common.close"))
+            .accessibilityIdentifier("home.assistant.close")
+            .foregroundStyle(.primary)
         }
         .buttonStyle(.glass)
         .font(.subheadline)
     }
 
-    private func react(_ reaction: AssistantReaction, to item: JellyfinItem) {
-        let alreadyLiked = feedback.contains { $0.item.originKey == item.originKey && $0.reaction == .like }
-        feedback.removeAll { $0.item.originKey == item.originKey }
-        if reaction == .dislike || !alreadyLiked {
-            feedback.insert(.init(item: item, reaction: reaction), at: 0)
-        }
-        if reaction == .dislike { startRequest() }
-    }
-
-    private func clearFeedback() {
-        feedback.removeAll()
-        startRequest()
-    }
-
-    private func startRequest() {
-        message = nil
-        result = nil
-        suggestionIndex = nil
-        reusedResult = false
-        requestID = UUID()
-    }
-
-    private func nextSuggestion() {
-        guard let result, let suggestionIndex, !result.items.isEmpty else { return }
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.3)) {
-            self.suggestionIndex = (suggestionIndex + 1) % result.items.count
-            reusedResult = true
-        }
-    }
-
-    private func load(requestID: UUID) async {
-        defer { if self.requestID == requestID { self.requestID = nil } }
-        do {
-            let batch = try await loadSuggestions(feedback)
-            guard !Task.isCancelled, self.requestID == requestID else { return }
-            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.3)) {
-                result = batch
-                if batch.items.isEmpty {
-                    message = feedback.isEmpty ? "home.mobile.assistant.empty" : "home.mobile.assistant.feedback.empty"
-                } else {
-                    suggestionIndex = 0
-                }
-            }
-        } catch is CancellationError {
-            return
-        } catch {
-            guard !Task.isCancelled, self.requestID == requestID else { return }
-            message = "home.mobile.assistant.failed"
-        }
-    }
-
-    private func artwork(time: TimeInterval) -> some View {
-        let pink = MobileAssistantPalette.pink
-        let violet = MobileAssistantPalette.violet
-        let blue = MobileAssistantPalette.blue
-        let phase = time * 0.47
-        return ZStack {
-            Color(red: 0.20, green: 0.12, blue: 0.35)
-            RadialGradient(colors: [pink.opacity(0.88), .clear],
-                           center: UnitPoint(x: 0.17 + 0.14 * sin(phase), y: 0.26 + 0.10 * cos(phase)),
-                           startRadius: 10, endRadius: 235)
-            RadialGradient(colors: [violet.opacity(0.85), .clear],
-                           center: UnitPoint(x: 0.91 + 0.12 * cos(phase), y: 0.31 + 0.14 * sin(phase)),
-                           startRadius: 20, endRadius: 245)
-            RadialGradient(colors: [blue.opacity(0.66), .clear],
-                           center: UnitPoint(x: 0.35 + 0.22 * sin(phase), y: 0.95),
-                           startRadius: 0, endRadius: 200)
-            Color.black.opacity(0.20)
-            Canvas { context, size in
-                for index in 0..<28 {
-                    let wave = phase + Double(index) * 1.61
-                    let unitX = Double((index * 37 + 13) % 97) / 97
-                    let unitY = Double((index * 53 + 9) % 101) / 101
-                    let x = size.width * unitX + 8 * sin(wave)
-                    let y = size.height * unitY + 7 * cos(wave)
-                    let radius = 0.8 + Double(index % 5) * 0.39
-                    let opacity = 0.13 + 0.50 * (0.5 + 0.5 * sin(wave * 2))
-
-                    if index.isMultiple(of: 5) {
-                        let star = Path { path in
-                            path.move(to: CGPoint(x: x, y: y - radius * 2))
-                            path.addQuadCurve(to: CGPoint(x: x + radius * 1.6, y: y), control: CGPoint(x: x + radius * 0.24, y: y - radius * 0.22))
-                            path.addQuadCurve(to: CGPoint(x: x, y: y + radius * 2), control: CGPoint(x: x + radius * 0.24, y: y + radius * 0.22))
-                            path.addQuadCurve(to: CGPoint(x: x - radius * 1.6, y: y), control: CGPoint(x: x - radius * 0.24, y: y + radius * 0.22))
-                            path.addQuadCurve(to: CGPoint(x: x, y: y - radius * 2), control: CGPoint(x: x - radius * 0.24, y: y - radius * 0.22))
-                        }
-                        context.fill(star, with: .color(.white.opacity(opacity)))
-                    } else {
-                        let dot = Path(ellipseIn: CGRect(x: x, y: y, width: radius, height: radius))
-                        context.fill(dot, with: .color(.white.opacity(opacity)))
-                    }
-                }
-            }
-        }
-    }
 }
 
 struct MobileAssistantDiagnostics: View {
-    let batch: MobileMovieRecommendations.Batch
-    let cardIndex: Int?
-    let reusedResult: Bool
+    let batch: MobileMovieRecommendations.Batch?
     @Binding var isExpanded: Bool
     var resetFeedback: (() -> Void)?
+    var metrics: AssistantRunMetrics?
+    var searching = false
+    var selectedModel: AssistantModel?
 
     var body: some View {
         DisclosureGroup(isExpanded: $isExpanded) {
-            VStack(alignment: .leading, spacing: 8) {
-                LabeledContent("home.mobile.assistant.diagnostics.model") {
-                    Text(verbatim: batch.model.provider.name)
-                        .multilineTextAlignment(.trailing)
+            if searching {
+                TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+                    details(metrics?.snapshot)
                 }
-                count("home.mobile.assistant.diagnostics.candidates", batch.candidateCount)
-                count("home.mobile.assistant.diagnostics.jellyfin", batch.jellyfinCandidateCount)
-                count("home.mobile.assistant.diagnostics.modelCandidates", batch.model.input?.candidates ?? 0)
-                count("home.mobile.assistant.diagnostics.picks", batch.model.selection == nil ? 0 : 1)
-                if let input = batch.model.input {
-                    count("home.mobile.assistant.diagnostics.history", input.history)
-                    Text("home.mobile.assistant.diagnostics.signals \(input.watched) \(input.favorites) \(input.rated) \(input.reactions)")
-                }
-                if case .fallback(let reason) = batch.model.outcome {
-                    Text(explanation(for: reason))
-                }
-                LabeledContent("home.mobile.assistant.diagnostics.elapsed") {
-                    Text(batch.elapsedMilliseconds.formatted())
-                }
-                if let resetFeedback {
-                    Button("home.mobile.assistant.feedback.reset", action: resetFeedback)
-                        .foregroundStyle(.primary)
-                }
+            } else {
+                details(metrics?.snapshot)
             }
-            .font(.footnote)
-            .foregroundStyle(.secondary)
-            .padding(.top, 6)
         } label: {
             VStack(alignment: .leading, spacing: 3) {
-                source.font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
-                if let cardIndex {
-                    if reusedResult {
-                        Text("home.mobile.assistant.diagnostics.reused \(cardIndex + 1) \(batch.items.count)")
-                    } else {
-                        Text("home.mobile.assistant.diagnostics.position \(cardIndex + 1) \(batch.items.count)")
-                    }
-                } else {
-                    Text("home.mobile.assistant.diagnostics.lastBatch")
-                }
+                Text("home.mobile.assistant.diagnostics.title")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                source.font(.footnote).foregroundStyle(.secondary)
             }
-            .font(.footnote)
-            .foregroundStyle(.secondary)
         }
         .tint(.primary)
         .padding(12)
@@ -1009,11 +812,126 @@ struct MobileAssistantDiagnostics: View {
     }
 
     private var source: Text {
-        if let model = batch.modelUsed(forCardAt: cardIndex ?? 0) {
+        if searching { return Text("home.mobile.assistant.loading") }
+        guard let batch else { return Text("home.mobile.assistant.diagnostics.idle") }
+        if let model = batch.modelUsed(forCardAt: 0) {
             return Text("home.mobile.assistant.diagnostics.ai \(model.name)")
         }
         return batch.items.isEmpty ? Text("home.mobile.assistant.diagnostics.none")
             : Text("home.mobile.assistant.diagnostics.metadata")
+    }
+
+    private func details(_ data: AssistantRunMetrics.Snapshot?) -> some View {
+        let usesHarrier = batch?.usedHarrier ?? ((data?.vectors ?? 0) > 0 || data?.indexBackend != nil)
+        return VStack(alignment: .leading, spacing: 8) {
+            LabeledContent("home.mobile.assistant.diagnostics.model") {
+                Text(verbatim: batch?.model.provider.name ?? selectedModel?.asset.name ?? "Apple Intelligence")
+                    .multilineTextAlignment(.trailing)
+            }
+            if let data, let backend = data.rankingBackend {
+                LabeledContent("home.mobile.assistant.diagnostics.engine", value: backend)
+            }
+            if usesHarrier {
+                LabeledContent("home.mobile.assistant.diagnostics.candidateSource",
+                               value: data?.indexBackend.map { "Harrier · \($0)" } ?? AssistantModel.harrier.asset.name)
+            } else if batch != nil {
+                LabeledContent("home.mobile.assistant.diagnostics.candidateSource") {
+                    Text("settings.assistant.index.jellyfin")
+                }
+            }
+            if let data {
+                if let fromCache = data.catalogueFromCache {
+                    LabeledContent("home.mobile.assistant.diagnostics.catalogueSource") {
+                        Text(fromCache ? "home.mobile.assistant.diagnostics.catalogueCache" : "home.mobile.assistant.diagnostics.catalogueServer")
+                    }
+                }
+                count("home.mobile.assistant.diagnostics.libraryMovies", data.movies)
+                if data.vectors > 0 || data.encoded > 0 {
+                    count("home.mobile.assistant.diagnostics.vectors", data.vectors)
+                    count("home.mobile.assistant.diagnostics.encoded", data.encoded)
+                }
+            }
+            if let batch {
+                count("home.mobile.assistant.diagnostics.candidates", batch.candidateCount)
+                count("home.mobile.assistant.diagnostics.jellyfin", batch.jellyfinCandidateCount)
+                count("home.mobile.assistant.diagnostics.picks", batch.model.selection == nil ? 0 : 1)
+            }
+            if batch != nil || data != nil {
+                count("home.mobile.assistant.diagnostics.modelCandidates",
+                      data?.candidates ?? batch?.model.input?.candidates ?? 0)
+            }
+            if let input = batch?.model.input {
+                count("home.mobile.assistant.diagnostics.history", input.history)
+                Text("home.mobile.assistant.diagnostics.signals \(input.watched) \(input.favorites) \(input.rated) \(input.reactions)")
+            }
+            if let batch, case .fallback(let reason) = batch.model.outcome {
+                Text(explanation(for: reason))
+            }
+            if let data {
+                measurements(data)
+            } else if let batch {
+                LabeledContent("home.mobile.assistant.diagnostics.elapsed", value: batch.elapsedMilliseconds.formatted())
+            }
+            if let resetFeedback {
+                Button("home.mobile.assistant.feedback.reset", action: resetFeedback)
+                    .foregroundStyle(.primary)
+            }
+        }
+        .font(.footnote)
+        .foregroundStyle(.secondary)
+        .padding(.top, 6)
+    }
+
+    @ViewBuilder
+    private func measurements(_ data: AssistantRunMetrics.Snapshot) -> some View {
+        if searching, let stage = data.stage {
+            LabeledContent("home.mobile.assistant.diagnostics.currentStage") { Text(stageKey(stage)) }
+        }
+        if data.passes > 0 {
+            count("home.mobile.assistant.diagnostics.passes", data.passes)
+            count("home.mobile.assistant.diagnostics.passCandidates", data.passCandidates)
+            count("home.mobile.assistant.diagnostics.candidateEntries", data.candidateEntries)
+        }
+        if data.inputTokens > 0 { count("home.mobile.assistant.diagnostics.promptTokens", data.inputTokens) }
+        if data.reusedProfileTokens > 0 {
+            count("home.mobile.assistant.diagnostics.cachedProfileTokens", data.reusedProfileTokens)
+            count("home.mobile.assistant.diagnostics.newInputTokens", data.inputTokens - data.reusedProfileTokens)
+        }
+        if data.profileCacheBytes > 0 {
+            LabeledContent("home.mobile.assistant.diagnostics.profileCacheSize",
+                           value: data.profileCacheBytes.formatted(.byteCount(style: .file)))
+        }
+        if data.outputTokens > 0 { count("home.mobile.assistant.diagnostics.outputTokens", data.outputTokens) }
+        if data.contextTokens > 0 { count("home.mobile.assistant.diagnostics.contextTokens", data.contextTokens) }
+        if data.modelBytes > 0 {
+            LabeledContent("home.mobile.assistant.diagnostics.weights", value: data.modelBytes.formatted(.byteCount(style: .file)))
+        }
+        if let memory = data.peakBytes {
+            LabeledContent("home.mobile.assistant.diagnostics.memory", value: memory.formatted(.byteCount(style: .memory)))
+            if let baseline = data.baselineBytes {
+                LabeledContent("home.mobile.assistant.diagnostics.memoryDelta",
+                               value: (memory - min(memory, baseline)).formatted(.byteCount(style: .memory)))
+            }
+        }
+        if let cpu = data.cpuPercent {
+            LabeledContent("home.mobile.assistant.diagnostics.cpu", value: (cpu / 100).formatted(.percent.precision(.fractionLength(0))))
+        }
+        if data.peakBytes != nil {
+            LabeledContent("home.mobile.assistant.diagnostics.thermal") {
+                Text(LocalizedStringKey("home.mobile.assistant.diagnostics.thermal." + String(data.thermalState)))
+            }
+        }
+        LabeledContent("home.mobile.assistant.diagnostics.total",
+                       value: data.elapsed.formatted(.number.precision(.fractionLength(1))))
+        ForEach(AssistantRunMetrics.Stage.allCases, id: \.rawValue) { stage in
+            if let ms = data.milliseconds[stage] {
+                LabeledContent(stageKey(stage), value: (ms / 1_000).formatted(.number.precision(.fractionLength(2))))
+            }
+        }
+    }
+
+    private func stageKey(_ stage: AssistantRunMetrics.Stage) -> LocalizedStringKey {
+        LocalizedStringKey("home.mobile.assistant.diagnostics.stage." + stage.rawValue)
     }
 
     private func count(_ title: LocalizedStringKey, _ count: Int) -> some View {
@@ -1033,6 +951,8 @@ struct MobileAssistantDiagnostics: View {
         }
     }
 }
+
+#endif
 
 struct MobileHomeMediaPage: View {
     let section: MobileHomeSection
@@ -1054,6 +974,29 @@ struct MobileHomeMediaPage: View {
     @State private var playItem: JellyfinItem?
     @State private var playFromBeginning = false
     @State private var query = ""
+
+    #if os(tvOS)
+    private struct TelevisionDestination: Identifiable {
+        let item: JellyfinItem
+        var autoPlay = false
+        var fromBeginning = false
+
+        var id: String { item.originKey }
+    }
+
+    private var televisionDestination: Binding<TelevisionDestination?> {
+        Binding {
+            if let playItem {
+                return TelevisionDestination(item: playItem, autoPlay: true, fromBeginning: playFromBeginning)
+            }
+            return selectedItem.map { TelevisionDestination(item: $0) }
+        } set: { destination in
+            guard destination == nil else { return }
+            selectedItem = nil
+            playItem = nil
+        }
+    }
+    #endif
 
     private var displayTitle: Text { verbatimTitle.map { Text(verbatim: $0) } ?? Text(section.title) }
 
@@ -1091,10 +1034,17 @@ struct MobileHomeMediaPage: View {
             playFromBeginning = fromBeginning
             playItem = item
         })
+        #if os(tvOS)
+        .detailCover(item: televisionDestination) { destination in
+            DetailRouterView(item: destination.item, autoPlay: destination.autoPlay,
+                             autoPlayFromBeginning: destination.fromBeginning)
+        }
+        #else
         .detailCover(item: $selectedItem) { DetailRouterView(item: $0) }
         .detailCover(item: $playItem) {
             DetailRouterView(item: $0, autoPlay: true, autoPlayFromBeginning: playFromBeginning)
         }
+        #endif
         .task {
             guard let loadItems else { return }
             let updated = await loadItems()
@@ -1117,11 +1067,13 @@ struct MobileHomeMediaPage: View {
                         MobileBrowseMediaRow(item: item, imageURL: imageURL(item), fallbackURL: fallbackURL?(item),
                                              showsSeriesArtwork: showsSeriesArtwork, showsResumeDetails: !showsSearch,
                                              onOpen: { selectedItem = $0 })
+                            #if os(iOS)
                             .contextMenu {
                                 if showsSearch {
                                     MediaContextMenu(item: item, open: { selectedItem = $0 })
                                 }
                             }
+                            #endif
                     }
                 }
                 .padding(.horizontal, LayoutMetrics.current(sizeClass).rowInset)
@@ -1169,7 +1121,11 @@ struct MobileBrowseMediaRow: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     private var thumbnailSize: CGSize {
+        #if os(tvOS)
+        let width: CGFloat = LayoutMetrics.tv.listPosterSize.width * 1.25
+        #else
         let width: CGFloat = sizeClass == .compact ? 86 : 114
+        #endif
         return CGSize(width: width, height: width * 9 / 16)
     }
 
@@ -1183,6 +1139,16 @@ struct MobileBrowseMediaRow: View {
     private var compactRow: some View {
         VStack(spacing: 0) {
             HStack(spacing: 4) {
+                #if os(tvOS)
+                FocusableCard(opensMenuOnHold: true, action: { onOpen(item) }, exposesButtonSemantics: true) { focused in
+                    HStack(spacing: 18) {
+                        artwork(size: thumbnailSize, isFocused: focused)
+                        caption(font: .headline)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .mediaContextMenu(for: item, open: onOpen)
+                #else
                 Button { onOpen(item) } label: {
                     HStack(spacing: 12) {
                         artwork(size: thumbnailSize)
@@ -1191,6 +1157,7 @@ struct MobileBrowseMediaRow: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                #endif
                 MobileHomeMediaMenu(item: item, onOpen: onOpen)
                     .foregroundStyle(.secondary)
             }
@@ -1220,9 +1187,9 @@ struct MobileBrowseMediaRow: View {
         .buttonStyle(.plain)
     }
 
-    private func artwork(size: CGSize, style: MediaCardStyle = .landscape) -> some View {
+    private func artwork(size: CGSize, style: MediaCardStyle = .landscape, isFocused: Bool = false) -> some View {
         MediaCard(item: item, imageURL: imageURL, fallbackURL: fallbackURL,
-                  style: style, showsSeriesArtwork: showsSeriesArtwork, presentation: .imageOnly,
+                  style: style, isFocused: isFocused, showsSeriesArtwork: showsSeriesArtwork, presentation: .imageOnly,
                   artworkSize: size)
             .accessibilityHidden(true)
     }
@@ -1245,7 +1212,7 @@ struct MobileBrowseMediaRow: View {
 
     private var metadata: String {
         if showsResumeDetails {
-            let info = MobileHomeResumeInfo(item: item)
+            let info = HomeResumeInfo(item: item)
             return [String(localized: info.actionTitle), info.details].filter { !$0.isEmpty }
                 .joined(separator: EpisodeMetadataFormatter.separator)
         }
@@ -1271,7 +1238,11 @@ struct MobileHomeArtworkGrid<Content: View>: View {
         GeometryReader { geometry in
             let metrics = LayoutMetrics.current(sizeClass)
             let compact = sizeClass == .compact
+            #if os(tvOS)
+            let spacing = metrics.gridSpacing
+            #else
             let spacing: CGFloat = compact ? 14 : 18
+            #endif
             let available = max(1, geometry.size.width - 2 * metrics.rowInset)
             let scale = style == .poster ? 1 : dependencies.appearancePreferences.cardScale
             let minimum = metrics.size(for: style).width * (compact ? 0.85 : 1) * scale
@@ -1327,6 +1298,9 @@ struct MobileHomeRequestsGrid: View {
                             posterURL: viewModel.posterURL(for: request, using: dependencies.seerrImageURLs),
                             presentation: .imageOnly, artworkWidth: size.width
                         )
+                        #if os(tvOS)
+                        .overlay(alignment: .bottomLeading) { SeerrEffectiveRequestBadge(request: request).padding(10) }
+                        #endif
                     }
                     .onAppear {
                         if search.isEmpty, index >= requests.count - 5 {
@@ -1346,6 +1320,17 @@ struct MobileHomeRequestsPage: View {
     @Environment(\.appState) private var appState
     @State private var viewModel: CatalogViewModel?
     @State private var revision = 0
+    #if os(tvOS)
+    @State private var showsSeerrSettings = false
+    #endif
+
+    private var connectAction: (() -> Void)? {
+        #if os(tvOS)
+        { showsSeerrSettings = true }
+        #else
+        onConnectSeerr
+        #endif
+    }
 
     private var userID: Int? {
         guard SeerrSurfacePolicy.browsingEnabled(appState: appState, appearance: dependencies.appearancePreferences)
@@ -1362,13 +1347,13 @@ struct MobileHomeRequestsPage: View {
                     } description: {
                         if appState.isSeerrConnected {
                             Text("catalog.mobile.requests.unavailable")
-                        } else if onConnectSeerr == nil {
+                        } else if connectAction == nil {
                             Text("home.mobile.requests.connect")
                         }
                     } actions: {
-                        if !appState.isSeerrConnected, let onConnectSeerr {
+                        if !appState.isSeerrConnected, let connectAction {
                             MobileHomeNotice(message: "home.mobile.requests.connect",
-                                             action: .init(title: "settings.seerr.connect", perform: onConnectSeerr))
+                                             action: .init(title: "settings.seerr.connect", perform: connectAction))
                                 .frame(maxWidth: 520)
                         }
                     }
@@ -1383,6 +1368,11 @@ struct MobileHomeRequestsPage: View {
                 }
             }
         }
+        #if os(tvOS)
+        .navigationDestination(isPresented: $showsSeerrSettings) {
+            SeerrSettingsView().themedNavigationDestination()
+        }
+        #endif
         .task(id: "\(appState.activeSeerrServer?.id ?? "")|\(userID ?? 0)|\(revision)") {
             guard let userID else {
                 viewModel = nil

@@ -10,10 +10,29 @@ struct MobileCatalogGenreGrid: View {
     @Environment(\.dependencies) private var dependencies
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.shellPaysLeadingInset) private var shellPaysLeading
+
+    private var metrics: LayoutMetrics { LayoutMetrics.current(sizeClass) }
+
+    private var tileSpacing: CGFloat {
+        #if os(tvOS)
+        22
+        #else
+        10
+        #endif
+    }
+
+    private var leadingInset: CGFloat {
+        #if os(tvOS)
+        metrics.rowLeading(shellPaysLeading: shellPaysLeading)
+        #else
+        metrics.rowInset
+        #endif
+    }
 
     private var columns: [GridItem] {
         let count = typeSize.isAccessibilitySize ? 1 : sizeClass == .compact ? 2 : 4
-        return Array(repeating: GridItem(.flexible(minimum: 0), spacing: 10), count: count)
+        return Array(repeating: GridItem(.flexible(minimum: 0), spacing: tileSpacing), count: count)
     }
 
     private var orderedGenres: [SeerrGenreSlide] {
@@ -36,7 +55,7 @@ struct MobileCatalogGenreGrid: View {
                     action: onOpenSection
                 )
             }
-            LazyVGrid(columns: columns, spacing: 10) {
+            LazyVGrid(columns: columns, spacing: tileSpacing) {
                 ForEach(visibleGenres) { genre in
                     let filter: CatalogFilter = isMovie ? .movieGenre(id: genre.id, name: genre.displayName)
                         : .tvGenre(id: genre.id, name: genre.displayName)
@@ -50,8 +69,10 @@ struct MobileCatalogGenreGrid: View {
                                            }, onSelect: { onSelect(filter) })
                 }
             }
+            .focusSectionCompat()
         }
-        .padding(.horizontal, LayoutMetrics.current(sizeClass).rowInset)
+        .padding(.leading, leadingInset)
+        .padding(.trailing, metrics.rowInset)
     }
     private static func color(for id: Int) -> Color {
         switch id {
@@ -101,36 +122,45 @@ struct MobileGenreTile: View {
     let onSelect: () -> Void
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 15)
-        Button(action: onSelect) {
-            GeometryReader { geometry in
-                let width = min(geometry.size.width * 0.27, geometry.size.height * 0.49)
-                LinearGradient(colors: [color, color.opacity(0.8), .black.opacity(0.7)],
-                               startPoint: .topLeading, endPoint: .bottomTrailing)
-                    .background(color, in: shape)
-                    .overlay(alignment: .topTrailing) {
-                        collage(width: width)
-                            .padding(.trailing, 13)
-                            .padding(.top, 9)
-                            .accessibilityHidden(true)
-                    }
-                    .overlay(alignment: .bottomLeading) {
-                        Text(verbatim: title)
-                            .font(.subheadline.weight(.semibold))
-                            .multilineTextAlignment(.leading)
-                            .lineLimit(2)
-                            .foregroundStyle(.white)
-                            .shadow(color: .black.opacity(0.8), radius: 3, y: 1)
-                            .padding(10)
-                    }
-            }
-            .aspectRatio(1.75, contentMode: .fit)
-            .clipShape(shape)
-            .overlay(shape.strokeBorder(.white.opacity(0.14)))
-            .contentShape(shape)
+        #if os(tvOS)
+        FocusableCard(action: onSelect, exposesButtonSemantics: true) { isFocused in
+            artwork.overlay(MediaFocusRing(cornerRadius: 15, isFocused: isFocused))
         }
-        .buttonStyle(.plain)
         .accessibilityLabel(Text(verbatim: title))
+        #else
+        Button(action: onSelect) { artwork }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text(verbatim: title))
+        #endif
+    }
+
+    private var artwork: some View {
+        let shape = RoundedRectangle(cornerRadius: 15)
+        return GeometryReader { geometry in
+            let width = min(geometry.size.width * 0.27, geometry.size.height * 0.49)
+            LinearGradient(colors: [color, color.opacity(0.8), .black.opacity(0.7)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+                .background(color, in: shape)
+                .overlay(alignment: .topTrailing) {
+                    collage(width: width)
+                        .padding(.trailing, 13)
+                        .padding(.top, 9)
+                        .accessibilityHidden(true)
+                }
+                .overlay(alignment: .bottomLeading) {
+                    Text(verbatim: title)
+                        .font(.subheadline.weight(.semibold))
+                        .multilineTextAlignment(.leading)
+                        .lineLimit(2)
+                        .foregroundStyle(.white)
+                        .shadow(color: .black.opacity(0.8), radius: 3, y: 1)
+                        .padding(10)
+                }
+        }
+        .aspectRatio(1.75, contentMode: .fit)
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(.white.opacity(0.14)))
+        .contentShape(shape)
     }
 
     private func collage(width: CGFloat) -> some View {

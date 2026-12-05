@@ -360,8 +360,8 @@ enum MobileHomeSection: Hashable, Sendable {
     }
 }
 
-/// Keeps the mobile Home's choices separate from the classic rows in the same profile.
-/// A classic row that happened to be enabled never makes a new shelf appear on a phone.
+/// Keeps the Home shelves used by iPhone, iPad and Apple TV separate from the classic rows in the same profile.
+/// The storage key is kept for compatibility with existing layouts and synced profiles.
 struct MobileHomeLayout: Codable, Equatable, Sendable {
     private struct Entry: Codable, Equatable, Sendable {
         let id: String

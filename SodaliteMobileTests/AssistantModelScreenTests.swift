@@ -6,6 +6,276 @@ import XCTest
 
 nonisolated final class AssistantModelScreenTests: XCTestCase {
     @MainActor
+    func testBonsaiRestoresProfileOnDevice() async throws {
+        #if targetEnvironment(simulator)
+        throw XCTSkip("Requires a physical device.")
+        #else
+        let caches = URL.cachesDirectory
+        let request = caches.appendingPathComponent("AssistantProfileCache.request")
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: request.path), "Requires an explicit device benchmark request.")
+        defer { try? FileManager.default.removeItem(at: request) }
+        let wasIdleTimerDisabled = UIApplication.shared.isIdleTimerDisabled
+        UIApplication.shared.isIdleTimerDisabled = true
+        defer { UIApplication.shared.isIdleTimerDisabled = wasIdleTimerDisabled }
+        let installed = try XCTUnwrap(AssistantModelStore.shared.installedURL(for: .bonsai))
+        let file = caches.appendingPathComponent("AssistantProfileTest-\(UUID().uuidString).gguf")
+        try FileManager.default.createSymbolicLink(at: file, withDestinationURL: installed)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let profileFiles = AssistantInference.cacheDirectory.appendingPathComponent(file.lastPathComponent)
+        defer { try? FileManager.default.removeItem(at: profileFiles) }
+
+        let history = (1...25).map { number in
+            AssistantEvidence(movie: .init(title: "Космическая станция \(number)",
+                                           overview: "Инженер восстанавливает станцию после аварии, чтобы вернуться к семье.",
+                                           genres: ["Science Fiction", "Drama"]), watched: true, rating: 10, weight: 5)
+        }
+        let favorites = (1...40).map { number in
+            AssistantEvidence(movie: .init(title: "Избранный фильм номер \(number)", favorite: true),
+                              watched: false, rating: 9, weight: 5)
+        }
+        let evidence = history + favorites
+        let profile = AssistantRankingInput.Profile(scope: "fixture:viewer", evidence: evidence, actors: [], summary: "")
+        var movies = (1...100).map { number in
+            AssistantMovie(title: "Городской конкурс номер \(number)",
+                           overview: "Участники конкурса пирогов спорят о рецептах на городском празднике, пока зрители обсуждают семейные истории и вспоминают прошлое.",
+                           genres: ["Comedy", "Family"], actors: ["Александр Петров", "Владимир Васильев", "Анастасия Иванова"])
+        }
+        movies[23] = .init(title: "Последняя орбита",
+                           overview: "После поломки космической станции инженер остаётся один и ищет путь к семье.",
+                           genres: ["Science Fiction", "Drama"])
+        let input = AssistantRankingInput(evidence: evidence, candidates: movies, preferredGenres: ["Science Fiction"], profile: profile)
+        let inference = AssistantInference()
+        let start = ContinuousClock.now
+        try await inference.prepareBonsaiProfile(input, file: file)
+        let files = try FileManager.default.subpathsOfDirectory(atPath: profileFiles.path)
+        XCTAssertEqual(files.filter { $0.hasSuffix(".state") }.count, 1)
+        print("Bonsai profile prepared before ranking in \(start.duration(to: .now))")
+
+        let candidates = movies.enumerated().map { index, movie in
+            JellyfinItem(id: "candidate-\(index + 1)", name: movie.title, type: .movie,
+                         overview: movie.overview, genres: movie.genres)
+        }
+        let signals = evidence.enumerated().map { index, evidence in
+            let movie = evidence.movie
+            let item = JellyfinItem(id: "history-\(index)", name: movie.title, type: .movie,
+                                   overview: movie.overview, genres: movie.genres)
+            return MobileMovieRecommendations.Signal(item: item, watchRank: evidence.watched ? index : nil,
+                                                      isFavorite: movie.favorite, rating: evidence.rating)
+        }
+        let warm = AssistantRunMetrics()
+        let report = await MobileMovieRecommendations.choose(engine: .local(.bonsai, file), candidates: candidates, signals: signals,
+                                                             genres: ["Science Fiction"], cachedProfile: profile, metrics: warm)
+        warm.finish()
+        let selected = try XCTUnwrap(report.selection)
+        let first = MobileMovieRecommendations.prioritize(selected, in: candidates).first
+        XCTAssertEqual(first?.id, "candidate-\(selected)")
+        XCTAssertTrue((1...36).contains(selected))
+        XCTAssertEqual(report.input?.candidates, 36)
+        XCTAssertEqual(warm.snapshot.contextTokens, 24_576)
+        XCTAssertEqual(warm.snapshot.passes, 1)
+        XCTAssertGreaterThan(warm.snapshot.reusedProfileTokens, 0)
+        XCTAssertLessThanOrEqual(warm.snapshot.inputTokens - warm.snapshot.reusedProfileTokens, 3_000)
+        XCTAssertNil(warm.snapshot.milliseconds[.profilePrefill])
+        print(line("Bonsai profile restored choice=\(selected)", warm.snapshot))
+        await inference.removeCache(for: file)
+        #endif
+    }
+
+    @MainActor
+    func testBonsaiCandidateLayoutsOnDevice() async throws {
+        #if targetEnvironment(simulator)
+        throw XCTSkip("Requires a physical device.")
+        #else
+        let caches = URL.cachesDirectory
+        let request = caches.appendingPathComponent("AssistantPromptLayouts.request")
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: request.path), "Requires an explicit device benchmark request.")
+        defer { try? FileManager.default.removeItem(at: request) }
+        let previousIdleTimer = UIApplication.shared.isIdleTimerDisabled
+        UIApplication.shared.isIdleTimerDisabled = true
+        defer { UIApplication.shared.isIdleTimerDisabled = previousIdleTimer }
+        let installed = try XCTUnwrap(AssistantModelStore.shared.installedURL(for: .bonsai))
+        let file = caches.appendingPathComponent("AssistantPromptLayouts-\(UUID().uuidString).gguf")
+        try FileManager.default.createSymbolicLink(at: file, withDestinationURL: installed)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let profileFiles = AssistantInference.cacheDirectory.appendingPathComponent(file.lastPathComponent)
+        defer { try? FileManager.default.removeItem(at: profileFiles) }
+
+        let scenarios = BonsaiPromptFixtures.scenarios
+        let inference = AssistantInference.shared
+        try await inference.prepareBonsaiProfile(scenarios[0].input, file: file)
+        var report = ["Bonsai layouts on iOS \(UIDevice.current.systemVersion). Low Power Mode: \(ProcessInfo.processInfo.isLowPowerModeEnabled)"]
+        for (index, scenario) in scenarios.enumerated() {
+            let layouts: [AssistantCandidatePacking] = index.isMultiple(of: 2)
+                ? [.adaptive, .compact, .detailed] : [.detailed, .compact, .adaptive]
+            for packing in layouts {
+                let metrics = AssistantRunMetrics()
+                let sampler = sample(metrics)
+                defer { sampler.cancel() }
+                let selection = try await inference.rank(scenario.input, model: .bonsai, file: file, metrics: metrics, packing: packing)
+                let choice = try XCTUnwrap(selection)
+                metrics.finish()
+                let run = metrics.snapshot
+                let fresh = run.inputTokens - run.reusedProfileTokens
+                XCTAssertGreaterThan(run.candidates, 1)
+                XCTAssertTrue((1...run.candidates).contains(choice))
+                XCTAssertGreaterThan(run.reusedProfileTokens, 0)
+                if packing != .adaptive {
+                    XCTAssertEqual(run.passes, 1)
+                    XCTAssertEqual(run.candidateEntries, run.candidates)
+                    XCTAssertLessThanOrEqual(fresh, 3_000)
+                }
+                let fittable = scenario.acceptable.contains { $0 <= run.candidates }
+                let matched = scenario.acceptable.contains(choice)
+                let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+                let summary = "Bonsai layout \(scenario.name) \(packing) choice=\(choice) fresh=\(fresh) available=\(fittable) match=\(matched) lowPower=\(lowPower)"
+                let row = line(summary, run)
+                print(row)
+                report.append(row)
+            }
+        }
+        let attachment = XCTAttachment(string: report.joined(separator: "\n"))
+        attachment.name = "Bonsai candidate layout comparison"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        #endif
+    }
+
+    @MainActor
+    func testHarrierAndBonsaiOnDevice() async throws {
+        #if targetEnvironment(simulator)
+        throw XCTSkip("Requires a physical device.")
+        #else
+        let request = URL.cachesDirectory.appendingPathComponent("AssistantDeviceBenchmark.request")
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: request.path), "Requires an explicit device benchmark request.")
+        defer { try? FileManager.default.removeItem(at: request) }
+        let wasIdleTimerDisabled = UIApplication.shared.isIdleTimerDisabled
+        UIApplication.shared.isIdleTimerDisabled = true
+        defer { UIApplication.shared.isIdleTimerDisabled = wasIdleTimerDisabled }
+        let models = AssistantModelStore.shared
+        let harrier = try XCTUnwrap(models.installedURL(for: .harrier))
+        let bonsai = try XCTUnwrap(models.installedURL(for: .bonsai))
+        let catalogue = (1...1_300).map { number in
+            let genres = ["Crime", "Science Fiction", "Drama", "Mystery", "Adventure"]
+            return AssistantMovie(title: "Фильм \(number)",
+                                  overview: "В небольшом городе расследуют исчезновение. Герои восстанавливают цепочку событий по письмам и разговорам с соседями. Им приходится разобраться в старом конфликте и найти свидетеля.",
+                                  genres: [genres[number % genres.count], "Drama"], year: 1995 + number % 30)
+        }
+        let history = (1...25).map { number in
+            AssistantEvidence(movie: .init(title: "Космическая станция \(number)",
+                                           overview: "Одинокий космонавт чинит станцию и ищет путь к семье.",
+                                           genres: ["Science Fiction", "Drama"], favorite: true),
+                              watched: true, rating: 10, weight: 5)
+        }
+        var candidates = Array(catalogue.prefix(100))
+        candidates[87] = .init(title: "Последняя орбита",
+                               overview: "После поломки станции инженер остаётся один в космосе и ищет путь домой, где его ждёт дочь. Камерная научная фантастика.",
+                               genres: ["Science Fiction", "Drama"])
+        let input = AssistantRankingInput(evidence: history, candidates: candidates, preferredGenres: ["Science Fiction"])
+        let inference = AssistantInference()
+        let reportURL = URL.cachesDirectory.appendingPathComponent("AssistantDeviceBenchmark.txt")
+        var lines: [String] = []
+        func record(_ line: String) throws {
+            lines.append(line)
+            try lines.joined(separator: "\n").write(to: reportURL, atomically: true, encoding: .utf8)
+            print(line)
+        }
+        try record("iOS \(UIDevice.current.systemVersion). Fixed synthetic catalogue. Harrier Q8_0 and Bonsai Q2_0.")
+
+        let runs: [(String, AssistantCandidatePacking)] = [
+            ("Bonsai fixed 32 first", .fixedGroups), ("Bonsai adaptive", .adaptive), ("Bonsai fixed 32 repeat", .fixedGroups)
+        ]
+        for (name, packing) in runs {
+            let metrics = AssistantRunMetrics()
+            let sampler = sample(metrics)
+            defer { sampler.cancel() }
+            let pick = try await inference.rank(input, model: .bonsai, file: bonsai, metrics: metrics, packing: packing)
+            metrics.finish()
+            XCTAssertTrue((1...candidates.count).contains(pick ?? 0))
+            try record(line(name + " choice=\(pick ?? 0) expected=88", metrics.snapshot))
+        }
+
+        let directory = URL.cachesDirectory.appendingPathComponent("AssistantBenchmark-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let index = MobileMovieLibraryIndex(directory: directory)
+        let profile = ProfileKey(serverID: "fixture", userID: "viewer")
+        let items = catalogue.enumerated().map { position, document in
+            var item = JellyfinItem(id: "\(position)", name: document.title, type: .movie, overview: document.overview,
+                                    genres: document.genres)
+            item.userData = UserItemData(playbackPositionTicks: 0, playCount: 0, isFavorite: false, played: false,
+                                         unplayedItemCount: nil, playedPercentage: nil, lastPlayedDate: nil)
+            return item
+        }
+        let snapshot = await index.cacheMovies(items, for: profile)
+        let documents = Array(zip(items.map(\.id), catalogue))
+        let metrics = AssistantRunMetrics()
+        let sampler = sample(metrics)
+        defer { sampler.cancel() }
+        metrics.catalogue(movies: items.count)
+        let vectors = try await index.vectors(for: profile, movies: documents, file: harrier, catalogue: snapshot.id, metrics: metrics)
+        sampler.cancel()
+        metrics.finish()
+        XCTAssertEqual(vectors.count, 1_300)
+        XCTAssertEqual(vectors.values.first?.count, 640)
+        try record(line("Harrier cold index", metrics.snapshot))
+        let warm = AssistantRunMetrics()
+        let lookup = warm.begin(.indexCache)
+        let cached = await index.preparedVectors(for: profile, catalogue: snapshot.id)
+        warm.end(.indexCache, since: lookup)
+        XCTAssertEqual(cached?.count, 1_300)
+        warm.finish()
+        try record(line("Harrier warm memory lookup", warm.snapshot))
+        let signals = items.prefix(25).enumerated().map { offset, item in
+            MobileMovieRecommendations.Signal(item: item, watchRank: offset, isFavorite: true, rating: 10)
+        }
+        let shortlistMetrics = AssistantRunMetrics()
+        let shortlistAt = shortlistMetrics.begin(.shortlist)
+        let shortlist = MobileMovieRecommendations.candidatePool(items, signals: signals, watched: Array(items.prefix(25)),
+                                                                 feedback: [], vectors: vectors)
+        shortlistMetrics.end(.shortlist, since: shortlistAt)
+        shortlistMetrics.finish()
+        XCTAssertEqual(shortlist.movies.count, 100)
+        try record(line("Mediaflow metadata and vector shortlist", shortlistMetrics.snapshot))
+        try record(line("Bonsai reduced background CPU sample", try await cpuSample(inference, input: input, file: bonsai)))
+        let attachment = XCTAttachment(string: lines.joined(separator: "\n"))
+        attachment.name = "Assistant device benchmark"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        #endif
+    }
+
+    nonisolated private func sample(_ metrics: AssistantRunMetrics) -> Task<Void, Never> {
+        Task.detached(priority: .utility) {
+            while !Task.isCancelled {
+                metrics.sample()
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+        }
+    }
+
+    nonisolated private func cpuSample(_ inference: AssistantInference, input: AssistantRankingInput,
+                                       file: URL) async throws -> AssistantRunMetrics.Snapshot {
+        let short = AssistantRankingInput(evidence: input.evidence, candidates: Array(input.candidates.prefix(8)))
+        let metrics = AssistantRunMetrics()
+        let sampler = sample(metrics)
+        defer { sampler.cancel() }
+        _ = try await inference.rank(short, model: .bonsai, file: file, execution: .cpu, metrics: metrics)
+        metrics.finish()
+        return metrics.snapshot
+    }
+
+    nonisolated private func line(_ name: String, _ snapshot: AssistantRunMetrics.Snapshot) -> String {
+        let stages = AssistantRunMetrics.Stage.allCases.compactMap { stage in
+            snapshot.milliseconds[stage].map { "\(stage.rawValue)=\(Int($0))ms" }
+        }.joined(separator: " ")
+        return "\(name) \(snapshot.rankingBackend ?? snapshot.indexBackend ?? "cache") "
+            + "elapsed=\(Int(snapshot.elapsed * 1_000))ms peak=\(snapshot.peakBytes ?? 0) "
+            + "baseline=\(snapshot.baselineBytes ?? 0) CPU=\(Int(snapshot.cpuPercent ?? 0))% "
+            + "thermal=\(snapshot.thermalState) passes=\(snapshot.passes) promptTokens=\(snapshot.inputTokens) "
+            + "entries=\(snapshot.candidateEntries) encoded=\(snapshot.encoded) "
+            + "reusedProfileTokens=\(snapshot.reusedProfileTokens) profileBytes=\(snapshot.profileCacheBytes) " + stages
+    }
+
+    @MainActor
     func testCatalogRendersInDeviceWindow() async throws {
         let catalog = NavigationStack { AssistantModelSettingsView() }
         try await capture(catalog, named: "Assistant model catalog", style: .light)
@@ -35,15 +305,67 @@ nonisolated final class AssistantModelScreenTests: XCTestCase {
                                                           isFavorite: true, rating: 9, reaction: .dislike)]
         let input = MobileMovieRecommendations.ModelInput(candidates: candidates.count, evidence: evidence)
         let batch = MobileMovieRecommendations.Batch(candidates: candidates, jellyfinIDs: ["1", "3"],
-            model: .init(provider: .local(.embedding), outcome: .selected(5), input: input), elapsed: .milliseconds(500))
+            model: .init(provider: .local(.bonsai), outcome: .selected(5), input: input), elapsed: .milliseconds(500),
+            usedHarrier: true)
+        let fallback = MobileMovieRecommendations.Batch(candidates: candidates, jellyfinIDs: ["1", "3"],
+            model: .init(provider: .apple, outcome: .fallback(.appleUnavailable)), elapsed: .milliseconds(20))
+        let metrics = AssistantRunMetrics()
+        metrics.catalogue(movies: 1_300)
+        metrics.index(vectors: 1_300)
+        metrics.ranking(candidates: candidates.count)
+        metrics.ranking(backend: "llama.cpp · Metal / CPU", bytes: 860_000_000, context: 8_192)
+        let prefill = metrics.begin(.prefill)
+        metrics.pass(candidates: candidates.count, inputTokens: 700)
+        metrics.didReadTokens(256)
         let screen = ScrollView {
             VStack(spacing: 16) {
-                MobileAssistantDiagnostics(batch: batch, cardIndex: 0, reusedResult: false, isExpanded: .constant(true))
-                MobileAssistantDiagnostics(batch: batch, cardIndex: 1, reusedResult: true, isExpanded: .constant(false))
+                MobileAssistantDiagnostics(batch: batch, isExpanded: .constant(true))
+                MobileAssistantDiagnostics(batch: fallback, isExpanded: .constant(false))
+                MobileAssistantDiagnostics(batch: nil, isExpanded: .constant(true), metrics: metrics,
+                                           searching: true, selectedModel: .bonsai)
             }
             .padding()
         }
         try await capture(screen, named: "Home assistant diagnostics", style: .light)
+        metrics.end(.prefill, since: prefill)
+        metrics.finish()
+    }
+
+    @MainActor
+    func testRecommendationSurvivesHomeRemountAndOpensReactionRow() async throws {
+        let profile = ProfileKey(serverID: "fixture", userID: "viewer")
+        let item = JellyfinItem(id: "1", name: "A film", type: .movie).stamped(serverID: profile.serverID)
+        let next = JellyfinItem(id: "2", name: "A similar film", type: .movie).stamped(serverID: profile.serverID)
+        let search = MobileAssistantSearch()
+        let load: MobileAssistantSearch.Loader = { feedback, shown, _, _, _ in
+            try await Task.sleep(for: .milliseconds(50))
+            if !feedback.isEmpty {
+                XCTAssertEqual(feedback.first?.reaction, .like)
+                XCTAssertEqual(shown.map(\.id), [item.id])
+            }
+            return .init(candidates: [feedback.isEmpty ? item : next], jellyfinIDs: [],
+                         model: .init(provider: .apple, outcome: .fallback(.appleUnavailable)), elapsed: .zero)
+        }
+        search.start(for: profile, load: load)
+        XCTAssertTrue(search.searching)
+        try await capture(Text("Another tab"), named: "While searching", style: .light)
+        XCTAssertEqual(search.suggestion?.id, item.id)
+        try await capture(ScrollView {
+            MobileHomeAssistant(isShown: true, profile: profile, search: search, loadSuggestions: load,
+                                imageURL: { _ in nil }, onSelect: { _ in })
+                .padding()
+        }, named: "Home assistant reactions", style: .light)
+        search.react(.like, to: item, for: profile, load: load)
+        search.willResignActive()
+        XCTAssertTrue(search.searching)
+        XCTAssertTrue(search.paused)
+        search.didBecomeActive()
+        XCTAssertFalse(search.paused)
+        try await capture(Text("Another tab"), named: "While searching for similar", style: .light)
+        XCTAssertEqual(search.suggestion?.id, next.id)
+        search.closeCard()
+        XCTAssertNil(search.suggestion)
+        XCTAssertEqual(search.result?.items.first?.id, next.id)
     }
 
     @MainActor
@@ -70,5 +392,89 @@ nonisolated final class AssistantModelScreenTests: XCTestCase {
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
+    }
+}
+
+private enum BonsaiPromptFixtures {
+    struct Scenario {
+        let name: String
+        let input: AssistantRankingInput
+        let acceptable: Set<Int>
+    }
+
+    static var scenarios: [Scenario] {
+        let orbit = [
+            AssistantMovie(title: "Последняя орбита", overview: "Инженер чинит космическую станцию после аварии. Дочь ждёт его возвращения на Землю, пока экипаж делит остатки кислорода.",
+                           genres: ["Science Fiction", "Drama"], actors: ["Лина Орлова"]),
+            AssistantMovie(title: "Far from Home", overview: "A stranded astronaut repairs an orbital station to get back to her daughter before the last rescue ship leaves. The crew must share a dwindling oxygen supply.",
+                           genres: ["Science Fiction", "Drama"]),
+            AssistantMovie(title: "Связь с Землёй", overview: "Астронавт восстанавливает станцию и ищет путь к семье. Связь становится прерывистой, когда в обшивке снова появляется утечка.",
+                           genres: ["Science Fiction", "Drama"], actors: ["Лина Орлова"]),
+        ]
+        let village = [
+            AssistantMovie(title: "Тропа за деревней", overview: "Детектив расследует пропажу подростка в глухой деревне. Он идёт по следам в лес и узнаёт, почему жители дали одинаковые показания.",
+                           genres: ["Crime", "Mystery"]),
+            AssistantMovie(title: "The Village Beyond the Pines", overview: "A detective looks for a missing teenager in a remote forest village. A trail in the woods links the disappearance to an old dispute among the residents.",
+                           genres: ["Crime", "Drama"]),
+            AssistantMovie(title: "Глухой лес", overview: "Сыщик ищет пропавшую девушку в лесной деревне. Жители скрывают, что накануне видели её у старого моста.", genres: ["Crime", "Mystery"]),
+        ]
+        let drama = [
+            AssistantMovie(title: "Дежурный свет", overview: "Врач проводит ночь с пациентами маленькой больницы во время наводнения. Ему приходится решить, как помочь людям до прибытия спасателей.", genres: ["Drama"]),
+            AssistantMovie(title: "Ward After Midnight", overview: "Doctors fight to evacuate a rural hospital during a flood. One nurse stays behind to care for patients who cannot be moved without help.", genres: ["Drama", "Thriller"]),
+            AssistantMovie(title: "Выше воды", overview: "Медсестра спасает пациентов в затопленном городе. В маленькой больнице гаснет свет, а помощь застревает на другом берегу.", genres: ["Drama"]),
+        ]
+        let distractors = [
+            AssistantMovie(title: "Городской пирог", overview: "Пекарь спорит с соседями о рецепте праздничного пирога. Жюри из местного кафе готовится к ежегодному конкурсу и обещает победителю поездку.", genres: ["Comedy", "Family"]),
+            AssistantMovie(title: "Audition Night", overview: "An aspiring stand-up comedian sneaks into a summer talent show. An argument with the host forces her to change the act in front of a live audience.", genres: ["Comedy", "Drama"]),
+            AssistantMovie(title: "Сделка в порту", overview: "Два контрабандиста скрывают груз от полиции в большом порту. Соперничающий экипаж продаёт их маршрут перед последним рейсом.", genres: ["Crime", "Action"]),
+            AssistantMovie(title: "Сад на крыше", overview: "Супруги выращивают цветы на крыше городского магазина. Новый владелец просит их освободить площадку перед летним фестивалем.", genres: ["Romance", "Comedy"]),
+            AssistantMovie(title: "Rivals in Court", overview: "A lawyer defends an architect accused of stealing plans for a skyscraper. He tries to win by questioning a former partner who witnessed the contract signing.", genres: ["Crime", "Drama"]),
+            AssistantMovie(title: "Дом на склоне", overview: "Семья переезжает в дом на склоне горы. По ночам незнакомый голос зовёт их в подвал, где строители забыли закрыть тайный проход.", genres: ["Horror", "Mystery"]),
+            AssistantMovie(title: "The Brass Clock", overview: "A watchmaker uncovers a secret code inside a clock at a royal palace. A servant offers help in exchange for finding a lost letter.", genres: ["Adventure", "History"]),
+            AssistantMovie(title: "Музыка фонарей", overview: "Рисованные зверята готовят парад на городском празднике. Когда гаснут огни, друзья собирают новый оркестр из игрушек.", genres: ["Animation", "Family"]),
+            AssistantMovie(title: "Market Day Robots", overview: "An android opens a stall in a busy city market. A merchant hires it to test new price labels before officials inspect the vendors.", genres: ["Science Fiction", "Comedy"]),
+            AssistantMovie(title: "Зимний музей", overview: "Искусствовед подбирает картины для выставки в пустом музее. Во время ремонта она встречает прежнего хранителя коллекции и спорит о подлинности работ.", genres: ["Drama", "History"]),
+            AssistantMovie(title: "Trails of Glass", overview: "Two climbers tackle an ice wall to recover a missing camera. A local guide wants them to turn back before another storm arrives.", genres: ["Adventure", "Thriller"]),
+            AssistantMovie(title: "Песок и соль", overview: "Геолог ищет подземный источник рядом с пустынным городом. Мэр проводит выборы и пытается помешать публикации результатов экспедиции.", genres: ["Drama", "Adventure"]),
+        ]
+        let history = (1...25).map { number in
+            AssistantEvidence(movie: .init(title: "Орбитальная станция \(number)", overview: "Инженер устраняет аварию на станции и пытается вернуться к семье.",
+                                           genres: ["Science Fiction", "Drama"]), watched: true, rating: 9, weight: 5)
+        }
+        let favorites = (1...40).map { number in
+            AssistantEvidence(movie: .init(title: "Фильм из избранного \(number)", favorite: true), watched: false, rating: 9, weight: 4)
+        }
+        let evidence = history + favorites
+        let profile = AssistantRankingInput.Profile(scope: "fixture:prompt-layouts", evidence: evidence, actors: ["Лина Орлова"],
+                                                    summary: "The viewer likes realistic space survival and family reunions, especially orbital station emergencies.")
+        let like = AssistantEvidence(movie: .init(title: "След у посёлка", overview: "Детектив ищет пропавшего подростка в лесной деревне.",
+                                                 genres: ["Crime", "Mystery"]), watched: false, rating: nil, weight: 12, reaction: .like)
+        let dislikes = [
+            AssistantEvidence(movie: distractors[7], watched: false, rating: nil, weight: -12, reaction: .dislike),
+            AssistantEvidence(movie: orbit[0], watched: false, rating: nil, weight: -12, reaction: .dislike),
+        ]
+
+        func scenario(_ name: String, preferred: [String], direction: AssistantRankingInput.Direction,
+                      reactions: [AssistantEvidence], matches: [AssistantMovie], positions: [Int]) -> Scenario {
+            var candidates = (1...100).map { number in
+                let item = distractors[(number - 1) % distractors.count]
+                return AssistantMovie(title: "\(item.title) \(number)", overview: item.overview, genres: item.genres)
+            }
+            for (position, movie) in zip(positions, matches) { candidates[position - 1] = movie }
+            let input = AssistantRankingInput(evidence: reactions + evidence, candidates: candidates, preferredGenres: preferred,
+                                              preferredActors: ["Лина Орлова"], direction: direction, profile: profile)
+            return Scenario(name: name, input: input, acceptable: Set(positions))
+        }
+
+        return [
+            scenario("history", preferred: ["Science Fiction", "Drama"], direction: .usual,
+                     reactions: [], matches: orbit, positions: [7, 24, 81]),
+            scenario("like", preferred: ["Crime", "Mystery"], direction: .similar,
+                     reactions: [like], matches: village, positions: [9, 22, 74]),
+            scenario("change", preferred: ["Drama", "Thriller"], direction: .change,
+                     reactions: dislikes, matches: drama, positions: [5, 19, 68]),
+            scenario("coverage", preferred: ["Science Fiction", "Drama"], direction: .usual,
+                     reactions: [], matches: orbit, positions: [66, 82, 94]),
+        ]
     }
 }

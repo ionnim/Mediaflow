@@ -329,7 +329,7 @@ private struct UserPickerCard: View {
                     .lineLimit(1)
             }
         }
-        // BareButtonStyle suppresses tvOS' default thick white focus halo; the avatar's tint ring is the focus affordance (matches LaunchProfilePicker / settings grid).
+        // BareButtonStyle uses the avatar's focus ring instead of the system halo.
         .buttonStyle(BareButtonStyle())
         .focused($isFocused)
     }
@@ -343,7 +343,7 @@ private struct UserPickerCard: View {
             // Not `.focusStroke`: padded outward, so it rings the avatar rather than sitting on its
             // edge. A circle offset outward is still a circle, so there is no radius to keep in step.
             Circle()
-                .strokeBorder(.tint, lineWidth: FocusStroke.width)
+                .strokeBorder(FocusStroke.style, lineWidth: FocusStroke.width)
                 .padding(-FocusStroke.width)
                 .opacity(isFocused ? 1 : 0)
         )

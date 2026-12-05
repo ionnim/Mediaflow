@@ -214,8 +214,13 @@ private struct RecordingCard: View {
                 .clipShape(RoundedRectangle(cornerRadius: 10))
                 .overlay(
                     RoundedRectangle(cornerRadius: 10)
+                        #if os(tvOS)
+                        .strokeBorder(focused ? FocusStroke.style : AnyShapeStyle(Color.Theme.hairline),
+                                      lineWidth: focused ? FocusStroke.width : 1)
+                        #else
                         .strokeBorder(focused ? tint : Color.Theme.hairline,
                                       lineWidth: focused ? 4 : 1)
+                        #endif
                 )
                 if isInProgress {
                     Label("livetv.recordings.inProgress", systemImage: "record.circle")

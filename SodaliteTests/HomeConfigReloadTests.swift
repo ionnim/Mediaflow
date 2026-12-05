@@ -18,6 +18,7 @@ struct HomeConfigReloadTests {
         /// Decoded on the MainActor by the test and handed over, because the model's Decodable
         /// conformance is actor-isolated and these protocol methods are not. nil makes getItems throw.
         var itemsResponse: JellyfinItemsResponse?
+        var movieRecommendations: [[JellyfinItem]] = []
 
         struct Unused: Error {}
 
@@ -40,6 +41,9 @@ struct HomeConfigReloadTests {
         }
         func getLatestMedia(userID: String, parentID: String?, includeItemTypes: [ItemType]?, limit: Int) async throws -> [JellyfinItem] {
             []
+        }
+        func getMovieRecommendations(userID: String, limit: Int) async throws -> [[JellyfinItem]] {
+            movieRecommendations
         }
         func getGenres(userID: String) async throws -> [NamedItem] { [] }
     }
@@ -85,6 +89,56 @@ struct HomeConfigReloadTests {
         let planned = vm.plannedRows(from: vm.rowConfigs)
         #expect(planned.map(\.type) == [.continueWatching, .recentlyAdded, .nextUp, .favorites, .genres])
         #expect(planned.first(where: { $0.type == .genres })?.isTag == true)
+    }
+
+    @Test(arguments: [true, false])
+    func sharedHomeLoadsPersonalShelvesOnlyWhenEnabled(enabled: Bool) async throws {
+        let service = MockLibraryService()
+        service.itemsResponse = try decodeResponse(
+            #"{"Items":[{"Id":"watched","Name":"Watched","Type":"Movie","UserData":{"Played":true}}],"TotalRecordCount":1}"#
+        )
+        service.movieRecommendations = [try decodeResponse(
+            #"{"Items":[{"Id":"recommended","Name":"Recommended","Type":"Movie"}],"TotalRecordCount":1}"#
+        ).items]
+
+        let vm = makeSharedHome(service: service, personalShelvesEnabled: enabled)
+        await vm.loadContent()
+
+        #expect(vm.recentlyWatched.map(\.id) == (enabled ? ["watched"] : []))
+        #expect(vm.recommendedMovies?.map(\.id) == (enabled ? ["recommended"] : nil))
+    }
+
+    @Test func emptyRecommendationsDoNotMaskASharedHomeLoadFailure() async {
+        let vm = makeSharedHome(service: MockLibraryService(), personalShelvesEnabled: true)
+        await vm.loadContent()
+
+        #expect(vm.recommendedMovies == [])
+        #expect(vm.loadFailedEntirely)
+    }
+
+    #if os(tvOS)
+    @Test func televisionHomePreservesCarouselOff() {
+        let vm = makeSharedHome(service: MockLibraryService(), personalShelvesEnabled: true)
+        HomeHeroMode.setStored(.off, scope: vm.homeScope)
+        #expect(vm.currentHeroSelection.mode == .off)
+        #expect(vm.currentHeroSelection.mobile)
+    }
+    #endif
+
+    private func makeSharedHome(service: MockLibraryService, personalShelvesEnabled: Bool) -> HomeViewModel {
+        let serverID = "shared-home-\(UUID().uuidString)"
+        let scope = ProfileKey(serverID: serverID, userID: "u1").storageScope
+        var layout = MobileHomeLayout()
+        let options = layout.options(libraries: []).map { option in
+            var updated = option
+            updated.isEnabled = personalShelvesEnabled && [.recentlyWatched, .recommendedMovies].contains(option.section)
+            return updated
+        }
+        layout.update(options)
+        layout.save(scope: scope)
+
+        return HomeViewModel(libraryService: service, imageService: JellyfinImageService(baseURLProvider: { nil }),
+                             userID: "u1", serverID: serverID, surface: .mobileHome)
     }
 
     @Test func configChangeTriggersAReloadWithoutAnyOnAppear() async {

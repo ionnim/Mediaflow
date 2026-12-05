@@ -14,9 +14,9 @@ struct TabVisibilityTests {
         return store
     }
 
-    @Test("Home and Settings are not hideable, the other four are")
+    @Test("TV tab settings list Catalog, Live TV and Search")
     func hideableCases() {
-        #expect(AppTab.hideableCases == [.liveTV, .music, .catalog, .search])
+        #expect(AppTab.hideableCases == [.catalog, .liveTV, .search])
         #expect(AppTab.home.isHideable == false)
         #expect(AppTab.settings.isHideable == false)
     }

@@ -34,9 +34,16 @@ struct HorizontalMediaRow: View {
     private var leadingInset: CGFloat {
         shellPaysLeading ? metrics.rowLeading(shellPaysLeading: true) : rowInset
     }
+    private var verticalInset: CGFloat {
+        #if os(tvOS)
+        presentation == .standard ? metrics.rowVerticalPadding : 14
+        #else
+        presentation == .standard ? metrics.rowVerticalPadding : 2
+        #endif
+    }
 
     private var titleText: Text { verbatimTitle.map { Text(verbatim: $0) } ?? Text(title) }
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     private var previewLimit: Int {
         cardStyle == .landscape ? MobileBrowse.widePreviewLimit : MobileBrowse.posterPreviewLimit
     }
@@ -44,6 +51,8 @@ struct HorizontalMediaRow: View {
     private var previewItems: ArraySlice<JellyfinItem> {
         #if os(iOS)
         items.prefix(previewLimit)
+        #elseif os(tvOS)
+        onOpenSection == nil ? items[...] : items.prefix(previewLimit)
         #else
         items[...]
         #endif
@@ -53,15 +62,14 @@ struct HorizontalMediaRow: View {
         VStack(alignment: .leading, spacing: presentation == .standard ? 12 : 9) {
             heading.padding(.leading, leadingInset).padding(.trailing, rowInset)
 
-            RowScrollView(leading: leadingInset, trailing: rowInset,
-                          vertical: presentation == .standard ? metrics.rowVerticalPadding : 2) {
+            RowScrollView(leading: leadingInset, trailing: rowInset, vertical: verticalInset) {
                 LazyHStack(spacing: metrics.itemSpacing) {
                     // Per server: two servers can carry the same id, and a repeated identity draws a blank card.
                     ForEach(previewItems, id: \.originKey) { item in
                         rowCard(for: item)
                     }
                     #if !os(iOS)
-                    if let onShowAll {
+                    if let onShowAll, onOpenSection == nil {
                         FocusableCard(action: onShowAll, exposesButtonSemantics: true) { isFocused in
                             ShowAllCard(style: cardStyle, isFocused: isFocused)
                         }
@@ -101,9 +109,9 @@ struct HorizontalMediaRow: View {
 
     @ViewBuilder
     private func rowCard(for item: JellyfinItem) -> some View {
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         if showsResumeControls {
-            MobileHomeResumeCard(item: item, imageURL: imageURLProvider(item),
+            HomeResumeCard(item: item, imageURL: imageURLProvider(item),
                                  fallbackURL: fallbackURLProvider?(item), showsSeriesArtwork: showsSeriesArtwork) {
                 onItemSelected?($0)
             }
@@ -158,6 +166,16 @@ struct MediaRowHeading: View {
     private var heading: some View {
         Group {
             if let action {
+                #if os(tvOS)
+                Button(action: action) {
+                    linkedTitle
+                        .padding(.vertical, 7)
+                        .padding(.trailing, 10)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(SectionHeadingButtonStyle())
+                .frame(maxWidth: .infinity, alignment: .leading)
+                #else
                 Button(action: action) {
                     linkedTitle
                     .padding(.vertical, subtitle == nil ? 6 : 0)
@@ -165,6 +183,7 @@ struct MediaRowHeading: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                #endif
             } else if showsChevron {
                 linkedTitle.padding(.vertical, subtitle == nil ? 6 : 0)
             } else {
@@ -183,3 +202,19 @@ struct MediaRowHeading: View {
         }
     }
 }
+
+#if os(tvOS)
+/// Keeps the heading aligned with its shelf while the remote highlights the label.
+struct SectionHeadingButtonStyle: ButtonStyle {
+    @Environment(\.isFocused) private var isFocused
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(isFocused ? 1.08 : 1, anchor: .leading)
+            .opacity(isEnabled ? 1 : 0.4)
+            .animation(reduceMotion ? nil : FocusResponse.settle, value: isFocused)
+    }
+}
+#endif

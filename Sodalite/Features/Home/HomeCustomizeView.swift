@@ -3,9 +3,9 @@ import SwiftUI
 struct HomeCustomizeView: View {
     #if os(iOS) || os(tvOS)
     var librariesOnly = false
+    @State private var mobileLayout = MobileHomeLayout()
     #endif
     #if os(iOS)
-    @State private var mobileLayout = MobileHomeLayout()
     @State private var mobileEditMode: EditMode = .inactive
     #endif
     @Environment(\.appState) private var appState
@@ -49,7 +49,7 @@ struct HomeCustomizeView: View {
             }
         }
         .onAppear {
-            #if os(iOS)
+            #if os(iOS) || os(tvOS)
             mobileLayout = MobileHomeLayout.load(scope: scope)
             heroMode = HomeHeroMode.stored(scope: scope, mobile: true)
             #else
@@ -88,7 +88,7 @@ struct HomeCustomizeView: View {
                     collectionGroupingRow
                     librarySection
                 } else {
-                    homeSettings
+                    televisionHomeSettings
                 }
                 #else
                 homeSettings
@@ -99,7 +99,7 @@ struct HomeCustomizeView: View {
         #endif
     }
 
-    #if !os(iOS)
+    #if os(macOS)
     private var homeSettings: some View {
         Group {
             heroRow
@@ -124,15 +124,9 @@ struct HomeCustomizeView: View {
               scope == self.scope
         else { return }
         librarySources = sources
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         libraries = librariesOnly ? MyMediaLibraries.mobileTiles(result.libraries) : MyMediaLibraries.browsable(result.libraries)
         #else
-        #if os(tvOS)
-        if librariesOnly {
-            libraries = MyMediaLibraries.mobileTiles(result.libraries)
-            return
-        }
-        #endif
         libraries = MyMediaLibraries.tiles(result.libraries)
         // A server missing from the list would retire its per-library rows for good.
         guard result.complete else { return }
@@ -154,7 +148,7 @@ struct HomeCustomizeView: View {
         #if os(iOS)
         let title: LocalizedStringKey = "settings.mobile.library.customize"
         #elseif os(tvOS)
-        let title: LocalizedStringKey = librariesOnly ? "settings.mobile.library.customize" : "home.customize.title"
+        let title: LocalizedStringKey = librariesOnly ? "settings.mobile.library.customize" : "settings.mobile.home.title"
         #else
         let title: LocalizedStringKey = "home.customize.title"
         #endif
@@ -196,7 +190,7 @@ struct HomeCustomizeView: View {
     private func restoreDefaults() {
         movingID = nil
         movingLibrary = nil
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         if librariesOnly {
             withAnimation(.easeInOut(duration: 0.25)) { layout = LibraryLayout(entries: []) }
             LibraryLayout.reset(scope: scope)
@@ -206,15 +200,6 @@ struct HomeCustomizeView: View {
             saveMobileLayout()
         }
         #else
-        #if os(tvOS)
-        if librariesOnly {
-            movingLibrary = nil
-            withAnimation(.easeInOut(duration: 0.25)) { layout = LibraryLayout(entries: []) }
-            LibraryLayout.reset(scope: scope)
-            NotificationCenter.default.post(name: .homeConfigDidChange, object: nil)
-            return
-        }
-        #endif
         withAnimation(.easeInOut(duration: 0.25)) {
             configs = HomeRowConfig.resetToDefault(current: configs)
             layout = LibraryLayout(entries: [])
@@ -227,13 +212,16 @@ struct HomeCustomizeView: View {
     // MARK: - Banner
 
     private var heroRow: some View {
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         let title: LocalizedStringKey = "home.customize.carousel"
         let subtitle: LocalizedStringKey = "home.customize.carousel.subtitle"
-        let options = HomeHeroMode.allCases.filter { $0 != .off }
         #else
         let title: LocalizedStringKey = "home.customize.hero"
         let subtitle: LocalizedStringKey = "home.customize.hero.subtitle"
+        #endif
+        #if os(iOS)
+        let options = HomeHeroMode.allCases.filter { $0 != .off }
+        #else
         let options = HomeHeroMode.allCases
         #endif
         return ValuePickerRow(
@@ -429,8 +417,7 @@ struct HomeCustomizeView: View {
     }
 
     private var mobileHomeSettings: some View {
-        let showsRequests = !dependencies.appearancePreferences.isTabHidden(.catalog)
-        let options = mobileOptions.filter { $0.section != .requests || showsRequests }
+        let options = visibleMobileOptions
         let enabled = options.filter(\.isEnabled)
         return ScrollViewReader { scroll in
             List {
@@ -465,14 +452,6 @@ struct HomeCustomizeView: View {
             }
         }
         .environment(\.editMode, $mobileEditMode)
-    }
-
-    private var visibleHomeLibraries: [JellyfinLibrary] {
-        layout.visible(libraries, fallbackServerID: activeServerID)
-    }
-
-    private var mobileOptions: [MobileHomeLayout.Option] {
-        mobileLayout.options(libraries: visibleHomeLibraries)
     }
 
     @ViewBuilder
@@ -529,10 +508,103 @@ struct HomeCustomizeView: View {
         }
         .padding(.vertical, 6)
     }
+    #endif
+
+    #if os(tvOS)
+    private var televisionHomeSettings: some View {
+        let options = visibleMobileOptions
+        let enabled = options.filter(\.isEnabled)
+        let available = options.filter { !$0.isEnabled }
+        return Group {
+            heroRow
+            heroLibrarySection
+            if !enabled.contains(where: { $0.section == .row(.nextUp) }) {
+                mergeRowToggle
+            }
+            rewatchRowToggle
+            VStack(alignment: .leading, spacing: 6) {
+                if !enabled.isEmpty {
+                    Text("home.customize.mobile.enabled")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, hInset)
+                        .padding(.bottom, 4)
+                    ForEach(enabled) { option in
+                        televisionSectionRow(option) { selectSectionForMove(option, enabled: enabled) }
+                    }
+                }
+                if !available.isEmpty {
+                    inactiveDivider
+                    ForEach(available) { option in
+                        televisionSectionRow(option) { setMobileRow(option.id, isEnabled: true) }
+                    }
+                }
+            }
+            droppedSeriesSection
+        }
+    }
+
+    private func televisionSectionRow(_ option: MobileHomeLayout.Option, action: @escaping () -> Void) -> some View {
+        let isMoving = movingID == option.id
+        return HStack(spacing: 16) {
+            FocusableTile(isHighlighted: isMoving, action: action) { isFocused in
+                tileShell(isFocused: isFocused, isMoving: isMoving, isEnabled: option.isEnabled) {
+                    Image(systemName: option.systemImage)
+                        .font(.title3)
+                        .frame(width: 44)
+                        .foregroundStyle(option.isEnabled ? AnyShapeStyle(.primary) : AnyShapeStyle(.tertiary))
+                        .accessibilityHidden(true)
+                    option.title
+                        .font(.body)
+                        .foregroundStyle(option.isEnabled ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+                }
+            }
+            RowToggleButton(isOn: option.isEnabled, label: option.title) {
+                setMobileRow(option.id, isEnabled: !option.isEnabled)
+            }
+        }
+        .padding(.horizontal, hInset)
+    }
+
+    private func selectSectionForMove(_ target: MobileHomeLayout.Option, enabled: [MobileHomeLayout.Option]) {
+        guard let movingID else {
+            guard enabled.count > 1 else { return }
+            withAnimation(.easeInOut(duration: 0.2)) { self.movingID = target.id }
+            return
+        }
+        self.movingID = nil
+        guard movingID != target.id,
+              let source = enabled.firstIndex(where: { $0.id == movingID }),
+              let destination = enabled.firstIndex(where: { $0.id == target.id }) else { return }
+
+        let moved = withAnimation(.easeInOut(duration: 0.25)) {
+            mobileLayout.moveEnabledSections(
+                from: IndexSet(integer: source), to: destination + (source < destination ? 1 : 0),
+                visibleIDs: enabled.map(\.id), libraries: visibleHomeLibraries
+            )
+        }
+        if moved { saveMobileLayout() }
+    }
+    #endif
+
+    #if os(iOS) || os(tvOS)
+    private var visibleHomeLibraries: [JellyfinLibrary] {
+        layout.visible(libraries, fallbackServerID: activeServerID)
+    }
+
+    private var mobileOptions: [MobileHomeLayout.Option] {
+        mobileLayout.options(libraries: visibleHomeLibraries)
+    }
+
+    private var visibleMobileOptions: [MobileHomeLayout.Option] {
+        let showsRequests = !dependencies.appearancePreferences.isTabHidden(.catalog)
+        return mobileOptions.filter { $0.section != .requests || showsRequests }
+    }
 
     private func setMobileRow(_ id: String, isEnabled: Bool) {
         var options = mobileOptions
         guard let index = options.firstIndex(where: { $0.id == id }), options[index].isEnabled != isEnabled else { return }
+        movingID = nil
         withAnimation(.easeInOut(duration: 0.25)) {
             var updated = options.remove(at: index)
             updated.isEnabled = isEnabled

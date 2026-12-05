@@ -27,6 +27,8 @@ enum AppTab: String, CaseIterable, Sendable {
     static var hideableCases: [AppTab] {
         #if os(iOS)
         allCases.filter(\.isHideable)
+        #elseif os(tvOS)
+        baseTabs.filter(\.isHideable)
         #else
         allCases.filter { $0.isHideable && $0 != .downloads }
         #endif
@@ -63,7 +65,7 @@ enum AppTab: String, CaseIterable, Sendable {
 
 // MARK: - Optional tabs
 
-/// Personal channels are available on every server. Music still depends on the library probe.
+/// Personal channels are available on every server.
 extension AppTab {
     /// The tabs every server has. The probed set is built by inserting into this.
     static var baseTabs: [AppTab] {
@@ -77,14 +79,11 @@ extension AppTab {
     /// Music sits with the other Jellyfin media tabs when the server offers it.
     static func probedTabs(hasMusic: Bool, hasDownloads: Bool = false) -> [AppTab] {
         var tabs = baseTabs
-        #if os(tvOS)
-        let nextTab: AppTab = .search
-        #else
-        let nextTab: AppTab = .catalog
-        #endif
-        if hasMusic, let index = tabs.firstIndex(of: nextTab) {
+        #if !os(tvOS)
+        if hasMusic, let index = tabs.firstIndex(of: .catalog) {
             tabs.insert(.music, at: index)
         }
+        #endif
         return withDownloads(tabs, hasDownloads: hasDownloads)
     }
 

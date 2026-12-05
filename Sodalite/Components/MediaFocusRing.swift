@@ -19,21 +19,28 @@ struct MediaFocusRing<Shape: InsettableShape>: View {
     /// How far outside the content the ring sits. Also its stroke width, since `strokeBorder`
     /// strokes inward from the path: the stroke therefore spans exactly the gap it is padded into,
     /// and its inner edge lands on the content's own edge.
-    static var outset: CGFloat { 4 }
+    static var outset: CGFloat {
+        #if os(tvOS)
+        2
+        #else
+        4
+        #endif
+    }
 
     @Environment(\.appearanceTheme) private var appearanceTheme
 
     var body: some View {
+        #if os(tvOS)
+        let edge = FocusStroke.artworkColor
+        let glow = Color.clear
+        #else
+        let edge = appearanceTheme.palette.focus.color
+        let glow = edge.opacity(isFocused ? 0.32 : 0)
+        #endif
         shape
-            .strokeBorder(
-                appearanceTheme.palette.focus.color,
-                lineWidth: Self.outset
-            )
+            .strokeBorder(edge, lineWidth: Self.outset)
             .padding(-Self.outset)
-            .shadow(
-                color: appearanceTheme.palette.focus.color.opacity(isFocused ? 0.32 : 0),
-                radius: 9
-            )
+            .shadow(color: glow, radius: 9)
             .opacity(isFocused ? 1 : 0)
             .animation(FocusResponse.card.animation, value: isFocused)
             .accessibilityHidden(true)
@@ -52,13 +59,20 @@ extension MediaFocusRing where Shape == RoundedRectangle {
 }
 
 /// The on-panel focus stroke, the sibling of ``MediaFocusRing``. The two widths look like drift and
-/// are not: the ring is drawn OUTSIDE artwork it must not cover, so it owns the 4pt it is padded
-/// into, while this one is drawn INSIDE a panel's own edge, where 4pt would eat the padding the
+/// are not: the ring is drawn OUTSIDE artwork it must not cover, so it owns the space it is padded
+/// into, while this one is drawn INSIDE a panel's own edge, where that would eat the padding the
 /// content is laid out against. What was drift is that three rows carried 2 and one card carried 4
 /// against 36 at 3 (Sodalite#134).
 enum FocusStroke {
-    /// Width of the tinted stroke on a panel, a row, a tile or a chip.
+    /// Width of the stroke on a panel, a row, a tile or a chip.
+    #if os(tvOS)
+    static let width: CGFloat = 1.5
+    static let artworkColor = Color.white.opacity(0.35)
+    static var style: AnyShapeStyle { AnyShapeStyle(Color.primary.opacity(0.35)) }
+    #else
     static let width: CGFloat = 3
+    static var style: AnyShapeStyle { AnyShapeStyle(.tint) }
+    #endif
 }
 
 extension View {
@@ -67,7 +81,7 @@ extension View {
     func focusStroke<S: InsettableShape>(_ shape: S, isFocused: Bool) -> some View {
         overlay(
             shape
-                .strokeBorder(.tint, lineWidth: FocusStroke.width)
+                .strokeBorder(FocusStroke.style, lineWidth: FocusStroke.width)
                 .opacity(isFocused ? 1 : 0)
         )
     }

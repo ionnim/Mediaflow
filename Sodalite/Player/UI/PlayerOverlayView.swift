@@ -233,20 +233,6 @@ struct PlayerOverlayView: View {
             #if os(tvOS)
             topRightInfoColumn
             liveZapBannerLayer
-            if viewModel.isHoldingDoubleSpeed {
-                GeometryReader { geo in
-                    Text(verbatim: "2×")
-                        .font(.title3.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(.primary)
-                        .padding(.horizontal, 22)
-                        .padding(.vertical, 10)
-                        .glassEffect(.regular, in: .capsule)
-                        .environment(\.colorScheme, .dark)
-                        .position(x: geo.size.width / 2, y: geo.size.height * 0.26)
-                }
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
-            }
             #endif
 
             // Floating skip hint (intro or recap), only while controls are hidden; once they open, the skip action is a focusable button inside TransportBar instead.

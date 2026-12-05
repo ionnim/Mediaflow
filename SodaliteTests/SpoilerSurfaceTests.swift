@@ -39,7 +39,8 @@ struct SpoilerSurfaceTests {
         let source = try sourceFile("Sodalite/Features/Home/HomeView.swift")
         #expect(source.contains("func needsSpoilerSafeArtwork("))
         #expect(source.contains("spoilerSafe: needsSpoilerSafeArtwork("))
-        #expect(source.contains("showsSeriesArtwork: cwImage != .still"))
+        #expect(source.contains("showsSeriesArtwork: showsShelfPoster || cwImage != .still"))
+        #expect(source.contains("if showsShelfPoster { return shelfPoster($0, vm: vm) }"))
         let row = try sourceFile("Sodalite/Components/HorizontalMediaRow.swift")
         #expect(row.contains("showsSeriesArtwork: showsSeriesArtwork"))
     }

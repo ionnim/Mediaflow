@@ -29,7 +29,7 @@ extension DependencyContainer {
 
         // Servers, tokens, profiles, passwords, Seerr, and cloud sync off on this device.
         try? clearSession()
-        clearSessionResidue()
+        await clearSessionResidue()
         // Before the keychain wipe, which then takes the emptied item with it.
         serverTrustStore.removeAll()
         // clearSession scrubs session state; a reset owes nothing to anything. The Guardian PIN, its
@@ -80,7 +80,11 @@ extension DependencyContainer {
     /// URLs; `URLCache.shared` is what the Top Shelf pre-render fills. The group container holds the
     /// shelf's items and rendered artwork. Log Out and a reset both run this; the shelf's own log is
     /// diagnostics, not session data, and only a reset takes it.
-    func clearSessionResidue() {
+    func clearSessionResidue() async {
+        #if os(iOS)
+        do { try await clearAssistantCachedData() }
+        catch { sessionNote("caches: assistant cleanup failed.") }
+        #endif
         clearCachedData()
         URLCache.shared.removeAllCachedResponses()
         Self.clearGroupCaches(keeping: [ShelfLogFile.fileName])

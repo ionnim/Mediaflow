@@ -22,6 +22,9 @@ struct SeriesDetailView: View {
     @State private var tallBackdropURL: URL?
     @State private var showPlayer = false
     @State private var playItem: JellyfinItem?
+    #if os(tvOS)
+    @Environment(\.tvHeroTrailerHandoff) private var heroTrailer
+    #endif
     #if !os(tvOS)
     /// Sodalite#195: the remote trailer playing in YouTube's embedded player.
     @State private var youTubeTrailer: YouTubeTrailer?
@@ -139,6 +142,9 @@ struct SeriesDetailView: View {
     @State private var returnFocusEpisodeID: String?
     /// Bridge episode→season synopsis. Plain @State for the same reason as pendingEpisodeFocus: the box owns its own @FocusState and defers the write itself.
     @State private var pendingSeasonOverviewFocus = false
+    #if os(tvOS)
+    @FocusState private var seasonMenuFocused: Bool
+    #endif
     /// Which card the episode row aims at, so a return from above lands there instead of scrolling the row back to the start. Fed by the way OUT of the row and by the player's in-session item switches; see EpisodeRowAim for why it is never fed on the way in.
     @State private var episodeAim = EpisodeRowAim()
     /// The episode the player session is on while it sits in front of the page. The row scrolls to it behind the modal, so the card the return restore aims at is already rendered when the player closes.
@@ -254,6 +260,9 @@ struct SeriesDetailView: View {
                            tmdbID: (viewModel?.item ?? item).tmdbID, isSeries: true)
         .downloadRungDialog(target: $downloadTarget)
         .onChange(of: showPlayer) { _, isShowing in
+            #if os(tvOS)
+            if isShowing { heroTrailer?.stop() }
+            #endif
             guard !isShowing else { return }
             streamFromServer = false
             // The pick was for that start. What the viewer chose then lives in track memory, and a
@@ -696,7 +705,8 @@ struct SeriesDetailView: View {
                 #elseif os(tvOS)
                 if !isShowingEpisode {
                     DetailReviewsButton(item: vm.item, hasFullDetail: vm.hasFullDetail,
-                                        artworkGlass: .icon, onDismiss: { focusedAction = .review })
+                                        artworkGlass: .icon, onDismiss: { focusedAction = .review }, legacyRating: vm.rating,
+                                        onLegacyRating: { ratingPrompt = $0 })
                         .focused($focusedAction, equals: .review)
                 }
                 #else
@@ -778,7 +788,7 @@ struct SeriesDetailView: View {
                             .readsPersonDirectory(session: session, userID: sessionUserID) { castDirectory = $0 }
                     }
 
-                    #if os(iOS)
+                    #if os(iOS) || os(tvOS)
                     if !isShowingEpisode {
                         TitleReviewsSection(item: vm.item, title: title, backdrop: vm.backdropURL(for: vm.item),
                                             poster: vm.heroPosterURL(for: vm.item))
@@ -1051,7 +1061,7 @@ struct SeriesDetailView: View {
                 .focused($focusedAction, equals: .watched)
             }
 
-            #if !os(iOS)
+            #if os(macOS)
             if !isShowingEpisode {
                 GlassActionButton(
                     title: vm.rating == nil ? "detail.rate" : "detail.rating",
@@ -1454,6 +1464,9 @@ struct SeriesDetailView: View {
 
     /// Up out of the episode row. It used to go straight to the season bar, which skipped the season synopsis sitting between the two (reachable downwards, unreachable upwards). Now the synopsis takes the first stop when there is one, and its own up-move carries on to the season bar.
     private func focusUpFromEpisodeRow(vm: DetailViewModel) {
+        #if os(tvOS)
+        deferOnMain(by: 0.03) { seasonMenuFocused = true }
+        #else
         if seasonOverview(vm: vm) != nil {
             pendingSeasonOverviewFocus = true
         } else {
@@ -1461,6 +1474,7 @@ struct SeriesDetailView: View {
             let target = vm.selectedSeasonID
             deferOnMain(by: 0.03) { focusedSeasonID = target }
         }
+        #endif
     }
 
     private func seasonSection(vm: DetailViewModel) -> some View {
@@ -1469,6 +1483,22 @@ struct SeriesDetailView: View {
             if usesSeasonMenu {
                 #if os(iOS)
                 mobileSeasonHeading(vm: vm)
+                #elseif os(tvOS)
+                VStack(alignment: .leading, spacing: 2) {
+                    seasonMenu(vm: vm)
+                        .focused($seasonMenuFocused)
+                        .onChange(of: seasonMenuFocused) { _, isFocused in
+                            guard isFocused else { return }
+                            lastFocusedArea = .season
+                            episodesHadFocus = false
+                            episodeRedirectDone = false
+                        }
+                    Text("detail.title.episodes.subtitle").font(.caption).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, metrics.rowInset)
+                .focusSection()
+                .onFocusMoveUp(active: seasonMenuFocused) { playButtonFocused = true }
                 #else
                 seasonMenu(vm: vm)
                 #endif
@@ -1596,9 +1626,7 @@ struct SeriesDetailView: View {
                             pendingEpisodeFocus = target
                         }
                     case .none:
-                        // First focus into this section (e.g. NavigationStack push): default to the selected season.
-                        let target = vm.selectedSeasonID
-                        deferFocusWrite { focusedSeasonID = target }
+                        deferFocusWrite { seasonMenuFocused = true }
                     }
                 }
             #endif
@@ -1719,7 +1747,7 @@ struct SeriesDetailView: View {
     /// there were 27 more (Blexbi). There the bar becomes one menu naming the season on screen, with the
     /// per-season actions the tabs' hold menu carries under the list.
     private var usesSeasonMenu: Bool {
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         true
         #else
         false
@@ -1809,11 +1837,21 @@ struct SeriesDetailView: View {
                     .foregroundStyle(.secondary)
             }
             .foregroundStyle(.primary)
+            #if os(tvOS)
+            .padding(.horizontal, 18)
+            .frame(minHeight: 52)
+            .glassEffect(.regular, in: .capsule)
+            #else
             .frame(minHeight: usesSeasonMenu ? 32 : 52)
+            #endif
             .contentShape(Rectangle())
         }
         .menuOrder(.fixed)
+        #if os(tvOS)
+        .buttonStyle(GhostTileButtonStyle(cornerRadius: 26))
+        #endif
         .tint(.white)
+        .accessibilityIdentifier("title-detail.season")
         .padding(.horizontal, usesSeasonMenu ? 0 : metrics.rowInset)
         .padding(.vertical, usesSeasonMenu ? 0 : 12)
     }
@@ -1851,7 +1889,7 @@ struct SeriesDetailView: View {
     /// Whole-section placeholder while getSeasons is in flight: skeleton season tabs above the episode skeleton row. Mirrors seasonSection's ScrollView/spacing/padding so the swap doesn't shift layout.
     private func seasonSectionSkeleton(vm: DetailViewModel) -> some View {
         VStack(alignment: .leading, spacing: usesSeasonMenu ? 8 : 20) {
-            #if os(iOS)
+            #if os(iOS) || os(tvOS)
             VStack(alignment: .leading, spacing: 4) {
                 RoundedRectangle(cornerRadius: 5).fill(Color.Theme.surface).frame(width: 96, height: 22)
                 RoundedRectangle(cornerRadius: 3).fill(Color.Theme.surface).frame(width: 132, height: 12)

@@ -143,7 +143,7 @@ struct MultiviewView: View {
         }
         .background(Color.black)
         .clipShape(shape)
-        .overlay(shape.stroke(.tint, lineWidth: 4).opacity(isFocused ? 1 : 0))
+        .overlay(shape.stroke(FocusStroke.artworkColor, lineWidth: FocusStroke.width).opacity(isFocused ? 1 : 0))
         .animation(.easeOut(duration: 0.2), value: isFocused)
         .focusableSurface(true)
         .focused($focusedTile, equals: tile.id)

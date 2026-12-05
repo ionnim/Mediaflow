@@ -13,24 +13,42 @@ import SwiftUI
 struct CachedDataView: View {
     @Environment(\.dependencies) private var dependencies
 
+    private enum ClearScope {
+        case all, assistant
+
+        var title: LocalizedStringKey {
+            self == .all ? "settings.cachedData.clear.confirm.title" : "settings.cachedData.assistant.clear.confirm.title"
+        }
+
+        var message: LocalizedStringKey {
+            self == .all ? "settings.cachedData.clear.confirm.message" : "settings.cachedData.assistant.clear.confirm.message"
+        }
+    }
+
     @State private var footprint: CacheFootprint?
     @State private var confirmClear = false
+    @State private var clearScope: ClearScope = .all
+    @State private var isClearing = false
+    @State private var showClearError = false
 
     var body: some View {
         content
         .hidesNavigationBarChrome()
         .task { await refresh() }
         .alert(
-            Text("settings.cachedData.clear.confirm.title", bundle: .main),
+            Text(clearScope.title, bundle: .main),
             isPresented: $confirmClear
         ) {
             Button("settings.cachedData.clear.confirm.action", role: .destructive) {
-                dependencies.clearCachedData()
-                Task { await refresh() }
+                let scope = clearScope
+                Task { await clear(scope) }
             }
             Button("common.cancel", role: .cancel) {}
         } message: {
-            Text("settings.cachedData.clear.confirm.message", bundle: .main)
+            Text(clearScope.message, bundle: .main)
+        }
+        .alert("settings.cachedData.assistant.clear.error", isPresented: $showClearError) {
+            Button("common.ok", role: .cancel) {}
         }
     }
 
@@ -38,15 +56,33 @@ struct CachedDataView: View {
     private var content: some View {
         #if os(iOS)
         MobileSettingsForm(title: "settings.mobile.storage") {
-            Section { sizeRows }
+            Section {
+                sizeRows
+            } footer: {
+                Text("settings.cachedData.footnote")
+            }
+            Section("home.mobile.assistant") {
+                sizeRow(icon: "square.stack.3d.up", title: "settings.cachedData.assistant.index.title",
+                        subtitle: "settings.cachedData.assistant.index.subtitle", bytes: footprint?.assistantIndex)
+                    .accessibilityIdentifier("assistant.storage.index")
+                sizeRow(icon: "internaldrive", title: "settings.cachedData.assistant.other.title",
+                        subtitle: "settings.cachedData.assistant.other.subtitle", bytes: footprint?.assistantCaches)
+                    .accessibilityIdentifier("assistant.storage.caches")
+                MobileSettingsAction(icon: "trash", title: "settings.cachedData.assistant.clear.title",
+                                     subtitle: "settings.cachedData.assistant.clear.subtitle", role: .destructive) {
+                    clearScope = .assistant
+                    confirmClear = true
+                }
+                .accessibilityIdentifier("assistant.storage.clear")
+                .disabled(isClearing || footprint.map { $0.assistantIndex + $0.assistantCaches == 0 } == true)
+            }
             Section {
                 MobileSettingsAction(icon: "trash", title: "settings.cachedData.clear.title",
                                      subtitle: "settings.cachedData.clear.subtitle", role: .destructive) {
+                    clearScope = .all
                     confirmClear = true
                 }
-                .disabled(footprint?.isEmpty == true)
-            } footer: {
-                Text("settings.cachedData.footnote")
+                .disabled(isClearing || footprint?.isEmpty == true)
             }
         }
         #else
@@ -108,6 +144,18 @@ struct CachedDataView: View {
         footprint = await Task.detached(priority: .userInitiated) {
             dependencies.cacheFootprint()
         }.value
+    }
+
+    private func clear(_ scope: ClearScope) async {
+        guard !isClearing else { return }
+        isClearing = true
+        defer { isClearing = false }
+        #if os(iOS)
+        do { try await dependencies.clearAssistantCachedData() }
+        catch { showClearError = true }
+        #endif
+        if scope == .all { dependencies.clearCachedData() }
+        await refresh()
     }
 
     private func sizeRow(
@@ -173,7 +221,7 @@ struct CachedDataView: View {
         // Only once the walk has answered and answered zero. While it is still counting the button
         // stays live, because on tvOS a screen that arrives with nothing focusable has nowhere to
         // put focus, and clearing a cache that is already empty costs nothing anyway.
-        .disabled(footprint?.isEmpty == true)
+        .disabled(isClearing || footprint?.isEmpty == true)
         .opacity(footprint?.isEmpty == true ? 0.4 : 1)
     }
 

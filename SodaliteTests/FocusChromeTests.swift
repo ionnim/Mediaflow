@@ -26,13 +26,21 @@ struct FocusChromeTests {
         // `strokeBorder` strokes inward from the path. The ring is padded out by `outset`, so a
         // stroke of the same width spans exactly that gap and its inner edge meets the content.
         // Changing one without the other leaves either a gap or a stroke lying on the artwork.
+        #if os(tvOS)
+        #expect(MediaFocusRing<RoundedRectangle>.outset == 2)
+        #else
         #expect(MediaFocusRing<RoundedRectangle>.outset == 4)
+        #endif
     }
 
     @Test("the on-panel stroke keeps its own width, and it is not the ring's")
     func panelStrokeIsThinnerThanTheRing() {
+        #if os(tvOS)
+        #expect(FocusStroke.width == 1.5)
+        #else
         #expect(FocusStroke.width == 3)
-        // Deliberately different, and the reason is in the source: the ring owns the 4pt it is
+        #endif
+        // Deliberately different, and the reason is in the source: the ring owns the space it is
         // padded into, while a panel stroke sits on an edge whose padding the content is laid out
         // against. Asserted so the two are never "unified" as a drift.
         #expect(FocusStroke.width != MediaFocusRing<RoundedRectangle>.outset)

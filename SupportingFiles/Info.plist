@@ -46,6 +46,7 @@
 		<string>$(PRODUCT_BUNDLE_IDENTIFIER).pendingRequestsRefresh</string>
 		<string>$(PRODUCT_BUNDLE_IDENTIFIER).myRequestsRefresh</string>
 		<string>$(PRODUCT_BUNDLE_IDENTIFIER).downloads.progress</string>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER).assistant.search</string>
 	</array>
 	<key>CFBundleURLTypes</key>
 	<array>

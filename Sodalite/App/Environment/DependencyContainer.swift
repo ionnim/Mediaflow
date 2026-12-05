@@ -83,6 +83,8 @@ final class DependencyContainer {
     /// session through the container.
     private(set) var downloadManager: DownloadManager?
     #if os(iOS)
+    let mobileAssistantSearch = MobileAssistantSearch()
+    let mobileAssistantPreparation = MobileAssistantPreparation()
     /// Sodalite#81: the Dynamic Island / Lock Screen progress of running downloads.
     private(set) var downloadActivity: DownloadProgressActivity?
     #endif
@@ -1923,7 +1925,7 @@ final class DependencyContainer {
         do {
             async let settings = try? seerrAuthService.publicSettings()
             let user = try await seerrAuthService.currentUser()
-            let imageCachingEnabled = await settings.map(\.imageCachingEnabled)
+            let publicSettings = await settings
             guard generation == seerrSyncGeneration, !Task.isCancelled else { return .transientFailure }
             // Where a LAN Seerr answered is what lets it be trusted there later without a Jellyfin
             // LAN slot to prove home with (audit review R-ROUTE-25).
@@ -1944,7 +1946,7 @@ final class DependencyContainer {
                     try? keychainService.delete(for: KeychainKeys.seerrServer)
                 }
             }
-            return .connected(server: server, user: user, imageCachingEnabled: imageCachingEnabled)
+            return .connected(server: server, user: user, publicSettings: publicSettings)
         } catch let error as APIError where error.isUnauthorized {
             // Whatever sits at a LAN address on somebody else's network is not this Seerr refusing
             // the cookie (audit NET-202).
@@ -1996,9 +1998,9 @@ final class DependencyContainer {
         )
         guard generation == seerrSyncGeneration, isActiveProfile(profile) else { return }
         switch outcome {
-        case .connected(let server, let user, let imageCachingEnabled):
+        case .connected(let server, let user, let publicSettings):
             appState?.setSeerrConnected(
-                server: server, user: user, imageCachingEnabled: imageCachingEnabled, for: profile
+                server: server, user: user, publicSettings: publicSettings, for: profile
             )
             scheduleRouteResolve()
         case .transientFailure where keepsSessionOnTransientFailure:
@@ -2014,7 +2016,7 @@ final class DependencyContainer {
 /// `disconnectSeerr()` (the keychain handling already happened
 /// inside the container).
 enum SeerrSyncOutcome {
-    case connected(server: SeerrServer, user: SeerrUser, imageCachingEnabled: Bool?)
+    case connected(server: SeerrServer, user: SeerrUser, publicSettings: SeerrPublicSettings?)
     /// No remembered session for this profile.
     case notConfigured
     /// Server rejected the stored cookie; entry was forgotten.

@@ -37,7 +37,7 @@ struct OptionalTabPolicyTests {
     }
 
     private let base: [AppTab] = [.home, .mediaLibrary, .catalog, .liveTV, .search, .settings]
-    private let full: [AppTab] = [.home, .mediaLibrary, .catalog, .liveTV, .music, .search, .settings]
+    private let previousTVTabs: [AppTab] = [.home, .mediaLibrary, .catalog, .liveTV, .music, .search, .settings]
 
     // MARK: - The assembled sets
 
@@ -46,19 +46,18 @@ struct OptionalTabPolicyTests {
         #expect(AppTab.baseTabs == base)
     }
 
-    @Test("The Apple TV keeps the iPad order and inserts Music before Search")
+    @Test("Apple TV keeps the iPad order when a server offers a music library")
     func probedOrder() {
         #expect(AppTab.probedTabs(hasMusic: false) == base)
-        #expect(AppTab.probedTabs(hasMusic: true) == full)
+        #expect(AppTab.probedTabs(hasMusic: true) == base)
     }
 
     // MARK: - Sodalite#141
 
     @Test("adding a profile on the server already probed rebuilds the bar zero times")
     func addProfileOnSameServerPublishesNothing() {
-        // The current server includes a music library.
         let published = loginPublications(
-            onScreen: full,
+            onScreen: base,
             probedServerID: "server-a",
             activeServerID: "server-a",
             hasMusic: true
@@ -66,12 +65,10 @@ struct OptionalTabPolicyTests {
         #expect(published.isEmpty)
     }
 
-    @Test("a same-server profile with fewer libraries costs one rebuild, not two")
-    func narrowerProfilePublishesOnce() {
-        // A profile without access to the music library is a real change and has to reach the bar,
-        // but it must not be preceded by a teardown to the base set.
+    @Test("An outdated TV tab list is replaced in one publication")
+    func staleMusicTabPublishesOnce() {
         let published = loginPublications(
-            onScreen: full,
+            onScreen: previousTVTabs,
             probedServerID: "server-a",
             activeServerID: "server-a",
             hasMusic: false
@@ -82,19 +79,18 @@ struct OptionalTabPolicyTests {
     @Test("a login that landed on another server drops the stale tabs before probing")
     func addServerDropsStaleTabsFirst() {
         let published = loginPublications(
-            onScreen: full,
+            onScreen: previousTVTabs,
             probedServerID: "server-a",
             activeServerID: "server-b",
             hasMusic: true
         )
-        // Optional libraries from the previous server must be probed again.
-        #expect(published == [AppTab.baseTabs, full])
+        #expect(published == [base])
     }
 
     @Test("nothing probed yet counts as another server")
     func firstLoginDropsFirst() {
         #expect(OptionalTabPolicy.setToPublishBeforeLoginProbe(
-            onScreen: full,
+            onScreen: previousTVTabs,
             probedServerID: nil,
             activeServerID: "server-a"
         ) == AppTab.baseTabs)
@@ -114,7 +110,7 @@ struct OptionalTabPolicyTests {
     @Test("a probe that confirms what is on screen publishes nothing")
     func unchangedProbeIsNoRebuild() {
         #expect(OptionalTabPolicy.setToPublishAfterProbe(
-            onScreen: full,
+            onScreen: base,
             hasMusic: true
         ) == nil)
         #expect(OptionalTabPolicy.setToPublishAfterProbe(
@@ -123,11 +119,11 @@ struct OptionalTabPolicyTests {
         ) == nil)
     }
 
-    @Test("a probe that found a library publishes the whole set in one assignment")
-    func changedProbePublishesOnce() {
+    @Test("Apple TV drops the old Music tab even when the current server offers music")
+    func migrationWithMusicLibrary() {
         #expect(OptionalTabPolicy.setToPublishAfterProbe(
-            onScreen: AppTab.baseTabs,
+            onScreen: previousTVTabs,
             hasMusic: true
-        ) == full)
+        ) == base)
     }
 }

@@ -1,6 +1,9 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "auth.welcome.title" : {
+
+    },
     "TopShelf.ContinueWatching" : {
       "extractionState" : "manual",
       "localizations" : {

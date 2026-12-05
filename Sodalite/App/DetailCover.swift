@@ -115,11 +115,12 @@ private struct DetailPushPresenter<Item: Identifiable, Destination: View>: ViewM
 /// cover cannot tell being closed from being covered by the player it just put up, and this side
 /// can (Sodalite#140, see NowPlayingPresentation).
 private struct DetailCoverPresenter<Item: Identifiable, CoverContent: View>: ViewModifier {
+    #if !os(tvOS)
     @Environment(\.dependencies) private var dependencies
+    @State private var nowPlayingHost = NowPlayingPresentation.HostToken()
+    #endif
     @Binding var item: Item?
     @ViewBuilder let coverContent: (Item) -> CoverContent
-
-    @State private var nowPlayingHost = NowPlayingPresentation.HostToken()
 
     func body(content: Content) -> some View {
         content
@@ -127,13 +128,17 @@ private struct DetailCoverPresenter<Item: Identifiable, CoverContent: View>: Vie
                 DetailCoverHost(dismiss: { item = nil }) {
                     coverContent(value)
                 }
+                #if !os(tvOS)
                 .nowPlayingCoverHost(nowPlayingHost)
+                #endif
             }
+            #if !os(tvOS)
             .onChange(of: item == nil) { _, coverIsGone in
                 if coverIsGone {
                     dependencies.musicPlaybackCoordinator.nowPlayingPresentation.popHost(nowPlayingHost)
                 }
             }
+            #endif
     }
 }
 

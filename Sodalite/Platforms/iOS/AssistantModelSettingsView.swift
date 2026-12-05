@@ -5,6 +5,7 @@ struct AssistantModelSettingsView: View {
     @State private var models = AssistantModelStore.shared
 
     var body: some View {
+        @Bindable var models = models
         MobileSettingsForm(title: "settings.assistant.title") {
             Section {
                 if let selected = models.selected {
@@ -39,7 +40,14 @@ struct AssistantModelSettingsView: View {
             }
 
             Section {
-                ForEach(AssistantModel.allCases) { model in
+                Toggle("home.mobile.assistant.diagnostics.title", isOn: $models.showsSearchDiagnostics)
+                    .tint(.green)
+                    .accessibilityIdentifier("assistant.search.diagnostics")
+                    .mobileSettingsRow()
+            }
+
+            Section {
+                ForEach(AssistantModel.allCases.filter { $0 != .harrier }) { model in
                     NavigationLink {
                         AssistantModelDetail(model: model, models: models)
                             .hidesShellTabBar()
@@ -55,6 +63,38 @@ struct AssistantModelSettingsView: View {
             } footer: {
                 Text("settings.assistant.models.description")
             }
+
+            Section {
+                Button {
+                    models.selectIndex(nil)
+                } label: {
+                    HStack {
+                        Label("settings.assistant.index.jellyfin", systemImage: "film")
+                        Spacer()
+                        if models.selectedIndex == nil {
+                            Image(systemName: "checkmark").foregroundStyle(.green).accessibilityHidden(true)
+                        }
+                    }
+                }
+                .accessibilityAddTraits(models.selectedIndex == nil ? .isSelected : [])
+                .accessibilityIdentifier("assistant.index.jellyfin")
+                .mobileSettingsRow()
+
+                NavigationLink {
+                    AssistantModelDetail(model: .harrier, models: models)
+                        .hidesShellTabBar()
+                        .themedNavigationDestination()
+                } label: {
+                    AssistantModelRow(model: .harrier, models: models)
+                }
+                .accessibilityIdentifier("assistant.model.harrier")
+                .mobileSettingsRow()
+            } header: {
+                Text("settings.assistant.index.title")
+            } footer: {
+                Text("settings.assistant.index.description")
+            }
+
         }
     }
 }
@@ -66,7 +106,7 @@ private struct AssistantModelRow: View {
     var body: some View {
         let asset = model.asset
         HStack(alignment: .top, spacing: 12) {
-            Image(logoName)
+            logo
                 .resizable()
                 .scaledToFit()
                 .frame(width: 24, height: 24)
@@ -84,14 +124,15 @@ private struct AssistantModelRow: View {
         .padding(.vertical, 4)
     }
 
-    private var logoName: String {
+    private var logo: Image {
         switch model {
-        case .qwen: "AssistantLogoQwen"
-        case .vikhr: "AssistantLogoVikhr"
-        case .empero: "AssistantLogoEmpero"
-        case .bonsai: "AssistantLogoBonsai"
-        case .gemmaLite, .gemmaGGUF, .embedding: "AssistantLogoGoogle"
-        case .ministral: "AssistantLogoMinistral"
+        case .qwen: Image("AssistantLogoQwen")
+        case .vikhr: Image("AssistantLogoVikhr")
+        case .empero: Image("AssistantLogoEmpero")
+        case .bonsai: Image("AssistantLogoBonsai")
+        case .gemmaLite, .gemmaGGUF, .embedding: Image("AssistantLogoGoogle")
+        case .ministral: Image("AssistantLogoMinistral")
+        case .harrier: Image(systemName: "square.grid.2x2.fill")
         }
     }
 }
@@ -110,10 +151,11 @@ private struct AssistantModelDetail: View {
                     .mobileSettingsRow()
                 Link("settings.assistant.source", destination: asset.sourceURL)
                     .mobileSettingsRow()
-                LabeledContent("settings.assistant.license", value: "Apache 2.0")
+                LabeledContent("settings.assistant.license", value: model == .harrier ? "MIT" : "Apache 2.0")
                     .mobileSettingsRow()
             } footer: {
                 if model == .embedding { Text("settings.assistant.embedding.description") }
+                if model == .harrier { Text("settings.assistant.index.harrier.description") }
             }
             Section {
                 switch models.status(of: model) {
@@ -126,8 +168,11 @@ private struct AssistantModelDetail: View {
                         .accessibilityIdentifier("assistant.model.cancel")
                         .mobileSettingsRow()
                 case .installed:
-                    if models.selected != model {
-                        Button("settings.assistant.select", systemImage: "checkmark.circle") { models.select(model) }
+                    if !models.isSelected(model) {
+                        Button(model == .harrier ? "settings.assistant.index.select" : "settings.assistant.select",
+                               systemImage: "checkmark.circle") {
+                            if model == .harrier { models.selectIndex(model) } else { models.select(model) }
+                        }
                             .accessibilityIdentifier("assistant.model.select")
                             .mobileSettingsRow()
                     }
@@ -166,7 +211,7 @@ private struct AssistantModelStatusView: View {
             case .verifying:
                 Label("settings.assistant.verifying", systemImage: "checkmark.shield")
             case .installed:
-                if models.selected == model {
+                if models.isSelected(model) {
                     Label("settings.assistant.selected", systemImage: "checkmark.circle.fill")
                         .foregroundStyle(.green)
                 } else {

@@ -215,7 +215,7 @@ struct GlassActionButton: View {
                 subtitle: subtitle,
                 isProminent: isProminent,
                 isLoading: isLoading,
-                collapsesLabel: collapsesLabel && !alwaysShowsLabel,
+                collapsesLabel: (collapsesLabel || artworkGlass == .icon) && !alwaysShowsLabel,
                 contentColor: contentColor,
                 symbolColor: symbolColor
             )

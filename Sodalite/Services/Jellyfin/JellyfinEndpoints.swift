@@ -49,7 +49,8 @@ enum JellyfinEndpoint: APIEndpoint {
     /// no ordering guarantee for a playlist.
     case playlistItems(playlistID: String, userID: String, startIndex: Int, limit: Int)
     /// `/Items` on newer servers can expose localized people skipped by the `/Persons` index.
-    case persons(userID: String, searchTerm: String?, startIndex: Int? = nil, limit: Int, useItems: Bool = false)
+    case persons(userID: String, searchTerm: String?, startIndex: Int? = nil, limit: Int,
+                 useItems: Bool = false, isFavorite: Bool? = nil)
     /// DELETE /Items/{itemID}; Jellyfin cascades series→seasons→episodes server-side, called once per item.
     case deleteItem(itemID: String)
 
@@ -171,7 +172,7 @@ enum JellyfinEndpoint: APIEndpoint {
             "/Items/\(itemID)/Similar"
         case .playlistItems(let playlistID, _, _, _):
             "/Playlists/\(playlistID)/Items"
-        case .persons(_, _, _, _, let useItems):
+        case .persons(_, _, _, _, let useItems, _):
             useItems ? "/Items" : "/Persons"
         case .deleteItem(let itemID):
             "/Items/\(itemID)"
@@ -438,14 +439,15 @@ enum JellyfinEndpoint: APIEndpoint {
                 URLQueryItem(name: "Limit", value: String(limit)),
             ]
 
-        case .persons(let userID, let searchTerm, let startIndex, let limit, let useItems):
+        case .persons(let userID, let searchTerm, let startIndex, let limit, let useItems, let isFavorite):
             var items = [
                 URLQueryItem(name: "UserId", value: userID),
                 URLQueryItem(name: "Limit", value: String(limit)),
                 URLQueryItem(name: "Fields", value: "ProviderIds,OriginalTitle"),
-                URLQueryItem(name: "EnableUserData", value: "false"),
+                URLQueryItem(name: "EnableUserData", value: String(isFavorite != nil)),
             ]
             if let searchTerm { items.append(URLQueryItem(name: "SearchTerm", value: searchTerm)) }
+            if let isFavorite { items.append(URLQueryItem(name: "IsFavorite", value: String(isFavorite))) }
             if let startIndex {
                 items.append(URLQueryItem(name: "StartIndex", value: String(startIndex)))
                 items.append(URLQueryItem(name: "EnableImages", value: "false"))

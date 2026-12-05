@@ -67,24 +67,16 @@ extension PlayMediaItemAction {
     }
 }
 
-/// Attached only where the screen publishes `playMediaItem` and the card can play, because a
-/// handler here takes the press from the tab root's music toggle above it.
+/// A Play press on a playable card uses the same action as the card menu.
 private struct PlayButtonStartsPlayback: ViewModifier {
     let item: JellyfinItem
 
-    @Environment(\.dependencies) private var dependencies
     @Environment(\.playMediaItem) private var playMediaItem
 
     func body(content: Content) -> some View {
         if let playMediaItem, PlayMediaItemAction.plays(item) {
             content.onPlayPauseCommandCompat {
-                // Background music keeps the button it already had.
-                let music = dependencies.musicPlaybackCoordinator
-                if music.currentItem != nil {
-                    music.togglePlayPause()
-                } else {
-                    playMediaItem(item)
-                }
+                playMediaItem(item)
             }
         } else {
             content

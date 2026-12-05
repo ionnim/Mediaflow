@@ -172,9 +172,15 @@ struct SeerrWatchProviderRegion: Codable, Sendable, Equatable {
     let rent: [SeerrWatchProvider]?
 }
 
-// MARK: - Certification
+// MARK: - Releases and certification
 
 struct SeerrReleases: Codable, Sendable, Equatable {
+    enum Distribution: Int {
+        case theatrical = 3
+        case digital = 4
+        case physical = 5
+    }
+
     struct RegionReleases: Codable, Sendable, Equatable {
         let iso31661: String
         let releaseDates: [ReleaseDate]?
@@ -185,6 +191,11 @@ struct SeerrReleases: Codable, Sendable, Equatable {
         var type: Int? = nil
     }
     let results: [RegionReleases]?
+
+    func dates(for distribution: Distribution, in region: String) -> [String] {
+        let releases = results?.first { $0.iso31661 == region }?.releaseDates ?? []
+        return releases.compactMap { $0.type == distribution.rawValue ? $0.releaseDate : nil }
+    }
 }
 
 /// Rotten Tomatoes rating from `/movie/{id}/ratings` (or `/tv/...`); `criticsScore` is the Tomatometer (0-100), fresh/rotten splits at 60 (matches Jellyfin badge). The endpoint also returns criticsRating/audienceScore/audienceRating/url, which are intentionally not decoded since only the Tomatometer is surfaced.

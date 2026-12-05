@@ -1,10 +1,9 @@
 import SwiftUI
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import UIKit
 #endif
 
-/// Brand splash shown while AppRouter restores the session. Mobile uses the Mediaflow intro;
-/// Mac and TV use a fading logo.
+/// Mediaflow branding shown while AppRouter restores the session.
 struct SplashView: View {
 
     @Environment(\.appState) private var appState
@@ -14,8 +13,17 @@ struct SplashView: View {
     @State private var hasAppeared = false
 
     var body: some View {
-        #if os(iOS)
-        MobileSplashView()
+        #if os(iOS) || os(tvOS)
+        AnimatedSplashView()
+            #if os(tvOS)
+            .overlay(alignment: .bottom) {
+                if appState.isCloudSyncProbing {
+                    cloudSyncStatus
+                        .environment(\.colorScheme, .dark)
+                        .padding(.bottom, 96)
+                }
+            }
+            #endif
         #else
         ZStack {
             Color.black
@@ -56,7 +64,7 @@ struct SplashView: View {
     }
 
     static var minimumDisplayDuration: Double {
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         // The movie is 2.4s; allow a short decoding lead-in before the router's cross-fade.
         UIAccessibility.isReduceMotionEnabled ? 1.2 : 2.8
         #else

@@ -137,7 +137,8 @@ struct ProfileSwitchBoundaryTests {
         auth.onCurrentUser = {
             switchToB(container, appState)
             appState.setSeerrConnected(
-                server: seerrServer, user: SeerrUser.stub(id: 2), imageCachingEnabled: false,
+                server: seerrServer, user: SeerrUser.stub(id: 2),
+                publicSettings: SeerrPublicSettings(localLogin: nil, mediaServerLogin: nil, mediaServerType: nil, cacheImages: false),
                 for: container.activeProfileRef()
             )
         }

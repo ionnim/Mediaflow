@@ -1,7 +1,7 @@
 import Foundation
 
 public enum AssistantModel: String, CaseIterable, Codable, Identifiable, Sendable {
-    case qwen, vikhr, empero, bonsai, gemmaLite, gemmaGGUF, ministral, embedding
+    case qwen, vikhr, empero, bonsai, gemmaLite, gemmaGGUF, ministral, embedding, harrier
 
     public var id: String { rawValue }
 
@@ -47,6 +47,11 @@ public enum AssistantModel: String, CaseIterable, Codable, Identifiable, Sendabl
                   repository: "litert-community/embeddinggemma-2-text-270m-litert-lm", filename: "embeddinggemma-2-text-270m.litertlm",
                   revision: "9be6e8b90982095dc05c2bd162e4b954ee4dbac7", bytes: 164_626_432,
                   sha256: "2d079ee2f6f066b1f368e8d7c819f55214eaef1d0513b312321901f30ab286fb")
+        case .harrier:
+            .init(name: "Microsoft Harrier 270M", format: "GGUF · Q8_0", backend: .libraryIndex,
+                  repository: "sonalect/harrier-oss-v1-270m-GGUF", filename: "harrier-oss-v1-270m-q8_0.gguf",
+                  revision: "61ef596dcd326bf442e6838fb958d9a9112f29ed", bytes: 299_746_688,
+                  sha256: "8f568596ed2ca5a089fad916fc6c331c81df6b1a685319d2fb46dd693249fb8a")
         }
     }
 }
@@ -56,6 +61,7 @@ public struct AssistantModelAsset: Sendable {
         case llama(ChatStyle)
         case liteRT
         case embedding
+        case libraryIndex
     }
 
     enum ChatStyle: Sendable {

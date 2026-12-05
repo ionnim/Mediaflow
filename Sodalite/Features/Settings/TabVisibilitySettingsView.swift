@@ -7,9 +7,7 @@ import SwiftUI
 /// pinned as tabs. A click on a shown tab picks it up and a click on another drops it there, the
 /// switch beside it shows or hides it, and hidden ones sink below the divider. Home and Settings are
 /// not listed, they are the landing tab and the only route back to this screen, so they keep the two
-/// ends of the bar. Live TV and Music stay listed even when the active server offers neither: rows
-/// appearing under the focused one is a tvOS focus hazard, and their subtitles say the server has the
-/// last word.
+/// ends of the bar. The settings use each platform's tabs, independent of server probes.
 struct TabVisibilitySettingsView: View {
     @Environment(\.dependencies) private var dependencies
 

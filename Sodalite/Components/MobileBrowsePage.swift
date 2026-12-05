@@ -1,3 +1,4 @@
+#if os(iOS) || os(tvOS)
 import SwiftUI
 
 enum MobileBrowse {
@@ -115,8 +116,8 @@ struct MobileBrowsePage<Content: View>: View {
     var body: some View {
         let inset = LayoutMetrics.current(sizeClass).rowInset
         GeometryReader { geometry in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
+            let scroll = ScrollView {
+                VStack(alignment: .leading, spacing: pageSpacing) {
                     MobileBrowseHeader(title: title, action: action)
                         .padding(.horizontal, inset)
 
@@ -128,17 +129,42 @@ struct MobileBrowsePage<Content: View>: View {
                     content()
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.top, geometry.safeAreaInsets.top + 8)
+                .padding(.top, topInset(safeArea: geometry.safeAreaInsets.top))
                 .padding(.bottom, 24)
             }
+            #if os(iOS)
+            scroll
             .ignoresSafeArea(.container, edges: .top)
             .scrollEdgeEffectHidden(true, for: .top)
             .scrollDismissesKeyboard(.interactively)
+            #else
+            scroll
+            #endif
         }
         .background { pageBackground.ignoresSafeArea() }
+        #if os(iOS)
         .toolbar(.hidden, for: .navigationBar)
         .restoresEdgeSwipeBack()
+        #else
+        .hidesNavigationBarChrome()
+        #endif
         .accessibilityAction(.escape) { dismiss() }
+    }
+
+    private var pageSpacing: CGFloat {
+        #if os(tvOS)
+        26
+        #else
+        16
+        #endif
+    }
+
+    private func topInset(safeArea: CGFloat) -> CGFloat {
+        #if os(tvOS)
+        20
+        #else
+        safeArea + 8
+        #endif
     }
 }
 
@@ -150,7 +176,7 @@ struct MobileBrowseHeader: View {
     var body: some View {
         HStack(spacing: 12) {
             button("chevron.backward", label: "common.back") { dismiss() }
-            title.font(.title2.bold()).accessibilityAddTraits(.isHeader)
+            title.font(titleFont).accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
             if let action {
                 button(action.symbol, label: action.title, perform: action.perform)
@@ -158,7 +184,27 @@ struct MobileBrowseHeader: View {
         }
     }
 
+    private var titleFont: Font {
+        #if os(tvOS)
+        .largeTitle.bold()
+        #else
+        .title2.bold()
+        #endif
+    }
+
+    @ViewBuilder
     private func button(_ symbol: String, label: LocalizedStringKey, perform: @escaping () -> Void) -> some View {
+        #if os(tvOS)
+        Button(action: perform) {
+            Image(systemName: symbol)
+                .font(.headline)
+                .frame(width: 50, height: 50)
+        }
+        .buttonStyle(.glass)
+        .buttonBorderShape(.circle)
+        .tint(.primary)
+        .accessibilityLabel(Text(label))
+        #else
         Button(action: perform) {
             Image(systemName: symbol).font(.headline)
                 .frame(width: 44, height: 44)
@@ -166,6 +212,7 @@ struct MobileBrowseHeader: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text(label))
+        #endif
     }
 }
 
@@ -190,7 +237,9 @@ struct MobileBrowseSearchField: View {
                 .accessibilityHidden(true)
             TextField(prompt, text: $text)
                 .focused(editing)
+                #if os(iOS)
                 .submitLabel(.search)
+                #endif
                 .onSubmit { editing.wrappedValue = false }
                 .autocorrectionDisabled()
             if !text.isEmpty {
@@ -204,7 +253,11 @@ struct MobileBrowseSearchField: View {
             }
         }
         .padding(.horizontal, 16)
+        #if os(tvOS)
+        .frame(minHeight: 68)
+        #else
         .frame(minHeight: 46)
+        #endif
         .glassEffect(.regular, in: .capsule)
     }
 }
@@ -249,3 +302,4 @@ struct MobileSeerrShelfPage: View {
         .detailCover(item: $selection) { CatalogDetailView(media: $0) }
     }
 }
+#endif

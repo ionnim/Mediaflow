@@ -1,6 +1,9 @@
 import SwiftUI
 #if os(iOS)
 import UIKit
+#elseif os(tvOS)
+import AVFoundation
+import UIKit
 #elseif os(macOS)
 import AppKit
 #endif
@@ -27,6 +30,16 @@ struct TitleDetailPage<Title: View, Actions: View, Metadata: View, Sections: Vie
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     #if os(iOS)
     @Environment(\.colorScheme) private var colorScheme
+    #elseif os(tvOS)
+    @Environment(\.appState) private var appState
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.tvHeroTrailerHandoff) private var heroTrailer
+
+    private var detailTrailer: TVHeroTrailerHandoff? {
+        guard let heroTrailer, let spoilerItem, heroTrailer.isHandingOff,
+              heroTrailer.matches(spoilerItem, profile: appState.profileKey) else { return nil }
+        return heroTrailer
+    }
     #endif
 
     private var portrait: Bool {
@@ -57,7 +70,11 @@ struct TitleDetailPage<Title: View, Actions: View, Metadata: View, Sections: Vie
             #if os(iOS)
             .scrollEdgeEffectHidden(true, for: .top)
             #endif
+            #if os(tvOS)
+            .ignoresSafeArea(.container, edges: [.top, .horizontal])
+            #else
             .ignoresSafeArea(.container, edges: .top)
+            #endif
             #if !os(tvOS)
             .overlayPreferenceValue(TitleDetailMenuPreference.self) { menu in
                 if let menu {
@@ -67,6 +84,12 @@ struct TitleDetailPage<Title: View, Actions: View, Metadata: View, Sections: Vie
             #endif
         }
         .background { pageBackground.ignoresSafeArea() }
+        #if os(tvOS)
+        .onChange(of: appState.profileKey) { _, _ in heroTrailer?.stop() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { heroTrailer?.stop() }
+        }
+        #endif
         #if !os(iOS)
         .environment(\.colorScheme, .dark)
         #endif
@@ -128,25 +151,37 @@ struct TitleDetailPage<Title: View, Actions: View, Metadata: View, Sections: Vie
             let fallback = first == poster ? backdrop : poster
             #if os(iOS)
             let darkPage = colorScheme == .dark
+            #elseif os(tvOS)
+            let darkPage = true
             #else
             let darkPage = false
             #endif
-            AsyncCachedImage(url: first, fallbackURL: fallback) { image, size in
-                let fill = image.resizable().scaledToFill()
-                    .frame(width: geometry.size.width, height: geometry.size.height)
-                    .clipped()
-                if portrait, fitsWidePortraitArtwork, size.width > 2 * size.height {
-                    fill.blur(radius: 24, opaque: true)
-                        .overlay {
-                            image.resizable().scaledToFit()
-                                .frame(width: geometry.size.width, height: geometry.size.height)
-                        }
+            ZStack {
+                AsyncCachedImage(url: first, fallbackURL: fallback) { image, size in
+                    let fill = image.resizable().scaledToFill()
+                        .frame(width: geometry.size.width, height: geometry.size.height)
                         .clipped()
-                } else {
-                    fill
+                    if portrait, fitsWidePortraitArtwork, size.width > 2 * size.height {
+                        fill.blur(radius: 24, opaque: true)
+                            .overlay {
+                                image.resizable().scaledToFit()
+                                    .frame(width: geometry.size.width, height: geometry.size.height)
+                            }
+                            .clipped()
+                    } else {
+                        fill
+                    }
+                } placeholder: {
+                    darkPage ? pageBackground : Color(white: 0.12)
                 }
-            } placeholder: {
-                darkPage ? pageBackground : Color(white: 0.12)
+                #if os(tvOS)
+                if let detailTrailer {
+                    TVHeroTrailerSurface(handoff: detailTrailer, placement: .detail)
+                        .opacity(detailTrailer.hasEnded ? 0 : 1)
+                        .animation(.easeInOut(duration: 0.35), value: detailTrailer.hasEnded)
+                        .onScrollVisibilityChange(threshold: 0.15) { detailTrailer.setDetailVisible($0) }
+                }
+                #endif
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
             .overlay {
@@ -172,6 +207,361 @@ struct TitleDetailPage<Title: View, Actions: View, Metadata: View, Sections: Vie
         .allowsHitTesting(false)
     }
 }
+
+#if os(tvOS)
+extension EnvironmentValues {
+    @Entry var tvHeroTrailerHandoff: TVHeroTrailerHandoff? = nil
+}
+
+/// Keeps the decoded video in one AVPlayerLayer while its host moves from Home, through the
+/// detail cover presentation, into the detail artwork. The cover can load on its normal route.
+@MainActor @Observable
+final class TVHeroTrailerHandoff {
+    private(set) var isReadyForDisplay = false
+    private(set) var hasEnded = false
+    private(set) var isHandingOff = false
+
+    private enum Location { case carousel, opening, landing, detail, returning }
+
+    @ObservationIgnored private var location: Location = .carousel
+    @ObservationIgnored private var bridge: UIWindow?
+    @ObservationIgnored private weak var bridgeSourceWindow: UIWindow?
+    @ObservationIgnored private weak var carouselHost: TVHeroTrailerHost?
+    @ObservationIgnored private weak var detailHost: TVHeroTrailerHost?
+    @ObservationIgnored private let player = AVPlayer()
+    @ObservationIgnored private let video = TVHeroTrailerVideoView()
+    @ObservationIgnored private var readiness: NSKeyValueObservation?
+    @ObservationIgnored private var status: NSKeyValueObservation?
+    @ObservationIgnored private var notifications: [any NSObjectProtocol] = []
+    @ObservationIgnored private var transitionTask: Task<Void, Never>?
+    @ObservationIgnored private var endTask: Task<Void, Never>?
+    @ObservationIgnored private var finish: (() -> Void)?
+    @ObservationIgnored private var canLandAt: ContinuousClock.Instant = .now
+    @ObservationIgnored private var detailIsVisible = true
+    @ObservationIgnored private var didRequestPlayback = false
+    private let profile: ProfileKey
+    private let serverID: String
+    private let itemID: String
+    private let originalItem: ObjectIdentifier
+    private let diagnosticID = UUID().uuidString
+
+    init(item: JellyfinItem, profile: ProfileKey, url: URL, finish: (() -> Void)? = nil) {
+        self.profile = profile
+        serverID = item.serverID ?? profile.serverID
+        itemID = item.id
+        self.finish = finish
+
+        let playerItem = AVPlayerItem(url: url)
+        originalItem = ObjectIdentifier(playerItem)
+        player.isMuted = true
+        player.allowsExternalPlayback = false
+        player.preventsDisplaySleepDuringVideoPlayback = false
+        player.actionAtItemEnd = .pause
+        video.playerLayer.player = player
+        video.playerLayer.videoGravity = .resizeAspectFill
+        video.isUserInteractionEnabled = false
+        video.accessibilityElementsHidden = true
+
+        readiness = video.playerLayer.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self] layer, _ in
+            guard layer.isReadyForDisplay else { return }
+            Task { @MainActor [weak self] in
+                guard let self, !self.hasEnded, !self.isReadyForDisplay else { return }
+                self.isReadyForDisplay = true
+                self.log("first frame")
+            }
+        }
+        status = playerItem.observe(\.status, options: [.new]) { [weak self] item, _ in
+            guard item.status == .failed else { return }
+            Task { @MainActor [weak self] in self?.finishPlayback() }
+        }
+        for name in [AVPlayerItem.didPlayToEndTimeNotification, AVPlayerItem.failedToPlayToEndTimeNotification] {
+            notifications.append(NotificationCenter.default.addObserver(forName: name, object: playerItem, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.finishPlayback() }
+            })
+        }
+        player.replaceCurrentItem(with: playerItem)
+    }
+
+    isolated deinit {
+        transitionTask?.cancel()
+        endTask?.cancel()
+        stopObserving()
+        player.pause()
+        finish?()
+        video.removeFromSuperview()
+        detachBridge()
+    }
+
+    func matches(_ item: JellyfinItem, profile: ProfileKey?) -> Bool {
+        profile == self.profile && item.id == itemID && (item.serverID ?? self.profile.serverID) == serverID
+    }
+
+    func play() {
+        guard !hasEnded else { return }
+        didRequestPlayback = true
+        player.play()
+    }
+
+    func stop() {
+        transitionTask?.cancel()
+        endTask?.cancel()
+        hasEnded = true
+        isHandingOff = false
+        detachBridge()
+        video.removeFromSuperview()
+        player.pause()
+        stopObserving()
+        player.replaceCurrentItem(with: nil)
+        finishStream()
+    }
+
+    func finishPreview() {
+        guard !isHandingOff else { return }
+        finishPlayback()
+    }
+
+    func beginDetailTransition() -> Bool {
+        guard location == .carousel, isReadyForDisplay, !hasEnded,
+              let host = carouselHost, let window = host.window, let scene = window.windowScene,
+              video.superview === host else { return false }
+        let source = host.convert(host.bounds, to: window).intersection(window.bounds)
+        guard !source.isEmpty, !source.isNull else { return false }
+        // The modal's transition can cover subviews of the app window before the detail is ready.
+        let bridge = TVHeroTrailerBridgeWindow(windowScene: scene)
+        bridge.windowLevel = UIWindow.Level(rawValue: window.windowLevel.rawValue + 1)
+        bridge.isUserInteractionEnabled = false
+        bridge.accessibilityElementsHidden = true
+        bridge.backgroundColor = .clear
+        let controller = UIViewController()
+        let canvas = UIView(frame: bridge.bounds)
+        canvas.backgroundColor = .clear
+        controller.view = canvas
+        bridge.rootViewController = controller
+        canvas.addSubview(video)
+        video.frame = canvas.convert(window.convert(source, to: bridge), from: bridge)
+        video.autoresizingMask = []
+        self.bridge = bridge
+        bridgeSourceWindow = window
+        bridge.isHidden = false
+        location = .opening
+        detailIsVisible = true
+        isHandingOff = true
+        log("handoff begin")
+
+        let reduceMotion = UIAccessibility.isReduceMotionEnabled
+        canLandAt = .now.advanced(by: reduceMotion ? .zero : .milliseconds(360))
+        UIView.animate(withDuration: reduceMotion ? 0 : 0.27, delay: 0, options: [.beginFromCurrentState, .curveEaseInOut]) {
+            canvas.backgroundColor = .black
+            self.video.frame = canvas.bounds
+        }
+        transitionTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled, self?.location == .opening else { return }
+            self?.stop()
+        }
+        return true
+    }
+
+    func returnToCarousel() {
+        guard isHandingOff else { return }
+        transitionTask?.cancel()
+        detachBridge()
+        detailHost = nil
+        guard !hasEnded else { stop(); return }
+        location = .returning
+        if let carouselHost, carouselHost.window != nil {
+            updateHost(carouselHost)
+        } else {
+            transitionTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(2))
+                guard !Task.isCancelled, self?.location == .returning else { return }
+                self?.stop()
+            }
+        }
+    }
+
+    func setDetailVisible(_ visible: Bool) {
+        detailIsVisible = visible
+        if location == .detail { updateDetailPlayback() }
+    }
+
+    fileprivate func updateHost(_ host: TVHeroTrailerHost) {
+        guard host.window != nil, !host.bounds.isEmpty else { return }
+        switch host.placement {
+        case .carousel:
+            guard !hasEnded else { return }
+            carouselHost = host
+            if location == .returning {
+                transitionTask?.cancel()
+                location = .carousel
+                mount(in: host)
+                if didRequestPlayback { player.play() }
+                log("handoff return")
+                isHandingOff = false
+            } else if location == .carousel {
+                mount(in: host)
+            }
+        case .detail:
+            guard isHandingOff else { return }
+            detailHost = host
+            if location == .opening {
+                scheduleLanding()
+            } else if location == .detail, !hasEnded {
+                mount(in: host)
+                updateDetailPlayback()
+            }
+        }
+    }
+
+    fileprivate func removeHost(_ host: TVHeroTrailerHost) {
+        if carouselHost === host { carouselHost = nil }
+        if detailHost === host {
+            detailHost = nil
+            if location == .detail { player.pause() }
+        }
+    }
+
+    private func scheduleLanding() {
+        transitionTask?.cancel()
+        location = .landing
+        transitionTask = Task { [weak self] in
+            guard let deadline = self?.canLandAt else { return }
+            try? await Task.sleep(until: deadline)
+            guard !Task.isCancelled, let self else { return }
+            self.landInDetail()
+        }
+    }
+
+    private func landInDetail() {
+        guard let bridge, let canvas = bridge.rootViewController?.view, let window = bridgeSourceWindow,
+              let host = detailHost, host.window === window else { stop(); return }
+        let target = window.convert(host.convert(host.bounds, to: window), to: bridge)
+        UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.33, delay: 0,
+                       options: [.beginFromCurrentState, .curveEaseInOut]) {
+            self.video.frame = canvas.convert(target, from: bridge)
+            canvas.backgroundColor = .clear
+        } completion: { [weak self] _ in
+            guard let self, self.bridge === bridge else { return }
+            guard let host = self.detailHost, host.window === window else { self.stop(); return }
+            self.location = .detail
+            self.mount(in: host)
+            self.detachBridge()
+            self.updateDetailPlayback()
+            self.log("handoff detail")
+            if self.hasEnded { self.releaseFinishedItemAfterFade() }
+        }
+    }
+
+    private func mount(in host: UIView) {
+        if video.superview !== host { host.addSubview(video) }
+        video.frame = host.bounds
+        video.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    }
+
+    private func detachBridge() {
+        video.layer.removeAllAnimations()
+        bridge?.isHidden = true
+        bridge?.rootViewController = nil
+        bridge = nil
+        bridgeSourceWindow = nil
+    }
+
+    private func updateDetailPlayback() {
+        if detailIsVisible, !hasEnded, didRequestPlayback { player.play() } else { player.pause() }
+    }
+
+    private func finishPlayback() {
+        guard !hasEnded else { return }
+        hasEnded = true
+        player.pause()
+        if bridge == nil { releaseFinishedItemAfterFade() }
+    }
+
+    private func releaseFinishedItemAfterFade() {
+        endTask?.cancel()
+        endTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(550))
+            guard !Task.isCancelled, let self, self.bridge == nil else { return }
+            self.stopObserving()
+            self.player.replaceCurrentItem(with: nil)
+            self.finishStream()
+        }
+    }
+
+    private func finishStream() {
+        finish?()
+        finish = nil
+    }
+
+    private func stopObserving() {
+        readiness = nil
+        status = nil
+        for notification in notifications { NotificationCenter.default.removeObserver(notification) }
+        notifications.removeAll()
+    }
+
+    private func log(_ event: String) {
+        let position = player.currentTime().seconds
+        guard position.isFinite else { return }
+        let sameItem = player.currentItem.map(ObjectIdentifier.init) == originalItem
+        let timestamp = String(format: "%.2f", position)
+        LogTap.shared.note("[HeroTrailer] \(diagnosticID) \(event) position=\(timestamp) sameItem=\(sameItem)")
+    }
+}
+
+struct TVHeroTrailerSurface: UIViewRepresentable {
+    enum Placement { case carousel, detail }
+    let handoff: TVHeroTrailerHandoff
+    let placement: Placement
+
+    func makeUIView(context: Context) -> TVHeroTrailerHost { TVHeroTrailerHost(placement: placement) }
+
+    func updateUIView(_ host: TVHeroTrailerHost, context: Context) {
+        if host.handoff !== handoff { host.handoff?.removeHost(host) }
+        host.handoff = handoff
+        handoff.updateHost(host)
+    }
+
+    static func dismantleUIView(_ host: TVHeroTrailerHost, coordinator: ()) {
+        host.handoff?.removeHost(host)
+        host.handoff = nil
+    }
+}
+
+final class TVHeroTrailerHost: UIView {
+    let placement: TVHeroTrailerSurface.Placement
+    weak var handoff: TVHeroTrailerHandoff?
+
+    init(placement: TVHeroTrailerSurface.Placement) {
+        self.placement = placement
+        super.init(frame: .zero)
+        isUserInteractionEnabled = false
+        accessibilityElementsHidden = true
+        clipsToBounds = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { handoff?.removeHost(self) } else { handoff?.updateHost(self) }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        handoff?.updateHost(self)
+    }
+}
+
+private final class TVHeroTrailerBridgeWindow: UIWindow {
+    override var canBecomeKey: Bool { false }
+}
+
+private final class TVHeroTrailerVideoView: UIView {
+    override class var layerClass: AnyClass { AVPlayerLayer.self }
+    var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+}
+#endif
 
 struct TitleDetailName: View {
     let name: String

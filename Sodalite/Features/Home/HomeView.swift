@@ -5,18 +5,10 @@ struct HomeView: View {
     var showsLibrary = false
     @State private var selectedLibraryKey: String?
     @State private var showsLibrarySettings = false
-    #endif
-    #if os(iOS)
-    var profileControls: MobileTabProfileControls? = nil
-    var onConnectSeerr: (() -> Void)? = nil
     @Environment(\.horizontalSizeClass) private var hSizeClass
     @State private var selectedHomeSection: MobileHomeSection?
     @State private var selectedHomeGenre: JellyfinGenre?
     @State private var premiereFeed: PremiereFeed?
-
-    private var profileOverlay: MobileTabProfileControls? {
-        MobileTabProfileControls.usesToolbar ? nil : profileControls
-    }
 
     private struct PremiereAccount: Equatable {
         let profile: ProfileKey
@@ -28,6 +20,65 @@ struct HomeView: View {
         let account: PremiereAccount
         let fetchedAt: Date
         let items: [MobileSearchPremiere]
+    }
+    #endif
+    #if os(iOS)
+    var profileControls: MobileTabProfileControls? = nil
+    var onConnectSeerr: (() -> Void)? = nil
+
+    private var profileOverlay: MobileTabProfileControls? {
+        MobileTabProfileControls.usesToolbar ? nil : profileControls
+    }
+
+    private var assistantPreparationProfile: ProfileKey? {
+        guard !showsLibrary, !homeIsHidden, scenePhase == .active,
+              viewModel?.mobileHomeOptions.contains(where: { $0.section == .assistant && $0.isEnabled }) == true else { return nil }
+        return appState.profileKey
+    }
+    #elseif os(tvOS)
+    @State private var showsSeerrSettings = false
+    @State private var presentedHeroTrailer: TVHeroTrailerHandoff?
+
+    private enum TelevisionDestination: Identifiable {
+        case detail(JellyfinItem)
+        case catalog(SeerrMedia)
+        case play(JellyfinItem, fromBeginning: Bool)
+        case filter(FilterDestination)
+        case genre(JellyfinGenre)
+        case section(MobileHomeSection)
+
+        var id: String {
+            switch self {
+            case .detail(let item): "detail-\(item.originKey)"
+            case .catalog(let media): "catalog-\(media.stableKey)"
+            case .play(let item, let fromBeginning): "play-\(item.originKey)-\(fromBeginning)"
+            case .filter(let filter): "filter-\(filter.id)"
+            case .genre(let genre): "genre-\(genre.id)"
+            case .section(let section): "section-\(section.id)"
+            }
+        }
+    }
+
+    private var televisionDestination: Binding<TelevisionDestination?> {
+        Binding {
+            if let selectedItem { return .detail(selectedItem) }
+            if let selectedCatalogMedia { return .catalog(selectedCatalogMedia) }
+            if let heroPlayItem { return .play(heroPlayItem, fromBeginning: heroPlayFromBeginning) }
+            if let selectedFilter { return .filter(selectedFilter) }
+            if let selectedHomeGenre { return .genre(selectedHomeGenre) }
+            if let selectedHomeSection { return .section(selectedHomeSection) }
+            return nil
+        } set: { destination in
+            guard destination == nil else { return }
+            presentedHeroTrailer?.returnToCarousel()
+            presentedHeroTrailer = nil
+            selectedItem = nil
+            selectedCatalogMedia = nil
+            heroPlayItem = nil
+            selectedFilter = nil
+            selectedHomeGenre = nil
+            selectedHomeSection = nil
+        }
     }
     #endif
 
@@ -47,10 +98,8 @@ struct HomeView: View {
     @State private var selectedCatalogMedia: SeerrMedia?
 
     private func makeViewModel(userID: String) -> HomeViewModel {
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         let surface: HomeViewModel.Surface = showsLibrary ? .mobileLibrary : .mobileHome
-        #elseif os(tvOS)
-        let surface: HomeViewModel.Surface = showsLibrary ? .mobileLibrary : .standard
         #else
         let surface: HomeViewModel.Surface = .standard
         #endif
@@ -96,10 +145,11 @@ struct HomeView: View {
 
     /// True while something is presented over Home: a detail page or a filtered grid.
     private var isCovered: Bool {
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         if selectedHomeSection != nil || selectedHomeGenre != nil || showsLibrarySettings { return true }
-        #elseif os(tvOS)
-        if showsLibrarySettings { return true }
+        #endif
+        #if os(tvOS)
+        if showsSeerrSettings { return true }
         #endif
         return selectedItem != nil || selectedFilter != nil || selectedCatalogMedia != nil
     }
@@ -138,7 +188,7 @@ struct HomeView: View {
                 loadingContent
             }
         }
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         .mobileLoadingTransition(viewModel.map { showsLoading(vm: $0) } ?? true)
         #endif
         // Home runs full width under the sidebar rail and makes room for it here; the banner's
@@ -179,7 +229,32 @@ struct HomeView: View {
     private var homeNavigation: some View {
         ThemeNavigationStack {
             homePage
-            // Full-screen cover (over the tab bar) instead of a push: the bar is never hidden/removed, so it is never re-templated gray on return (tvOS 26). See detailCover.
+            .environment(\.cardMenuWillOpen, CardMenuWillOpenAction { focusLeavesForMenu = true })
+            #if os(tvOS)
+            .detailCover(item: televisionDestination) { destination in
+                switch destination {
+                case .detail(let item):
+                    DetailRouterView(item: item)
+                        .environment(\.tvHeroTrailerHandoff, presentedHeroTrailer)
+                case .catalog(let media):
+                    CatalogDetailView(media: media, opensLibraryDetail: true)
+                case .play(let item, let fromBeginning):
+                    DetailRouterView(item: item, autoPlay: true, autoPlayFromBeginning: fromBeginning)
+                case .filter(let filter):
+                    HomeFilteredPage(filter: filter)
+                case .genre(let genre):
+                    MobileSearchLibrarySection.genre(genre).destination(profile: appState.profileKey)
+                case .section(let section):
+                    if let viewModel {
+                        mobileHomePage(section, vm: viewModel)
+                    }
+                }
+            }
+            .navigationDestination(isPresented: $showsSeerrSettings) {
+                SeerrSettingsView().themedNavigationDestination()
+            }
+            .navigationDestination(isPresented: $showsLibrarySettings) { HomeCustomizeView(librariesOnly: true) }
+            #else
             .detailCover(item: $selectedItem) { item in
                 DetailRouterView(item: item)
             }
@@ -193,20 +268,8 @@ struct HomeView: View {
             .detailCover(item: $heroPlayItem) { item in
                 DetailRouterView(item: item, autoPlay: true, autoPlayFromBeginning: heroPlayFromBeginning)
             }
-            .environment(\.cardMenuWillOpen, CardMenuWillOpenAction { focusLeavesForMenu = true })
             .detailCover(item: $selectedFilter) { filter in
-                FilteredGridView(
-                    title: filter.title,
-                    query: filter.query,
-                    smartProviderID: filter.smartProviderID,
-                    smartProviderRegion: filter.smartProviderRegion,
-                    cacheScope: filter.cacheScope,
-                    sortScope: filter.sortScope,
-                    hidesAudioPlaylists: filter.hidesAudioPlaylists,
-                    sources: filter.sources
-                )
-                // A My Media tile from a combined Home's secondary browses that server (Sodalite#85).
-                .environment(\.serverSession, filter.serverID.map { dependencies.sessionRegistry.session(forServerID: $0) })
+                HomeFilteredPage(filter: filter)
             }
             #if os(iOS)
             .detailCover(item: $selectedHomeGenre) {
@@ -218,8 +281,7 @@ struct HomeView: View {
                         .detailCoverPush(hidesTabBar: false)
                 }
             }
-            #elseif os(tvOS)
-            .navigationDestination(isPresented: $showsLibrarySettings) { HomeCustomizeView(librariesOnly: true) }
+            #endif
             #endif
         }
         #if os(iOS)
@@ -247,6 +309,11 @@ struct HomeView: View {
     var body: some View {
         let lifecycle = homeNavigation
         #if os(iOS)
+        .task(id: assistantPreparationProfile) {
+            if let profile = assistantPreparationProfile { dependencies.prepareMovieAssistant(for: profile) }
+        }
+        #endif
+        #if os(iOS) || os(tvOS)
         .task(id: pageIsShown && scenePhase == .active ? premiereAccount : nil) {
             if pageIsShown, scenePhase == .active, let account = premiereAccount {
                 await loadPremieres(account)
@@ -574,6 +641,17 @@ struct HomeView: View {
             .padding(.top, profileOverlay == nil ? 14 : TabRootView.profileChromeHeight)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background { pageBackground.ignoresSafeArea() }
+        #elseif os(tvOS)
+        if showsLibrary {
+            ProgressView()
+                .tint(spinnerTint)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            MobileLoadingGrid(style: .landscape, spacing: LayoutMetrics.tv.itemSpacing)
+                .padding(.horizontal, LayoutMetrics.tv.rowInset)
+                .padding(.top, 86)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        }
         #else
         ProgressView()
             .tint(spinnerTint)
@@ -659,27 +737,40 @@ struct HomeView: View {
     }
 
     private func hero(_ vm: HomeViewModel) -> some View {
-        HomeHeroCarousel(
+        #if os(tvOS)
+        let awaitsInitialTitles = vm.heroItems.isEmpty && vm.heroLoaded == nil && vm.currentHeroSelection.mode != .off
+        let canTakeOpeningFocus = focusedRowIndex.map { $0 == 0 } ?? true
+        let open: HomeHeroCarousel.OpenAction = { item, trailer in
+            presentedHeroTrailer = trailer
+            selectedItem = item
+        }
+        #else
+        let awaitsInitialTitles = false
+        let canTakeOpeningFocus = false
+        let open: HomeHeroCarousel.OpenAction = { selectedItem = $0 }
+        #endif
+        return HomeHeroCarousel(
             items: vm.heroItems,
             backdropURL: vm.heroBackdropURL(for:),
             tallBackdropURL: vm.heroTallBackdropURL(for:),
             posterURL: vm.heroPosterURL(for:),
-            onOpen: { selectedItem = $0 },
+            onOpen: open,
             onPlay: {
                 heroPlayFromBeginning = false
                 heroPlayItem = $0
             },
-            isCovered: homeIsHidden
+            isCovered: homeIsHidden,
+            awaitsInitialTitles: awaitsInitialTitles,
+            canTakeOpeningFocus: canTakeOpeningFocus
         )
     }
 
     private func scrollingContent(vm: HomeViewModel, safeTop: CGFloat = 0) -> some View {
         ScrollViewReader { proxy in
             let scroll = ScrollView(.vertical, showsIndicators: false) {
-                if vm.surface != .mobileHome {
-                    // Keep the scroll-to-top anchor out of the full-bleed carousel's layout.
-                    Color.clear.frame(height: 0).id("top")
-                }
+                #if os(tvOS)
+                Color.clear.frame(height: 0).id("top")
+                #endif
                 if vm.surface != .mobileLibrary {
                     #if os(iOS)
                     if vm.heroItems.isEmpty {
@@ -694,7 +785,7 @@ struct HomeView: View {
                     hero(vm)
                     #endif
                 }
-                #if os(iOS)
+                #if os(iOS) || os(tvOS)
                 if vm.surface == .mobileHome {
                     mobileHomeSections(vm: vm)
                 } else {
@@ -723,10 +814,10 @@ struct HomeView: View {
                     focusLeavesForMenu = false
                     if newValue == nil { return }
                 }
-                guard newValue == nil, oldValue == 0 else { return }
+                guard newValue == nil, oldValue == 0, !homeIsHidden else { return }
                 scrollResetTask = Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(200))
-                    guard !Task.isCancelled else { return }
+                    guard !Task.isCancelled, !homeIsHidden else { return }
                     withAnimation(.easeOut(duration: 0.25)) {
                         proxy.scrollTo("top", anchor: .top)
                     }
@@ -816,57 +907,23 @@ struct HomeView: View {
                         .focused($focusedRowIndex, equals: idx)
                     }
                 }
-                #if os(tvOS)
-                if idx == 1 { televisionPersonalRows(vm: vm) }
-                #endif
             }
-            #if os(tvOS)
-            if sections.count < 2 { televisionPersonalRows(vm: vm) }
-            #endif
         }
         .padding(.vertical, vm.surface == .mobileLibrary ? 16 : 40)
     }
-
-    #if os(tvOS)
-    @ViewBuilder
-    private func televisionPersonalRows(vm: HomeViewModel) -> some View {
-        if let recommendations = vm.recommendedMovies, !recommendations.isEmpty {
-            HorizontalMediaRow(
-                title: "home.mobile.recommended",
-                items: recommendations,
-                imageURLProvider: { vm.imageURL(for: $0, rowType: .recentlyAdded) },
-                onItemSelected: { selectedItem = $0 },
-                cardStyle: .poster,
-                presentation: .artworkOnly,
-                subtitle: "home.mobile.recommended.subtitle"
-            )
-        }
-        if !vm.recentlyWatched.isEmpty {
-            HorizontalMediaRow(
-                title: "home.mobile.watched",
-                items: vm.recentlyWatched,
-                imageURLProvider: { vm.imageService.backdropURL(for: $0, maxWidth: ImageWidth.wideCard) },
-                fallbackURLProvider: { vm.imageService.posterURL(for: $0) },
-                onItemSelected: { selectedItem = $0 },
-                cardStyle: .landscape,
-                presentation: .artworkOnly,
-                subtitle: "home.mobile.watched.subtitle"
-            )
-        }
-    }
-    #endif
 
     private func mediaRow(
         _ row: HomeRowData, vm: HomeViewModel, subtitle: LocalizedStringKey? = nil,
         mobileTitle: String? = nil,
         onOpenSection: (() -> Void)? = nil
     ) -> some View {
-        let usesMobilePoster = vm.surface == .mobileHome && row.type != .continueWatching
-        let cwImage = row.type.usesBackdrop && !usesMobilePoster
+        let usesArtworkShelf = vm.surface == .mobileHome
+        let showsShelfPoster = usesArtworkShelf && row.type != .continueWatching
+        let cwImage = row.type.usesBackdrop && !showsShelfPoster
             ? dependencies.appearancePreferences.continueWatchingImage
             : .still
-        let rowStyle = vm.surface == .mobileHome
-            ? (usesMobilePoster ? MediaCardStyle.poster : row.type.cardStyle)
+        let rowStyle = usesArtworkShelf
+            ? (showsShelfPoster ? MediaCardStyle.poster : row.type.cardStyle)
             : ArtworkShape.style(for: row.items, default: row.type.cardStyle)
         return HorizontalMediaRow(
             title: row.type.localizedTitle,
@@ -884,7 +941,7 @@ struct HomeView: View {
                 : nil),
             items: row.items,
             imageURLProvider: {
-                if usesMobilePoster { return mobilePoster($0, vm: vm) }
+                if showsShelfPoster { return shelfPoster($0, vm: vm) }
                 return vm.imageURL(
                     for: $0,
                     rowType: row.type,
@@ -903,15 +960,15 @@ struct HomeView: View {
                 : nil,
             onItemSelected: { selectedItem = $0 },
             cardStyle: rowStyle,
-            showsSeriesArtwork: usesMobilePoster || cwImage != .still,
+            showsSeriesArtwork: showsShelfPoster || cwImage != .still,
             itemLabel: { vm.serverLabel(forItem: $0, in: row) },
             onShowAll: showAllFilter(for: row).map { filter in { selectedFilter = filter } },
-            presentation: vm.surface == .mobileHome
-                ? (usesMobilePoster && row.type != .recentlyAdded ? .artworkOnly : .artworkWithBadges)
+            presentation: usesArtworkShelf
+                ? (showsShelfPoster && row.type != .recentlyAdded ? .artworkOnly : .artworkWithBadges)
                 : .standard,
             subtitle: subtitle,
             onOpenSection: onOpenSection,
-            showsResumeControls: vm.surface == .mobileHome && row.type == .continueWatching
+            showsResumeControls: usesArtworkShelf && row.type == .continueWatching
         )
         .environment(\.dropSeries, row.type == .continueWatching || row.type == .nextUp
             ? DropSeriesAction { item in
@@ -924,7 +981,7 @@ struct HomeView: View {
             : nil)
     }
 
-    private func mobilePoster(_ item: JellyfinItem, vm: HomeViewModel) -> URL? {
+    private func shelfPoster(_ item: JellyfinItem, vm: HomeViewModel) -> URL? {
         if item.type == .episode {
             if let seriesID = item.seriesId, let tag = item.seriesPrimaryImageTag {
                 return vm.imageService.imageURL(itemID: seriesID, serverID: item.serverID,
@@ -935,18 +992,35 @@ struct HomeView: View {
         return vm.imageService.posterURL(for: item)
     }
 
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     private func mobileHomeSections(vm: HomeViewModel) -> some View {
         let profile = ProfileKey(serverID: vm.serverID, userID: vm.userID)
-        return LazyVStack(alignment: .leading, spacing: 26) {
+        let sections = vm.mobileHomeOptions.filter {
+            $0.isEnabled && ($0.section != .requests || !dependencies.appearancePreferences.isTabHidden(.catalog))
+        }
+        #if os(tvOS)
+        let spacing: CGFloat = 38
+        #else
+        let spacing: CGFloat = 26
+        #endif
+        return LazyVStack(alignment: .leading, spacing: spacing) {
             if !vm.unreachableServerNames.isEmpty {
                 CombinedHomeNotice(serverNames: vm.unreachableServerNames)
             }
-            ForEach(vm.mobileHomeOptions.filter(\.isEnabled)) { option in
+            ForEach(Array(sections.enumerated()), id: \.element.id) { index, option in
+                #if os(tvOS)
                 mobileHomeSection(option, vm: vm, profile: profile)
+                    .focused($focusedRowIndex, equals: index)
+                #else
+                mobileHomeSection(option, vm: vm, profile: profile)
+                #endif
             }
         }
+        #if os(tvOS)
+        .padding(.top, 28)
+        #else
         .padding(.top, 23)
+        #endif
         .padding(.bottom, 64)
     }
 
@@ -956,23 +1030,25 @@ struct HomeView: View {
         let open = { selectedHomeSection = section }
         switch section {
         case .requests:
-            if !dependencies.appearancePreferences.isTabHidden(.catalog) {
-                MobileHomeRequestsRow(
-                    isShown: !homeIsHidden,
-                    onOpenSection: open,
-                    onSelect: { selectedCatalogMedia = $0 },
-                    onConnectSeerr: onConnectSeerr
-                )
-            }
+            MobileHomeRequestsRow(
+                isShown: !homeIsHidden,
+                onOpenSection: open,
+                onSelect: { selectedCatalogMedia = $0 },
+                onConnectSeerr: connectSeerrAction
+            )
         case .assistant:
+            #if os(iOS)
             let profileRef = ProfileRef(serverID: profile.serverID, userID: profile.userID)
             MobileHomeAssistant(
                 isShown: !homeIsHidden,
-                revision: vm.loadGeneration,
-                loadSuggestions: { feedback in
+                profile: profile,
+                search: dependencies.mobileAssistantSearch,
+                loadSuggestions: { [dependencies] feedback, alreadyShown, execution, metrics, onBuildingIndex in
                     try await dependencies.mobileMovieSuggestions(for: profile,
                                                                  jellyfinRecommendations: vm.recommendedMovies ?? [],
-                                                                 feedback: feedback)
+                                                                 feedback: feedback, alreadyShown: alreadyShown,
+                                                                 execution: execution, metrics: metrics,
+                                                                 onBuildingIndex: onBuildingIndex)
                 },
                 imageURL: { item in
                     if UIDevice.current.userInterfaceIdiom == .pad,
@@ -987,8 +1063,14 @@ struct HomeView: View {
                 }
             )
             .id(profile)
-            .id(AssistantModelStore.shared.revision)
             .padding(.horizontal, LayoutMetrics.current(hSizeClass).rowInset)
+            #else
+            TVHomeAssistantSection(isShown: !homeIsHidden, viewModel: vm, onSelect: {
+                guard appState.profileKey == profile else { return }
+                selectedItem = $0
+            })
+            .id(profile)
+            #endif
         case .recommendedMovies:
             MobileHomeRecommendations(
                 items: vm.recommendedMovies,
@@ -1032,7 +1114,8 @@ struct HomeView: View {
                 MobileHomeEmptyRow(title: section.title, subtitle: "search.mobile.soon.subtitle",
                                    message: premiereMessage, onOpenSection: open)
             } else {
-                MobileSearchPremieresShelf(premieres: premieres, onOpenSection: open, onSelect: { selectedCatalogMedia = $0 })
+                MobileSearchPremieresShelf(premieres: premieres, columnCount: premiereColumns,
+                                           onOpenSection: open, onSelect: { selectedCatalogMedia = $0 })
             }
         case .row(.discoverProviders):
             CatalogProviderRow(
@@ -1050,6 +1133,14 @@ struct HomeView: View {
                                    onOpenSection: open, verbatimTitle: option.libraryTitle)
             }
         }
+    }
+
+    private var connectSeerrAction: (() -> Void)? {
+        #if os(iOS)
+        onConnectSeerr
+        #else
+        { showsSeerrSettings = true }
+        #endif
     }
 
     private func mobileEmptyMessage(_ section: MobileHomeSection) -> LocalizedStringKey {
@@ -1077,6 +1168,14 @@ struct HomeView: View {
         guard let premiereFeed, premiereFeed.account == premiereAccount else { return [] }
         let today = Calendar.current.startOfDay(for: .now)
         return premiereFeed.items.filter { $0.date >= today }
+    }
+
+    private var premiereColumns: Int {
+        #if os(tvOS)
+        2
+        #else
+        1
+        #endif
     }
 
     private var premiereMessage: LocalizedStringKey? {
@@ -1127,14 +1226,18 @@ struct HomeView: View {
                 loadItems: { await expandedHomeRow(.continueWatching, vm: vm) }
             )
         case .requests:
+            #if os(iOS)
             MobileHomeRequestsPage(onConnectSeerr: onConnectSeerr)
+            #else
+            MobileHomeRequestsPage(onConnectSeerr: nil)
+            #endif
         case .row(.recentlyAdded):
             MobileHomeMediaPage(
                 section: section,
                 emptyMessage: "home.mobile.added.empty",
                 items: vm.rows.first(where: { $0.type == .recentlyAdded })?.items ?? [],
                 cardStyle: .poster,
-                imageURL: { mobilePoster($0, vm: vm) },
+                imageURL: { vm.imageURL(for: $0, rowType: .recentlyAdded) },
                 loadItems: { await expandedHomeRow(.recentlyAdded, vm: vm) }
             )
         case .recommendedMovies:
@@ -1161,20 +1264,15 @@ struct HomeView: View {
                 MobileSearchGenresPage(genres: mobileGenres(vm: vm), profile: profile)
             }
         case .row(.upcoming):
-            MobileSearchPremieresPage(premieres: mobilePremieres, emptyMessage: premiereMessage)
+            MobileSearchPremieresPage(premieres: mobilePremieres, emptyMessage: premiereMessage,
+                                      columnCount: premiereColumns)
         case .row(.discoverProviders):
-            MobileHomeArtworkGrid(title: Text(section.title), style: .poster) { size in
-                ForEach(CatalogProviders.networks) { provider in
-                    ProviderTile(title: provider.name, backdropURL: vm.providerBackdrops[provider.id],
-                                 logoURL: dependencies.seerrImageURLs.duotoneLogo(path: provider.logoPath),
-                                 usesPortraitArtwork: true, artworkSize: size) { openProvider(provider) }
-                }
-            }
+            HomeProvidersPage(backdrops: vm.providerBackdrops, makeFilter: makeJellyfinFilter(for:))
         case .row, .libraryLatest:
             if let option = vm.mobileHomeOptions.first(where: { $0.section == section }), let config = option.fetchConfig(at: 0) {
                 MobileHomeMediaPage(section: section, emptyMessage: mobileEmptyMessage(section),
                                     items: vm.rows.first { $0.id == option.id }?.items ?? [], cardStyle: .poster,
-                                    imageURL: { mobilePoster($0, vm: vm) }, showsSeriesArtwork: true,
+                                    imageURL: { vm.imageURL(for: $0, rowType: .recentlyAdded) }, showsSeriesArtwork: true,
                                     loadItems: { await expandedHomeRow(config, vm: vm) }, verbatimTitle: option.libraryTitle)
             }
         case .assistant:
@@ -1199,6 +1297,9 @@ struct HomeView: View {
         return Array(merged.prefix(limit))
     }
 
+    #endif
+
+    #if os(iOS)
     @ViewBuilder
     private func mobileLibrary(vm: HomeViewModel) -> some View {
         let appearance = dependencies.appearancePreferences
@@ -1404,6 +1505,45 @@ struct FilterDestination: Identifiable, Hashable {
     func hash(into hasher: inout Hasher) { hasher.combine(id) }
 }
 
+private struct HomeFilteredPage: View {
+    let filter: FilterDestination
+    @Environment(\.dependencies) private var dependencies
+
+    var body: some View {
+        FilteredGridView(
+            title: filter.title,
+            query: filter.query,
+            smartProviderID: filter.smartProviderID,
+            smartProviderRegion: filter.smartProviderRegion,
+            cacheScope: filter.cacheScope,
+            sortScope: filter.sortScope,
+            hidesAudioPlaylists: filter.hidesAudioPlaylists,
+            sources: filter.sources
+        )
+        .environment(\.serverSession, filter.serverID.map { dependencies.sessionRegistry.session(forServerID: $0) })
+    }
+}
+
+#if os(iOS) || os(tvOS)
+private struct HomeProvidersPage: View {
+    let backdrops: [Int: URL]
+    let makeFilter: (CatalogProvider) -> FilterDestination
+    @Environment(\.dependencies) private var dependencies
+    @State private var selection: FilterDestination?
+
+    var body: some View {
+        MobileHomeArtworkGrid(title: Text(MobileHomeSection.row(.discoverProviders).title), style: .poster) { size in
+            ForEach(CatalogProviders.networks) { provider in
+                ProviderTile(title: provider.name, backdropURL: backdrops[provider.id],
+                             logoURL: dependencies.seerrImageURLs.duotoneLogo(path: provider.logoPath),
+                             usesPortraitArtwork: true, artworkSize: size) { selection = makeFilter(provider) }
+            }
+        }
+        .detailCover(item: $selection) { HomeFilteredPage(filter: $0) }
+    }
+}
+#endif
+
 
 /// One quiet line above the shelf naming the servers that did not answer this round (Sodalite#85).
 private struct CombinedHomeNotice: View {
@@ -1442,3 +1582,143 @@ private struct PlayerCoverTracker: ViewModifier {
         }
     }
 }
+
+#if os(iOS) || os(tvOS)
+struct HomeResumeCard: View {
+    let item: JellyfinItem
+    let imageURL: URL?
+    let fallbackURL: URL?
+    let showsSeriesArtwork: Bool
+    let onOpen: (JellyfinItem) -> Void
+
+    @Environment(\.dependencies) private var dependencies
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.playMediaItem) private var playMediaItem
+
+    var body: some View {
+        let metrics = LayoutMetrics.current(sizeClass)
+        #if os(tvOS)
+        let tabletScale: CGFloat = 1
+        #else
+        let tabletScale: CGFloat = UIDevice.current.userInterfaceIdiom == .pad ? 0.85 : 1
+        #endif
+        let width = metrics.landscapeSize.width * 1.32 * dependencies.appearancePreferences.cardScale * tabletScale
+        let shape = RoundedRectangle(cornerRadius: ArtworkCorner.radius)
+        FocusableCard(opensMenuOnHold: true, action: { onOpen(item) }, exposesButtonSemantics: true) { focused in
+            MediaCard(item: item, imageURL: imageURL, fallbackURL: fallbackURL, style: .landscape,
+                      isFocused: focused, showsSeriesArtwork: showsSeriesArtwork,
+                      presentation: .imageOnly, artworkSize: CGSize(width: width, height: width * 0.75))
+        }
+        .mediaContextMenu(for: item, open: onOpen)
+        .overlay(alignment: .bottom) {
+            let footer = controls
+                .frame(minHeight: width * 0.20)
+                .background {
+                    Rectangle()
+                        .fill(.regularMaterial)
+                        .environment(\.colorScheme, .dark)
+                        .overlay(.black.opacity(0.27))
+                        .mask {
+                            LinearGradient(stops: [
+                                .init(color: .clear, location: 0),
+                                .init(color: .black, location: 0.43)
+                            ], startPoint: .top, endPoint: .bottom)
+                        }
+                        .allowsHitTesting(false)
+                }
+            #if os(tvOS)
+            // The footer is clipped inside the card so its outer focus ring can still lift.
+            footer
+                .frame(maxHeight: .infinity, alignment: .bottom)
+                .clipShape(shape)
+                .allowsHitTesting(false)
+            #else
+            footer
+            #endif
+        }
+        #if os(iOS)
+        .clipShape(shape)
+        #endif
+        .overlay { shape.strokeBorder(.white.opacity(0.14)).allowsHitTesting(false) }
+    }
+
+    private var controls: some View {
+        let info = HomeResumeInfo(item: item)
+        return HStack(spacing: 6) {
+            #if os(tvOS)
+            if playMediaItem != nil, PlayMediaItemAction.plays(item) {
+                Image(systemName: "play.fill")
+                    .font(.footnote.weight(.semibold))
+                    .frame(width: 56, height: 56)
+                    .accessibilityHidden(true)
+            }
+            #else
+            if let playMediaItem, PlayMediaItemAction.plays(item) {
+                Button {
+                    playMediaItem(item)
+                } label: {
+                    Image(systemName: "play.fill")
+                        .font(.footnote.weight(.semibold))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(info.actionTitle))
+            }
+            #endif
+
+            if let fraction = info.fraction {
+                Capsule()
+                    .fill(.white.opacity(0.28))
+                    .frame(width: 34, height: 4)
+                    .overlay(alignment: .leading) { Capsule().fill(.white).frame(width: 34 * fraction) }
+                    .accessibilityLabel(Text(fraction, format: .percent.precision(.fractionLength(0))))
+            }
+
+            if !info.details.isEmpty {
+                Text(verbatim: info.details)
+                    .font(.caption.monospacedDigit())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+
+            Spacer(minLength: 0)
+            #if os(tvOS)
+            Image(systemName: "ellipsis")
+                .font(.body.weight(.semibold))
+                .frame(width: 56, height: 56)
+                .accessibilityHidden(true)
+            #else
+            MobileHomeMediaMenu(item: item, onOpen: onOpen)
+            #endif
+        }
+        .foregroundStyle(.white)
+    }
+}
+
+struct HomeResumeInfo {
+    let item: JellyfinItem
+
+    private var position: Int64 { item.userData?.playbackPositionTicks ?? 0 }
+    var actionTitle: LocalizedStringResource { position > 0 ? "detail.resume" : "detail.play" }
+
+    var fraction: Double? {
+        if let fraction = ResumeIndicator.fraction(playedPercentage: item.userData?.playedPercentage,
+                                                   playbackPositionTicks: position) {
+            return fraction
+        }
+        guard position > 0, let total = item.runTimeTicks, total > 0 else { return nil }
+        return min(1, Double(position) / Double(total))
+    }
+
+    var details: String {
+        let episode = item.type == .episode
+            ? EpisodeMetadataFormatter.seasonEpisode(season: item.parentIndexNumber, episode: item.indexNumber)
+            : ""
+        let duration = position > 0 ? item.resumeRemainingTicks : item.runTimeTicks
+        return [episode, duration?.ticksToDurationDisplay ?? ""]
+            .filter { !$0.isEmpty }
+            .joined(separator: EpisodeMetadataFormatter.separator)
+    }
+}
+#endif

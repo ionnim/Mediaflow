@@ -2,19 +2,34 @@ import CLiteRTLM
 import Foundation
 
 enum LiteMovieRanking {
-    static func rank(_ input: AssistantRankingInput, file: URL) async throws -> Int? {
+    static func rank(_ input: AssistantRankingInput, file: URL, execution: AssistantExecution,
+                     bytes: Int64, metrics: AssistantRunMetrics?) async throws -> Int? {
+        let load = metrics?.begin(.modelLoad)
         let cache = try AssistantInference.prepareCache(for: file)
-        let engine = Engine(try withBackend { backend in
+        let (handle, backend) = try withBackend(execution) { backend in
             let settings = try create("engine settings") {
                 litert_lm_engine_settings_create(file.path, backend, nil, nil, $0)
             }
             defer { litert_lm_engine_settings_delete(settings) }
-            try check(litert_lm_engine_settings_set_max_num_tokens(settings, 2_048), "context length")
+            try check(litert_lm_engine_settings_set_max_num_tokens(settings, 8_192), "context length")
             try check(litert_lm_engine_settings_set_cache_dir(settings, cache.path), "cache directory")
             return try create("engine") { litert_lm_engine_create(settings, $0) }
-        })
-        try Task.checkCancellation()
+        }
+        let engine = Engine(handle)
+        if let load { metrics?.end(.modelLoad, since: load) }
+        metrics?.ranking(backend: backend, bytes: bytes, context: 8_192)
+        return try await input.rankInGroups(size: 24) { group in
+            metrics?.pass(candidates: group.candidates.count)
+            let start = metrics?.begin(.prefill)
+            defer { if let start { metrics?.end(.prefill, since: start) } }
+            let answer = try await choose(group, engine: engine)
+            metrics?.didReadPass()
+            return answer
+        }
+    }
 
+    private static func choose(_ input: AssistantRankingInput, engine: Engine) async throws -> Int? {
+        try Task.checkCancellation()
         let session = try create("session settings", litert_lm_session_config_create)
         defer { litert_lm_session_config_delete(session) }
         let sampler = try create("sampler") { litert_lm_sampler_params_create(kLiteRtLmSamplerTypeTopP, $0) }
@@ -58,10 +73,11 @@ enum LiteMovieRanking {
 
     final class Embedder {
         private let engine: OpaquePointer
+        let backend: String
 
-        init(file: URL) throws {
+        init(file: URL, execution: AssistantExecution = .accelerated) throws {
             let cache = try AssistantInference.prepareCache(for: file)
-            engine = try withBackend { backend in
+            let (handle, backend) = try withBackend(execution) { backend in
                 let settings = try create("embedding settings") {
                     litert_lm_embedding_engine_settings_create(file.path, backend, nil, nil, $0)
                 }
@@ -69,6 +85,8 @@ enum LiteMovieRanking {
                 try check(litert_lm_embedding_engine_settings_set_cache_dir(settings, cache.path), "embedding cache")
                 return try create("embedding engine") { litert_lm_embedding_engine_create(settings, $0) }
             }
+            engine = handle
+            self.backend = backend
         }
 
         deinit { litert_lm_embedding_engine_delete(engine) }
@@ -130,15 +148,17 @@ enum LiteMovieRanking {
         }
     }
 
-    private static func withBackend<T>(_ create: (String) throws -> T) throws -> T {
+    private static func withBackend<T>(_ execution: AssistantExecution, _ create: (String) throws -> T) throws -> (T, String) {
         #if !targetEnvironment(simulator)
-        do {
-            return try create("gpu")
-        } catch {
-            try Task.checkCancellation()
+        if execution == .accelerated {
+            do {
+                return (try create("gpu"), "LiteRT-LM · GPU / CPU")
+            } catch {
+                try Task.checkCancellation()
+            }
         }
         #endif
-        return try create("cpu")
+        return (try create("cpu"), "LiteRT-LM · CPU")
     }
 
     private static func create(_ operation: String,

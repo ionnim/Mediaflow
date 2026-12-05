@@ -12,6 +12,9 @@ struct CatalogView: View {
     @Environment(\.dependencies) private var dependencies
     @Environment(\.horizontalSizeClass) private var hSizeClass
     @Environment(\.shellPaysLeadingInset) private var shellPaysLeading
+    #if os(tvOS)
+    @Environment(\.shellBarInset) private var shellBarInset
+    #endif
     private var metrics: LayoutMetrics { LayoutMetrics.current(hSizeClass) }
     private var leadingInset: CGFloat { metrics.rowLeading(shellPaysLeading: shellPaysLeading) }
     @State private var viewModel: CatalogViewModel?
@@ -22,7 +25,7 @@ struct CatalogView: View {
     private enum Section: Hashable {
         case discover, myRequests, allRequests
         #if os(tvOS)
-        case watchlist
+        case watchlist, directory(TVCatalogDirectory)
         #endif
     }
 
@@ -40,13 +43,12 @@ struct CatalogView: View {
                         onSelectFilter: { selectedFilter = $0 }
                     )
                     .id(ObjectIdentifier(vm))
+                    #elseif os(tvOS)
+                    televisionCatalog(vm)
                     #else
                     VStack(spacing: 0) {
                         Picker("", selection: $selectedSection) {
                             Text("catalog.tab.discover").tag(Section.discover)
-                            #if os(tvOS)
-                            Text("catalog.mobile.watchlist").tag(Section.watchlist)
-                            #endif
                             Text("catalog.tab.myRequests").tag(Section.myRequests)
                             if appState.activeSeerrUser?.canManageRequests == true {
                                 Text("catalog.tab.allRequests").tag(Section.allRequests)
@@ -63,37 +65,14 @@ struct CatalogView: View {
                                 viewModel: vm,
                                 onSelect: { media in selectedMedia = media },
                                 onSelectFilter: { filter in selectedFilter = filter },
-                                isCovered: selectedMedia != nil || selectedFilter != nil,
-                                onOpenWatchlist: {
-                                    #if os(tvOS)
-                                    selectedSection = .watchlist
-                                    #endif
-                                }
+                                isCovered: selectedMedia != nil || selectedFilter != nil
                             )
-                            #if os(tvOS)
-                            case .watchlist:
-                                TVCatalogWatchlist(viewModel: vm, onSelect: { selectedMedia = $0 })
-                            #endif
                         case .myRequests:
-                            #if os(tvOS)
-                            CatalogMyRequestsView(viewModel: vm, showsArtworkGrid: true, opensLibraryDetail: true)
-                            #else
                             CatalogMyRequestsView(viewModel: vm)
-                            #endif
                         case .allRequests:
                             CatalogAllRequestsView(viewModel: vm)
                         }
                     }
-                    #if os(tvOS)
-                    .alert("catalog.mobile.watchlist", isPresented: Binding(
-                        get: { selectedMedia == nil && vm.watchlistChangeError != nil },
-                        set: { if !$0 { vm.watchlistChangeError = nil } }
-                    )) {
-                        Button("common.done", role: .cancel) { vm.watchlistChangeError = nil }
-                    } message: {
-                        Text(vm.watchlistChangeError ?? "")
-                    }
-                    #endif
                     #endif
                 } else {
                     #if os(iOS)
@@ -117,12 +96,10 @@ struct CatalogView: View {
             }
             .tabletProfileToolbar(profileControls)
             #elseif os(tvOS)
-            .safeAreaInset(edge: .top, spacing: 0) {
-                HStack {
-                    Spacer()
-                    TVProfileButton()
+            .overlay(alignment: .topTrailing) {
+                if !appState.isSeerrConnected || viewModel == nil {
+                    TVProfileButton().padding(.trailing, metrics.rowInset)
                 }
-                .padding(.trailing, metrics.rowInset)
             }
             #endif
             // Present details as a full-screen cover (over the tab bar) instead of a push, so the bar is never hidden/removed and thus never re-templated gray on return (the tvOS 26 system bug). See detailCover.
@@ -161,6 +138,8 @@ struct CatalogView: View {
             #if os(tvOS)
             case .watchlist:
                 Task { await vm.loadWatchlist() }
+            case .directory:
+                break
             #endif
             }
         }
@@ -168,7 +147,7 @@ struct CatalogView: View {
             // Section-switch handlers only load EMPTY lists, so refresh already-loaded ones here; empty lists load on next switch.
             guard let vm = viewModel else { return }
             #if os(tvOS)
-            if (selectedSection == .myRequests || !vm.myRequests.isEmpty), let userID = appState.activeSeerrUser?.id {
+            if let userID = appState.activeSeerrUser?.id {
                 Task { await vm.loadMyRequests(userID: userID) }
             }
             #elseif !os(iOS)
@@ -204,6 +183,9 @@ struct CatalogView: View {
         #if os(iOS) || os(tvOS)
         .onChange(of: appState.activeSeerrServer?.id) { oldID, newID in
             if oldID != nil, newID != nil {
+                #if os(tvOS)
+                selectedSection = .discover
+                #endif
                 viewModel = nil
                 selectedMedia = nil
                 selectedFilter = nil
@@ -225,6 +207,44 @@ struct CatalogView: View {
         #endif
     }
 
+    #if os(tvOS)
+    private func televisionCatalog(_ vm: CatalogViewModel) -> some View {
+        CatalogDiscoverView(
+            viewModel: vm,
+            onSelect: { selectedMedia = $0 },
+            onSelectFilter: { selectedFilter = $0 },
+            isCovered: selectedMedia != nil || selectedFilter != nil || selectedSection != .discover,
+            onOpenWatchlist: { selectedSection = .watchlist },
+            onOpenRequests: { selectedSection = .myRequests },
+            onOpenDirectory: { selectedSection = .directory($0) },
+            heroTopInset: shellBarInset > 0 ? shellBarInset + 60 : 0
+        )
+        .navigationDestination(item: Binding(
+            get: { selectedSection == .discover ? nil : selectedSection },
+            set: { selectedSection = $0 ?? .discover }
+        )) { section in
+            Group {
+                switch section {
+                case .watchlist:
+                    TVCatalogWatchlist(viewModel: vm)
+                case .myRequests:
+                    CatalogMyRequestsView(viewModel: vm, showsArtworkGrid: true,
+                                          offersAdministrativeQueue: true, opensLibraryDetail: true)
+                case .allRequests:
+                    CatalogAllRequestsView(viewModel: vm)
+                case .directory(let directory):
+                    TVCatalogDirectoryPage(directory: directory, viewModel: vm)
+                case .discover:
+                    EmptyView()
+                }
+            }
+            .hidesShellTabBar()
+            .themedNavigationDestination()
+        }
+        .televisionWatchlistAlert(vm, isActive: selectedSection == .discover && selectedMedia == nil)
+    }
+    #endif
+
     private func bootstrap() {
         guard appState.isSeerrConnected else { return }
         if viewModel == nil {
@@ -245,6 +265,9 @@ struct CatalogView: View {
             Task {
                 async let discover: Void = vm.loadMobileDiscover()
                 async let watchlist: Void = vm.loadWatchlist()
+                if let userID = appState.activeSeerrUser?.id {
+                    await vm.loadMyRequests(userID: userID)
+                }
                 _ = await (discover, watchlist)
             }
             #elseif !os(iOS)

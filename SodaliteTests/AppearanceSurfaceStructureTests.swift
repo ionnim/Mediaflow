@@ -76,24 +76,36 @@ struct AppearanceSurfaceStructureTests {
 
     @Test("backdrop-less Settings pushes clear their destination hosts")
     func settingsDestinationHosts() throws {
+        let destinationModifier = ".themedNavigationDestination()"
+        let settings = try sourceFile("Sodalite/Features/Settings/SettingsView.swift")
+        for tile in ["SettingsTile<", "GatedSettingsTile<"] {
+            let tileSource = try #require(declaration(named: tile, in: settings))
+            #expect(occurrenceCount(of: destinationModifier, in: tileSource) == 1, "\(tile) destination")
+        }
+
+        let mobileSettings = try sourceFile("Sodalite/Platforms/iOS/MobileSettingsRoot.swift")
+        let mobileDestination = try #require(
+            mobileSettings.components(separatedBy: ".navigationDestination(item: $selectedPage)")
+                .dropFirst().first?.components(separatedBy: ".sheet(").first
+        )
+        #expect(occurrenceCount(of: destinationModifier, in: mobileDestination) == 1)
+
+        // Catalog's "Set up Seerr" opens the same backdrop-less page as Settings on iPad.
+        let catalog = try sourceFile("Sodalite/Features/Catalog/CatalogView.swift")
+        #expect(catalog.range(
+            of: #"NavigationLink\s*\{\s*SeerrSettingsView\(\)\s*\.hidesShellTabBar\(\)\s*\.themedNavigationDestination\(\)"#,
+            options: .regularExpression
+        ) != nil)
+
         let expectedCounts = [
-            "Sodalite/Features/Settings/SettingsView.swift": 2,
             "Sodalite/Features/Support/AppearanceSettingsView.swift": 2,
             "Sodalite/Features/Settings/ProfileSettingsView.swift": 1,
-            "Sodalite/Features/Settings/Licenses/LicensesView.swift": 1,
-            // Catalog's "Set up Seerr" pushes the same backdrop-less Seerr page as Settings does,
-            // and without this it rendered as a black page over the app background.
-            "Sodalite/Features/Catalog/CatalogView.swift": 1
+            "Sodalite/Features/Settings/Licenses/LicensesView.swift": 1
         ]
 
         for (path, expectedCount) in expectedCounts {
             let source = try sourceFile(path)
-            #expect(
-                occurrenceCount(
-                    of: ".themedNavigationDestination()",
-                    in: source
-                ) == expectedCount
-            )
+            #expect(occurrenceCount(of: destinationModifier, in: source) == expectedCount, "\(path)")
         }
     }
 

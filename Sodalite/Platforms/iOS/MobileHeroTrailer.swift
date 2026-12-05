@@ -6,9 +6,6 @@ import UIKit
 
 /// Mounted only while this poster is the visible carousel page.
 struct MobileHeroTrailer: View {
-    static let previewDuration: TimeInterval = 35
-    private static let posterDelay: Duration = .milliseconds(1500)
-
     let item: JellyfinItem
     let poster: UIImage
     let color: Color
@@ -17,17 +14,12 @@ struct MobileHeroTrailer: View {
     let onFinish: () -> Void
 
     @Environment(\.dependencies) private var dependencies
-    @State private var stream: Stream?
+    @State private var stream: HomeHeroTrailerStream?
     @State private var posterHasPlayed = false
     @State private var hasVideoFrame = false
     @State private var ended = false
     @State private var reflection = TrailerReflection()
     @State private var framing: TrailerFraming?
-
-    private struct Stream {
-        let url: URL
-        var finish: (() -> Void)?
-    }
 
     private var isShowingVideo: Bool { posterHasPlayed && hasVideoFrame && !ended }
 
@@ -75,11 +67,22 @@ struct MobileHeroTrailer: View {
             }
         }
         .task {
-            let start = ContinuousClock.now.advanced(by: Self.posterDelay)
-            guard let prepared = await resolveStream(), !Task.isCancelled else { return }
+            let start = ContinuousClock.now.advanced(by: HomeHeroTrailerStream.posterDelay)
+            guard let prepared = await HomeHeroTrailerStream.resolve(for: item, dependencies: dependencies) else {
+                return
+            }
+            guard !Task.isCancelled else {
+                prepared.finish?()
+                return
+            }
             stream = prepared
             try? await Task.sleep(until: start, clock: .continuous)
             guard !Task.isCancelled else { return }
+            guard prepared.isCurrent() else {
+                prepared.finish?()
+                stream = nil
+                return
+            }
             posterHasPlayed = true
         }
         .onChange(of: isShowingVideo) { _, showing in
@@ -87,7 +90,7 @@ struct MobileHeroTrailer: View {
         }
         .task(id: isShowingVideo) {
             guard isShowingVideo else { return }
-            try? await Task.sleep(for: .seconds(Self.previewDuration))
+            try? await Task.sleep(for: .seconds(HomeHeroTrailerStream.previewDuration))
             guard !Task.isCancelled else { return }
             finishPreview()
         }
@@ -111,50 +114,6 @@ struct MobileHeroTrailer: View {
         if hadVideo { onFinish() }
     }
 
-    private func resolveStream() async -> Stream? {
-        let registry = dependencies.sessionRegistry
-        guard let session = registry.resolve(serverID: item.serverID), !session.userID.isEmpty else { return nil }
-        let userID = session.userID
-        guard let trailers = try? await session.itemService.getLocalTrailers(userID: userID, itemID: item.id),
-              !Task.isCancelled, session.userID == userID,
-              let trailer = trailers.first(where: { !$0.isVirtual }) else { return nil }
-
-        let service = session.playbackService
-        let reporter = dependencies.sessionBoundReportService(for: service)
-        guard let response = try? await service.getPlaybackInfo(
-            itemID: trailer.id, userID: userID, profile: Self.playbackProfile
-        ), !Task.isCancelled, session.userID == userID,
-           registry.resolve(serverID: item.serverID) === session,
-           session.client.verifiedBaseURL != nil,
-           let source = PlaybackStreamSelection.defaultSource(in: response) else { return nil }
-        if source.supportsDirectPlay == true,
-           let url = service.buildStreamURL(itemID: trailer.id, mediaSourceID: source.id,
-                                          container: source.container, isStatic: true) {
-            return Stream(url: url)
-        }
-        guard let path = source.transcodingUrl, let url = service.buildTranscodeURL(relativePath: path),
-              url.pathExtension.lowercased() == "m3u8" else { return nil }
-        return Stream(url: url) {
-            guard let id = response.playSessionId else { return }
-            Task { try? await reporter.stopActiveEncodings(playSessionID: id) }
-        }
-    }
-
-    /// Native preview capabilities. The full player continues to negotiate with its engine profile.
-    private static var playbackProfile: [String: Any] {
-        [
-            "MaxStreamingBitrate": 6_000_000,
-            "MaxStaticBitrate": 6_000_000,
-            "DirectPlayProfiles": [
-                ["Type": "Video", "Container": "mp4,m4v,mov", "VideoCodec": "h264,hevc",
-                 "AudioCodec": "aac,alac,ac3,eac3,mp3"]
-            ],
-            "TranscodingProfiles": [
-                ["Type": "Video", "Container": "ts", "Protocol": "hls", "Context": "Streaming",
-                 "VideoCodec": "h264", "AudioCodec": "aac", "MaxAudioChannels": "2"]
-            ]
-        ]
-    }
 }
 
 @Observable

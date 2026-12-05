@@ -39,10 +39,12 @@ struct PersonalChannelLogo: View {
             .accessibilityHidden(true)
     }
 
-    static func imageURL(for channel: LibraryChannel, using imageService: JellyfinImageService, serverID: String?) -> URL? {
+    static func imageURL(for channel: LibraryChannel, using imageService: JellyfinImageService, serverID: String?,
+                         forWatermark: Bool = false) -> URL? {
         guard channel.logoColor == nil, let id = channel.sourceChannelID, let tag = channel.sourceImageTag,
               OwnerChannelImport.bundledLogo(for: channel) == nil else { return nil }
-        return imageService.imageURL(itemID: id, serverID: serverID, tag: tag, maxHeight: 160)
+        let scale = forWatermark ? LibraryChannelWatermark.platformScale : 1
+        return imageService.imageURL(itemID: id, serverID: serverID, tag: tag, maxHeight: Int(160 * scale))
     }
 }
 
@@ -212,6 +214,14 @@ struct LibraryChannelWatermark: View {
     var topInset: CGFloat = 0
     var trailingInset: CGFloat = 0
 
+    fileprivate nonisolated static var platformScale: CGFloat {
+        #if os(tvOS)
+        2.5
+        #else
+        1
+        #endif
+    }
+
     var body: some View {
         if let playback = viewModel.libraryPlayback, viewModel.hasStartedPlaying,
            viewModel.errorMessage == nil, viewModel.externalPlaybackDestination == nil {
@@ -222,8 +232,9 @@ struct LibraryChannelWatermark: View {
                                            topInset: topInset, trailingInset: trailingInset,
                                            isNickelodeon: isNickelodeon)
                 if !frame.isEmpty {
+                    let rasterSize: CGFloat = isNickelodeon ? 256 : 128
                     ChannelLogoArtwork(channel: playback.channel, url: playback.logoURL,
-                                       size: frame.width, watermarkPixelSize: isNickelodeon ? 256 : 128)
+                                       size: frame.width, watermarkPixelSize: Int(rasterSize * Self.platformScale))
                         .shadow(color: .black.opacity(0.55), radius: 1, y: 0.5)
                         .opacity(0.5)
                         .accessibilityElement(children: .ignore)
@@ -249,7 +260,7 @@ struct LibraryChannelWatermark: View {
         let margin = min(24, max(8, picture.height * 0.03)) + 8
         let preferredSize = min(92, max(24, picture.width * 0.095)) / 2.5
         let availableSize = min(right - picture.minX, picture.maxY - top) - 2 * margin
-        let size = min(preferredSize * (isNickelodeon ? 3.5 : 1), availableSize)
+        let size = min(preferredSize * platformScale * (isNickelodeon ? 3.5 : 1), availableSize)
         guard size > 0 else { return .zero }
         return CGRect(x: right - margin - size, y: top + margin, width: size, height: size)
     }

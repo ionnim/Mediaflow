@@ -25921,7 +25921,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Релиз на диске"
+            "value" : "Релиз на дисках"
           }
         }
       }
@@ -25970,6 +25970,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Сборы"
+          }
+        }
+      }
+    },
+    "catalog.title.theatricalRelease" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Theatrical Release"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Премьера в кино"
           }
         }
       }
@@ -104807,6 +104823,39 @@
         }
       }
     },
+    "home.mobile.assistant.background.stopped" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The background search stopped. Try again."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Фоновый подбор остановлен. Можно запустить его снова."
+          }
+        }
+      }
+    },
+    "home.mobile.assistant.background.waiting" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The search will resume when you return"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Подбор продолжится после возвращения"
+          }
+        }
+      }
+    },
     "home.mobile.assistant.diagnostics.ai %@" : {
       "localizations" : {
         "en" : {
@@ -104839,6 +104888,38 @@
         }
       }
     },
+    "home.mobile.assistant.diagnostics.cachedProfileTokens" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Profile tokens reused"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Токенов профиля из кэша"
+          }
+        }
+      }
+    },
+    "home.mobile.assistant.diagnostics.candidateEntries" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Candidate entries across passes"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Фильмов по всем проходам"
+          }
+        }
+      }
+    },
     "home.mobile.assistant.diagnostics.candidates" : {
       "localizations" : {
         "en" : {
@@ -104855,6 +104936,118 @@
         }
       }
     },
+    "home.mobile.assistant.diagnostics.candidateSource" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Library source"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Источник медиатеки"
+          }
+        }
+      }
+    },
+    "home.mobile.assistant.diagnostics.catalogueCache" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Local metadata cache"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Локальный кэш метаданных"
+          }
+        }
+      }
+    },
+    "home.mobile.assistant.diagnostics.catalogueServer" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jellyfin server"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сервер Jellyfin"
+          }
+        }
+      }
+    },
+    "home.mobile.assistant.diagnostics.catalogueSource" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Catalogue source"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Откуда загружен каталог"
+          }
+        }
+      }
+    },
+    "home.mobile.assistant.diagnostics.contextTokens" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Context per pass, tokens"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Контекст на проход, токенов"
+          }
+        }
+      }
+    },
+    "home.mobile.assistant.diagnostics.cpu" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Average app CPU, one core = 100%"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Средняя загрузка CPU приложения, одно ядро = 100%"
+          }
+        }
+      }
+    },
+    "home.mobile.assistant.diagnostics.currentStage" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Current stage"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Текущий этап"
+          }
+        }
+      }
+    },
     "home.mobile.assistant.diagnostics.elapsed" : {
       "localizations" : {
         "en" : {
@@ -104867,6 +105060,38 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Время подбора, мс"
+          }
+        }
+      }
+    },
+    "home.mobile.assistant.diagnostics.encoded" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "New vectors"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Новых векторов"
+          }
+        }
+      }
+    },
+    "home.mobile.assistant.diagnostics.engine" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ranking backend"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Рантайм подбора"
           }
         }
       }
@@ -104919,6 +105144,22 @@
         }
       }
     },
+    "home.mobile.assistant.diagnostics.idle" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No search yet"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Подбор ещё не запускался"
+          }
+        }
+      }
+    },
     "home.mobile.assistant.diagnostics.jellyfin" : {
       "localizations" : {
         "en" : {
@@ -104936,6 +105177,7 @@
       }
     },
     "home.mobile.assistant.diagnostics.lastBatch" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -104947,6 +105189,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Последний подбор"
+          }
+        }
+      }
+    },
+    "home.mobile.assistant.diagnostics.libraryMovies" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Library movies"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Фильмов в медиатеке"
           }
         }
       }
@@ -104963,6 +105221,38 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Для запуска модели не хватает памяти."
+          }
+        }
+      }
+    },
+    "home.mobile.assistant.diagnostics.memory" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "App peak memory"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Пик памяти приложения"
+          }
+        }
+      }
+    },
+    "home.mobile.assistant.diagnostics.memoryDelta" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Peak memory growth"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Прирост памяти до пика"
           }
         }
       }
@@ -105047,6 +105337,22 @@
         }
       }
     },
+    "home.mobile.assistant.diagnostics.none" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No matching films"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Подходящих фильмов нет"
+          }
+        }
+      }
+    },
     "home.mobile.assistant.diagnostics.noSignals" : {
       "localizations" : {
         "en" : {
@@ -105063,18 +105369,50 @@
         }
       }
     },
-    "home.mobile.assistant.diagnostics.none" : {
+    "home.mobile.assistant.diagnostics.outputTokens" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "No matching films"
+            "value" : "Output tokens"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Подходящих фильмов нет"
+            "value" : "Выходных токенов"
+          }
+        }
+      }
+    },
+    "home.mobile.assistant.diagnostics.passCandidates" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Films in the latest pass"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Фильмов в последнем проходе"
+          }
+        }
+      }
+    },
+    "home.mobile.assistant.diagnostics.passes" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Model passes"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Проходов модели"
           }
         }
       }
@@ -105096,6 +105434,7 @@
       }
     },
     "home.mobile.assistant.diagnostics.position %lld %lld" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -105111,7 +105450,46 @@
         }
       }
     },
+    "home.mobile.assistant.diagnostics.newInputTokens" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "New input tokens" } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Новых входных токенов" } }
+      }
+    },
+    "home.mobile.assistant.diagnostics.profileCacheSize" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saved model profile size"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Размер сохранённого состояния профиля"
+          }
+        }
+      }
+    },
+    "home.mobile.assistant.diagnostics.promptTokens" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Input tokens across passes"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Входных токенов по всем проходам"
+          }
+        }
+      }
+    },
     "home.mobile.assistant.diagnostics.reused %lld %lld" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -105143,6 +105521,362 @@
         }
       }
     },
+    "home.mobile.assistant.diagnostics.stage.catalogue" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jellyfin catalogue, s"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Каталог Jellyfin, с"
+          }
+        }
+      }
+    },
+    "home.mobile.assistant.diagnostics.stage.context" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Model context setup, s"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Подготовка контекста, с"
+          }
+        }
+      }
+    },
+    "home.mobile.assistant.diagnostics.stage.generation" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Generate choice, s"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Генерация выбора, с"
+          }
+        }
+      }
+    },
+    "home.mobile.assistant.diagnostics.stage.indexCache" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Index cache lookup, s"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Чтение кэша индекса, с"
+          }
+        }
+      }
+    },
+    "home.mobile.assistant.diagnostics.stage.indexCompute" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Build vectors, s"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Построение векторов, с"
+          }
+        }
+      }
+    },
+    "home.mobile.assistant.diagnostics.stage.indexLoad" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Harrier weights load, s"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Загрузка весов Harrier, с"
+          }
+        }
+      }
+    },
+    "home.mobile.assistant.diagnostics.stage.indexSave" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save index, s"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сохранение индекса, с"
+          }
+        }
+      }
+    },
+    "home.mobile.assistant.diagnostics.stage.modelLoad" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ranking weights load, s"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Загрузка весов модели подбора, с"
+          }
+        }
+      }
+    },
+    "home.mobile.assistant.diagnostics.stage.preferences" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Profile signals, s"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Данные профиля, с"
+          }
+        }
+      }
+    },
+    "home.mobile.assistant.diagnostics.stage.prefill" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Read model input, s"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Чтение входа моделью, с"
+          }
+        }
+      }
+    },
+    "home.mobile.assistant.diagnostics.stage.profileCache" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Read and save model profile, s"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Чтение и сохранение состояния профиля, с"
+          }
+        }
+      }
+    },
+    "home.mobile.assistant.diagnostics.stage.profilePrefill" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Process profile with the model, s"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Обработка профиля моделью, с"
+          }
+        }
+      }
+    },
+    "home.mobile.assistant.diagnostics.stage.ranking" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Model ranking, s"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ранжирование моделью, с"
+          }
+        }
+      }
+    },
+    "home.mobile.assistant.diagnostics.stage.shortlist" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Candidate shortlist, s"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Отбор кандидатов, с"
+          }
+        }
+      }
+    },
+    "home.mobile.assistant.diagnostics.stage.tokenize" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tokenization, s"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Токенизация, с"
+          }
+        }
+      }
+    },
+    "home.mobile.assistant.diagnostics.stage.verify" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Check availability in Jellyfin, s"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Проверка доступности в Jellyfin, с"
+          }
+        }
+      }
+    },
+    "home.mobile.assistant.diagnostics.thermal" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Peak thermal state"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Пиковое тепловое состояние"
+          }
+        }
+      }
+    },
+    "home.mobile.assistant.diagnostics.thermal.0" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nominal"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Нормальное"
+          }
+        }
+      }
+    },
+    "home.mobile.assistant.diagnostics.thermal.1" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fair"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Повышенное"
+          }
+        }
+      }
+    },
+    "home.mobile.assistant.diagnostics.thermal.2" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Serious"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сильный нагрев"
+          }
+        }
+      }
+    },
+    "home.mobile.assistant.diagnostics.thermal.3" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Critical"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Критический нагрев"
+          }
+        }
+      }
+    },
     "home.mobile.assistant.diagnostics.timedOut" : {
       "localizations" : {
         "en" : {
@@ -105155,6 +105889,70 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Модель не успела ответить."
+          }
+        }
+      }
+    },
+    "home.mobile.assistant.diagnostics.title" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Search diagnostics"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Диагностика подбора"
+          }
+        }
+      }
+    },
+    "home.mobile.assistant.diagnostics.total" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Total, s"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Всего, с"
+          }
+        }
+      }
+    },
+    "home.mobile.assistant.diagnostics.vectors" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vectors in index"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Векторов в индексе"
+          }
+        }
+      }
+    },
+    "home.mobile.assistant.diagnostics.weights" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ranking model weights on disk"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Веса модели подбора на диске"
           }
         }
       }
@@ -105239,6 +106037,38 @@
         }
       }
     },
+    "home.mobile.assistant.index.first" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The first search takes a little longer while Mediaflow builds the library index."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Первый подбор займёт чуть больше времени, пока Mediaflow строит индекс медиатеки."
+          }
+        }
+      }
+    },
+    "home.mobile.assistant.index.loading" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Building the library index"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Строим индекс медиатеки"
+          }
+        }
+      }
+    },
     "home.mobile.assistant.like" : {
       "localizations" : {
         "en" : {
@@ -105303,6 +106133,22 @@
         }
       }
     },
+    "home.mobile.assistant.similar" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Find similar"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Давай похожее"
+          }
+        }
+      }
+    },
     "home.mobile.assistant.subtitle" : {
       "localizations" : {
         "en" : {
@@ -105315,6 +106161,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Фильмы из вашей медиатеки с учётом просмотров, оценок и избранного."
+          }
+        }
+      }
+    },
+    "home.mobile.assistant.tv.subtitle" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Find a film from your library using Jellyfin recommendations and your feedback."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Фильмы из вашей медиатеки по рекомендациям Jellyfin и вашим отметкам."
           }
         }
       }
@@ -105368,7 +106230,6 @@
       }
     },
     "home.mobile.library.empty" : {
-      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -182233,6 +183094,86 @@
         }
       }
     },
+    "settings.assistant.index.description" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "By default, candidates come from Jellyfin metadata. Download and select Harrier to build a local index of movie descriptions."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "По умолчанию кандидаты подбираются по метаданным Jellyfin. Скачайте и выберите Harrier, чтобы создать локальный индекс описаний фильмов."
+          }
+        }
+      }
+    },
+    "settings.assistant.index.harrier.description" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Harrier indexes titles, descriptions, genres and cast. Your selected recommendation model chooses the film."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Harrier индексирует названия, описания, жанры и актёров. Фильм выбирает модель, указанная для рекомендаций."
+          }
+        }
+      }
+    },
+    "settings.assistant.index.jellyfin" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jellyfin metadata"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Метаданные Jellyfin"
+          }
+        }
+      }
+    },
+    "settings.assistant.index.select" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use for the library index"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Использовать для индекса"
+          }
+        }
+      }
+    },
+    "settings.assistant.index.title" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Library index"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Индекс медиатеки"
+          }
+        }
+      }
+    },
     "settings.assistant.installed" : {
       "localizations" : {
         "en" : {
@@ -182759,6 +183700,150 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "圖像"
+          }
+        }
+      }
+    },
+    "settings.cachedData.assistant.clear.confirm.message" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mediaflow will rebuild the profile and library index and fetch the metadata again the next time you ask for a recommendation."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "При следующем подборе Mediaflow заново подготовит профиль и индекс медиатеки и загрузит метаданные."
+          }
+        }
+      }
+    },
+    "settings.cachedData.assistant.clear.confirm.title" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clear AI assistant caches?"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Очистить кэши ИИ-помощника?"
+          }
+        }
+      }
+    },
+    "settings.cachedData.assistant.clear.error" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn’t clear all AI assistant caches"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удалось очистить все кэши ИИ-помощника"
+          }
+        }
+      }
+    },
+    "settings.cachedData.assistant.clear.subtitle" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove the index, metadata, and saved model state from this device"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Удалить с устройства индекс, метаданные и сохранённое состояние моделей"
+          }
+        }
+      }
+    },
+    "settings.cachedData.assistant.clear.title" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clear AI Assistant Caches"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Очистить кэши ИИ-помощника"
+          }
+        }
+      }
+    },
+    "settings.cachedData.assistant.index.subtitle" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vectors that Harrier builds from the movie library"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Векторы фильмов, которые строит Harrier"
+          }
+        }
+      }
+    },
+    "settings.cachedData.assistant.index.title" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Library Indexes"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Индексы медиатеки"
+          }
+        }
+      }
+    },
+    "settings.cachedData.assistant.other.subtitle" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Library metadata, saved profile state, and model runtime files"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Метаданные медиатеки, состояние профиля и рабочие файлы моделей"
+          }
+        }
+      }
+    },
+    "settings.cachedData.assistant.other.title" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Other Assistant Caches"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Другие кэши помощника"
           }
         }
       }
@@ -196706,7 +197791,6 @@
       }
     },
     "settings.mobile.library.customizeSubtitle" : {
-      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {

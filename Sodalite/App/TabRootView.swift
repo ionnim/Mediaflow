@@ -8,8 +8,10 @@ struct TabRootView: View {
     @State private var availableTabs: [AppTab] = AppTab.baseTabs
     /// Participants with Live TV, from the last tab probe (Sodalite#85).
     @State private var liveTVServerIDs: [String] = []
+    #if !os(tvOS)
     /// Participants with a music library, active first (Sodalite#85).
     @State private var musicServerIDs: [String] = []
+    #endif
     /// Last requestContentReload this view answered, so a reappear does not re-probe a signal it
     /// already handled.
     @State private var lastHandledContentReload = 0
@@ -44,10 +46,16 @@ struct TabRootView: View {
     @State private var rememberedProfileCount = 0
     #if os(iOS)
     var isPresentingAppCover = false
-    @State private var profileDestination: MobileProfileDestination?
-    @State private var profileSwitchError: String?
+    @State private var isProfileSheetVisible = false
     @State private var pushStacks = TabPushStacks()
     static let mobileTabs: [AppTab] = [.home, .mediaLibrary, .catalog, .liveTV, .search]
+    #elseif os(tvOS)
+    @State private var televisionProfileMenu: TelevisionProfileMenuAnchor?
+    @State private var pendingProfileSelection: ProfileMenuSelection?
+    #endif
+    #if os(iOS) || os(tvOS)
+    @State private var profileDestination: MobileProfileDestination?
+    @State private var profileSwitchError: String?
     #endif
 
     private var appearance: AppearancePreferences {
@@ -132,7 +140,7 @@ struct TabRootView: View {
                 Tab(value: tab) {
                     tabContent(for: tab)
                         .environment(\.shellPageIsShown, selectedTab == tab && !isPresentingAppCover
-                                     && profileDestination == nil && !showDownloads)
+                                     && !isProfileSheetVisible && !showDownloads)
                         .tint(appearanceTheme.palette.control.color)
                 } label: {
                     tabLabel(tab)
@@ -219,22 +227,23 @@ struct TabRootView: View {
             DownloadsView(onClose: { showDownloads = false })
                 .background { AppBackgroundView(style: appearanceTheme.background) }
         }
-        .sheet(item: $profileDestination) { destination in
-            if destination == .quickConnect {
-                MobileQuickConnectSheet()
-            } else if destination == .reviews {
-                if let profile = dependencies.activeProfileRef() {
-                    MobileReviewsFeedSheet(profile: profile)
-                }
-            } else {
-                SettingsView(onClose: { profileDestination = nil }, initialMobilePage: settingsPage(for: destination))
-                    .id(settingsEpoch)
-                    .parentalGateHost(Self.settingsGateHost)
-                    .themedPresentationBackground()
-                    .presentationSizing(.page)
-            }
+        .sheet(item: $profileDestination, onDismiss: { isProfileSheetVisible = false }) { destination in
+            profileDestinationContent(destination)
+                .onAppear { isProfileSheetVisible = true }
         }
-        // The claim is released from the sheet's own state, not from the content's onDisappear:
+        #elseif os(tvOS)
+        .environment(\.openTelevisionProfileMenu) { frame in
+            televisionProfileMenu = TelevisionProfileMenuAnchor(frame: frame)
+        }
+        .menuPresentation(item: $televisionProfileMenu, panel: .plain, onDismiss: openTelevisionProfileSelection) { anchor in
+            televisionProfileMenuContent(anchor)
+        }
+        .fullScreenCover(item: $profileDestination) { destination in
+            profileDestinationContent(destination)
+        }
+        #endif
+        #if os(iOS) || os(tvOS)
+        // The claim is released from the presentation state, not from the content's onDisappear:
         // a fullScreenCover takes the content off screen too, so that callback cannot tell a
         // closed sheet from the PIN prompt it just raised.
         .onChange(of: profileDestination) { _, destination in
@@ -248,27 +257,19 @@ struct TabRootView: View {
             Text(profileSwitchError ?? "")
         }
         #endif
-        // Foreground Siri Remote play/pause arrives via the responder chain (not MPRemoteCommandCenter), so toggle music here when a track is active.
-        .onPlayPauseCommandCompat {
-            let coordinator = dependencies.musicPlaybackCoordinator
-            if coordinator.currentItem != nil {
-                LogTap.shared.note("[NowPlaying] onPlayPauseCommand (tab bar, in-app)")
-                coordinator.togglePlayPause()
-            }
-        }
         // Keyed on identity changes, not read per body, to keep the keychain read cheap. serverDidSwitch
         // is folded in so a same-user server change still re-reads.
         .task(id: profileCountIdentity) {
             refreshRememberedProfileCount()
         }
         .task(id: appState.serverDidSwitch) {
-            // The shell survives server switches. Refresh the external guide sources and the optional Music tab.
+            // The shell survives server switches. Refresh the sources for the new session.
             let signal = appState.serverDidSwitch
             guard signal != lastProbedServerSwitch else { return }
             let isServerSwitch = lastProbedServerSwitch != -1
             let previousSignal = lastProbedServerSwitch
             lastProbedServerSwitch = signal
-            // Latch up front against re-entrant double-probe, but give it back on cancellation (view disappears mid-probe), else the reappear re-fire hits the guard and the Live TV / Music tabs stay missing for the session.
+            // Release the latch on cancellation so the next appearance retries the probe.
             defer {
                 if Task.isCancelled, lastProbedServerSwitch == signal {
                     lastProbedServerSwitch = previousSignal
@@ -278,13 +279,14 @@ struct TabRootView: View {
                 let base = AppTab.baseTabs
                 availableTabs = base
                 liveTVServerIDs = []
+                #if !os(tvOS)
                 musicServerIDs = []
+                #endif
                 if let tab = selectedTab.appTab, !base.contains(tab) {
                     selectedTab = .home
                 }
             }
 
-            // Probe both optional tabs then publish the tab set in ONE assignment. Two separate insertions rebuilt the bar twice, stranding the earlier item (Live TV) on tvOS's gray icon template; one atomic rebuild tints every item uniformly.
             await probeOptionalTabs { signal == lastProbedServerSwitch }
         }
         // Adding a server (or another profile) authenticates through LoginView -> setAuthenticated, which changes the active server WITHOUT bumping serverDidSwitch, so the probe above never re-fires for the new backend. Re-probe here, else the previous server's Live TV / Music tabs linger and tapping a Live TV tab on a server without Live TV crashes.
@@ -299,9 +301,13 @@ struct TabRootView: View {
         // Sodalite#81: the Downloads a profile sees are its own, so the store follows every switch.
         .task(id: appState.profileKey) {
             dependencies.activateDownloads()
-            #if os(iOS)
+            #if os(iOS) || os(tvOS)
             if let profile = appState.profileKey {
-                _ = try? await dependencies.sessionRegistry.active.loadReviewRatings(for: profile)
+                let session = dependencies.sessionRegistry.active
+                _ = try? await session.preloadActivityReviews(for: profile)
+                #if os(iOS)
+                _ = try? await session.loadReviewRatings(for: profile)
+                #endif
             }
             #endif
         }
@@ -447,8 +453,8 @@ struct TabRootView: View {
         await probeOptionalTabs()
     }
 
-    /// Probes external guide and music sources, then publishes the tab set in a single assignment. Drops its answer when the task was cancelled, `isCurrent` says a
-    /// newer probe took over, or the profile it asked for is no longer the active one (audit SHELL-R203).
+    /// Refreshes the guide and the optional tabs supported by the platform. Publishes only for the
+    /// active profile after all required probes finish.
     @MainActor
     private func probeOptionalTabs(isCurrent: @escaping () -> Bool = { true }) async {
         guard let userID = dependencies.activeUserID else { return }
@@ -457,22 +463,27 @@ struct TabRootView: View {
 
         let liveIDs = await dependencies.liveTVServerIDs(activeUserID: userID, previouslyCapable: Set(liveTVServerIDs))
         guard stillCurrent() else { return }
+        #if os(tvOS)
+        let hasMusic = false
+        #else
         let musicIDs = await dependencies.musicServerIDs(activeUserID: userID, previouslyCapable: Set(musicServerIDs))
         guard stillCurrent() else { return }
+        musicServerIDs = musicIDs
+        let hasMusic = !musicIDs.isEmpty
+        #endif
 
         liveTVServerIDs = liveIDs
-        musicServerIDs = musicIDs
         tabsProbedForServerID = appState.activeServer?.id
         if let tabs = OptionalTabPolicy.setToPublishAfterProbe(
             onScreen: availableTabs,
-            hasMusic: !musicIDs.isEmpty
+            hasMusic: hasMusic
         ) {
             availableTabs = tabs
         }
     }
 
-    #if os(iOS)
-    /// Identifies the Settings sheet as the Guardian-PIN presenter while it is up.
+    #if os(iOS) || os(tvOS)
+    /// Identifies Settings as the Guardian-PIN presenter while it is up.
     private static let settingsGateHost = "settings.sheet"
     #endif
 
@@ -548,10 +559,10 @@ struct TabRootView: View {
         case .search:
             SearchView()
         case .music:
-            #if os(iOS)
-            EmptyView()
-            #else
+            #if os(macOS)
             MusicHomeView(capableServerIDs: musicServerIDs)
+            #else
+            EmptyView()
             #endif
         case .downloads:
             #if !os(tvOS)
@@ -625,6 +636,34 @@ struct TabRootView: View {
             onSwitchUser: selectProfile
         )
     }
+    #endif
+
+    #if os(iOS) || os(tvOS)
+    @ViewBuilder
+    private func profileDestinationContent(_ destination: MobileProfileDestination) -> some View {
+        switch destination {
+        case .quickConnect:
+            #if os(iOS)
+            MobileQuickConnectSheet()
+            #else
+            TVQuickConnectAuthorizationView()
+                .onExitCommand { profileDestination = nil }
+                .themedPresentationBackground()
+            #endif
+        case .reviews:
+            if let profile = dependencies.activeProfileRef() {
+                MobileReviewsFeedSheet(profile: profile)
+            }
+        case .settings, .account, .profiles, .statistics, .seerr:
+            SettingsView(onClose: { profileDestination = nil }, initialMobilePage: settingsPage(for: destination))
+                .id(settingsEpoch)
+                .parentalGateHost(Self.settingsGateHost)
+                .themedPresentationBackground()
+            #if os(iOS)
+                .presentationSizing(.page)
+            #endif
+        }
+    }
 
     private func settingsPage(for destination: MobileProfileDestination) -> MobileSettingsPage? {
         switch destination {
@@ -667,35 +706,245 @@ struct TabRootView: View {
         }
     }
     #endif
+
+    #if os(tvOS)
+    private func televisionProfileMenuContent(_ anchor: TelevisionProfileMenuAnchor) -> some View {
+        GeometryReader { geometry in
+            let bounds = geometry.frame(in: .global)
+            MobileProfileMenu(onOpen: { closeTelevisionProfileMenu(selecting: .destination($0)) },
+                              onSwitchUser: { closeTelevisionProfileMenu(selecting: .user($0)) })
+                .glassEffect(.regular, in: .rect(cornerRadius: 28))
+                .padding(.top, max(0, anchor.frame.maxY + 12 - bounds.minY))
+                .padding(.trailing, max(0, bounds.maxX - anchor.frame.maxX))
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+        }
+    }
+
+    private func closeTelevisionProfileMenu(selecting selection: ProfileMenuSelection) {
+        pendingProfileSelection = selection
+        televisionProfileMenu = nil
+    }
+
+    private func openTelevisionProfileSelection() {
+        guard let selection = pendingProfileSelection else { return }
+        pendingProfileSelection = nil
+        switch selection {
+        case .destination(let destination): openProfileDestination(destination)
+        case .user(let user): selectProfile(user)
+        }
+    }
+    #endif
 }
 
 #if os(tvOS)
+private struct TelevisionProfileMenuAnchor: Identifiable {
+    let frame: CGRect
+    let id = UUID()
+}
+
+private extension EnvironmentValues {
+    @Entry var openTelevisionProfileMenu: @MainActor (CGRect) -> Void = { _ in }
+}
+
 struct TVProfileButton: View {
+    var topBarFocus: FocusState<TopBarFocus?>.Binding? = nil
     @Environment(\.appState) private var appState
     @Environment(\.dependencies) private var dependencies
+    @Environment(\.shellProvidesProfileButton) private var shellProvidesProfileButton
+    @Environment(\.openTelevisionProfileMenu) private var openTelevisionProfileMenu
+    @State private var frame = CGRect.zero
 
     var body: some View {
-        if let user = appState.activeUser {
-            Button {
-                appState.requestProfilePicker = true
-            } label: {
-                ProfileAvatar(
-                    name: user.name,
-                    url: dependencies.activeProfileAvatarURL(userID: user.id, tag: user.primaryImageTag),
-                    diameter: 48,
-                    font: .system(size: 21, weight: .semibold),
-                    fill: AnyShapeStyle(Color.primary.opacity(0.12)),
-                    textStyle: AnyShapeStyle(.primary)
-                )
-                .frame(width: 62, height: 62)
-                .foregroundStyle(.primary)
+        if !shellProvidesProfileButton, let user = appState.activeUser {
+            if let topBarFocus {
+                profileButton(for: user).focused(topBarFocus, equals: .profile)
+            } else {
+                profileButton(for: user)
             }
-            .buttonStyle(.glass)
-            .buttonBorderShape(.circle)
-            .accessibilityLabel(Text("settings.profile.title"))
-            .accessibilityValue(Text(verbatim: user.name))
-            .accessibilityIdentifier("mediaflow.profile")
         }
+    }
+
+    private func profileButton(for user: JellyfinUser) -> some View {
+        Button {
+            openTelevisionProfileMenu(frame)
+        } label: {
+            ProfileAvatar(
+                name: user.name,
+                url: dependencies.activeProfileAvatarURL(userID: user.id, tag: user.primaryImageTag),
+                diameter: 48,
+                font: .system(size: 21, weight: .semibold),
+                fill: AnyShapeStyle(Color.primary.opacity(0.12)),
+                textStyle: AnyShapeStyle(.primary)
+            )
+            .frame(width: 62, height: 62)
+            .foregroundStyle(.primary)
+            .glassEffect(.regular, in: .circle)
+        }
+        .buttonStyle(GhostTileButtonStyle(cornerRadius: 31))
+        .accessibilityLabel(Text("settings.profile.title"))
+        .accessibilityValue(Text(verbatim: user.name))
+        .accessibilityIdentifier("mediaflow.profile")
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
+    }
+}
+#endif
+
+#if os(iOS) || os(tvOS)
+enum MobileProfileDestination: String, Identifiable {
+    case settings, account, profiles, quickConnect, statistics, reviews, seerr
+    var id: Self { self }
+}
+
+private enum ProfileMenuSelection {
+    case destination(MobileProfileDestination)
+    case user(RememberedUser)
+}
+
+struct MobileProfileMenu: View {
+    let onOpen: (MobileProfileDestination) -> Void
+    let onSwitchUser: (RememberedUser) -> Void
+
+    @Environment(\.appState) private var appState
+    @Environment(\.dependencies) private var dependencies
+    @State private var isExpanded = false
+    #if os(tvOS)
+    @ScaledMetric(relativeTo: .body) private var rowHeight = 68
+    private let avatarDiameter: CGFloat = 46
+    private let profileListMaxHeight: CGFloat = 345
+    #else
+    @ScaledMetric(relativeTo: .body) private var rowHeight = 44
+    private let avatarDiameter: CGFloat = 31
+    private let profileListMaxHeight: CGFloat = 280
+    #endif
+
+    var body: some View {
+        VStack(spacing: 3) {
+            header
+            if isExpanded {
+                Divider().padding(.horizontal, 9).padding(.vertical, 4)
+                profiles
+                action("settings.mobile.profile.manage", symbol: "person.2", destination: .profiles)
+            } else {
+                action("auth.quickConnect.title", symbol: "person.badge.key", destination: .quickConnect)
+                action("reviews.feed.title", symbol: "text.bubble", destination: .reviews)
+                action("settings.stats.title", symbol: "chart.bar.xaxis", destination: .statistics)
+                action("tab.settings", symbol: "gearshape", destination: .settings)
+            }
+        }
+        .foregroundStyle(.primary)
+        #if os(tvOS)
+        .padding(14)
+        .frame(width: 440)
+        .onExitCommandIfEnabled(isExpanded) { collapseProfiles() }
+        #else
+        .padding(12)
+        .frame(width: 265)
+        .presentationCompactAdaptation(.popover)
+        #endif
+    }
+
+    private var header: some View {
+        menuButton {
+            withAnimation(.snappy(duration: 0.25)) { isExpanded.toggle() }
+        } label: {
+            HStack(spacing: 11) {
+                currentAvatar
+                Text(verbatim: appState.activeUser?.name ?? String(localized: "settings.profile.title"))
+                    .fontWeight(.semibold)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                Image(systemName: isExpanded ? "chevron.down" : "chevron.forward")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .frame(minHeight: rowHeight)
+            .padding(.horizontal, 9)
+            .contentShape(Rectangle())
+        }
+        .accessibilityIdentifier("mobile.profile.expand")
+    }
+
+    #if os(tvOS)
+    private func collapseProfiles() {
+        withAnimation(.snappy(duration: 0.25)) { isExpanded = false }
+    }
+    #endif
+
+    @ViewBuilder
+    private var profiles: some View {
+        if let server = appState.activeServer {
+            let users = dependencies.listRememberedUsers(serverID: server.id).filter { $0.id != appState.activeUser?.id }
+            ScrollView {
+                VStack(spacing: 3) {
+                    row { onOpen(.account) } icon: {
+                        currentAvatar
+                    } title: {
+                        Text("settings.mobile.profile.mine")
+                    }
+                    .accessibilityIdentifier("mediaflow.profile.menu.account")
+                    ForEach(users) { user in
+                        row { onSwitchUser(user) } icon: {
+                            avatar(name: user.name, imageURL: dependencies.profileAvatarURL(
+                                userID: user.id, tag: user.imageTag, baseURL: dependencies.preferredURL(for: server)
+                            ))
+                        } title: {
+                            Text(verbatim: user.name).lineLimit(1)
+                        }
+                    }
+                }
+            }
+            .frame(height: min(profileListMaxHeight, CGFloat(1 + users.count) * (rowHeight + 3)))
+            .focusSectionCompat()
+        }
+    }
+
+    private var currentAvatar: some View {
+        let user = appState.activeUser
+        return avatar(name: user?.name ?? "", imageURL: user.flatMap {
+            dependencies.activeProfileAvatarURL(userID: $0.id, tag: $0.primaryImageTag)
+        })
+    }
+
+    private func avatar(name: String, imageURL: URL?) -> some View {
+        ProfileAvatar(name: name, url: imageURL, diameter: avatarDiameter, font: .subheadline.weight(.semibold),
+                      fill: AnyShapeStyle(.gray), textStyle: AnyShapeStyle(.white))
+            .accessibilityHidden(true)
+    }
+
+    private func action(_ title: LocalizedStringKey, symbol: String, destination: MobileProfileDestination) -> some View {
+        row { onOpen(destination) } icon: {
+            Image(systemName: symbol).font(.body.weight(.medium)).frame(width: avatarDiameter)
+                .accessibilityHidden(true)
+        } title: {
+            Text(title)
+        }
+        .accessibilityIdentifier("mediaflow.profile.menu.\(destination.rawValue)")
+    }
+
+    private func row<Icon: View, Title: View>(_ action: @escaping () -> Void,
+                                           @ViewBuilder icon: () -> Icon, @ViewBuilder title: () -> Title) -> some View {
+        menuButton(action: action) {
+            HStack(spacing: 11) {
+                icon()
+                title()
+                Spacer(minLength: 0)
+            }
+            .frame(minHeight: rowHeight)
+            .padding(.horizontal, 9)
+            .contentShape(Rectangle())
+        }
+    }
+
+    @ViewBuilder
+    private func menuButton<Label: View>(action: @escaping () -> Void,
+                                        @ViewBuilder label: () -> Label) -> some View {
+        #if os(tvOS)
+        Button(action: action, label: label)
+            .buttonStyle(GhostTileButtonStyle(cornerRadius: 15))
+        #else
+        Button(action: action, label: label)
+            .buttonStyle(.plain)
+        #endif
     }
 }
 #endif
@@ -714,6 +963,7 @@ struct MobileTabProfileControls: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var showsMenu = false
+    @State private var pendingSelection: ProfileMenuSelection?
 
     var body: some View {
         if Self.usesToolbar {
@@ -726,7 +976,10 @@ struct MobileTabProfileControls: View {
     }
 
     private var profileButton: some View {
-        Button { showsMenu.toggle() } label: {
+        Button {
+            if !showsMenu { pendingSelection = nil }
+            showsMenu.toggle()
+        } label: {
             Group {
                 if let user = appState.activeUser {
                     ProfileAvatar(
@@ -752,16 +1005,49 @@ struct MobileTabProfileControls: View {
         .accessibilityLabel(Text("settings.profile.title"))
         .accessibilityIdentifier("mediaflow.profile")
         .popover(isPresented: $showsMenu, arrowEdge: .top) {
-            MobileProfileMenu(onOpen: { destination in
-                showsMenu = false
-                onOpen(destination)
-            }, onSwitchUser: { user in
-                showsMenu = false
-                onSwitchUser(user)
-            })
+            MobileProfileMenu(onOpen: { dismissMenu(selecting: .destination($0)) },
+                              onSwitchUser: { dismissMenu(selecting: .user($0)) })
+                .background {
+                    PopoverDismissalObserver(onDismiss: openSelection)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
         }
     }
 
+    private func dismissMenu(selecting selection: ProfileMenuSelection) {
+        pendingSelection = selection
+        showsMenu = false
+    }
+
+    private func openSelection() {
+        guard !showsMenu, let selection = pendingSelection else { return }
+        pendingSelection = nil
+        switch selection {
+        case .destination(let destination): onOpen(destination)
+        case .user(let user): onSwitchUser(user)
+        }
+    }
+
+    private struct PopoverDismissalObserver: UIViewControllerRepresentable {
+        let onDismiss: @MainActor () -> Void
+
+        func makeUIViewController(context: Context) -> Controller { Controller() }
+
+        func updateUIViewController(_ controller: Controller, context: Context) {
+            controller.onDismiss = onDismiss
+        }
+
+        final class Controller: UIViewController {
+            var onDismiss: (@MainActor () -> Void)?
+
+            override func viewDidDisappear(_ animated: Bool) {
+                super.viewDidDisappear(animated)
+                // SwiftUI changes the binding before UIKit finishes dismissing the popover.
+                Task { @MainActor [onDismiss] in onDismiss?() }
+            }
+        }
+    }
 }
 
 extension View {

@@ -53,10 +53,15 @@ struct LibraryChannelPlaybackTests {
     }
 
     @Test func watermarkStaysInsideTheVisiblePictureAndSafeEdges() {
+        #if os(tvOS)
+        let platformScale: CGFloat = 2.5
+        #else
+        let platformScale: CGFloat = 1
+        #endif
         let video = CGSize(width: 1920, height: 1080)
         let portrait = CGSize(width: 400, height: 800)
         let fit = LibraryChannelWatermark.logoFrame(videoSize: video, in: portrait, fillsSurface: false)
-        #expect(abs(fit.width - 15.2) < 0.001)
+        #expect(abs(fit.width - 15.2 * platformScale) < 0.001)
         #expect(abs(fit.minY - ((portrait.height - 225) / 2 + 16)) < 0.001)
         #expect(fit.maxY < (portrait.height + 225) / 2)
         #expect(abs(fit.maxX - (portrait.width - 16)) < 0.001)
@@ -69,7 +74,7 @@ struct LibraryChannelPlaybackTests {
         let fourByThree = CGSize(width: 4, height: 3)
         let pillarboxed = LibraryChannelWatermark.logoFrame(videoSize: fourByThree,
                                                               in: video, fillsSurface: false)
-        #expect(abs(pillarboxed.width - 36.8) < 0.001)
+        #expect(abs(pillarboxed.width - 36.8 * platformScale) < 0.001)
         #expect(abs(pillarboxed.maxX - (video.width - 240 - 32)) < 0.001)
 
         let nickelodeon = LibraryChannelWatermark.logoFrame(videoSize: fourByThree, in: video,

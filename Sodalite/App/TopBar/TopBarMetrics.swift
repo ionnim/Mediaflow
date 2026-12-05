@@ -5,9 +5,7 @@ import CoreGraphics
 /// root content starting at y=157. Keeping those numbers is what lets every page keep the layout it
 /// was built against.
 ///
-/// The system bar did not fit: its glass pill is capped at 1252pt, and six German tabs need about
-/// 1310, so the last one was cut off (project_tabbar_truncation_accepted). Here only the selected
-/// tab carries its title, the others show their icon, which is what makes room for seven.
+/// The custom bar has room for the iPad's named tabs and a compact layout when more are pinned.
 enum TopBarMetrics {
     static let barTop: CGFloat = 46
     static let barHeight: CGFloat = 68

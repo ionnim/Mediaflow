@@ -1037,7 +1037,9 @@ final class PlayerHostController: AVPlayerViewController {
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        #if os(iOS)
         viewModel.endDoubleSpeedHold()
+        #endif
         // HDR/SDR display-mode switches fire viewWillDisappear without dismissing; only stop playback on a real dismiss.
         // PiP also dismisses this VC on start (isBeingDismissed) but playback must continue in the PiP window,
         // so skip the stop while PiP is active (else the engine idles and PiP closes instantly).
@@ -1151,8 +1153,8 @@ final class PlayerHostController: AVPlayerViewController {
     /// Fires for the app switcher AND for the tvOS screensaver, neither of which reaches
     /// `didEnterBackground`. The log records those interruptions even without a background event.
     @objc private func appWillResignActive() {
-        viewModel.endDoubleSpeedHold()
         #if os(iOS)
+        viewModel.endDoubleSpeedHold()
         viewModel.clearVolumeFeedback()
         #endif
         guard viewModel.hasStartedPlaying else { return }
@@ -1680,31 +1682,29 @@ final class PlayerHostController: AVPlayerViewController {
         handleHold(gesture, direction: 1)
     }
 
-    /// Sodalite#104 round 3: what a Select press held past the hold threshold means.
-    ///
-    /// External subtitle deletion owns its menu. An unobstructed, playing title can temporarily
-    /// accelerate. Every other hold is a click, including one made to confirm a pending scrub.
+    #if os(tvOS)
+    /// External subtitle deletion owns its menu. A hold during playback preserves the current
+    /// transport state. Holds on menus and pending scrubs still act as clicks on release.
     enum SelectHold: Equatable {
         case deleteSubtitle(streamIndex: Int)
-        case doubleSpeed
+        case ignore
         case click
     }
 
     static func selectHold(dropdown: PlayerViewModel.TrackDropdown,
                            rows: [SubtitleMenuRow],
                            externalStreamIndices: Set<Int>,
-                           allowsDoubleSpeed: Bool = false) -> SelectHold {
+                           ignoresPlaybackHold: Bool) -> SelectHold {
         if case .subtitle(let idx) = dropdown, rows.indices.contains(idx),
            case .track(let streamIndex) = rows[idx], externalStreamIndices.contains(streamIndex) {
             return .deleteSubtitle(streamIndex: streamIndex)
         }
-        return dropdown == .none && allowsDoubleSpeed ? .doubleSpeed : .click
+        return dropdown == .none && ignoresPlaybackHold ? .ignore : .click
     }
 
     private var heldSelectAction: SelectHold?
 
-    private var allowsRemoteDoubleSpeed: Bool {
-        #if os(tvOS)
+    private var ignoresPlaybackHold: Bool {
         guard viewModel.isPlaying, !viewModel.isLoading, !viewModel.isLiveSession,
               viewModel.libraryPlayback == nil, !viewModel.isPlayingPreroll,
               viewModel.errorMessage == nil, !viewModel.isScrubbing, !viewModel.isScanLatched,
@@ -1713,9 +1713,6 @@ final class PlayerHostController: AVPlayerViewController {
         if viewModel.showControls && viewModel.controlsFocus == .playPauseButton { return true }
         return viewModel.controlsFocus == .progressBar && viewModel.activeSkipSegment == nil
             && !viewModel.showNextEpisodeOverlay
-        #else
-        return false
-        #endif
     }
 
     @objc private func selectHeld(_ gesture: UILongPressGestureRecognizer) {
@@ -1723,28 +1720,22 @@ final class PlayerHostController: AVPlayerViewController {
         case .began:
             let external = Set(viewModel.displaySubtitleStreams.filter { $0.isExternal == true }.map(\.index))
             let action = Self.selectHold(dropdown: viewModel.trackDropdown, rows: viewModel.subtitleMenuRows,
-                                         externalStreamIndices: external, allowsDoubleSpeed: allowsRemoteDoubleSpeed)
+                                         externalStreamIndices: external, ignoresPlaybackHold: ignoresPlaybackHold)
             heldSelectAction = action
-            switch action {
-            case .deleteSubtitle(let streamIndex):
+            if case .deleteSubtitle(let streamIndex) = action {
                 viewModel.requestSubtitleDeletion(streamIndex: streamIndex)
-            case .doubleSpeed:
-                viewModel.beginDoubleSpeedHold()
-            case .click:
-                break
             }
         case .ended:
             let action = heldSelectAction
             heldSelectAction = nil
-            if action == .doubleSpeed { viewModel.endDoubleSpeedHold() }
             if action == .click { selectPressed() }
         case .cancelled, .failed:
             heldSelectAction = nil
-            viewModel.endDoubleSpeedHold()
         default:
             break
         }
     }
+    #endif
 
     /// A scan from a directional long press, which keeps running after the release (Sodalite#186); gated like the tap-skip path so a hold while navigating buttons or with stats/dropdown up is ignored.
     private func handleHold(_ gesture: UILongPressGestureRecognizer, direction: Int) {
@@ -1951,8 +1942,8 @@ final class PlayerHostController: AVPlayerViewController {
     }
 
     private func dismissPlayer() {
-        viewModel.endDoubleSpeedHold()
         #if os(iOS)
+        viewModel.endDoubleSpeedHold()
         MobilePlayerCoordinator.shared.willClose(self)
         endKeyboardTransport()
         // End the orientation session before the dismissal starts. The mask itself stays in force until

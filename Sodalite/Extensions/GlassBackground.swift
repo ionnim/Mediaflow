@@ -4,6 +4,8 @@ struct GraphiteGlassBackground: View {
     var body: some View {
         #if os(iOS)
         BackgroundStyle.graphiteGlass.mobileSurface.ignoresSafeArea()
+        #elseif os(tvOS)
+        Color.black.ignoresSafeArea()
         #else
         // Graphite is the only theme that is not opaque on its own, so its tone used to come from
         // whatever each surface happened to leave behind it: the system backdrop on the tab shell,

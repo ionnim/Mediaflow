@@ -719,7 +719,7 @@ struct SeerrSettingsView: View {
 
         do {
             let auth = dependencies.seerrAuthService
-            let user = usesJellyfinProfile
+            var user = usesJellyfinProfile
                 ? try await auth.loginWithJellyfin(username: username, password: password)
                 : try await auth.loginWithTypedCredentials(
                     identifier: username,
@@ -753,7 +753,12 @@ struct SeerrSettingsView: View {
 
             // Discover settings can be stale when the server was edited before sign-in.
             guard dependencies.isActiveProfile(profile) else { return }
-            let imageCachingEnabled = try? await auth.publicSettings().imageCachingEnabled
+            async let settings = try? auth.publicSettings()
+            // Seerr's sign-in response omits the personal settings returned by /auth/me.
+            if let authenticatedUser = try? await auth.currentUser(), authenticatedUser.id == user.id {
+                user.settings = authenticatedUser.settings
+            }
+            let publicSettings = await settings
             guard dependencies.isActiveProfile(profile) else { return }
             passwordText = ""
             showSuccess = true
@@ -764,7 +769,7 @@ struct SeerrSettingsView: View {
                 return
             }
             appState.setSeerrConnected(
-                server: connected, user: user, imageCachingEnabled: imageCachingEnabled, for: profile
+                server: connected, user: user, publicSettings: publicSettings, for: profile
             )
             dependencies.scheduleRouteResolve()
             showSuccess = false

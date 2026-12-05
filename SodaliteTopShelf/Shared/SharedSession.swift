@@ -19,8 +19,8 @@ nonisolated struct SharedSession: Sendable {
         let accessToken: String
     }
 
-    /// Reads the blob SharedSessionMirror.write deposits. The keychain is already per tvOS user
-    /// under the user-management entitlement, so there is one slot, not one per user.
+    /// Reads the blob SharedSessionMirror.write deposits. Keep the saved slot name for existing
+    /// installs. The system partitions it per tvOS user in builds with the user-management entitlement.
     static func read() -> SharedSession? {
         let slot = sharedSessionSlot
         guard let data = readSharedKeychainData(account: slot) else {
@@ -103,7 +103,21 @@ nonisolated struct ShelfSessions: Sendable {
 nonisolated private let sharedSessionSlot = "tvOSSession_default"
 
 nonisolated enum SharedSessionKeys {
-    static let service = "de.superuser404.Sodalite.shared"
+    static let hostBundleIdentifier: String = {
+        #if MEDIAFLOW_TVOS_LOCAL
+        let bundle = Bundle.main
+        if let identifier = bundle.bundleIdentifier {
+            let extensionSuffix = ".TopShelf"
+            if bundle.bundleURL.pathExtension == "appex", identifier.hasSuffix(extensionSuffix) {
+                return String(identifier.dropLast(extensionSuffix.count))
+            }
+            return identifier
+        }
+        #endif
+        return "de.superuser404.Sodalite"
+    }()
+
+    static let service = "\(hostBundleIdentifier).shared"
 }
 
 /// No access group in the query. The service is unique to this slot, so searching every group

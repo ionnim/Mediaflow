@@ -35,9 +35,10 @@ struct DetailHeroSynopsis: View {
                     .font(.caption.weight(.semibold))
                     .textCase(isSpoilerHidden ? nil : .uppercase)
                     #if os(tvOS)
+                    .foregroundStyle(.white)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
-                    .background(.white.opacity(0.24), in: .capsule)
+                    .glassEffect(.regular, in: .capsule)
                     .focusStroke(Capsule(), isFocused: isFocused)
                     #endif
             }

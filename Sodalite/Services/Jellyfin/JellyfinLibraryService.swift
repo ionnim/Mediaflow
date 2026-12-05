@@ -7,6 +7,7 @@ protocol JellyfinLibraryServiceProtocol: Sendable {
     func getNextUp(userID: String, seriesID: String?, limit: Int, rewatching: Bool) async throws -> JellyfinItemsResponse
     func getLatestMedia(userID: String, parentID: String?, includeItemTypes: [ItemType]?, limit: Int) async throws -> [JellyfinItem]
     func getMovieRecommendations(userID: String, limit: Int) async throws -> [[JellyfinItem]]
+    func getFavoritePeople(userID: String) async throws -> [JellyfinItem]
     func getGenres(userID: String) async throws -> [NamedItem]
     func getGenreCatalogSource(userID: String) async throws -> GenreCatalogSource
     func getUpcoming(userID: String, limit: Int) async throws -> [JellyfinItem]
@@ -16,6 +17,7 @@ protocol JellyfinLibraryServiceProtocol: Sendable {
 
 extension JellyfinLibraryServiceProtocol {
     func getMovieRecommendations(userID: String, limit: Int) async throws -> [[JellyfinItem]] { [] }
+    func getFavoritePeople(userID: String) async throws -> [JellyfinItem] { [] }
 
     func getGenreCatalogSource(userID: String) async throws -> GenreCatalogSource {
         async let originals = getGenres(userID: userID)
@@ -82,6 +84,24 @@ final class JellyfinLibraryService: JellyfinLibraryServiceProtocol {
             return try await getGenreTagItems(userID: userID, query: query, filter: filter)
         }
         return try await requestItems(userID: userID, query: query)
+    }
+
+    func getFavoritePeople(userID: String) async throws -> [JellyfinItem] {
+        let pageSize = 100
+        var people: [JellyfinItem] = []
+        var seen = Set<String>()
+        var offset = 0
+        while true {
+            let response = try await client.request(
+                endpoint: JellyfinEndpoint.persons(userID: userID, searchTerm: nil, startIndex: offset,
+                                                   limit: pageSize, isFavorite: true),
+                responseType: JellyfinItemsResponse.self
+            )
+            let unique = response.items.filter { seen.insert($0.id).inserted }
+            people.append(contentsOf: unique.filter { $0.userData?.isFavorite == true })
+            if unique.isEmpty || response.items.count < pageSize { return people }
+            offset += response.items.count
+        }
     }
 
     private func requestItems(userID: String, query: ItemQuery,

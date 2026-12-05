@@ -97,6 +97,32 @@ struct SearchView: View {
     @Environment(\.shellPageIsShown) private var pageIsShown
     @Environment(\.scenePhase) private var scenePhase
     @State private var televisionShelves: TelevisionShelves?
+    @State private var televisionPopularity: TelevisionPopularity?
+    @State private var selectedPopularity = Popularity.movies
+    @State private var televisionPremieres: [MobileSearchPremiere] = []
+    @State private var loadedPremieres: PremiereIdentity?
+
+    private enum Popularity: String, Hashable, CaseIterable {
+        case movies, shows
+
+        var type: ItemType { self == .movies ? .movie : .series }
+        var title: LocalizedStringKey { self == .movies ? "search.mobile.movies" : "search.mobile.shows" }
+        var subtitle: LocalizedStringKey {
+            self == .movies ? "search.mobile.popular.subtitle" : "search.mobile.popular.seriesSubtitle"
+        }
+    }
+
+    private struct TelevisionPopularity {
+        let profile: ProfileKey
+        let loadedAt: Date
+        let items: [JellyfinItem]?
+        var unavailableMessage: LocalizedStringKey? = nil
+    }
+
+    private struct PremiereIdentity: Equatable {
+        let profile: ProfileKey
+        let serverID: String
+    }
 
     private struct TelevisionShelves {
         let profile: ProfileKey
@@ -108,6 +134,21 @@ struct SearchView: View {
 
     private var televisionShelfProfile: ProfileKey? {
         pageIsShown && destination == nil && scenePhase == .active ? appState.profileKey : nil
+    }
+
+    private var currentPopularity: TelevisionPopularity? {
+        televisionPopularity?.profile == appState.profileKey ? televisionPopularity : nil
+    }
+
+    private var premiereIdentity: PremiereIdentity? {
+        guard seerrBrowsingEnabled, let profile = appState.profileKey,
+              let serverID = appState.activeSeerrServer?.id else { return nil }
+        return PremiereIdentity(profile: profile, serverID: serverID)
+    }
+
+    private var visiblePremieres: [MobileSearchPremiere] {
+        guard let premiereIdentity, loadedPremieres == premiereIdentity else { return [] }
+        return televisionPremieres
     }
     #endif
 
@@ -129,6 +170,9 @@ struct SearchView: View {
         #if os(iOS) || os(tvOS)
         case librarySection(MobileSearchLibrarySection)
         #endif
+        #if os(tvOS)
+        case popularity(Popularity), premieres, genres
+        #endif
 
         var id: String {
             switch self {
@@ -138,6 +182,11 @@ struct SearchView: View {
             case .person(let route): "person-\(route.id)"
             #if os(iOS) || os(tvOS)
             case .librarySection(let section): section.id
+            #endif
+            #if os(tvOS)
+            case .popularity(let kind): "popular-\(kind.rawValue)"
+            case .premieres: "premieres"
+            case .genres: "all-genres"
             #endif
             }
         }
@@ -154,11 +203,19 @@ struct SearchView: View {
                 // linear and the grid layout alike (measured in the tvOS 26.5 simulator, also with a
                 // bare container in a UIHostingController; tvOS 27 fixed it). `.searchable` is not
                 // affected on either version.
+                Text("tab.search")
+                    .font(.largeTitle.bold())
+                    .accessibilityAddTraits(.isHeader)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, leadingInset)
+                    .padding(.trailing, metrics.rowInset)
+                    .padding(.vertical, 8)
+
                 if let vm = viewModel {
                     resultsArea(vm: vm)
                         .searchable(
                             text: Bindable(vm).query,
-                            prompt: Text(String(localized: "search.placeholder", defaultValue: "Search"))
+                            prompt: Text("search.mobile.prompt")
                         )
                         .autocorrectionDisabled()
                         .focusSection()
@@ -204,7 +261,11 @@ struct SearchView: View {
                 case .play(let item, let fromBeginning):
                     DetailRouterView(item: item, autoPlay: true, autoPlayFromBeginning: fromBeginning)
                 case .catalog(let media):
+                    #if os(tvOS)
+                    CatalogDetailView(media: media, opensLibraryDetail: true)
+                    #else
                     CatalogDetailView(media: media)
+                    #endif
                 case .person(let route):
                     PersonDetailView(
                         personID: route.tmdbID,
@@ -215,6 +276,17 @@ struct SearchView: View {
                 case .librarySection(let section):
                     section.destination(profile: appState.profileKey)
                 #endif
+                #if os(tvOS)
+                case .popularity(let kind):
+                    MobileJellyfinShelfPage(title: Text("search.mobile.popular"),
+                                            items: popularityItems(kind), style: .poster, imageURL: televisionPoster)
+                case .premieres:
+                    MobileSearchPremieresPage(premieres: visiblePremieres, columnCount: 2)
+                case .genres:
+                    if let profile = appState.profileKey, let shelves = televisionShelves, shelves.profile == profile {
+                        MobileSearchGenresPage(genres: shelves.genres, profile: profile)
+                    }
+                #endif
                 }
             }
         }
@@ -224,8 +296,17 @@ struct SearchView: View {
         // would only push the results down, so it is zeroed here.
         .environment(\.shellBarInset, 0)
         .padding(.top, shellBarInset)
+        .tint(.primary)
         .task(id: televisionShelfProfile) {
             if let profile = televisionShelfProfile { await loadTelevisionShelves(profile) }
+        }
+        .task(id: televisionShelfProfile) {
+            if let profile = televisionShelfProfile { await loadTelevisionPopularity(profile) }
+        }
+        .task(id: televisionShelfProfile != nil ? premiereIdentity : nil) {
+            if televisionShelfProfile != nil, let identity = premiereIdentity {
+                await loadTelevisionPremieres(identity)
+            }
         }
         #endif
         .onAppear(perform: bootstrap)
@@ -359,18 +440,17 @@ struct SearchView: View {
         // the safe area: the field slid behind the top bar and the line above the keys (measured on an
         // Apple TV: field at y=0 instead of 157 after the hits gave way to an empty state).
         ScrollView(.vertical, showsIndicators: false) {
-            if query.isEmpty, let shelves, !shelves.unwatched.isEmpty || !shelves.newReleases.isEmpty || !shelves.genres.isEmpty {
-                televisionDiscovery(shelves)
+            if query.isEmpty, let profile = appState.profileKey {
+                televisionDiscovery(shelves, profile: profile)
+            } else if query.count == 1 {
+                ContentUnavailableView("search.mobile.enterMore", systemImage: "magnifyingglass")
+                    .containerRelativeFrame(.vertical)
             } else if isEmpty {
                 emptyState(vm: vm)
                     .containerRelativeFrame(.vertical)
             } else {
-                VStack(alignment: .leading, spacing: 20) {
-                    if !genres.isEmpty {
-                        televisionGenres(genres)
-                    }
-                    resultsStack(vm: vm, library: library, catalog: catalog)
-                }
+                televisionResults(library: library, catalog: catalog, people: vm.peopleResults, genres: genres,
+                                  isSearching: vm.isSearching)
             }
         }
         .scrollDismissesKeyboard(.immediately)
@@ -393,25 +473,163 @@ struct SearchView: View {
         var seen = Set(results.map(\.originKey))
         let additional = (shelves.unwatched + shelves.newReleases).filter { item in
             let matches = item.overview?.localizedStandardContains(query) == true
+                || item.genres?.contains(where: { $0.localizedStandardContains(query) }) == true
                 || item.displayGenres.contains { $0.localizedStandardContains(query) }
             return matches && seen.insert(item.originKey).inserted
         }
         return results + additional
     }
 
-    private func televisionDiscovery(_ shelves: TelevisionShelves) -> some View {
+    private func televisionDiscovery(_ shelves: TelevisionShelves?, profile: ProfileKey) -> some View {
         LazyVStack(alignment: .leading, spacing: 32) {
-            if !shelves.unwatched.isEmpty {
-                televisionShelf(.unwatched, items: shelves.unwatched, subtitle: "search.mobile.watchNext.subtitle")
+            if let items = shelves?.unwatched, !items.isEmpty {
+                televisionSuggestions(items)
             }
-            if !shelves.newReleases.isEmpty {
-                televisionShelf(.newReleases, items: shelves.newReleases, subtitle: "search.mobile.newReleases.subtitle")
+            televisionPopularityShelf
+            if !visiblePremieres.isEmpty {
+                MobileSearchPremieresShelf(
+                    premieres: visiblePremieres, columnCount: 2, onOpenSection: { destination = .premieres },
+                    onSelect: { destination = .catalog($0) }
+                )
             }
-            if !shelves.genres.isEmpty {
-                televisionGenres(shelves.genres)
+            if let items = shelves?.newReleases, !items.isEmpty {
+                televisionShelf(.newReleases, items: items, subtitle: "search.mobile.newReleases.subtitle")
+            }
+            if let genres = shelves?.genres, !genres.isEmpty {
+                MobileSearchGenreShelf(
+                    genres: genres, profile: profile, onOpenSection: { destination = .genres },
+                    onSelect: { destination = .librarySection(.genre($0)) }
+                )
             }
         }
-        .padding(.vertical, 28)
+        .padding(.vertical, 22)
+    }
+
+    private func popularityItems(_ kind: Popularity) -> [JellyfinItem] {
+        currentPopularity?.items?.filter { $0.type == kind.type } ?? []
+    }
+
+    private var televisionPopularityShelf: some View {
+        let feed = currentPopularity
+        let items = popularityItems(selectedPopularity)
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                MediaRowHeading(
+                    title: Text("search.mobile.popular"), subtitle: selectedPopularity.subtitle,
+                    action: items.count > MobileBrowse.rankedPreviewLimit
+                        ? { destination = .popularity(selectedPopularity) } : nil
+                )
+                Spacer(minLength: 20)
+                if feed == nil || feed?.items != nil {
+                    Menu {
+                        ForEach(Popularity.allCases, id: \.self) { kind in
+                            Button {
+                                selectedPopularity = kind
+                            } label: {
+                                if kind == selectedPopularity {
+                                    Label(kind.title, systemImage: "checkmark")
+                                } else {
+                                    Text(kind.title)
+                                }
+                            }
+                        }
+                    } label: {
+                        Label(selectedPopularity.title, systemImage: "chevron.down")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                    }
+                    .menuOrder(.fixed)
+                    .disabled(feed == nil)
+                }
+            }
+            .padding(.leading, leadingInset)
+            .padding(.trailing, metrics.rowInset)
+
+            if let feed, items.isEmpty {
+                Text(feed.unavailableMessage ?? "search.mobile.popular.empty")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, leadingInset)
+                    .padding(.trailing, metrics.rowInset)
+            } else {
+                MobileRankedPosterRow(isShown: pageIsShown && destination == nil) { width, animated in
+                    if feed == nil {
+                        ForEach(1...3, id: \.self) { rank in
+                            MobileRankedPosterPlaceholder(rank: rank, width: width)
+                        }
+                    }
+                    ForEach(Array(items.prefix(MobileBrowse.rankedPreviewLimit).enumerated()), id: \.element.originKey) { index, item in
+                        MobileRankedPosterCard(rank: index + 1, title: item.name, width: width, animated: animated,
+                                               opensMenuOnHold: true,
+                                               onSelect: { destination = .library(item) }) {
+                            MediaCard(item: item, imageURL: televisionPoster(item), presentation: .artworkOnly,
+                                      artworkSize: CGSize(width: width, height: width * 1.5))
+                        }
+                        .mediaContextMenu(for: item) { destination = .library($0) }
+                    }
+                }
+                .id(selectedPopularity)
+                .focusSectionCompat()
+            }
+        }
+    }
+
+    private func televisionSuggestions(_ items: [JellyfinItem]) -> some View {
+        let posterWidth = metrics.posterSize.width * 2.05
+        let posterSize = CGSize(width: posterWidth, height: posterWidth * 1.5)
+        return VStack(alignment: .leading, spacing: 12) {
+            MediaRowHeading(
+                title: Text(MobileSearchLibrarySection.unwatched.title),
+                subtitle: "search.mobile.watchNext.subtitle",
+                action: { destination = .librarySection(.unwatched) }
+            )
+            .padding(.leading, leadingInset)
+            .padding(.trailing, metrics.rowInset)
+
+            RowScrollView(leading: leadingInset, trailing: metrics.rowInset, vertical: metrics.rowVerticalPadding) {
+                LazyHStack(spacing: metrics.itemSpacing) {
+                    ForEach(items, id: \.originKey) { item in
+                        let open = { destination = .library(item) }
+                        FocusableCard(opensMenuOnHold: true, action: open, exposesButtonSemantics: true) { isFocused in
+                            MediaCard(
+                                item: item,
+                                imageURL: dependencies.jellyfinImageService.posterURL(
+                                    for: item, maxWidth: Int((posterSize.width * metrics.screenScale).rounded(.up))
+                                ),
+                                isFocused: isFocused, presentation: .artworkOnly, artworkSize: posterSize
+                            )
+                            .overlay(alignment: .bottom) {
+                                televisionSuggestionCaption(item)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        .accessibilityLabel(Text(verbatim: item.name))
+                        .mediaContextMenu(for: item) { destination = .library($0) }
+                    }
+                }
+            }
+            .focusSectionCompat()
+        }
+    }
+
+    private func televisionSuggestionCaption(_ item: JellyfinItem) -> some View {
+        let metadata = [item.productionYear.map(String.init), item.displayGenres.first,
+                        item.runTimeTicks.map(\.ticksToDurationDisplay)].compactMap { $0 }.joined(separator: " · ")
+        return VStack(spacing: 8) {
+            Text(verbatim: item.name).font(.title3.bold()).lineLimit(2)
+            if !metadata.isEmpty { Text(verbatim: metadata).font(.caption) }
+            if let overview = item.overview, !overview.isEmpty {
+                Text(verbatim: overview).font(.caption).foregroundStyle(.white.opacity(0.82)).lineLimit(2)
+            }
+        }
+        .foregroundStyle(.white)
+        .multilineTextAlignment(.center)
+        .padding(.horizontal, 22)
+        .padding(.top, 70)
+        .padding(.bottom, 30)
+        .frame(maxWidth: .infinity)
+        .background(.linearGradient(colors: [.clear, .black.opacity(0.95)], startPoint: .top, endPoint: .bottom))
+        .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: 16, bottomTrailingRadius: 16))
     }
 
     private func televisionShelf(_ section: MobileSearchLibrarySection, items: [JellyfinItem],
@@ -425,10 +643,97 @@ struct SearchView: View {
         )
     }
 
-    private func televisionGenres(_ genres: [JellyfinGenre]) -> some View {
-        TagRow(title: "search.mobile.genres", tags: genres.map { TagCardData(genre: $0, backdropURL: nil) }) {
-            destination = .librarySection(.genre($0.genre))
+    private func televisionPoster(_ item: JellyfinItem) -> URL? {
+        dependencies.jellyfinImageService.posterURL(for: item)
+    }
+
+    private func televisionResults(library: [JellyfinItem], catalog: [SeerrMedia], people: [PersonSearchHit],
+                                   genres: [JellyfinGenre], isSearching: Bool) -> some View {
+        let width = metrics.posterSize.width * dependencies.appearancePreferences.cardScale
+        let size = CGSize(width: width, height: width * 1.5)
+        let columns = [GridItem(.adaptive(minimum: width, maximum: width), spacing: metrics.itemSpacing, alignment: .top)]
+        return LazyVStack(alignment: .leading, spacing: 20) {
+            if !genres.isEmpty {
+                RowScrollView(leading: 0, trailing: 0, vertical: metrics.rowVerticalPadding) {
+                    HStack(spacing: 16) {
+                        ForEach(genres) { genre in
+                            Button { destination = .librarySection(.genre(genre)) } label: {
+                                Text(verbatim: genre.name)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                            }
+                            .buttonStyle(.glass)
+                        }
+                    }
+                }
+                .focusSectionCompat()
+            }
+
+            if !library.isEmpty || !catalog.isEmpty {
+                LazyVGrid(columns: columns, alignment: .leading, spacing: 26) {
+                    ForEach(library, id: \.originKey) { item in
+                        televisionResultCard(title: item.name, opensMenuOnHold: true,
+                                             action: { destination = .library(item) }) { isFocused in
+                            MediaCard(item: item, imageURL: televisionPoster(item), isFocused: isFocused,
+                                      presentation: .artworkOnly, artworkSize: size)
+                        }
+                        .mediaContextMenu(for: item) { destination = .library($0) }
+                    }
+                    ForEach(catalog, id: \.stableKey) { media in
+                        televisionResultCard(title: media.displayTitle, action: { destination = .catalog(media) }) { isFocused in
+                            SeerrMediaCard(media: media, isFocused: isFocused,
+                                           presentation: .artworkOnly, artworkWidth: width)
+                        }
+                    }
+                }
+                .focusSectionCompat()
+            }
+
+            if !people.isEmpty {
+                Text("search.section.people").font(.headline).accessibilityAddTraits(.isHeader)
+                ForEach(people) { person in
+                    Button {
+                        destination = .person(PersonRoute(tmdbID: person.tmdbID, jellyfinPersonID: person.person?.id,
+                                                          name: person.name))
+                    } label: {
+                        HStack(spacing: 16) {
+                            Label(person.name, systemImage: "person.crop.circle")
+                            Spacer(minLength: 12)
+                            Image(systemName: "chevron.forward").foregroundStyle(.secondary).accessibilityHidden(true)
+                        }
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 12)
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(GhostTileButtonStyle(cornerRadius: 16))
+                }
+            }
+
+            if isSearching {
+                ProgressView().frame(maxWidth: .infinity).padding(.vertical, 20)
+            }
         }
+        .padding(.leading, leadingInset)
+        .padding(.trailing, metrics.rowInset)
+        .padding(.vertical, 22)
+    }
+
+    private func televisionResultCard<Artwork: View>(title: String, opensMenuOnHold: Bool = false,
+                                                      action: @escaping () -> Void,
+                                                      @ViewBuilder artwork: @escaping (Bool) -> Artwork) -> some View {
+        FocusableCard(opensMenuOnHold: opensMenuOnHold, action: action, exposesButtonSemantics: true) { isFocused in
+            VStack(alignment: .leading, spacing: 8) {
+                artwork(isFocused)
+                Text(verbatim: title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .accessibilityHidden(true)
+            }
+        }
+        .accessibilityLabel(Text(verbatim: title))
     }
 
     private func loadTelevisionShelves(_ profile: ProfileKey) async {
@@ -438,13 +743,20 @@ struct SearchView: View {
         let library = dependencies.jellyfinLibraryService
         let client = dependencies.jellyfinClient
         let token = client.accessToken
-        async let unwatched = try? library.getItems(userID: profile.userID,
+        func sessionIsCurrent() -> Bool {
+            !Task.isCancelled && appState.profileKey == profile && client.accessToken == token
+        }
+
+        guard sessionIsCurrent() else { return }
+        let unwatchedItems = try? await library.getItems(userID: profile.userID,
             query: MobileSearchLibrarySection.unwatched.query(limit: 10, includesDescription: true)).items
-        async let recent = try? library.getItems(userID: profile.userID,
-            query: MobileSearchLibrarySection.newReleases.query(limit: 14, includesDescription: true)).items
-        async let genreSource = try? library.getGenreCatalogSource(userID: profile.userID)
-        let (unwatchedItems, recentItems, genreItems) = await (unwatched, recent, genreSource)
-        guard !Task.isCancelled, appState.profileKey == profile, client.accessToken == token else { return }
+        guard sessionIsCurrent() else { return }
+        let recentItems = try? await library.getItems(userID: profile.userID,
+            query: MobileSearchLibrarySection.newReleases.query(limit: MobileBrowse.posterPreviewLimit,
+                                                               includesDescription: true)).items
+        guard sessionIsCurrent() else { return }
+        let genreItems = try? await library.getGenreCatalogSource(userID: profile.userID)
+        guard sessionIsCurrent() else { return }
         guard unwatchedItems != nil || recentItems != nil || genreItems != nil else { return }
         let genres = genreItems.map { FilterCache.shared.prepareGenreCatalog($0, identity: identity) }
             ?? FilterCache.shared.genreCatalog(identity: identity) ?? []
@@ -452,6 +764,63 @@ struct SearchView: View {
         televisionShelves = TelevisionShelves(profile: profile, loadedAt: .now,
             unwatched: unwatchedItems ?? previous?.unwatched ?? [],
             newReleases: recentItems ?? previous?.newReleases ?? [], genres: genres)
+    }
+
+    private func loadTelevisionPopularity(_ profile: ProfileKey) async {
+        let client = dependencies.jellyfinClient
+        let token = client.accessToken
+        let identity = CacheIdentity(serverID: profile.serverID, userID: profile.userID)
+        func sessionIsCurrent() -> Bool {
+            !Task.isCancelled && appState.profileKey == profile && client.accessToken == token
+        }
+
+        if currentPopularity == nil, let cached = await Self.cachedPopularity(identity: identity), sessionIsCurrent() {
+            televisionPopularity = TelevisionPopularity(profile: profile, loadedAt: cached.fetchedAt, items: cached.items)
+        }
+        guard sessionIsCurrent() else { return }
+        if let feed = currentPopularity {
+            let interval = feed.items == nil ? HomeViewModel.refreshStaleSeconds
+                : FilterCache.SearchShelf.monthlyPopular.refreshInterval
+            guard Date.now.timeIntervalSince(feed.loadedAt) >= interval else { return }
+        }
+
+        let cache = FilterCache.shared
+        let reporting = JellyfinPlaybackReporting(client: client)
+        let feed: TelevisionPopularity
+        do {
+            let items = try await reporting.monthlyPopularTitles(for: profile, isCurrent: sessionIsCurrent)
+            guard sessionIsCurrent() else { return }
+            cache.setSearchShelf(.init(fetchedAt: .now, items: items), shelf: .monthlyPopular, identity: identity)
+            feed = TelevisionPopularity(profile: profile, loadedAt: .now, items: items)
+        } catch is CancellationError {
+            return
+        } catch let error as APIError where error.isUnauthorized || error.isNotFound {
+            guard sessionIsCurrent() else { return }
+            cache.removeSearchShelf(.monthlyPopular, identity: identity)
+            feed = TelevisionPopularity(profile: profile, loadedAt: .now, items: nil,
+                unavailableMessage: error.isUnauthorized ? "search.mobile.popular.administrator"
+                    : "search.mobile.popular.playbackReportingRequired")
+        } catch {
+            guard sessionIsCurrent(), currentPopularity?.items == nil else { return }
+            feed = TelevisionPopularity(profile: profile, loadedAt: .now, items: nil,
+                                        unavailableMessage: "search.mobile.popular.unavailable")
+        }
+        televisionPopularity = feed
+    }
+
+    @concurrent private static func cachedPopularity(identity: CacheIdentity) async -> FilterCache.SearchShelfEntry? {
+        let entry = FilterCache.shared.searchShelf(.monthlyPopular, identity: identity)
+        return entry?.canDisplay() == true ? entry : nil
+    }
+
+    private func loadTelevisionPremieres(_ identity: PremiereIdentity) async {
+        guard loadedPremieres != identity || televisionPremieres.isEmpty else { return }
+        let premieres = await MobileSearchPremiere.upcoming(using: dependencies.seerrDiscoverService) {
+            premiereIdentity == identity
+        }
+        guard !Task.isCancelled, premiereIdentity == identity else { return }
+        televisionPremieres = premieres
+        loadedPremieres = identity
     }
     #endif
 

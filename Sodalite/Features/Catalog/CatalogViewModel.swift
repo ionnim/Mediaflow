@@ -77,7 +77,7 @@ final class CatalogViewModel {
     private let cacheIdentity: CacheIdentity?
     private let requiresRequesterMatch: Bool
 
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     func mobileProviders(isStudio: Bool) -> [CatalogProvider] {
         let providers = isStudio ? CatalogProviders.studios : CatalogProviders.networks
         let hidden = isStudio ? hiddenStudioIDs : hiddenNetworkIDs
@@ -238,7 +238,7 @@ final class CatalogViewModel {
     }
     #endif
 
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     func genrePosters(for filter: CatalogFilter) async -> [String] {
         await Self.genrePosters(for: filter, discoverService: discoverService, cacheIdentity: cacheIdentity)
     }

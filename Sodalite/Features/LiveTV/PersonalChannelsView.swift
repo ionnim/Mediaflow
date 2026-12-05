@@ -21,6 +21,9 @@ struct PersonalChannelsView: View {
 
     @Environment(\.appState) private var appState
     @Environment(\.horizontalSizeClass) private var sizeClass
+    #if os(tvOS)
+    @Environment(\.shellPaysLeadingInset) private var shellPaysLeading
+    #endif
     @State private var settings = false
     @State private var selected: LibraryChannel?
 
@@ -64,10 +67,17 @@ struct PersonalChannelsView: View {
                     }
                 }
             }
+            #if os(tvOS)
+            .padding(.leading, LayoutMetrics.tv.rowLeading(shellPaysLeading: shellPaysLeading) + 12)
+            .padding(.trailing, LayoutMetrics.tv.rowInset + 12)
+            #else
             .padding(.horizontal, sizeClass == .compact ? 16 : 60)
+            #endif
             .padding(.top, usesStackedHeader || sizeClass == .compact ? 16 : 30)
             .padding(.bottom, sizeClass == .compact ? 16 : 30)
+            #if !os(tvOS)
             .frame(maxWidth: 1300)
+            #endif
             .frame(maxWidth: .infinity)
         }
         .drivesShellBar()
@@ -109,6 +119,10 @@ struct PersonalChannelsView: View {
             heading
             settingsButton
         }
+        #if os(tvOS)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .focusSection()
+        #endif
     }
 
     private var heading: some View {

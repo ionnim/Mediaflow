@@ -315,35 +315,6 @@ private struct MobileCatalogShelf<Cards: View>: View {
     }
 }
 
-private struct MobileCatalogPoster: View {
-    let media: SeerrMedia
-    let width: CGFloat
-    var poster: URL? = nil
-    var showsRating = false
-    let onSelect: (SeerrMedia) -> Void
-
-    var body: some View {
-        Button { onSelect(media) } label: {
-            SeerrMediaCard(media: media, posterURL: poster, presentation: .artworkOnly, artworkWidth: width)
-                .overlay(alignment: .bottomLeading) {
-                    if showsRating, let rating = media.voteAverage, rating > 0 {
-                        Text(rating, format: .number.precision(.fractionLength(1)))
-                            .font(.title2.bold().monospacedDigit())
-                            .foregroundStyle(.white)
-                            .padding(9)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(.linearGradient(colors: [.clear, .black.opacity(0.85)],
-                                                        startPoint: .top, endPoint: .bottom))
-                            .clipShape(.rect(cornerRadius: MediaCardPresentation.artworkOnly.cornerRadius(for: .poster)))
-                            .accessibilityHidden(true)
-                    }
-                }
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(Text(verbatim: media.displayTitle))
-    }
-}
-
 private struct MobileCatalogSavedPoster: View {
     let media: SeerrMedia
     let width: CGFloat

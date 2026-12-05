@@ -337,7 +337,12 @@ struct PersonDetailView: View {
                             Text("person.biography")
                                 .font(.title3)
                                 .fontWeight(.semibold)
+                            #if os(tvOS)
+                            ExpandableTextBox(text: bio, showsMaterialBackground: false)
+                                .accessibilityIdentifier("person-detail.biography")
+                            #else
                             ExpandableTextBox(text: bio)
+                            #endif
                         }
                     }
                 }
@@ -363,6 +368,10 @@ struct PersonDetailView: View {
             Text(displayName(profile))
                 .font(.largeTitle)
                 .fontWeight(.bold)
+                #if os(tvOS)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("person-detail.heading")
+                #endif
 
             if let dept = profile?.knownForDepartment, !dept.isEmpty {
                 Text(verbatim: "\(String(localized: "person.knownFor", defaultValue: "Known for")): \(dept)")

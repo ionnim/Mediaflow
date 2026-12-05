@@ -24,7 +24,7 @@ final class HomeViewModel {
     /// The banner at the top of Home, in the profile's HomeHeroMode (see loadHero).
     var heroItems: [JellyfinItem] = []
     @ObservationIgnored var heroTask: Task<Void, Never>?
-    @ObservationIgnored var heroLoaded: HeroSelection?
+    var heroLoaded: HeroSelection?
     var isLoading = true
     /// Home's own verdict: the fan-out drained and not one row produced anything. Deliberately not
     /// a message. Home can only know THAT the load failed; WHY comes from
@@ -529,12 +529,8 @@ final class HomeViewModel {
                 group.addTask { [weak self] in await self?.fetch(entry) ?? .empty }
             }
             #if os(iOS) || os(tvOS)
-            if usesHomeHistory {
-                #if os(tvOS)
-                let enabled: [MobileHomeSection] = [.recentlyWatched, .recommendedMovies]
-                #else
-                let enabled = mobileHomeOptions.filter(\.isEnabled).map(\.section)
-                #endif
+            if surface == .mobileHome {
+                let enabled = Set(mobileHomeOptions.lazy.filter(\.isEnabled).map(\.section))
                 if enabled.contains(.recentlyWatched) {
                     group.addTask { [weak self] in
                         guard let watched = await self?.loadRecentlyWatched() else { return .empty }
@@ -583,13 +579,8 @@ final class HomeViewModel {
                     FilterCache.shared.setHomeFilterItems(
                         items, filterKey: Self.recommendationCacheKey, identity: feedIdentity
                     )
-                    #if os(tvOS)
-                    // A library service can omit recommendations and return an empty default.
-                    // Let the standard feed establish reachability in that case.
+                    // This optional endpoint can be supplied by a service's empty default.
                     if !items.isEmpty { serverAnswered() }
-                    #else
-                    serverAnswered()
-                    #endif
                 #endif
                 case .emptied(let id, let isTag):
                     if isTag {

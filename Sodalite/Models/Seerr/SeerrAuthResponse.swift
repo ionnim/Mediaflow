@@ -19,6 +19,7 @@ nonisolated struct SeerrPublicSettings: Decodable, Sendable {
     let mediaServerLogin: Bool?
     let mediaServerType: Int?
     let cacheImages: Bool?
+    var discoverRegion: String? = nil
 
     var imageCachingEnabled: Bool { cacheImages == true }
 

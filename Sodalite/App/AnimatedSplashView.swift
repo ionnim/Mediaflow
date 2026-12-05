@@ -1,19 +1,24 @@
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import AVFoundation
-import CoreHaptics
 import SwiftUI
 import UIKit
+#if os(iOS)
+import CoreHaptics
+#endif
 
 /// The approved 2.4-second intro, above the existing session-restoration flow.
 /// Playback is local, silent, and does not configure the media player's audio session.
-struct MobileSplashView: View {
+struct AnimatedSplashView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var scenePhase
     @State private var hasVideoFrame = false
 
     private func variant(for size: CGSize) -> String {
+        #if os(tvOS)
+        "iPadLandscape"
+        #else
         guard UIDevice.current.userInterfaceIdiom == .pad else { return "iPhone" }
         return size.width > size.height ? "iPadLandscape" : "iPadPortrait"
+        #endif
     }
 
     var body: some View {
@@ -29,7 +34,7 @@ struct MobileSplashView: View {
                     .clipped()
 
                 if let movieURL {
-                    SplashMovie(url: movieURL, scenePhase: scenePhase) { hasVideoFrame = true }
+                    SplashMovie(url: movieURL) { hasVideoFrame = true }
                         .frame(width: geometry.size.width, height: geometry.size.height)
 
                     // Match the system launch screen while the local decoder prepares the video.
@@ -46,8 +51,10 @@ struct MobileSplashView: View {
 
 private struct SplashMovie: UIViewRepresentable {
     let url: URL
-    let scenePhase: ScenePhase
     let onReady: @MainActor () -> Void
+    #if os(iOS)
+    @Environment(\.scenePhase) private var scenePhase
+    #endif
 
     func makeUIView(context: Context) -> SplashMovieView {
         SplashMovieView(onReady: onReady)
@@ -55,7 +62,9 @@ private struct SplashMovie: UIViewRepresentable {
 
     func updateUIView(_ view: SplashMovieView, context: Context) {
         view.load(url)
+        #if os(iOS)
         view.setHapticsActive(scenePhase == .active)
+        #endif
     }
 
     static func dismantleUIView(_ view: SplashMovieView, coordinator: ()) {
@@ -70,8 +79,10 @@ private final class SplashMovieView: UIView {
     private var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
     private var loadedURL: URL?
     private var readinessObservation: NSKeyValueObservation?
+    #if os(iOS)
     private var splashHaptics: SplashHaptics?
     private var didPrepareHaptics = false
+    #endif
 
     init(onReady: @escaping @MainActor () -> Void) {
         super.init(frame: .zero)
@@ -109,6 +120,7 @@ private final class SplashMovieView: UIView {
         player.play()
     }
 
+    #if os(iOS)
     func setHapticsActive(_ active: Bool) {
         guard active else {
             splashHaptics?.stop()
@@ -119,15 +131,19 @@ private final class SplashMovieView: UIView {
         didPrepareHaptics = true
         splashHaptics = SplashHaptics(video: player, layer: playerLayer)
     }
+    #endif
 
     func stop() {
+        #if os(iOS)
         setHapticsActive(false)
+        #endif
         readinessObservation = nil
         player.pause()
         player.replaceCurrentItem(with: nil)
     }
 }
 
+#if os(iOS)
 /// One short haptic pattern driven by the local intro's playback position.
 private final class SplashHaptics {
     private static let firstCue = 0.20
@@ -234,4 +250,5 @@ private final class SplashHaptics {
         return try CHHapticPattern(events: [sweep, settle], parameterCurves: [intensity])
     }
 }
+#endif
 #endif

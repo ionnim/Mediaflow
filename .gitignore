@@ -39,5 +39,6 @@ AGENTS.md
 # Share the fork's root instructions across Mediaflow checkouts.
 !/AGENTS.md
 
-# Per-Mac Apple signing settings for the iOS Debug build.
+# Per-Mac Apple signing settings for development devices.
 /SupportingFiles/Mediaflow-iOS-Local.xcconfig
+/SupportingFiles/Mediaflow-tvOS-Local.xcconfig

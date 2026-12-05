@@ -6,6 +6,20 @@ import Testing
 
 @MainActor
 struct AssistantModelStoreTests {
+    @Test func diagnosticsAreOffByDefaultAndPersistWithoutChangingModelRevision() throws {
+        let fixture = try Fixture(models: [])
+        defer { fixture.cleanUp() }
+        let store = fixture.store()
+        let revision = store.revision
+        #expect(!store.showsSearchDiagnostics)
+        store.showsSearchDiagnostics = true
+        #expect(store.revision == revision)
+        let restored = fixture.store()
+        #expect(restored.showsSearchDiagnostics)
+        restored.showsSearchDiagnostics = false
+        #expect(!fixture.store().showsSearchDiagnostics)
+    }
+
     @Test func downloadsThenSwitchesAndDeletesModels() async throws {
         let fixture = try Fixture(models: [.qwen, .embedding])
         defer { fixture.cleanUp() }
@@ -85,13 +99,42 @@ struct AssistantModelStoreTests {
 
     @Test func catalogIncludesExactRequestedVariants() {
         let models = AssistantModel.allCases
-        #expect(models.count == 8)
-        #expect(Set(models.map { $0.asset.downloadURL }).count == 8)
+        #expect(models.count == 9)
+        #expect(Set(models.map { $0.asset.downloadURL }).count == 9)
         #expect(models.allSatisfy { $0.asset.sha256.count == 64 && $0.asset.bytes > 0 })
         #expect(AssistantModel.qwen.asset.format == "Q5_K_M")
         #expect(AssistantModel.vikhr.asset.format == "Q5_K_M")
         #expect(AssistantModel.empero.asset.format == "Q4_K_M")
         #expect(AssistantModel.bonsai.asset.format == "Q2_0")
+        #expect(AssistantModel.harrier.asset.bytes == 299_746_688)
+    }
+
+    @Test func harrierIsAnOptInSelectionIndependentOfRecommendations() async throws {
+        let fixture = try Fixture(models: [.bonsai, .harrier])
+        defer { fixture.cleanUp() }
+        let store = fixture.store()
+        store.selectIndex(.harrier)
+        #expect(store.selectedIndex == nil)
+        store.download(.bonsai)
+        await wait(for: .installed, model: .bonsai, store: store)
+        store.select(.bonsai)
+        store.download(.harrier)
+        await wait(for: .installed, model: .harrier, store: store)
+        #expect(store.selectedIndex == nil)
+        store.select(.harrier)
+        store.selectIndex(.bonsai)
+        #expect(store.selected == .bonsai)
+        #expect(store.selectedIndex == nil)
+        store.selectIndex(.harrier)
+        let restored = fixture.store()
+        #expect(restored.selectedIndex == .harrier)
+        #expect(restored.selected == .bonsai)
+        restored.selectIndex(nil)
+        #expect(restored.installedURL(for: .harrier) != nil)
+        restored.selectIndex(.harrier)
+        try restored.remove(.harrier)
+        #expect(restored.selectedIndex == nil)
+        #expect(restored.selected == .bonsai)
     }
 
     private func wait(for expected: AssistantModelStore.Status, model: AssistantModel, store: AssistantModelStore) async {

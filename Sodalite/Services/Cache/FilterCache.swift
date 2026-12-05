@@ -237,11 +237,10 @@ nonisolated final class FilterCache: @unchecked Sendable {
     }
 
     struct ReviewRatingsEntry: Codable, Sendable {
-        static let refreshInterval: TimeInterval = 600
         let fetchedAt: Date
         var ratings: [JellyfinEnhancedPersonalRating]?
 
-        var isFresh: Bool { Date.now.timeIntervalSince(fetchedAt) < Self.refreshInterval }
+        var isFresh: Bool { Date.now.timeIntervalSince(fetchedAt) < 600 }
         var canDisplay: Bool { Date.now.timeIntervalSince(fetchedAt) < 7 * 86_400 }
     }
 
@@ -255,13 +254,7 @@ nonisolated final class FilterCache: @unchecked Sendable {
 
     struct ActivityReviewsEntry: Codable, Sendable {
         let reviews: [JellyfinEnhancedActivityReview]
-        var needsRefresh: Bool
-        var fetchedAt: Date? = nil
-
-        var isFresh: Bool {
-            guard !needsRefresh, let fetchedAt else { return false }
-            return Date.now.timeIntervalSince(fetchedAt) < ReviewRatingsEntry.refreshInterval
-        }
+        let fetchedAt: Date?
     }
 
     func activityReviews(identity: CacheIdentity) -> ActivityReviewsEntry? {

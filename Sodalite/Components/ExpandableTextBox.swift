@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ExpandableTextBox: View {
     let text: String
+    var showsMaterialBackground = true
     /// Sodalite#50. nil keeps the component exactly as it was for callers with nothing to spoil.
     var spoilerItem: JellyfinItem?
     /// tvOS: where focus goes when the viewer moves up out of the box (see onFocusMoveUp). Detail
@@ -36,15 +37,17 @@ struct ExpandableTextBox: View {
             // Sodalite#50: only the text is veiled, the material and the focus stroke stay sharp.
             .spoilerVeil(isHidden: isSpoilerHidden, style: .text)
             .padding(20)
-            .background(
-                // Material base (not a faint white tint) so body text keeps contrast over bright full-bleed artwork (Sodalite#15).
-                ZStack {
-                    RoundedRectangle(cornerRadius: 16)
-                        .fill(.ultraThinMaterial)
-                    RoundedRectangle(cornerRadius: 16)
-                        .fill(isFocused ? Color.Theme.focusFill : .clear)
+            .background {
+                if showsMaterialBackground {
+                    // Material keeps body text legible over full-bleed artwork (Sodalite#15).
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 16)
+                            .fill(.ultraThinMaterial)
+                        RoundedRectangle(cornerRadius: 16)
+                            .fill(isFocused ? Color.Theme.focusFill : .clear)
+                    }
                 }
-            )
+            }
             .focusStroke(cornerRadius: 16, isFocused: isFocused)
             .focusResponse(.inline, isFocused: isFocused)
             .focusableSurface()

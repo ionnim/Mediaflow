@@ -273,7 +273,7 @@ final class PlayerViewModel {
     var activeSpeedIndex: Int = 2
 
     var visibleSpeedIndex: Int? {
-        #if os(iOS) || os(tvOS)
+        #if os(iOS)
         if isHoldingDoubleSpeed { return nil }
         #endif
         guard Self.speedOptions.indices.contains(activeSpeedIndex),
@@ -1405,7 +1405,7 @@ final class PlayerViewModel {
     func startPlayback() async {
         // A launch cancelled before it ran (stop, remove or zap in the same turn) must not undo that stop.
         guard !Task.isCancelled else { return }
-        #if os(iOS) || os(tvOS)
+        #if os(iOS)
         endDoubleSpeedHold()
         #endif
         sessionGeneration += 1
@@ -1939,7 +1939,7 @@ final class PlayerViewModel {
     /// opt into a 90s timeout so the position write survives a slow origin.
     func stopPlayback() {
         guard !didStopPlayback else { return }
-        #if os(iOS) || os(tvOS)
+        #if os(iOS)
         endDoubleSpeedHold()
         #endif
         didStopPlayback = true
@@ -3800,7 +3800,7 @@ final class PlayerViewModel {
     func selectSpeed(index: Int) {
         let clamped = max(0, min(Self.speedOptions.count - 1, index))
         activeSpeedIndex = clamped
-        #if os(iOS) || os(tvOS)
+        #if os(iOS)
         if isHoldingDoubleSpeed { return }
         #endif
         player.setRate(Self.speedOptions[clamped])
@@ -4318,7 +4318,7 @@ final class PlayerViewModel {
         }
     }
 
-    #if os(iOS) || os(tvOS)
+    #if os(iOS)
     private(set) var isHoldingDoubleSpeed = false
 
     func beginDoubleSpeedHold() {

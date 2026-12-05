@@ -17,10 +17,11 @@ struct TopBarShell<Content: View>: View {
     @ViewBuilder let content: (ShellTab) -> Content
 
     @FocusState private var focus: TopBarFocus?
+    @Environment(\.appState) private var appState
     @Environment(\.resetFocus) private var resetFocus
     /// Mirrors the focus, so the Menu policy and the bar's offset can ask where it is without reading
     /// `@FocusState` mid-update.
-    @State private var focusIsInBar = false
+    @State private var barFocus: TopBarFocus?
     @Namespace private var shellFocus
     /// Tabs whose page exists. A page is built on its first visit, the way `TabView` built it.
     @State private var builtTabs: Set<ShellTab> = []
@@ -42,9 +43,14 @@ struct TopBarShell<Content: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var selectedHidesChrome: Bool { chromeHidden[selectedTab] ?? false }
+    private var focusIsInBar: Bool { barFocus != nil }
+    private var showsProfileButton: Bool {
+        (selectedTab == .home || selectedTab == .catalog) && appState.activeUser != nil
+    }
 
     private var exitOutcome: SidebarExitPolicy.Outcome {
-        SidebarExitPolicy.next(focusIsInRail: focusIsInBar, selectedTab: selectedTab)
+        // Back from the profile shortcut returns to the selected tab, as it does from the page.
+        SidebarExitPolicy.next(focusIsInRail: focusIsInBar && barFocus != .profile, selectedTab: selectedTab)
     }
 
     var body: some View {
@@ -81,7 +87,7 @@ struct TopBarShell<Content: View>: View {
             builtTabs.formIntersection(now)
         }
         .onChange(of: focus) { _, newValue in
-            focusIsInBar = newValue != nil
+            barFocus = newValue
             // Focus selects, as it did in the system bar.
             if case .item(let tab) = newValue, tab != selectedTab {
                 selectedTab = tab
@@ -113,6 +119,7 @@ struct TopBarShell<Content: View>: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             // The room the bar takes, which the page's ROOT claims (see `reservesShellBar`).
             .environment(\.shellBarInset, TopBarMetrics.contentInset)
+            .environment(\.shellProvidesProfileButton, true)
             .environment(\.shellBarScroll, ShellBarScroll(ride: ride, tab: tab))
             .environment(\.shellBarScrollToTop, scrollToTopRequests[tab] ?? 0)
             .environment(\.shellPageFocusRequest, pageFocusRequests[tab] ?? 0)
@@ -146,6 +153,7 @@ struct TopBarShell<Content: View>: View {
                 TopBarItem(
                     tab: tab,
                     isSelected: tab == selectedTab,
+                    showsTitle: tabs.count <= 8 && [.home, .mediaLibrary, .catalog, .liveTV, .search].contains(tab),
                     barIsFocused: focusIsInBar,
                     focus: $focus,
                     onClick: {
@@ -168,7 +176,19 @@ struct TopBarShell<Content: View>: View {
         // Screen-wide, like the system bar's frame: a focus section only catches a move whose path
         // crosses it, and an up-press from a card at the leading edge passes left of the capsule.
         .frame(maxWidth: .infinity)
+        .overlay(alignment: .trailing) {
+            if showsProfileButton {
+                TVProfileButton(topBarFocus: $focus)
+                    .padding(.trailing, 24)
+            }
+        }
         .focusSectionCompat()
+        .onMoveCommand { direction in
+            // Left/Right selects tabs as before. Up at the top row moves to its profile shortcut.
+            if direction == .up, focus == .item(selectedTab), showsProfileButton {
+                focus = .profile
+            }
+        }
     }
 }
 
@@ -234,6 +254,10 @@ extension EnvironmentValues {
     /// the page's root, and zeroed for everything inside it, so a pushed screen, a sheet or a cover
     /// never inherits it.
     @Entry var shellBarInset: CGFloat = 0
+    #if os(tvOS)
+    /// The top bar hosts the profile button for its pages. Sidebar pages keep their header button.
+    @Entry var shellProvidesProfileButton = false
+    #endif
     /// False while a kept tab page sits hidden behind the one on screen. Kept pages stay mounted,
     /// so anything that animates on a clock (the Home banner's dwell line) has to stop by itself:
     /// it otherwise drew every frame under the other tabs, about 7% of the main thread while idle

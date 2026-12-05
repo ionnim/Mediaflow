@@ -182,10 +182,10 @@ struct SeasonTabButtonStyle: ButtonStyle {
         // Asymmetric stroke: 50ms fade-in delay, 0 fade-out. A residual wrong-tab transition slipping past the onMoveCommand prime never shows the stroke, the 50ms window lets the DispatchQueue fallback land focus on the right tab first. 50ms is sub-perceptual.
         configuration.label
             // Not `.focusStroke`: this stroke carries its own asymmetric timing, which the shared
-            // modifier has no place for. The width is the same 3.
+            // modifier has no place for. It still uses the shared stroke style.
             .overlay(
                 RoundedRectangle(cornerRadius: 12)
-                    .strokeBorder(.tint, lineWidth: FocusStroke.width)
+                    .strokeBorder(FocusStroke.style, lineWidth: FocusStroke.width)
                     .opacity(isFocused ? 1 : 0)
                     .animation(
                         isFocused
@@ -407,7 +407,11 @@ struct EpisodeLandscapeCard: View {
     }
 
     private var strokeStyle: Color {
+        #if os(tvOS)
+        isFocused ? FocusStroke.artworkColor : .clear
+        #else
         isFocused ? appearanceTheme.palette.focus.color : .clear
+        #endif
     }
 
     private var strokeWidth: CGFloat { stroke.lineWidth }
@@ -540,7 +544,7 @@ enum EpisodeCardStroke: CaseIterable {
     var lineWidth: CGFloat {
         switch self {
         case .none: return 0
-        case .focused: return 4
+        case .focused: return MediaFocusRing<RoundedRectangle>.outset
         }
     }
 

@@ -108,6 +108,7 @@ struct MediaflowApp: App {
         #endif
 
         #if os(iOS)
+        dependencies.mobileAssistantSearch.registerBackground()
         // Register the background refresh that fires a local notification when new requests await approval.
         let deps = dependencies
         PendingRequestsBackgroundRefresh.register {
@@ -138,7 +139,7 @@ struct MediaflowApp: App {
 
         // Cloud sync: attach after the container is fully built, then register
         // for the silent CloudKit pushes that drive near-real-time propagation.
-        #if !MEDIAFLOW_IOS_LOCAL
+        #if !MEDIAFLOW_IOS_LOCAL && !MEDIAFLOW_TVOS_LOCAL
         dependencies.attachCloudSync()
         Task { @MainActor in
             #if canImport(UIKit)
@@ -257,6 +258,24 @@ struct MediaflowApp: App {
                 .onReceive(NotificationCenter.default.publisher(for: .cloudSyncDidApplyChanges)) { _ in
                     mirrorHiddenShowsToShelf()
                 }
+                #if os(iOS)
+                .onChange(of: appState.profileKey, initial: true) { _, profile in
+                    dependencies.mobileAssistantPreparation.synchronize(profile: profile)
+                    dependencies.mobileAssistantSearch.synchronize(profile: profile, modelRevision: AssistantModelStore.shared.revision)
+                }
+                .onChange(of: AssistantModelStore.shared.revision) { _, revision in
+                    dependencies.mobileAssistantSearch.synchronize(profile: appState.profileKey, modelRevision: revision)
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+                    dependencies.mobileAssistantSearch.willResignActive()
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+                    dependencies.mobileAssistantSearch.didEnterBackground()
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+                    dependencies.mobileAssistantSearch.didBecomeActive()
+                }
+                #endif
                 .onOpenURL { url in
                     handleDeepLink(url)
                 }

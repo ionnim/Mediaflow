@@ -30,11 +30,14 @@ struct LiveTVTabView: View {
     #endif
     #if os(iOS)
     @State private var isEditingGuideSearch = false
+    #elseif os(tvOS)
+    @FocusState private var sectionPickerFocused: Bool
     #endif
 
     @Environment(\.appState) private var appState
     @Environment(\.dependencies) private var dependencies
     @Environment(\.horizontalSizeClass) private var hSizeClass
+    @Environment(\.shellPaysLeadingInset) private var shellPaysLeading
     @Environment(\.scenePhase) private var scenePhase
     // Late-bound once the active user is known, then stable across re-renders (matches MusicHomeView);
     // an inline expression would hand State a fresh throwaway vm each render.
@@ -153,14 +156,19 @@ struct LiveTVTabView: View {
                 if appState.profileKey != nil {
                     mobilePlaceholder()
                 }
+                #elseif os(tvOS)
+                if appState.profileKey != nil { televisionPlaceholder() }
                 #endif
             }
         }
+        #if os(tvOS)
+        .defaultFocus($sectionPickerFocused, true)
+        #endif
         #if os(iOS)
         .onChange(of: isTabSelected) { _, selected in
             if !selected { isEditingGuideSearch = false }
         }
-        #else
+        #elseif os(macOS)
         .onChange(of: chosenServerID) { _, id in
             if id == nil, section == .recordings { section = .overview }
         }
@@ -330,7 +338,7 @@ struct LiveTVTabView: View {
         let schedule = library.schedule(for: current)
         guard let item = schedule.programs(at: .now, count: 1).first?.item else { return }
         let logoURL = PersonalChannelLogo.imageURL(for: current, using: dependencies.jellyfinImageService,
-                                                   serverID: library.profile.serverID)
+                                                   serverID: library.profile.serverID, forWatermark: true)
         let playback = LibraryChannelPlaybackContext(channel: current, schedule: schedule, logoURL: logoURL)
         libraryLaunch = LibraryLaunch(item: item, playback: playback, userID: library.profile.userID,
                                       service: dependencies.boundPlaybackService())
@@ -430,6 +438,8 @@ struct LiveTVTabView: View {
             }
             #if os(iOS)
             if section == .overview, guideModel == nil { mobilePlaceholder() }
+            #elseif os(tvOS)
+            if section == .overview, guideModel == nil { televisionPlaceholder() }
             #endif
 
             if section == .recordings, let recordingsModel {
@@ -441,6 +451,10 @@ struct LiveTVTabView: View {
             #if os(iOS)
             if section == .recordings, recordingsModel == nil {
                 mobilePlaceholder(recordingsUnavailable: chosenServerID == nil)
+            }
+            #elseif os(tvOS)
+            if section == .recordings, recordingsModel == nil {
+                televisionPlaceholder(recordingsUnavailable: chosenServerID == nil)
             }
             #endif
         }
@@ -527,6 +541,64 @@ struct LiveTVTabView: View {
         }
         .scrollEdgeEffectHidden(true, for: .top)
     }
+    #elseif os(tvOS)
+    private func televisionPlaceholder(recordingsUnavailable: Bool = false) -> some View {
+        Group {
+            if recordingsUnavailable {
+                ContentUnavailableView("livetv.recordings.unavailable", systemImage: "record.circle")
+            } else {
+                ProgressView()
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var headerRow: some View {
+        let metrics = LayoutMetrics.current(hSizeClass)
+        return HStack(spacing: 24) {
+            Menu {
+                ForEach(LiveTVSection.allCases, id: \.self) { option in
+                    Button {
+                        section = option
+                    } label: {
+                        if option == section {
+                            Label(option.title, systemImage: "checkmark")
+                        } else {
+                            Text(option.title)
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 12) {
+                    Text(section.title).font(.largeTitle.bold())
+                    Image(systemName: "chevron.down")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+            }
+            .menuOrder(.fixed)
+            .buttonStyle(GhostTileButtonStyle(cornerRadius: 16))
+            .disabled(chromeFocusSuppressed)
+            .focused($sectionPickerFocused)
+            .accessibilityIdentifier("liveTV.sectionPicker")
+
+            Spacer(minLength: 0)
+            if section != .personal, LiveTVSwitcher.isVisible(capable: capableServerIDs), let source {
+                ServerChip(name: source.serverName, tint: tint, isFocusable: !chromeFocusSuppressed) {
+                    guard !isWatching else { return }
+                    isServerPickerPresented = true
+                }
+            }
+        }
+        .padding(.leading, metrics.rowLeading(shellPaysLeading: shellPaysLeading))
+        .padding(.trailing, metrics.rowInset)
+        .focusSection()
+    }
+
     #else
     /// Native segmented control, matching the Catalog tab's bar for consistency. It replaced custom
     /// pills that existed because a segmented control was suspected of fighting the EPG's custom focus
@@ -535,14 +607,8 @@ struct LiveTVTabView: View {
     private var sectionPicker: some View {
         Picker("", selection: $section) {
             Text(LiveTVSection.personal.title).tag(LiveTVSection.personal)
-            #if os(tvOS)
-            Text(LiveTVSection.channels.title).tag(LiveTVSection.channels)
-            Text(LiveTVSection.guide.title).tag(LiveTVSection.guide)
-            Text(LiveTVSection.overview.title).tag(LiveTVSection.overview)
-            #else
             Text(LiveTVSection.overview.title).tag(LiveTVSection.overview)
             Text(LiveTVSection.guide.title).tag(LiveTVSection.guide)
-            #endif
             if chosenServerID != nil {
                 Text(LiveTVSection.recordings.title).tag(LiveTVSection.recordings)
             }

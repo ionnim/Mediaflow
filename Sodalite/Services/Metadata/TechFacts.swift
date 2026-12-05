@@ -37,6 +37,53 @@ struct TechFacts: Equatable {
         }
     }
 
+    struct MovieReleases: Sendable {
+        let releases: SeerrReleases?
+        let region: String
+        let fallbackPremiere: String?
+
+        var rows: [Row] {
+            let theatrical = release(for: .theatrical)
+            let digital = release(for: .digital)
+            let physical = release(for: .physical)
+            var rows: [Row] = []
+            if let theatrical {
+                rows.append(Row(id: "premiere", label: .key("catalog.title.theatricalRelease"), value: display(theatrical)))
+            } else if let fallbackPremiere, fallbackPremiere != digital?.date, fallbackPremiere != physical?.date {
+                rows.append(Row(id: "premiere", label: .key("detail.tech.premiere"), value: fallbackPremiere))
+            }
+            if let digital {
+                rows.append(Row(id: "digital", label: .key("catalog.title.digitalRelease"), value: display(digital)))
+            }
+            if let physical {
+                rows.append(Row(id: "physical", label: .key("catalog.title.physicalRelease"), value: display(physical)))
+            }
+            return rows
+        }
+
+        private struct RegionalRelease {
+            let date: String
+            let region: String
+        }
+
+        private func release(for distribution: SeerrReleases.Distribution) -> RegionalRelease? {
+            guard let releases else { return nil }
+            // A country with a theatrical date can still lack digital or physical dates.
+            for country in region == "US" ? [region] : [region, "US"] {
+                if let date = releases.dates(for: distribution, in: country).lazy.compactMap(TechFacts.premiereText).first {
+                    return RegionalRelease(date: date, region: country)
+                }
+            }
+            return nil
+        }
+
+        private func display(_ release: RegionalRelease) -> String {
+            guard release.region != region else { return release.date }
+            let country = Locale.current.localizedString(forRegionCode: release.region) ?? release.region
+            return "\(release.date) · \(country)"
+        }
+    }
+
     let sections: [Section]
 
     /// The one-line caption for the bottom of the page, after Infuse: filename, size, video codec,

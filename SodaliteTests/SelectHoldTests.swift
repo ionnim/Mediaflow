@@ -11,39 +11,36 @@ struct SelectHoldTests {
     @Test func aHoldOverAnExternalSubtitleDeletesIt() {
         // rows: [.off, .track(3), .track(7)], and 7 is the external one
         #expect(PlayerHostController.selectHold(dropdown: .subtitle(highlighted: 2), rows: rows,
-                                                externalStreamIndices: [7])
+                                                externalStreamIndices: [7], ignoresPlaybackHold: true)
                 == .deleteSubtitle(streamIndex: 7))
     }
 
-    @Test func aHoldWithNoMenuOpenIsAClick() {
-        #expect(PlayerHostController.selectHold(dropdown: .none, rows: rows, externalStreamIndices: [7])
-                == .click)
+    @Test func aHoldDuringPlaybackWithoutAnotherActionIsIgnored() {
+        #expect(PlayerHostController.selectHold(dropdown: .none, rows: rows,
+                                                externalStreamIndices: [7], ignoresPlaybackHold: true) == .ignore)
+    }
+
+    @Test func aHoldWithNoMenuCanStillConfirmAPendingScrub() {
+        #expect(PlayerHostController.selectHold(dropdown: .none, rows: rows,
+                                                externalStreamIndices: [7], ignoresPlaybackHold: false) == .click)
     }
 
     @Test func aHoldOverAnEmbeddedTrackOrOffIsAClick() {
         #expect(PlayerHostController.selectHold(dropdown: .subtitle(highlighted: 1), rows: rows,
-                                                externalStreamIndices: [7]) == .click)
+                                                externalStreamIndices: [7], ignoresPlaybackHold: false) == .click)
         #expect(PlayerHostController.selectHold(dropdown: .subtitle(highlighted: 0), rows: rows,
-                                                externalStreamIndices: [7]) == .click)
+                                                externalStreamIndices: [7], ignoresPlaybackHold: false) == .click)
     }
 
-    @Test func aHoldInAnotherMenuIsAClick() {
+    @Test func aHoldInAnAudioOrSpeedMenuIsAClick() {
         #expect(PlayerHostController.selectHold(dropdown: .audio(highlighted: 2), rows: rows,
-                                                externalStreamIndices: [7]) == .click)
+                                                externalStreamIndices: [7], ignoresPlaybackHold: true) == .click)
+        #expect(PlayerHostController.selectHold(dropdown: .speed(highlighted: 2), rows: rows,
+                                                externalStreamIndices: [7], ignoresPlaybackHold: true) == .click)
     }
 
     @Test func aStaleHighlightPastTheRowsIsAClick() {
         #expect(PlayerHostController.selectHold(dropdown: .subtitle(highlighted: 9), rows: rows,
-                                                externalStreamIndices: [7]) == .click)
-    }
-
-    @Test func onlyAnUnobstructedTransportCanAccelerate() {
-        #expect(PlayerHostController.selectHold(dropdown: .none, rows: rows, externalStreamIndices: [7],
-                                                allowsDoubleSpeed: true) == .doubleSpeed)
-        #expect(PlayerHostController.selectHold(dropdown: .speed(highlighted: 2), rows: rows,
-                                                externalStreamIndices: [7], allowsDoubleSpeed: true) == .click)
-        #expect(PlayerHostController.selectHold(dropdown: .subtitle(highlighted: 2), rows: rows,
-                                                externalStreamIndices: [7], allowsDoubleSpeed: true)
-                == .deleteSubtitle(streamIndex: 7))
+                                                externalStreamIndices: [7], ignoresPlaybackHold: false) == .click)
     }
 }

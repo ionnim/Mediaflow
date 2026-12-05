@@ -93,75 +93,6 @@ struct MobileSettingsAction: View {
     }
 }
 
-enum MobileSettingsPage: Hashable {
-    case account, profiles, appearance, shelves, assistant, library, tabs, parental, administration
-    case playback, subtitles, playerControls, downloads, storage
-    case servers, seerr, cloud
-    case statistics, changelog, licenses, diagnostics
-
-    var title: LocalizedStringResource {
-        switch self {
-        case .account: "settings.mobile.profile.mine"
-        case .profiles: "settings.mobile.profile.manage"
-        case .appearance: "settings.appearance.title"
-        case .shelves: "settings.mobile.home.title"
-        case .assistant: "settings.assistant.title"
-        case .library: "settings.mobile.library.customize"
-        case .tabs: "settings.tabs.title"
-        case .parental: "settings.parental.title"
-        case .administration: "settings.mobile.administration"
-        case .playback: "settings.playback.title"
-        case .subtitles: "player.subtitles"
-        case .playerControls: "settings.playerControls.title"
-        case .downloads: "settings.downloads.title"
-        case .storage: "settings.mobile.storage"
-        case .servers: "multiServer.settings.entry.title"
-        case .seerr: "settings.seerr.title"
-        case .cloud: "settings.cloudSync.title"
-        case .statistics: "settings.stats.title"
-        case .changelog: "settings.changelog.title"
-        case .licenses: "settings.licenses.title"
-        case .diagnostics: "settings.log.title"
-        }
-    }
-
-    var icon: (symbol: String, tint: Color) {
-        switch self {
-        case .account: ("person.crop.circle", .blue)
-        case .profiles: ("person.2.fill", .blue)
-        case .appearance: ("sun.max.fill", .orange)
-        case .shelves: ("square.grid.2x2.fill", .blue)
-        case .assistant: ("sparkles", .purple)
-        case .library: ("rectangle.stack.fill", .blue)
-        case .tabs: ("rectangle.3.group.fill", .indigo)
-        case .parental: ("lock.shield.fill", .red)
-        case .administration: ("shield.lefthalf.filled", .red)
-        case .playback: ("play.circle.fill", .purple)
-        case .subtitles: ("captions.bubble.fill", .cyan)
-        case .playerControls: ("slider.horizontal.3", .purple)
-        case .downloads: ("arrow.down.circle.fill", .indigo)
-        case .storage: ("internaldrive.fill", .gray)
-        case .servers: ("server.rack", .teal)
-        case .seerr: ("tray.and.arrow.down.fill", .orange)
-        case .cloud: ("icloud.fill", .blue)
-        case .statistics: ("chart.bar.xaxis", .teal)
-        case .changelog: ("sparkles", .blue)
-        case .licenses: ("doc.text.fill", .gray)
-        case .diagnostics: ("stethoscope", .gray)
-        }
-    }
-
-    func pinReason(dependencies: DependencyContainer) -> PINReason? {
-        if self == .parental { return dependencies.isGuardianPINSet() ? .openParentalSettings : nil }
-        guard dependencies.parentalGateRequiredForSessionAction() else { return nil }
-        switch self {
-        case .profiles, .tabs, .seerr, .administration: return .openParentalSettings
-        case .servers, .cloud: return .serverManagement
-        default: return nil
-        }
-    }
-}
-
 struct MobileSettingsRoot: View {
     let onClose: (() -> Void)?
     let onLogout: () -> Void
@@ -203,10 +134,7 @@ struct MobileSettingsRoot: View {
                         section(groups[index].title, pages: groups[index].pages)
                     }
                 } else {
-                    let pages = ([MobileSettingsPage.account, .profiles] + groups.flatMap(\.pages)).filter { page in
-                        String(localized: page.title).localizedStandardContains(search)
-                            || (page == .account && name.localizedStandardContains(search))
-                    }
+                    let pages = MobileSettingsPage.matches(search, accountName: name, canManageRequests: canManageRequests)
                     if pages.isEmpty {
                         ContentUnavailableView.search(text: search)
                     } else {
@@ -230,7 +158,7 @@ struct MobileSettingsRoot: View {
         }
         .toolbar(.hidden, for: .navigationBar)
         .navigationDestination(item: $selectedPage) { page in
-            pageContent(page)
+            page.destination { account }
                 .toolbar(.visible, for: .navigationBar)
                 .toolbar {
                     if let onClose {
@@ -249,13 +177,7 @@ struct MobileSettingsRoot: View {
     }
 
     private var groups: [(title: LocalizedStringKey, pages: [MobileSettingsPage])] {
-        [
-            ("settings.mobile.personalization", [.appearance, .shelves, .assistant, .library, .tabs]
-                + (canManageRequests ? [.administration] : []) + [.parental]),
-            ("tab.settings", [.playback, .subtitles, .playerControls, .downloads, .storage]),
-            ("settings.mobile.services", [.servers, .seerr, .cloud]),
-            ("settings.mobile.about", [.statistics, .changelog, .licenses, .diagnostics])
-        ]
+        MobileSettingsPage.sections(canManageRequests: canManageRequests)
     }
 
     private var heading: some View {
@@ -371,33 +293,6 @@ struct MobileSettingsRoot: View {
             guard await dependencies.parentalGate.challenge(reason: reason), dependencies.isActiveProfile(profile)
             else { return }
             action()
-        }
-    }
-
-    @ViewBuilder
-    private func pageContent(_ page: MobileSettingsPage) -> some View {
-        switch page {
-        case .account: account
-        case .profiles: ProfileSettingsView()
-        case .appearance: AppearanceSettingsView()
-        case .shelves: HomeCustomizeView()
-        case .assistant: AssistantModelSettingsView()
-        case .library: HomeCustomizeView(librariesOnly: true)
-        case .tabs: TabVisibilitySettingsView()
-        case .parental: ParentalControlsSettingsView()
-        case .administration: RequestAdministrationSettingsView()
-        case .playback: PlaybackSettingsView()
-        case .subtitles: PlaybackSettingsView(subtitlesOnly: true)
-        case .playerControls: PlayerControlsSettingsView()
-        case .downloads: DownloadSettingsView()
-        case .storage: CachedDataView()
-        case .servers: ServerManagementView()
-        case .seerr: SeerrSettingsView()
-        case .cloud: CloudSyncSettingsView()
-        case .statistics: WatchStatsView()
-        case .changelog: ChangelogListView()
-        case .licenses: LicensesView()
-        case .diagnostics: DiagnosticLogView()
         }
     }
 

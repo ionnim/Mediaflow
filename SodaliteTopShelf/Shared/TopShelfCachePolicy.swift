@@ -8,7 +8,7 @@ enum TopShelfCachePolicy {
     #if os(macOS) || MEDIAFLOW_IOS_LOCAL
     nonisolated static let appGroup = "group.\(Bundle.main.bundleIdentifier ?? "de.superuser404.Sodalite")"
     #else
-    nonisolated static let appGroup = "group.de.superuser404.Sodalite"
+    nonisolated static let appGroup = "group.\(SharedSessionKeys.hostBundleIdentifier)"
     #endif
     nonisolated static let fileName = "topshelf-cache.json"
 

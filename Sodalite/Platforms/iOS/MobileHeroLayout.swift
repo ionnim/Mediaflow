@@ -13,6 +13,12 @@ struct MobileHeroLayout: DynamicProperty {
     static let detailsBottomInset: CGFloat = 52
     static let widePagerInset: CGFloat = 8
 
+    static var artworkShade: some View {
+        LinearGradient(stops: [.init(color: .clear, location: 0.3), .init(color: .black.opacity(0.8), location: 1)],
+                       startPoint: .top, endPoint: .bottom)
+            .allowsHitTesting(false)
+    }
+
     @ViewBuilder
     var bannerBox: some View {
         if isPortrait {
@@ -26,21 +32,6 @@ struct MobileHeroLayout: DynamicProperty {
                 }
                 .frame(maxWidth: .infinity)
         }
-    }
-
-    static var artworkShade: some View {
-        LinearGradient(
-            stops: [
-                .init(color: .black.opacity(0.42), location: 0),
-                .init(color: .clear, location: 0.30),
-                .init(color: .black.opacity(0.18), location: 0.56),
-                .init(color: .black.opacity(0.65), location: 1)
-            ],
-            startPoint: .top,
-            endPoint: .bottom
-        )
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
     }
 }
 

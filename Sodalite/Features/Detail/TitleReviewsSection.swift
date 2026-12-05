@@ -1,3 +1,4 @@
+#if os(iOS) || os(tvOS)
 import SwiftUI
 
 struct TitleReviewsSection: View {
@@ -41,7 +42,11 @@ struct TitleReviewsSection: View {
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())
             }
+            #if os(tvOS)
+            .buttonStyle(SectionHeadingButtonStyle())
+            #else
             .buttonStyle(.plain)
+            #endif
             .accessibilityAddTraits(.isHeader)
             .accessibilityIdentifier("mediaflow.title-reviews.open")
             .padding(.horizontal, inset)
@@ -54,16 +59,25 @@ struct TitleReviewsSection: View {
                         } label: {
                             TitleReviewCard(review: review, serverID: serverID, isPreview: true)
                         }
+                        #if os(tvOS)
+                        .buttonStyle(GhostTileButtonStyle(cornerRadius: 18))
+                        #else
                         .buttonStyle(.plain)
+                        #endif
                         .accessibilityIdentifier("mediaflow.title-reviews.preview")
                         .containerRelativeFrame(.horizontal) { width, _ in
+                            #if os(tvOS)
+                            min(630, max(1, width - (reviews.count > 1 ? 36 : 0)))
+                            #else
                             min(440, max(1, width - (reviews.count > 1 ? 34 : 0)))
+                            #endif
                         }
                     }
                 }
             }
             .contentMargins(.horizontal, inset, for: .scrollContent)
             .scrollIndicators(.hidden)
+            .focusSectionCompat()
         }
     }
 }
@@ -81,24 +95,16 @@ private struct TitleReviewsPage: View {
     private var inset: CGFloat { LayoutMetrics.current(sizeClass).rowInset }
 
     var body: some View {
+        #if os(tvOS)
+        MobileBrowsePage(title: Text("reviews.feed.title")) {
+            hero
+            reviewList
+        }
+        .accessibilityIdentifier("mediaflow.title-reviews.page")
+        #else
         ScrollView {
             hero
-
-            LazyVStack(alignment: .leading, spacing: 12) {
-                if let error = model.refreshError {
-                    Text(error).font(.callout).foregroundStyle(.secondary)
-                }
-                if model.visibleReviews.isEmpty {
-                    Text("reviews.feed.empty").foregroundStyle(.secondary)
-                }
-                ForEach(model.visibleReviews) { review in
-                    TitleReviewCard(review: review, serverID: model.serverID)
-                }
-            }
-            .frame(maxWidth: 680, alignment: .leading)
-            .padding(.horizontal, inset)
-            .padding(.vertical, 16)
-            .frame(maxWidth: .infinity)
+            reviewList
         }
         .background { pageBackground.ignoresSafeArea() }
         .navigationTitle("reviews.feed.title")
@@ -106,6 +112,31 @@ private struct TitleReviewsPage: View {
         .toolbar(.visible, for: .navigationBar)
         .tint(.primary)
         .refreshable { await model.refresh() }
+        #endif
+    }
+
+    private var reviewList: some View {
+        #if os(tvOS)
+        let contentWidth: CGFloat = 1100
+        #else
+        let contentWidth: CGFloat = 680
+        #endif
+        return LazyVStack(alignment: .leading, spacing: 12) {
+            if let error = model.refreshError {
+                Text(error).font(.callout).foregroundStyle(.secondary)
+            }
+            if model.visibleReviews.isEmpty {
+                Text("reviews.feed.empty").foregroundStyle(.secondary)
+            }
+            ForEach(model.visibleReviews) { review in
+                TitleReviewCard(review: review, serverID: model.serverID)
+            }
+        }
+        .frame(maxWidth: contentWidth, alignment: .leading)
+        .padding(.horizontal, inset)
+        .padding(.vertical, 16)
+        .frame(maxWidth: .infinity)
+        .focusSectionCompat()
     }
 
     private var hero: some View {
@@ -145,6 +176,9 @@ private struct TitleReviewCard: View {
     let review: JellyfinEnhancedReview
     let serverID: String
     var isPreview = false
+    #if os(tvOS)
+    @FocusState private var isFocused: Bool
+    #endif
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -158,10 +192,19 @@ private struct TitleReviewCard: View {
                     .truncationMode(.tail)
                     .accessibilityHidden(content.isEmpty)
             } else if !content.isEmpty {
-                Text(verbatim: content).font(.callout).textSelection(.enabled)
+                Text(verbatim: content).font(.callout)
+                    #if os(iOS)
+                    .textSelection(.enabled)
+                    #endif
             }
         }
         .reviewCardSurface()
+        #if os(tvOS)
+        .focusStroke(cornerRadius: 18, isFocused: isFocused)
+        .focusResponse(.row, isFocused: isFocused)
+        .focusableSurface(!isPreview)
+        .focused($isFocused)
+        #endif
     }
 }
 
@@ -250,3 +293,4 @@ extension View {
             }
     }
 }
+#endif

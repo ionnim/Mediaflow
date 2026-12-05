@@ -12,22 +12,16 @@ struct CatalogMyRequestsView: View {
     var offersAdministrativeQueue = false
     var opensLibraryDetail = false
     @State private var selectedMedia: SeerrMedia?
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     @State private var showsAllRequests = false
     #endif
 
     var body: some View {
         Group {
-            #if os(iOS)
+            #if os(iOS) || os(tvOS)
             if showsArtworkGrid {
                 mobileContent
                     .mobileLoadingTransition(viewModel.isLoadingRequests && viewModel.myRequests.isEmpty)
-            } else {
-                classicContent
-            }
-            #elseif os(tvOS)
-            if showsArtworkGrid, !viewModel.myRequests.isEmpty {
-                televisionRequestGrid
             } else {
                 classicContent
             }
@@ -39,16 +33,21 @@ struct CatalogMyRequestsView: View {
         .detailCover(item: $selectedMedia) { media in
             CatalogDetailView(media: media, opensLibraryDetail: opensLibraryDetail)
         }
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         .navigationDestination(isPresented: $showsAllRequests) {
             CatalogAllRequestsView(viewModel: viewModel)
                 .navigationTitle("catalog.tab.allRequests")
+                #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
-            .detailCoverPush(hidesTabBar: false)
-            .task {
-                await viewModel.loadAllRequests()
-                await viewModel.refreshAllRequestsCounts()
-            }
+                .detailCoverPush(hidesTabBar: false)
+                #else
+                .hidesShellTabBar()
+                .themedNavigationDestination()
+                #endif
+                .task {
+                    await viewModel.loadAllRequests()
+                    await viewModel.refreshAllRequestsCounts()
+                }
         }
         #endif
     }
@@ -73,7 +72,7 @@ struct CatalogMyRequestsView: View {
         }
     }
 
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     @ViewBuilder
     private var mobileContent: some View {
         let title = Text(artworkTitle)
@@ -85,45 +84,6 @@ struct CatalogMyRequestsView: View {
         } else {
             MobileHomeRequestsGrid(viewModel: viewModel, title: title, action: action, onSelect: handleSelect)
         }
-    }
-    #endif
-
-    #if os(tvOS)
-    private var televisionRequestGrid: some View {
-        let posterWidth = metrics.posterSize.width
-        return ScrollView {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: posterWidth), spacing: metrics.gridSpacing)],
-                      spacing: metrics.gridSpacing) {
-                ForEach(Array(viewModel.myRequests.enumerated()), id: \.element.id) { index, request in
-                    FocusableCard(action: { handleSelect(request) }, exposesButtonSemantics: true) { isFocused in
-                        televisionRequestCard(request, width: posterWidth, isFocused: isFocused)
-                    }
-                    .onAppear {
-                        if index >= viewModel.myRequests.count - 5 {
-                            Task { await viewModel.loadMoreMyRequests() }
-                        }
-                    }
-                }
-            }
-            .padding(.horizontal, metrics.gridInset)
-            .padding(.vertical, 36)
-        }
-        .drivesShellBar()
-    }
-
-    private func televisionRequestCard(_ request: SeerrRequest, width: CGFloat, isFocused: Bool) -> some View {
-        let media = SeerrMedia.stub(tmdbID: request.media?.tmdbId ?? request.id, mediaType: request.type,
-                                    title: viewModel.title(for: request))
-        let poster = viewModel.posterURL(for: request, using: dependencies.seerrImageURLs)
-        return VStack(alignment: .leading, spacing: 8) {
-            SeerrMediaCard(media: media, isFocused: isFocused, posterURL: poster, presentation: .artworkOnly,
-                           artworkWidth: width)
-                .overlay(alignment: .bottomLeading) { SeerrEffectiveRequestBadge(request: request).padding(10) }
-            Text(verbatim: media.displayTitle.isEmpty ? String(localized: "catalog.request.loadingTitle") : media.displayTitle)
-                .font(.caption.weight(.medium))
-                .lineLimit(1)
-        }
-        .frame(width: width, alignment: .leading)
     }
     #endif
 

@@ -6,7 +6,7 @@ nonisolated struct TopShelfAPI: Sendable {
 
     private static let deviceID: String = {
         // Stable per-extension device id (App Group UserDefaults, distinct from the main app's) so shelf refreshes don't fill Jellyfin's session list with one-off rows.
-        let defaults = UserDefaults(suiteName: "group.de.superuser404.Sodalite")
+        let defaults = UserDefaults(suiteName: TopShelfCachePolicy.appGroup)
         let key = "topShelf.deviceID"
         if let existing = defaults?.string(forKey: key) { return existing }
         let new = UUID().uuidString
