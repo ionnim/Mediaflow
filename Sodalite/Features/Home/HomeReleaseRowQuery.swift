@@ -23,8 +23,9 @@ enum HomeReleaseRowQuery {
 
     /// Episodes, not series: the caller folds them onto their parent series. `limit` is expected to
     /// over-fetch, because several episodes of one show collapse into a single tile.
-    static func episodes(now: Date, limit: Int) -> ItemQuery {
+    static func episodes(parentID: String, now: Date, limit: Int) -> ItemQuery {
         ItemQuery(
+            parentID: parentID,
             includeItemTypes: [.episode],
             sortBy: "PremiereDate",
             sortOrder: "Descending",

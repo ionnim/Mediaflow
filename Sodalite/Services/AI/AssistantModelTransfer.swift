@@ -1,5 +1,10 @@
+#if os(iOS) || os(tvOS)
 import Foundation
 import MediaflowAI
+
+nonisolated func assistantModelSize(_ bytes: Int64) -> String {
+    ByteCountFormatter.string(fromByteCount: bytes, countStyle: .decimal)
+}
 
 nonisolated struct AssistantModelDownloadProgress: Equatable, Sendable {
     var receivedBytes: Int64 = 0
@@ -54,6 +59,7 @@ nonisolated final class AssistantModelTransfer: NSObject, URLSessionDownloadDele
         case progress(AssistantTransferTag, AssistantModelDownloadProgress)
         case staged(AssistantTransferTag, URL)
         case failed(AssistantTransferTag, resume: Data?)
+        case mirrorUnavailable(AssistantTransferTag)
         case backgroundEventsFinished
     }
 
@@ -72,7 +78,7 @@ nonisolated final class AssistantModelTransfer: NSObject, URLSessionDownloadDele
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         guard let tag = AssistantTransferTag(downloadTask.taskDescription) else { return }
         guard let status = (downloadTask.response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) else {
-            continuation.yield(.failed(tag, resume: nil))
+            continuation.yield(isMirror(downloadTask) ? .mirrorUnavailable(tag) : .failed(tag, resume: nil))
             return
         }
         // The system unlinks its temporary URL as soon as the callback returns.
@@ -106,10 +112,21 @@ nonisolated final class AssistantModelTransfer: NSObject, URLSessionDownloadDele
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
         lastProgress.removeValue(forKey: task.taskIdentifier)
         guard let error, let tag = AssistantTransferTag(task.taskDescription) else { return }
-        continuation.yield(.failed(tag, resume: (error as NSError).userInfo[NSURLSessionDownloadTaskResumeData] as? Data))
+        let resume = (error as NSError).userInfo[NSURLSessionDownloadTaskResumeData] as? Data
+        if resume == nil && isMirror(task) && (error as NSError).code != NSURLErrorCancelled {
+            continuation.yield(.mirrorUnavailable(tag))
+        } else {
+            continuation.yield(.failed(tag, resume: resume))
+        }
+    }
+
+    private func isMirror(_ task: URLSessionTask) -> Bool {
+        task.originalRequest?.value(forHTTPHeaderField: "Authorization")?.hasPrefix("Bearer ") == true
     }
 
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
         continuation.yield(.backgroundEventsFinished)
     }
 }
+
+#endif

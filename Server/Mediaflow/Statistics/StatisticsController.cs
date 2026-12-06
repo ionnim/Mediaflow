@@ -1,0 +1,270 @@
+using System.Security.Cryptography;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Caching.Memory;
+using JUser = Jellyfin.Database.Implementations.Entities.User;
+
+namespace Mediaflow.Plugin.Statistics;
+
+[ApiController, Authorize, Route("Mediaflow/v1/statistics")]
+[ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+public sealed class StatisticsController(PluginDatabase db, ViewerAccess access, StatisticsStore store, IMemoryCache cache) : ControllerBase
+{
+    private static readonly string Board = StatsSql.Read("Leaderboard");
+    private const string HistoryCandidates = "SELECT DISTINCT item FROM mf_sessions WHERE last_seen >= $from AND started < $until AND ($personal IS NULL OR viewer=$personal)";
+
+    [HttpGet("self/history")]
+    public IActionResult PersonalHistory(long? from = null, long? until = null, long? before = null) => History(false, false, from, until, before);
+
+    [HttpGet("admin/history"), Authorize(Policy = "RequiresElevation")]
+    public IActionResult ServerHistory(long? from = null, long? until = null, long? before = null) => History(true, false, from, until, before);
+
+    [HttpGet("admin/live"), Authorize(Policy = "RequiresElevation")]
+    public IActionResult Live() => History(true, true, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 30000, null, null);
+
+    private IActionResult History(bool admin, bool live, long? from, long? until, long? before)
+    {
+        return Scoped(admin, from, until, HistoryCandidates, (c, user, start, end, _) =>
+        {
+            var rows = Rows(c, """
+                SELECT s.id sessionId,viewer userId,s.item itemId,source,started startedUtcMs,last_seen lastObservedUtcMs,state,client,device_type platform,
+                  (SELECT coalesce(sum(min(finish,$until)-max(start,$from)),0) FROM mf_intervals i
+                   WHERE i.session=s.id AND finish>$from AND start<$until AND kind='active') activeMs,
+                  (SELECT coalesce(sum(min(finish,$until)-max(start,$from)),0) FROM mf_intervals i
+                   WHERE i.session=s.id AND finish>$from AND start<$until AND kind='unknown') unknownMs,
+                  e.position_ms positionMs,e.runtime_ms runtimeMs,e.method playbackMethod,e.source_id mediaSourceId,
+                  e.bitrate advertisedBitrate,e.bitrate_source bitrateSource,e.video sourceVideoCodec,e.audio selectedAudioCodec,
+                  e.audio_index selectedAudioIndex,e.transcode_reasons transcodeReasons,reported_complete serverPlayedToCompletion
+                FROM mf_sessions s JOIN mf_visible v ON v.item=s.item
+                LEFT JOIN mf_events e ON e.id=(SELECT max(id) FROM mf_events WHERE session=s.id)
+                WHERE ($personal IS NULL OR viewer=$personal) AND last_seen >= $from AND started < $until AND s.id < $before
+                  AND ($live=0 OR state IN ('playing','paused','observed'))
+                ORDER BY s.id DESC LIMIT 101
+                """, ("personal", admin ? null : user.Id.ToString("N")), ("from", start), ("until", end),
+                ("before", before ?? long.MaxValue), ("live", live));
+            var hasMore = rows.Count == 101;
+            if (hasMore) rows.RemoveAt(100);
+            return Ok(new { rows, nextBefore = hasMore ? rows[^1]["sessionId"] : null });
+        });
+    }
+
+    [HttpGet("self/history/{sessionId:long}/coverage")]
+    public IActionResult Coverage(long sessionId) => SessionCoverage(false, sessionId);
+
+    [HttpGet("admin/history/{sessionId:long}/coverage"), Authorize(Policy = "RequiresElevation")]
+    public IActionResult ServerCoverage(long sessionId) => SessionCoverage(true, sessionId);
+
+    private IActionResult SessionCoverage(bool admin, long id)
+    {
+        var viewer = access.Current(User);
+        if (viewer == null || (admin && !ViewerAccess.IsAdmin(viewer))) return Forbid();
+        using var c = db.Open();
+        var session = Rows(c, """
+            SELECT item FROM mf_sessions WHERE id=$id AND ($viewer IS NULL OR viewer=$viewer)
+            """, ("id", id), ("viewer", admin ? null : viewer.Id.ToString("N"))).SingleOrDefault();
+        if (session == null || !access.VisibleIds(viewer, [Guid.Parse((string)session["item"]!)]).Any()) return NotFound();
+        var coverage = Rows(c, """
+            WITH ranges AS (
+                SELECT e.source_id mediaSourceId,e.runtime_ms runtimeMs,i.position_start a,i.position_end b
+                FROM mf_intervals i JOIN mf_events e ON i.event=e.id
+                WHERE i.session=$id AND i.position_end IS NOT NULL AND e.runtime_ms>0
+            ), overlapping AS (
+                SELECT *,max(b) OVER (PARTITION BY mediaSourceId,runtimeMs ORDER BY a,b
+                    ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) prev FROM ranges
+            ), totals AS (
+                SELECT mediaSourceId,runtimeMs,sum(max(0,b-max(a,coalesce(prev,a)))) observedPositionMs
+                FROM overlapping GROUP BY mediaSourceId,runtimeMs
+            ) SELECT mediaSourceId,runtimeMs,observedPositionMs,observedPositionMs*1.0/runtimeMs observedFraction
+              FROM totals
+            """, ("id", id));
+        return Ok(new { coverage, rule = "consistentPosition1x-v1", threshold = 0.9, playbackRate = (double?)null });
+    }
+
+    [HttpGet("self/leaderboard")]
+    public IActionResult Leaderboard(long? from = null, long? until = null)
+    {
+        var user = access.Current(User);
+        if (user == null) return Forbid();
+        // Limit arbitrary repeated queries. Permission filtering is always re-evaluated, including cached replies.
+        var budget = cache.GetOrCreate(("stats-rate", user.Id), e =>
+        {
+            e.AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(1);
+            return new int[1];
+        })!;
+        if (Interlocked.Increment(ref budget[0]) > 12) return StatusCode(429);
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        until ??= now - now % 60000 + 60000;
+        from ??= until - (long)TimeSpan.FromDays(7).TotalMilliseconds;
+        return Scoped(false, from, until, HistoryCandidates, (c, viewer, start, end, visibility) =>
+        {
+            var key = ("stats-board", viewer.Id, start, end, visibility);
+            var result = cache.GetOrCreate(key, e =>
+            {
+                e.AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(15);
+                var rows = Rows(c, Board, ("from", start), ("until", end), ("viewer", viewer.Id.ToString("N")));
+                foreach (var row in rows)
+                {
+                    if (Convert.ToInt32(row["own"]) == 1) row["isYou"] = true;
+                    row.Remove("own");
+                }
+                return new { fromUtcMs = start, untilUtcMs = end, coverage = "observedActiveIntervals", rows };
+            });
+            return Ok(result);
+        }, allParticipants: true);
+    }
+
+    [HttpGet("admin/summary"), Authorize(Policy = "RequiresElevation")]
+    public IActionResult Summary(long? from = null, long? until = null) => Totals(true, from, until);
+
+    [HttpGet("self/summary")]
+    public IActionResult PersonalSummary(long? from = null, long? until = null) => Totals(false, from, until);
+
+    private IActionResult Totals(bool admin, long? from, long? until)
+    {
+        return Scoped(admin, from, until, HistoryCandidates, (c, viewer, start, end, _) =>
+        {
+            (string, object?)[] args = [("from", start), ("until", end), ("personal", admin ? null : viewer.Id.ToString("N"))];
+            const string segments = """
+                WITH segments AS (
+                  SELECT max(i.start,$from) a,min(i.finish,$until) b, s.client,s.device_type,e.method,
+                         e.video,e.audio,e.bitrate,i.session,i.kind
+                  FROM mf_intervals i JOIN mf_sessions s ON i.session=s.id JOIN mf_visible v ON v.item=s.item
+                  JOIN mf_events e ON e.id=i.event
+                  WHERE i.finish>$from AND i.start<$until AND ($personal IS NULL OR s.viewer=$personal)
+                )
+                """;
+            var stream = Rows(c, segments + """
+                SELECT coalesce(sum(b-a) FILTER(WHERE kind='active'),0) activeStreamMs,
+                   coalesce(sum(b-a) FILTER(WHERE kind='unknown'),0) unknownGapMs,
+                   coalesce(sum(b-a) FILTER(WHERE kind='active' AND bitrate IS NOT NULL),0) bitrateCoveredMs,
+                   cast(sum((b-a)*bitrate/8000.0) FILTER(WHERE kind='active') AS INTEGER) estimatedBytes,
+                   sum((b-a)*1.0*bitrate) FILTER(WHERE kind='active') /
+                      sum(b-a) FILTER(WHERE kind='active' AND bitrate IS NOT NULL) weightedAdvertisedBps,
+                   max(bitrate) FILTER(WHERE kind='active') peakAdvertisedBps,NULL measuredBytes FROM segments
+                """, args).Single();
+            var concurrency = Rows(c, segments + """
+                , edges AS (SELECT a at,1 delta FROM segments WHERE kind='active' UNION ALL
+                            SELECT b,-1 FROM segments WHERE kind='active'),
+                  counts AS (SELECT at,sum(sum(delta)) OVER(ORDER BY at) n FROM edges GROUP BY at)
+                SELECT coalesce(max(n),0) peakConcurrentStreams FROM counts
+                """, args).Single();
+            var quality = Rows(c, segments + """
+                SELECT client,device_type platform,method,video sourceVideoCodec,audio selectedAudioCodec,
+                       count(DISTINCT session) sessions,sum(b-a) activeMs
+                FROM segments WHERE kind='active' GROUP BY client,device_type,method,video,audio
+                ORDER BY activeMs DESC LIMIT 100
+                """, args);
+            var activity = Rows(c, """
+                SELECT strftime('%Y-%m-%d',started / 1000,'unixepoch') utcDay,count(*) sessionStarts
+                FROM mf_sessions s JOIN mf_visible v ON v.item=s.item
+                WHERE started>=$from AND started<$until AND ($personal IS NULL OR viewer=$personal) GROUP BY utcDay ORDER BY utcDay
+                """, args);
+            return Ok(new { fromUtcMs = start, untilUtcMs = end, stream, concurrency, quality, activity, coverage = "observedIntervals" });
+        });
+    }
+
+    [HttpGet("admin/imported"), Authorize(Policy = "RequiresElevation")]
+    public IActionResult Imported(long? from = null, long? until = null, long? before = null, bool includeUndated = false)
+        => ImportedRows(true, from, until, before, includeUndated);
+
+    [HttpGet("self/imported")]
+    public IActionResult MyImported(long? from = null, long? until = null, long? before = null, bool includeUndated = false)
+        => ImportedRows(false, from, until, before, includeUndated);
+
+    private IActionResult ImportedRows(bool admin, long? from, long? until, long? before, bool includeUndated)
+    {
+        var period = includeUndated ? "(started_utc_ms IS NULL OR (started_utc_ms>=$from AND started_utc_ms<$until))"
+            : "(started_utc_ms>=$from AND started_utc_ms<$until)";
+        var predicate = period + " AND ($personal IS NULL OR viewer=$personal)";
+        return Scoped(admin, from, until, "SELECT DISTINCT item FROM mf_import_history WHERE " + predicate,
+            (c, viewer, start, end, _) => Ok(new { rows = Rows(c, """
+                SELECT h.rowid cursor,h.item itemId,viewer userId,source,started_raw sourceStart,stopped_raw sourceStop,
+                       started_utc_ms startedUtcMs,duration_ms reportedDurationMs,client,method
+                FROM mf_import_history h JOIN mf_visible v ON h.item=v.item WHERE
+                """ + predicate + " AND h.rowid<$before ORDER BY h.rowid DESC LIMIT 100",
+                ("personal", admin ? null : viewer.Id.ToString("N")), ("from", start), ("until", end), ("before", before ?? long.MaxValue)) }));
+    }
+
+    [HttpGet("admin/downloads"), Authorize(Policy = "RequiresElevation")]
+    public IActionResult Downloads(long? from = null, long? until = null, long? before = null)
+    {
+        return Scoped(true, from, until, "SELECT DISTINCT item FROM mf_downloads WHERE stamp >= $from AND stamp < $until",
+            (c, _, start, end, _) => Ok(new { rows = Rows(c, """
+                SELECT id,stamp observedUtcMs,viewer userId,d.item itemId,'request' stage,'UserDownloadingContent' source,
+                  NULL transferredBytes,NULL confirmedCompleted FROM mf_downloads d JOIN mf_visible v ON v.item=d.item
+                WHERE stamp >= $from AND stamp < $until AND id<$before ORDER BY id DESC LIMIT 100
+                """, ("from", start), ("until", end), ("before", before ?? long.MaxValue)) }));
+    }
+
+    [HttpGet("admin/library"), Authorize(Policy = "RequiresElevation")]
+    public IActionResult Library(long? from = null, long? until = null)
+    {
+        return Scoped(true, from, until, "SELECT DISTINCT item FROM mf_inventory WHERE snapshot >= $from AND snapshot < $until",
+            (c, _, start, end, _) => Ok(new { rows = Rows(c, """
+                WITH files AS (SELECT snapshot,file_key,max(bytes) bytes FROM mf_files f JOIN mf_visible v ON v.item=f.item
+                  WHERE snapshot >= $from AND snapshot < $until GROUP BY snapshot,file_key),
+                  totals AS (SELECT snapshot,count(*) versions,count(bytes) knownSizes,sum(bytes) knownBytes FROM files GROUP BY snapshot),
+                  counts AS (SELECT snapshot,count(*) n FROM mf_inventory i JOIN mf_visible v ON v.item=i.item
+                    WHERE snapshot >= $from AND snapshot < $until GROUP BY snapshot)
+                SELECT s.id capturedUtcMs,finished finishedUtcMs,capped,coalesce(n,0) items,coalesce(versions,0) fileVersions,
+                    coalesce(knownSizes,0) knownSizes,knownBytes FROM mf_snapshots s
+                LEFT JOIN counts c ON c.snapshot=s.id LEFT JOIN totals t ON t.snapshot=s.id
+                WHERE finished IS NOT NULL AND s.id >= $from AND s.id < $until ORDER BY s.id DESC LIMIT 100
+                """, ("from", start), ("until", end)) }));
+    }
+
+    private IActionResult Scoped(bool admin, long? from, long? until, string candidates,
+        Func<SqliteConnection, JUser, long, long, string, IActionResult> action, bool allParticipants = false)
+    {
+        _ = store;
+        var viewer = access.Current(User);
+        if (viewer == null || (admin && !ViewerAccess.IsAdmin(viewer))) return Forbid();
+        var end = until ?? (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 1);
+        var start = from ?? end - (long)TimeSpan.FromDays(7).TotalMilliseconds;
+        if (start < 0 || start >= end || end - start > (long)TimeSpan.FromDays(366).TotalMilliseconds)
+            return BadRequest();
+        using var c = db.Open();
+        // A temporary table is connection-local. Pooled connections must discard their previous viewer.
+        c.Execute("DROP TABLE IF EXISTS temp.mf_visible; CREATE TEMP TABLE mf_visible(item TEXT PRIMARY KEY)");
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        using var query = c.Command(candidates + " ORDER BY item", ("from", start), ("until", end),
+            ("personal", admin || allParticipants ? null : viewer.Id.ToString("N")));
+        using (var items = query.ExecuteReader())
+        {
+            var batch = new List<Guid>(128);
+            do
+            {
+                batch.Clear();
+                while (batch.Count < 128 && items.Read()) batch.Add(Guid.Parse(items.GetString(0)));
+                HttpContext.RequestAborted.ThrowIfCancellationRequested();
+                foreach (var id in access.VisibleIds(viewer, batch).Order())
+                {
+                    c.Execute("INSERT OR IGNORE INTO mf_visible VALUES($item)", ("item", id.ToString("N")));
+                    hash.AppendData(id.ToByteArray());
+                }
+            } while (batch.Count == 128);
+        }
+        return action(c, viewer, start, end, Convert.ToHexString(hash.GetHashAndReset()));
+    }
+
+    private static List<Dictionary<string, object?>> Rows(SqliteConnection c, string sql, params (string, object?)[] args)
+    {
+        using var command = c.Command(sql, args);
+        using var reader = command.ExecuteReader();
+        var rows = new List<Dictionary<string, object?>>();
+        while (reader.Read())
+        {
+            var row = new Dictionary<string, object?>();
+            for (int i = 0; i < reader.FieldCount; i++)
+            {
+                var name = reader.GetName(i);
+                var value = reader.IsDBNull(i) ? null : reader.GetValue(i);
+                if (value is long number && (name == "capped" || name == "serverPlayedToCompletion")) value = number != 0;
+                row.Add(name, value);
+            }
+            rows.Add(row);
+        }
+        return rows;
+    }
+}

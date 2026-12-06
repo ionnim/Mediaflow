@@ -1,5 +1,5 @@
 import SwiftUI
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import UIKit
 #endif
 
@@ -18,9 +18,23 @@ struct DetailMoreOverlay: View {
     @Binding var isPresented: Bool
 
     @Environment(\.horizontalSizeClass) private var sizeClass
-    @Environment(\.pageBackground) private var pageBackground
 
     var body: some View {
+        #if os(tvOS)
+        details
+            .background { Color.Theme.surfaceElevated.ignoresSafeArea() }
+            .environment(\.colorScheme, .dark)
+            .onExitCommand { isPresented = false }
+        #else
+        VStack(spacing: 0) {
+            DetailSheetHeader(title: "detail.moreDetails", onClose: { isPresented = false })
+            details
+        }
+        .presentationBackground(Material.detailSheet)
+        #endif
+    }
+
+    private var details: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 MoreDetailsBlock {
@@ -64,34 +78,39 @@ struct DetailMoreOverlay: View {
             .frame(maxWidth: 980, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
-        #if !os(tvOS)
-        .safeAreaInset(edge: .top, spacing: 0) {
-            Text("detail.moreDetails")
-                .font(.headline)
-                .frame(maxWidth: .infinity, minHeight: 52)
-                .overlay(alignment: .trailing) {
-                    Button { isPresented = false } label: {
-                        Image(systemName: "xmark")
-                            .font(.headline)
-                            .frame(width: 44, height: 44)
-                            .glassEffect(.regular.interactive(), in: .circle)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(Text("common.close"))
-                    .padding(.trailing, 16)
-                }
-                .background(.regularMaterial)
-        }
-        #endif
-        #if os(iOS)
-        .background { pageBackground.ignoresSafeArea() }
-        #else
-        .background { Color(white: 0.105).ignoresSafeArea() }
-        .environment(\.colorScheme, .dark)
-        #endif
-        .onExitCommandCompat { isPresented = false }
+        .scrollBounceBehavior(.basedOnSize)
     }
 }
+
+#if !os(tvOS)
+struct DetailSheetHeader: View {
+    let title: LocalizedStringKey
+    let onClose: () -> Void
+
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    var body: some View {
+        Text(title)
+            .font(.headline)
+            .accessibilityAddTraits(.isHeader)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .padding(.horizontal, 52)
+            .overlay(alignment: .trailing) {
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                        .frame(width: 44, height: 44)
+                        .glassEffect(.regular.interactive(), in: .circle)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text("common.close"))
+            }
+            .padding(.horizontal, LayoutMetrics.current(sizeClass).rowInset)
+            .padding(.top, 16)
+    }
+}
+#endif
 
 struct TitleDetailAbout: View {
     let title: String
@@ -139,8 +158,11 @@ struct TitleDetailAbout: View {
             }
 
             if !facts.sections.isEmpty {
-                TitleDetailFacts(sections: facts.sections, prefersTelevisionColumns: true)
+                TitleDetailFacts(sections: facts.sections, isInline: true)
                     .padding(.horizontal, metrics.rowInset)
+                    #if os(tvOS)
+                    .background(ReadOnlyFactsScroll().allowsHitTesting(false))
+                    #endif
             }
         }
     }
@@ -280,7 +302,7 @@ struct TitleDetailAbout: View {
 
 struct TitleDetailFacts: View {
     let sections: [TechFacts.Section]
-    var prefersTelevisionColumns = false
+    var isInline = false
 
     #if os(iOS)
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -311,7 +333,7 @@ struct TitleDetailFacts: View {
     #if os(iOS) || os(tvOS)
     private var showsColumns: Bool {
         #if os(tvOS)
-        prefersTelevisionColumns
+        isInline
         #else
         UIDevice.current.userInterfaceIdiom == .pad && !dynamicTypeSize.isAccessibilitySize
         #endif
@@ -367,7 +389,7 @@ struct TitleDetailFacts: View {
     private func joinValues(_ rows: [TechFacts.Row]) -> String { rows.map(\.value).joined(separator: " · ") }
 
     private func block<Content: View>(_ title: LocalizedStringKey, @ViewBuilder rows: @escaping () -> Content) -> some View {
-        MoreDetailsBlock {
+        MoreDetailsBlock(isFocusable: !isInline) {
             VStack(alignment: .leading, spacing: 12) {
                 Text(title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
                 rows()
@@ -385,13 +407,21 @@ struct TitleDetailFacts: View {
             } else {
                 label(row.label).font(.subheadline)
             }
-            if row.id == "audio" || row.id == "subtitles" {
+            if usesExpandableTracks && (row.id == "audio" || row.id == "subtitles") {
                 ExpandableTechnicalText(value: row.value)
             } else {
                 valueText(row.value)
             }
         }
         .accessibilityElement(children: .contain)
+    }
+
+    private var usesExpandableTracks: Bool {
+        #if os(tvOS)
+        !isInline
+        #else
+        true
+        #endif
     }
 
     private func valueText(_ value: String) -> some View {
@@ -445,6 +475,7 @@ private struct ExpandableTechnicalText: View {
 }
 
 private struct MoreDetailsBlock<Content: View>: View {
+    var isFocusable = true
     @ViewBuilder let content: () -> Content
     @FocusState private var isFocused: Bool
 
@@ -453,11 +484,61 @@ private struct MoreDetailsBlock<Content: View>: View {
         content()
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .background(isFocused ? Color.Theme.focusFill : .clear, in: .rect(cornerRadius: 14))
-            .focusableSurface()
+            .background(isFocusable && isFocused ? Color.Theme.focusFill : .clear, in: .rect(cornerRadius: 14))
+            .focusableSurface(isFocusable)
             .focused($isFocused)
         #else
         content()
         #endif
     }
 }
+
+#if os(tvOS)
+/// Scrolls the end of the page when the remote has no next focusable control.
+private struct ReadOnlyFactsScroll: UIViewRepresentable {
+    func makeUIView(context: Context) -> ScrollAnchor { ScrollAnchor() }
+    func updateUIView(_ uiView: ScrollAnchor, context: Context) {}
+
+    final class ScrollAnchor: UIView {
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            let notification = UIFocusSystem.movementDidFailNotification
+            NotificationCenter.default.removeObserver(self, name: notification, object: nil)
+            if window != nil {
+                NotificationCenter.default.addObserver(self, selector: #selector(scrollAfterFocusMoveFails),
+                                                       name: notification, object: nil)
+            }
+        }
+
+        @objc private func scrollAfterFocusMoveFails(_ notification: Notification) {
+            guard let context = notification.userInfo?[UIFocusSystem.focusUpdateContextUserInfoKey] as? UIFocusUpdateContext,
+                  let scrollView = enclosingScrollView else { return }
+            let movesDown = context.focusHeading.contains(.down)
+            guard movesDown || context.focusHeading.contains(.up) else { return }
+
+            var focusEnvironment: (any UIFocusEnvironment)? = context.previouslyFocusedItem
+            while let environment = focusEnvironment, environment !== scrollView {
+                focusEnvironment = environment.parentFocusEnvironment
+            }
+            guard focusEnvironment != nil else { return }
+
+            let viewport = scrollView.bounds
+            let factsTop = convert(bounds, to: scrollView).minY
+            let step = viewport.height * 0.65
+            guard movesDown ? viewport.maxY + step >= factsTop : viewport.minY >= factsTop else { return }
+
+            let top = -scrollView.adjustedContentInset.top
+            let bottom = max(top, scrollView.contentSize.height - viewport.height + scrollView.adjustedContentInset.bottom)
+            let target = min(bottom, max(top, viewport.minY + (movesDown ? step : -step)))
+            guard abs(target - viewport.minY) > 1 else { return }
+            scrollView.setContentOffset(CGPoint(x: viewport.minX, y: target), animated: !UIAccessibility.isReduceMotionEnabled)
+        }
+
+        private var enclosingScrollView: UIScrollView? {
+            var ancestor = superview
+            while let view = ancestor, !(view is UIScrollView) { ancestor = view.superview }
+            return ancestor as? UIScrollView
+        }
+    }
+}
+#endif

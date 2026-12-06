@@ -1,5 +1,5 @@
 import Foundation
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import MediaflowAI
 #endif
 
@@ -40,7 +40,7 @@ struct CacheFootprint: Equatable, Sendable {
 /// - Artwork, `sodalite-image-cache`. The decoded images in `ImageCache` ride along when clearing
 ///   but carry no figure: they are memory the next launch never sees, not something the device keeps.
 /// - Subtitle fonts, `ASSFontCache` under `Library/Caches/ass-fonts`. Summed over its files.
-/// - On iOS, the assistant's vector indexes, metadata snapshots, and inference state on disk.
+/// - On iOS and tvOS, the assistant's vector indexes, metadata snapshots, and inference state on disk.
 ///
 /// `CachedDataTests` walks the sources for every `URLCache(… diskPath:)` and fails if one is not
 /// named in this file. A cache added later and wired into neither would make both the figure and
@@ -55,16 +55,17 @@ extension DependencyContainer {
             artwork: ImageFetch.cacheDiskUsage,
             subtitleFonts: ASSFontCache.diskUsage()
         )
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         let assistant = MobileMovieLibraryIndex.shared
         footprint.assistantIndex = Self.assistantDiskUsage(assistant.directory, options: [.skipsSubdirectoryDescendants])
         footprint.assistantCaches = Self.assistantDiskUsage(assistant.catalogueDirectory)
+            + Self.assistantDiskUsage(assistant.matchesDirectory)
             + Self.assistantDiskUsage(AssistantInference.cacheDirectory)
         #endif
         return footprint
     }
 
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     nonisolated static func assistantDiskUsage(_ directory: URL, options: FileManager.DirectoryEnumerationOptions = []) -> Int {
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .fileSizeKey]
         guard let entries = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: Array(keys),

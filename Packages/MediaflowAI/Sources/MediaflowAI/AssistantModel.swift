@@ -5,6 +5,28 @@ public enum AssistantModel: String, CaseIterable, Codable, Identifiable, Sendabl
 
     public var id: String { rawValue }
 
+    public var hasRuntime: Bool {
+        switch asset.backend {
+        case .llama, .libraryIndex:
+            #if canImport(llama)
+            true
+            #else
+            false
+            #endif
+        case .liteRT, .embedding:
+            #if canImport(CLiteRTLM)
+            true
+            #else
+            false
+            #endif
+        }
+    }
+
+    public var supportsProfileCache: Bool {
+        if case .llama = asset.backend { return true }
+        return false
+    }
+
     public var asset: AssistantModelAsset {
         switch self {
         case .qwen:
@@ -73,7 +95,7 @@ public struct AssistantModelAsset: Sendable {
     let backend: Backend
     private let repository: String
     public let filename: String
-    private let revision: String
+    public let revision: String
     public let bytes: Int64
     public let sha256: String
 

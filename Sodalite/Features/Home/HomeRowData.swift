@@ -2,6 +2,7 @@ import SwiftUI
 
 enum HomeSection: Identifiable {
     case media(HomeRowData)
+    case watchlist
     case tags(HomeTagRowData)
     case discoverProviders
     case libraries([JellyfinLibrary])
@@ -9,6 +10,7 @@ enum HomeSection: Identifiable {
     var id: String {
         switch self {
         case .media(let data): data.id
+        case .watchlist: HomeRowType.watchlist.rawValue
         case .tags(let data): data.id
         case .discoverProviders: "discoverProviders"
         case .libraries: "myMedia"

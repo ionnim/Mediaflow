@@ -79,20 +79,31 @@ struct HomeCustomizeView: View {
         } else {
             mobileHomeSettings
         }
+        #elseif os(tvOS)
+        TVSettingsPage(title: Text(librariesOnly ? "settings.mobile.library.customize" : "settings.mobile.home.title")) {
+            Button("home.customize.resetDefaults", systemImage: "arrow.counterclockwise", action: restoreDefaults)
+                .buttonStyle(.glass)
+                .tint(.primary)
+                .foregroundStyle(.primary)
+            if movingID != nil || movingLibrary != nil {
+                Text("home.customize.moveTip").font(.subheadline).foregroundStyle(.secondary)
+            }
+            if librariesOnly {
+                TVSettingsGroup { collectionGroupingRow }
+                librarySection
+            } else {
+                televisionHomeSettings
+            }
+        }
+        .onExitCommandIfEnabled(movingID != nil || movingLibrary != nil) {
+            movingID = nil
+            movingLibrary = nil
+        }
         #else
         ScrollView {
             VStack(spacing: 28) {
                 header
-                #if os(tvOS)
-                if librariesOnly {
-                    collectionGroupingRow
-                    librarySection
-                } else {
-                    televisionHomeSettings
-                }
-                #else
                 homeSettings
-                #endif
             }
             .padding(.vertical, 40)
         }
@@ -241,7 +252,7 @@ struct HomeCustomizeView: View {
             ),
             label: { $0.localizedLabel }
         )
-        #if !os(iOS)
+        #if os(macOS)
         .padding(.horizontal, hInset)
         #endif
     }
@@ -260,6 +271,10 @@ struct HomeCustomizeView: View {
                 ForEach(heroLibraries, id: \.originKey, content: heroLibraryRow)
             } footer: {
                 Text("home.customize.carousel.libraries")
+            }
+            #elseif os(tvOS)
+            TVSettingsGroup("home.customize.heroLibraries.description", separatorLeading: 86) {
+                ForEach(heroLibraries, id: \.originKey, content: heroLibraryRow)
             }
             #else
             VStack(alignment: .leading, spacing: 6) {
@@ -304,6 +319,9 @@ struct HomeCustomizeView: View {
         }
         #if os(iOS)
         .mobileSettingsRow()
+        #elseif os(tvOS)
+        .padding(.trailing, 22)
+        .focusSection()
         #else
         .padding(.horizontal, hInset)
         #endif
@@ -349,7 +367,7 @@ struct HomeCustomizeView: View {
             ),
             labels: SettingsToggleRow.commonLabel
         )
-        #if !os(iOS)
+        #if os(macOS)
         .padding(.horizontal, hInset)
         #endif
     }
@@ -374,7 +392,7 @@ struct HomeCustomizeView: View {
             ),
             labels: SettingsToggleRow.commonLabel
         )
-        #if !os(iOS)
+        #if os(macOS)
         .padding(.horizontal, hInset)
         #endif
     }
@@ -401,7 +419,7 @@ struct HomeCustomizeView: View {
             ),
             label: { $0.localizedLabel }
         )
-        #if !os(iOS)
+        #if os(macOS)
         .padding(.horizontal, hInset)
         #endif
     }
@@ -516,25 +534,23 @@ struct HomeCustomizeView: View {
         let enabled = options.filter(\.isEnabled)
         let available = options.filter { !$0.isEnabled }
         return Group {
-            heroRow
+            TVSettingsGroup { heroRow }
             heroLibrarySection
-            if !enabled.contains(where: { $0.section == .row(.nextUp) }) {
-                mergeRowToggle
+            TVSettingsGroup {
+                if !enabled.contains(where: { $0.section == .row(.nextUp) }) {
+                    mergeRowToggle
+                }
+                rewatchRowToggle
             }
-            rewatchRowToggle
-            VStack(alignment: .leading, spacing: 6) {
-                if !enabled.isEmpty {
-                    Text("home.customize.mobile.enabled")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, hInset)
-                        .padding(.bottom, 4)
+            if !enabled.isEmpty {
+                TVSettingsGroup("home.customize.mobile.enabled", separatorLeading: 86) {
                     ForEach(enabled) { option in
                         televisionSectionRow(option) { selectSectionForMove(option, enabled: enabled) }
                     }
                 }
-                if !available.isEmpty {
-                    inactiveDivider
+            }
+            if !available.isEmpty {
+                TVSettingsGroup("home.customize.inactive", separatorLeading: 86) {
                     ForEach(available) { option in
                         televisionSectionRow(option) { setMobileRow(option.id, isEnabled: true) }
                     }
@@ -563,7 +579,8 @@ struct HomeCustomizeView: View {
                 setMobileRow(option.id, isEnabled: !option.isEnabled)
             }
         }
-        .padding(.horizontal, hInset)
+        .padding(.trailing, 22)
+        .focusSection()
     }
 
     private func selectSectionForMove(_ target: MobileHomeLayout.Option, enabled: [MobileHomeLayout.Option]) {
@@ -920,6 +937,23 @@ struct HomeCustomizeView: View {
                     Text("home.customize.inactive").textCase(nil)
                 }
             }
+            #elseif os(tvOS)
+            if !visibleLibraries.isEmpty {
+                TVSettingsGroup("home.myMedia", separatorLeading: 86) {
+                    ForEach(visibleLibraries, id: \.originKey) { library in
+                        libraryRow(library, isVisible: true) { handleLibraryTap(library) }
+                    }
+                }
+                Text("library.mobile.customize.libraries.subtitle")
+                    .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 22)
+            }
+            if !hiddenLibraries.isEmpty {
+                TVSettingsGroup("home.customize.inactive", separatorLeading: 86) {
+                    ForEach(hiddenLibraries, id: \.originKey) { library in
+                        libraryRow(library, isVisible: false) { toggleLibrary(library) }
+                    }
+                }
+            }
             #else
             VStack(alignment: .leading, spacing: 6) {
                 VStack(alignment: .leading, spacing: 8) {
@@ -980,6 +1014,9 @@ struct HomeCustomizeView: View {
         #if os(iOS)
         .mobileSettingsRow()
         .accessibilityIdentifier("settings.myMedia.\(library.originKey)")
+        #elseif os(tvOS)
+        .padding(.trailing, 22)
+        .focusSection()
         #else
         .padding(.horizontal, hInset)
         #endif
@@ -1132,6 +1169,9 @@ struct RowToggleButton: View {
     let action: () -> Void
 
     @Environment(\.horizontalSizeClass) private var hSizeClass
+    #if os(tvOS)
+    @Environment(\.usesGroupedTVSettingsTiles) private var usesGroupedTVSettingsTiles
+    #endif
     @FocusState private var focused: Bool
 
     private var isCompact: Bool { hSizeClass == .compact }
@@ -1147,7 +1187,24 @@ struct RowToggleButton: View {
         .accessibilityLabel(label)
         .fixedSize()
         .mobileSettingsSwitch()
+        #elseif os(tvOS)
+        if usesGroupedTVSettingsTiles {
+            Toggle(isOn: Binding(get: { isOn }, set: { value in
+                if value != isOn { action() }
+            })) {
+                label
+            }
+            .toggleStyle(TVSettingsSwitchStyle(showsLabel: false))
+            .accessibilityLabel(label)
+        } else {
+            chip
+        }
         #else
+        chip
+        #endif
+    }
+
+    private var chip: some View {
         HStack(spacing: 8) {
             Image(systemName: isOn ? "eye.fill" : "eye.slash")
                 .font(.body)
@@ -1171,7 +1228,6 @@ struct RowToggleButton: View {
         .focusableSurface()
         .focused($focused)
         .stableTap(isFocused: focused) { action() }
-        #endif
     }
 
     private var foreground: AnyShapeStyle {

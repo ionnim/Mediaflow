@@ -21,7 +21,7 @@ struct SeerrSettingsView: View {
 
     @State private var showSuccess = false
 
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     @State private var showEditURLs = false
     #endif
 
@@ -41,8 +41,8 @@ struct SeerrSettingsView: View {
         // Inline header only; floating tvOS nav-title sits behind scrolling content. Matches PlaybackSettingsView.
         .hidesNavigationBarChrome()
         .onAppear(perform: bootstrap)
-        #if os(iOS)
-        .sheet(isPresented: $showEditURLs) {
+        #if os(iOS) || os(tvOS)
+        .menuPresentation(isPresented: $showEditURLs, panel: .plain) {
             if let server = appState.activeSeerrServer {
                 DualURLEditSheet(
                     title: "multiServer.urls.title",
@@ -137,6 +137,42 @@ struct SeerrSettingsView: View {
                         .mobileSettingsRow()
                     } header: {
                         Text("settings.seerr.section.credentials").textCase(nil)
+                    }
+                }
+            }
+        }
+        #elseif os(tvOS)
+        TVSettingsPage(title: Text("settings.seerr.title")) {
+            if appState.isSeerrConnected {
+                TVSettingsGroup {
+                    connectedProfile.padding(22)
+                    myRequestsToggle
+                }
+                HStack(spacing: 18) {
+                    Button("multiServer.urls.edit", systemImage: "link.badge.plus") { showEditURLs = true }
+                    Button("settings.seerr.logout", systemImage: "rectangle.portrait.and.arrow.right") {
+                        Task { await logout() }
+                    }
+                }
+                .buttonStyle(.glass)
+                .tint(.primary)
+                .foregroundStyle(.primary)
+            } else {
+                TVSettingsGroup("settings.seerr.section.server") {
+                    if let discoveredServer {
+                        discoveredServerCard(server: discoveredServer)
+                    } else {
+                        serverEntry.padding(22)
+                    }
+                }
+                if discoveredServer != nil {
+                    TVSettingsGroup("settings.seerr.section.credentials") {
+                        if hasJellyfinUser && acceptsJellyfinLogin {
+                            SettingsToggleRow(icon: "person.crop.circle", title: "settings.seerr.useJellyfin",
+                                              subtitle: "settings.seerr.useJellyfin.subtitle",
+                                              value: Binding(get: { useJellyfinCredentials }, set: setJellyfinCredentials))
+                        }
+                        credentialFields.padding(22)
                     }
                 }
             }
@@ -239,7 +275,12 @@ struct SeerrSettingsView: View {
                 }
             }
             // Primary action of the step: prominent so it is not lost against the backdrop.
+            #if os(tvOS)
+            .buttonStyle(.glassProminent)
+            .tint(.primary)
+            #else
             .buttonStyle(SettingsTileButtonStyle(isProminent: true))
+            #endif
             .disabled(isDiscovering || !isAddressValid)
         }
     }
@@ -304,47 +345,52 @@ struct SeerrSettingsView: View {
                 jellyfinToggle
             }
 
-            VStack(spacing: 12) {
-                if !isUsernameHidden {
-                    usernameField
-                }
+            credentialFields
+        }
+    }
 
-                if isPasswordHidden {
-                    passwordCachedNote
-                } else {
-                    if usesJellyfinProfile && cachedJellyfinPassword == nil {
-                        passwordNeededNote
-                    }
-                    passwordField
-                }
-
-                if let loginError {
-                    Text(loginError)
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-
-                Button {
-                    Task { await login() }
-                } label: {
-                    if isLoggingIn {
-                        ProgressView()
-                            .padding(.horizontal, 24)
-                            .padding(.vertical, 12)
-                    } else {
-                        Text("settings.seerr.login")
-                            .font(.body)
-                            .fontWeight(.semibold)
-                            .padding(.horizontal, 32)
-                            .padding(.vertical, 12)
-                    }
-                }
-                // The step that actually completes the setup; a faint tile here read as "done"
-                // and users left the flow one tap early (Sodalite#82).
-                .buttonStyle(SettingsTileButtonStyle(isProminent: true))
-                .disabled(isLoggingIn || !canSubmit)
+    private var credentialFields: some View {
+        VStack(spacing: 12) {
+            if !isUsernameHidden {
+                usernameField
             }
+            if isPasswordHidden {
+                passwordCachedNote
+            } else {
+                if usesJellyfinProfile && cachedJellyfinPassword == nil {
+                    passwordNeededNote
+                }
+                passwordField
+            }
+            if let loginError {
+                Text(loginError)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            Button {
+                Task { await login() }
+            } label: {
+                if isLoggingIn {
+                    ProgressView()
+                        .padding(.horizontal, 24)
+                        .padding(.vertical, 12)
+                } else {
+                    Text("settings.seerr.login")
+                        .font(.body)
+                        .fontWeight(.semibold)
+                        .padding(.horizontal, 32)
+                        .padding(.vertical, 12)
+                }
+            }
+            #if os(tvOS)
+            .buttonStyle(.glassProminent)
+            .tint(.primary)
+            #else
+            .buttonStyle(SettingsTileButtonStyle(isProminent: true))
+            #endif
+            .disabled(isLoggingIn || !canSubmit)
         }
     }
 
@@ -590,23 +636,13 @@ struct SeerrSettingsView: View {
                     .mobileSettingsRow()
             }
         #else
-        VStack(alignment: .leading, spacing: 8) {
-            ValuePickerRow(
-                icon: "bell",
-                title: "catalog.notify.mine.toggle.title",
-                subtitle: "catalog.notify.mine.toggle.subtitle",
-                options: [true, false],
-                selection: myRequestsBinding,
-                label: { $0
-                    ? String(localized: "common.on", defaultValue: "On")
-                    : String(localized: "common.off", defaultValue: "Off") }
-            )
-            if myRequestsDenied {
-                Text("catalog.notify.mine.denied.hint")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
+        SettingsToggleRow(icon: "bell", title: "catalog.notify.mine.toggle.title",
+                          subtitle: "catalog.notify.mine.toggle.subtitle", value: myRequestsBinding)
+        if myRequestsDenied {
+            Text("catalog.notify.mine.denied.hint")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
         #endif
         }

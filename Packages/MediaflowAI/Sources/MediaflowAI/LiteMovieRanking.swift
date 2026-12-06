@@ -1,9 +1,12 @@
+#if canImport(CLiteRTLM)
 import CLiteRTLM
 import Foundation
 
 enum LiteMovieRanking {
+    private static let contextSize = 8_192
+
     static func rank(_ input: AssistantRankingInput, file: URL, execution: AssistantExecution,
-                     bytes: Int64, metrics: AssistantRunMetrics?) async throws -> Int? {
+                     bytes: Int64, metrics: AssistantRunMetrics?, packing: AssistantCandidatePacking) async throws -> Int? {
         let load = metrics?.begin(.modelLoad)
         let cache = try AssistantInference.prepareCache(for: file)
         let (handle, backend) = try withBackend(execution) { backend in
@@ -11,24 +14,40 @@ enum LiteMovieRanking {
                 litert_lm_engine_settings_create(file.path, backend, nil, nil, $0)
             }
             defer { litert_lm_engine_settings_delete(settings) }
-            try check(litert_lm_engine_settings_set_max_num_tokens(settings, 8_192), "context length")
+            try check(litert_lm_engine_settings_set_max_num_tokens(settings, Int32(contextSize)), "context length")
             try check(litert_lm_engine_settings_set_cache_dir(settings, cache.path), "cache directory")
             return try create("engine") { litert_lm_engine_create(settings, $0) }
         }
         let engine = Engine(handle)
         if let load { metrics?.end(.modelLoad, since: load) }
-        metrics?.ranking(backend: backend, bytes: bytes, context: 8_192)
+        metrics?.ranking(backend: backend, bytes: bytes, context: contextSize)
+        if packing == .detailed {
+            let tokenize = metrics?.begin(.tokenize)
+            // Leave room for the runtime's conversation template as well as the numeric answer.
+            let prompt = try await input.recommendationPrompt(contextBudget: contextSize - 128) {
+                try engine.tokenCount(for: $0)
+            }
+            if let tokenize { metrics?.end(.tokenize, since: tokenize) }
+            guard let prompt else { return nil }
+            let candidates = input.replacingCandidates(with: Array(input.candidates.prefix(prompt.candidates)))
+            metrics?.ranking(candidates: prompt.candidates)
+            metrics?.pass(candidates: prompt.candidates, inputTokens: prompt.tokens)
+            let result = try await choose(candidates, prompt: prompt.text, engine: engine,
+                                          outputLimit: AssistantRecommendationLimits.outputTokens)
+            metrics?.didReadPass()
+            return result
+        }
         return try await input.rankInGroups(size: 24) { group in
             metrics?.pass(candidates: group.candidates.count)
             let start = metrics?.begin(.prefill)
             defer { if let start { metrics?.end(.prefill, since: start) } }
-            let answer = try await choose(group, engine: engine)
+            let answer = try await choose(group, prompt: group.prompt(), engine: engine, outputLimit: 12)
             metrics?.didReadPass()
             return answer
         }
     }
 
-    private static func choose(_ input: AssistantRankingInput, engine: Engine) async throws -> Int? {
+    private static func choose(_ input: AssistantRankingInput, prompt: String, engine: Engine, outputLimit: Int) async throws -> Int? {
         try Task.checkCancellation()
         let session = try create("session settings", litert_lm_session_config_create)
         defer { litert_lm_session_config_delete(session) }
@@ -53,13 +72,13 @@ enum LiteMovieRanking {
         defer { litert_lm_thinking_config_delete(thinking) }
         try check(litert_lm_thinking_config_set_enable_thinking(thinking, false), "thinking mode")
         try check(litert_lm_conversation_optional_args_set_thinking_config(options, thinking), "response thinking mode")
-        try check(litert_lm_conversation_optional_args_set_max_output_tokens(options, 12), "output limit")
+        try check(litert_lm_conversation_optional_args_set_max_output_tokens(options, Int32(outputLimit)), "output limit")
         let pattern = "(" + input.allowedChoices.joined(separator: "|") + ")"
         try check(litert_lm_conversation_optional_args_set_constraint(options, kLiteRtLmConstraintTypeRegex, pattern),
                   "choice format")
 
         let message = try JSONSerialization.data(withJSONObject: [
-            "role": "user", "content": [["type": "text", "text": input.prompt()]],
+            "role": "user", "content": [["type": "text", "text": prompt]],
         ])
         let text = try await withTaskCancellationHandler {
             try Task.checkCancellation()
@@ -117,6 +136,14 @@ enum LiteMovieRanking {
         let handle: OpaquePointer
         init(_ handle: OpaquePointer) { self.handle = handle }
         deinit { litert_lm_engine_delete(handle) }
+
+        func tokenCount(for text: String) throws -> Int {
+            let result = try create("tokenization") { litert_lm_engine_tokenize(handle, text, $0) }
+            defer { litert_lm_tokenize_result_delete(result) }
+            var count = 0
+            try check(litert_lm_tokenize_result_get_num_tokens(result, &count), "token count")
+            return count
+        }
     }
 
     // Both send and cancellation retain the engine until their native calls finish.
@@ -182,3 +209,5 @@ enum LiteMovieRanking {
         var description: String { "LiteRT-LM \(operation) (\(status.map(String.init) ?? "missing result"))" }
     }
 }
+
+#endif

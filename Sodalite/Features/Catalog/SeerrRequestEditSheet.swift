@@ -34,7 +34,9 @@ final class SeerrRequestEditModel {
     var isReady: Bool { didSeed && loadError == nil && !isLoading && !isLoadingDetails }
 
     /// The body to send, or nil while ``isReady`` is false.
-    var updateBody: SeerrRequestUpdateBody? { isReady ? buildUpdateBody() : nil }
+    func updateBody(canChooseRootFolder: Bool) -> SeerrRequestUpdateBody? {
+        isReady ? buildUpdateBody(canChooseRootFolder: canChooseRootFolder) : nil
+    }
 
     init(request: SeerrRequest, configService: SeerrServiceConfigServiceProtocol) {
         self.request = request
@@ -128,13 +130,18 @@ final class SeerrRequestEditModel {
     /// The request's complete state with the edits applied (see `SeerrRequestUpdateBody`). Language profile
     /// and tags are not edited here and their ids belong to one instance, so they stay on the request's own
     /// server and fall back to that server's defaults on another.
-    func buildUpdateBody() -> SeerrRequestUpdateBody {
+    func buildUpdateBody(canChooseRootFolder: Bool) -> SeerrRequestUpdateBody {
         let sameServer = serverID == seededServerID
+        let folder = if sameServer && (!canChooseRootFolder || rootFolder == seededRootFolder) {
+            request.rootFolder
+        } else {
+            canChooseRootFolder ? rootFolder : nil
+        }
         return SeerrRequestUpdateBody(
             mediaType: request.type,
             serverId: sameServer ? request.serverId : serverID,
             profileId: sameServer && profileID == seededProfileID ? request.profileId : profileID,
-            rootFolder: sameServer && rootFolder == seededRootFolder ? request.rootFolder : rootFolder,
+            rootFolder: folder,
             languageProfileId: request.type == .tv && sameServer ? request.languageProfileId : nil,
             tags: sameServer ? request.tags : nil,
             seasons: request.type == .tv ? selectedSeasons.sorted() : nil,
@@ -146,10 +153,13 @@ final class SeerrRequestEditModel {
 struct SeerrRequestEditSheet: View {
     let request: SeerrRequest
     @Bindable var viewModel: CatalogViewModel
+    @Environment(\.appState) private var appState
     @Environment(\.dependencies) private var dependencies
     @Environment(\.dismiss) private var dismiss
 
     @State private var model: SeerrRequestEditModel?
+
+    private var canChooseRootFolder: Bool { appState.activeSeerrUser?.isAdmin == true }
 
     var body: some View {
         Group {
@@ -174,18 +184,14 @@ struct SeerrRequestEditSheet: View {
         }
     }
 
-    @ViewBuilder
     private func sheetBody(model: SeerrRequestEditModel) -> some View {
-        VStack(alignment: .leading, spacing: 28) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("catalog.allRequests.edit.title")
-                    .font(.title2)
-                    .fontWeight(.semibold)
-                Text(viewModel.title(for: request) ?? "#\(request.id)")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
-
+        SeerrRequestPanel(
+            title: Text("catalog.allRequests.edit.title"),
+            subtitle: Text(verbatim: viewModel.title(for: request) ?? "#\(request.id)"),
+            prefersLargeSheet: request.type == .tv,
+            isSubmitting: model.isSaving,
+            onCancel: { dismiss() }
+        ) {
             if let error = model.loadError {
                 errorView(message: error, retry: { Task { await model.bootstrap() } })
             } else if model.isLoading {
@@ -193,15 +199,9 @@ struct SeerrRequestEditSheet: View {
             } else {
                 pickerSection(model: model)
             }
-
-            Spacer()
-
-            footer(model: model)
+        } confirm: {
+            saveButton(model: model)
         }
-        .padding(48)
-        .frame(maxWidth: 800)
-        .background(.ultraThinMaterial)
-        .clipShape(RoundedRectangle(cornerRadius: 24))
     }
 
     @ViewBuilder
@@ -209,7 +209,9 @@ struct SeerrRequestEditSheet: View {
         VStack(alignment: .leading, spacing: 16) {
             serverPicker(model: model)
             profilePicker(model: model)
-            rootFolderPicker(model: model)
+            if canChooseRootFolder {
+                rootFolderPicker(model: model)
+            }
             if request.type == .tv {
                 seasonsPicker(model: model)
             }
@@ -276,24 +278,14 @@ struct SeerrRequestEditSheet: View {
         )
     }
 
-    private func footer(model: SeerrRequestEditModel) -> some View {
-        HStack(spacing: 24) {
-            GlassActionButton(
-                title: "common.cancel",
-                systemImage: "xmark",
-                action: { dismiss() }
-            )
-            .disabled(model.isSaving)
-
-            GlassActionButton(
-                title: "catalog.allRequests.edit.save",
-                systemImage: "checkmark",
-                isProminent: true,
-                isLoading: model.isSaving,
-                action: { Task { await save(model: model) } }
-            )
-            .disabled(model.isSaving || !model.isReady || isSeasonSelectionInvalid(model: model))
-        }
+    private func saveButton(model: SeerrRequestEditModel) -> some View {
+        SeerrRequestConfirmButton(
+            title: "catalog.allRequests.edit.save",
+            systemImage: "checkmark",
+            isLoading: model.isSaving,
+            action: { Task { await save(model: model) } }
+        )
+        .disabled(model.isSaving || !model.isReady || isSeasonSelectionInvalid(model: model))
     }
 
     /// TV requests need >=1 season: Seerr refuses a series edit without seasons (500, "Missing seasons"). Movies are always valid (selectedSeasons empty by design).
@@ -327,7 +319,7 @@ struct SeerrRequestEditSheet: View {
     private func save(model: SeerrRequestEditModel) async {
         model.isSaving = true
         defer { model.isSaving = false }
-        guard let body = model.updateBody else { return }
+        guard let body = model.updateBody(canChooseRootFolder: canChooseRootFolder) else { return }
         let updated = await viewModel.updateRequest(request, body: body)
         if updated != nil {
             dismiss()

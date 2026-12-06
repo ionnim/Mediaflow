@@ -445,6 +445,10 @@ struct MovieDetailView: View {
             } secondary: {
                 secondaryActionButtons(vm: vm)
             } trailing: {
+                TitleWatchlistButton(item: vm.item, session: session, tmdbID: item.tmdbID, isReady: vm.hasFullDetail)
+                    #if os(tvOS)
+                    .focused($focusedAction, equals: .watchlist)
+                    #endif
                 #if os(iOS)
                 DetailReviewsButton(item: vm.item, hasFullDetail: vm.hasFullDetail,
                                     afterPlayback: $reviewPromptAfterPlayback, artworkGlass: .icon)

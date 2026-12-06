@@ -2,6 +2,13 @@ import SwiftUI
 
 /// Admin-queue row: vs `SeerrRequestRow` it adds the requester name + action buttons and the row itself isn't a tap target (focus lands on individual action buttons).
 struct SeerrRequestAdminRow: View {
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.colorScheme) private var colorScheme
+    #if os(iOS)
+    @Environment(\.usesMobileSettingsAppearance) private var usesMobileSettingsAppearance
+    #endif
+
     let request: SeerrRequest
     let title: String?
     let year: String?
@@ -11,124 +18,161 @@ struct SeerrRequestAdminRow: View {
     let onDecline: () -> Void
     let onDelete: () -> Void
 
+    private var metrics: LayoutMetrics { LayoutMetrics.current(sizeClass) }
+    private var isCompact: Bool { sizeClass == .compact }
+
     var body: some View {
-        HStack(alignment: .top, spacing: 20) {
-            poster
-
-            VStack(alignment: .leading, spacing: 8) {
-                Text(resolvedTitle)
-                    .font(.body)
-                    .fontWeight(.semibold)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
-
-                HStack(spacing: 10) {
-                    Image(systemName: typeIcon)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    Text(typeLabel)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    if let year {
-                        Text("·").foregroundStyle(.tertiary)
-                        Text(year).font(.caption).foregroundStyle(.secondary)
-                    }
-                    if request.type == .tv, let count = request.seasons?.count, count > 0 {
-                        Text("·").foregroundStyle(.tertiary)
-                        Text("\(count) \(seasonsLabel)").font(.caption).foregroundStyle(.secondary)
-                    }
-                    Text("·").foregroundStyle(.tertiary)
-                    Text("#\(request.id)")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
-                        .monospacedDigit()
-                }
-                // Keep each token on one line; without it the narrow phone column breaks numbers
-                // mid-digit ("202\n6", "#6\n7").
-                .lineLimit(1)
-
-                if let requester = request.requestedBy {
-                    Text(String(
-                        format: String(
-                            localized: "catalog.allRequests.requestedBy",
-                            defaultValue: "Requested by %@"
-                        ),
-                        requester.resolvedDisplayName
-                    ))
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
-                }
-
-                SeerrEffectiveRequestBadge(request: request)
-
-                actionRow
-                    .padding(.top, 4)
+        VStack(alignment: .leading, spacing: metrics.rowVerticalPadding) {
+            HStack(alignment: .center, spacing: metrics.itemSpacing) {
+                poster
+                requestDetails
             }
-            // Claim the full remaining width. A trailing Spacer() instead fought the text column for
-            // space and squeezed it, truncating the metadata line while the rigid buttons overflowed
-            // past the squeezed bounds (visible room to the right, yet "Film . 20... . #...").
-            .frame(maxWidth: .infinity, alignment: .leading)
+            actionRow
         }
-        .padding(16)
-        .background(
-            RoundedRectangle(cornerRadius: 16).fill(.white.opacity(0.05))
-        )
+        .padding(metrics.rowVerticalPadding)
+        .background(cardFill, in: .rect(cornerRadius: 20))
     }
 
-    @ViewBuilder
+    private var requestDetails: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(verbatim: resolvedTitle)
+                    .font(metrics.listTitleFont.weight(.semibold))
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if !dynamicTypeSize.isAccessibilitySize {
+                    Text(verbatim: "#\(request.id)")
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+                }
+            }
+            if !metadata.isEmpty {
+                Text(verbatim: metadata)
+                    .font(metrics.listOverviewFont)
+                    .foregroundStyle(.secondary)
+            }
+            if let requester = request.requestedBy {
+                Text(String(
+                    format: String(localized: "catalog.allRequests.requestedBy", defaultValue: "Requested by %@"),
+                    requester.resolvedDisplayName
+                ))
+                .font(metrics.listOverviewFont)
+                .foregroundStyle(.secondary)
+            }
+            SeerrEffectiveRequestBadge(request: request, usesSubtleStyle: true)
+                .padding(.top, 2)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
     private var actionRow: some View {
-        HStack(spacing: 12) {
+        FlowLayout(spacing: 8) {
             if request.status == .pendingApproval {
-                AdminActionButton(
-                    title: "catalog.allRequests.action.approve",
+                actionButton(
+                    "catalog.allRequests.action.approve",
                     systemImage: "checkmark.circle.fill",
                     isProminent: true,
                     action: onApprove
                 )
             }
             if request.status == .pendingApproval || request.status == .approved {
-                AdminActionButton(
-                    title: "catalog.allRequests.action.edit",
+                actionButton(
+                    "catalog.allRequests.action.edit",
                     systemImage: "slider.horizontal.3",
                     action: onEdit
                 )
             }
             if request.status == .pendingApproval {
-                AdminActionButton(
-                    title: "catalog.allRequests.action.decline",
+                actionButton(
+                    "catalog.allRequests.action.decline",
                     systemImage: "xmark.circle",
                     action: onDecline
                 )
             }
-            AdminActionButton(
-                title: "catalog.allRequests.action.delete",
+            actionButton(
+                "catalog.allRequests.action.delete",
                 systemImage: "trash",
-                isDestructive: true,
+                role: .destructive,
                 action: onDelete
             )
         }
+        #if os(tvOS)
+        .focusSection()
+        #endif
     }
 
     @ViewBuilder
-    private var poster: some View {
-        if let posterURL {
-            AsyncCachedImage(url: posterURL) { image in
-                image.resizable().aspectRatio(contentMode: .fill)
-            } placeholder: {
-                placeholderPoster
+    private func actionButton(
+        _ title: LocalizedStringKey,
+        systemImage: String,
+        isProminent: Bool = false,
+        role: ButtonRole? = nil,
+        action: @escaping () -> Void
+    ) -> some View {
+        let showsLabel = !isCompact || isProminent || request.status != .pendingApproval
+        let neutralFill: Color = colorScheme == .dark ? .white : .black
+        let labelColor: Color = isProminent ? (colorScheme == .dark ? .black : .white)
+            : (role == .destructive ? .red : .primary)
+        let button = Button(role: role, action: action) {
+            Group {
+                if showsLabel {
+                    Label(title, systemImage: systemImage)
+                } else {
+                    Image(systemName: systemImage)
+                        .frame(minWidth: 24)
+                }
             }
-            .frame(width: 80, height: 120)
-            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(labelColor)
+            .frame(minHeight: 32)
+        }
+        .buttonBorderShape(.capsule)
+        .accessibilityLabel(Text(title))
+
+        if isProminent {
+            button.buttonStyle(.glassProminent).tint(neutralFill)
         } else {
-            placeholderPoster.frame(width: 80, height: 120)
+            button.buttonStyle(.glass).tint(.primary)
         }
     }
 
-    private var placeholderPoster: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 8).fill(Color.Theme.restFill)
-            Image(systemName: typeIcon).font(.title3).foregroundStyle(.tint)
+    private var poster: some View {
+        let shape = RoundedRectangle(cornerRadius: 10)
+        return Color.Theme.titleDetailCardFill
+            .frame(width: metrics.listPosterSize.width, height: metrics.listPosterSize.height)
+            .overlay {
+                AsyncCachedImage(url: posterURL) { image in
+                    image.resizable().scaledToFill()
+                } placeholder: {
+                    Image(systemName: typeIcon).font(.title3).foregroundStyle(.secondary)
+                }
+            }
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(.primary.opacity(0.08)))
+            .accessibilityHidden(true)
+    }
+
+    private var cardFill: Color {
+        #if os(iOS)
+        if usesMobileSettingsAppearance { return .clear }
+        #endif
+        return Color.Theme.titleDetailCardFill
+    }
+
+    private var metadata: String {
+        [typeLabel, year, seasonsLabel].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    private var seasonsLabel: String? {
+        guard request.type == .tv, let seasons = request.seasons, !seasons.isEmpty else { return nil }
+        let numbers = seasons.map(\.seasonNumber).sorted()
+        if numbers.count == 1, let number = numbers.first {
+            return String(format: String(localized: "catalog.allRequests.edit.season.format"), number)
         }
+        let label = String(localized: "catalog.allRequests.seasonsLabel", defaultValue: "Seasons")
+        return "\(label) \(numbers.map(String.init).joined(separator: ", "))"
     }
 
     private var typeIcon: String {
@@ -139,16 +183,12 @@ struct SeerrRequestAdminRow: View {
         }
     }
 
-    private var typeLabel: String {
+    private var typeLabel: String? {
         switch request.type {
         case .movie: String(localized: "catalog.request.movie", defaultValue: "Movie")
         case .tv:    String(localized: "catalog.request.tv", defaultValue: "Series")
-        case .person, .unknown: ""
+        case .person, .unknown: nil
         }
-    }
-
-    private var seasonsLabel: String {
-        String(localized: "catalog.allRequests.seasonsLabel", defaultValue: "Seasons")
     }
 
     private var resolvedTitle: String {
@@ -156,68 +196,7 @@ struct SeerrRequestAdminRow: View {
         switch request.type {
         case .movie: return String(localized: "catalog.request.placeholder.movie", defaultValue: "Movie")
         case .tv:    return String(localized: "catalog.request.placeholder.tv", defaultValue: "Series")
-        case .person, .unknown: return ""
+        case .person, .unknown: return "#\(request.id)"
         }
-    }
-}
-
-/// Compact admin-row action button; sodalite-ui-focus-and-tint rules: `.tint` ShapeStyle, tinted focused fill, `.focusable` over material.
-private struct AdminActionButton: View {
-    let title: LocalizedStringKey
-    let systemImage: String
-    var isProminent: Bool = false
-    var isDestructive: Bool = false
-    let action: () -> Void
-
-    @Environment(\.horizontalSizeClass) private var hSizeClass
-    @FocusState private var focused: Bool
-
-    /// The labelled buttons don't fit four-up on a phone and wrap to one glyph per line (a tall
-    /// vertical bar). Compact width collapses each to an icon-only square touch target.
-    private var isCompact: Bool { hSizeClass == .compact }
-
-    var body: some View {
-        Group {
-            if isCompact {
-                Image(systemName: systemImage)
-                    .font(.body.weight(.semibold))
-                    .frame(width: 44, height: 44)
-            } else {
-                HStack(spacing: 8) {
-                    Image(systemName: systemImage)
-                        .font(.caption)
-                    Text(title)
-                        .font(.callout)
-                        .fontWeight(.medium)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-            }
-        }
-        .foregroundStyle(.white)
-        .background(
-            RoundedRectangle(cornerRadius: 12)
-                .fill(backgroundStyle)
-        )
-        .focusStroke(cornerRadius: 12, isFocused: focused)
-        .focusResponse(.chip, isFocused: focused)
-        .focusableSurface(true)
-        .focused($focused)
-        .stableTap(isFocused: focused) { action() }
-        .accessibilityLabel(Text(title))
-    }
-
-    private var backgroundStyle: AnyShapeStyle {
-        if isDestructive {
-            return AnyShapeStyle(Color.Theme.destructive.opacity(focused ? 0.85 : 0.6))
-        }
-        if isProminent {
-            let opacity = focused ? 0.9 : 0.55
-            return AnyShapeStyle(TintShapeStyle.tint.opacity(opacity))
-        }
-        if focused {
-            return AnyShapeStyle(TintShapeStyle.tint.opacity(0.25))
-        }
-        return AnyShapeStyle(Color.Theme.restFillStrong)
     }
 }

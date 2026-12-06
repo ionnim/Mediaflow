@@ -2,7 +2,7 @@ import AetherEngine
 import SwiftUI
 
 #if os(iOS) || os(tvOS)
-enum MobileSettingsPage: Hashable {
+enum MobileSettingsPage: String, Hashable {
     case account, profiles, appearance, shelves, assistant, library, tabs, parental, administration
     case playback, subtitles, playerControls, downloads, storage
     case servers, seerr, cloud
@@ -71,19 +71,12 @@ enum MobileSettingsPage: Hashable {
     }
 
     static func sections(canManageRequests: Bool) -> [(title: LocalizedStringKey, pages: [Self])] {
-        var personalization: [Self] = [.appearance, .shelves]
-        var playback: [Self] = [.playback, .subtitles, .playerControls]
-        #if os(iOS)
-        personalization.append(.assistant)
-        playback.append(.downloads)
-        #endif
-        personalization += [.library, .tabs]
+        var personalization: [Self] = [.appearance, .shelves, .assistant, .library, .tabs]
         if canManageRequests { personalization.append(.administration) }
         personalization.append(.parental)
-        playback.append(.storage)
         return [
             ("settings.mobile.personalization", personalization),
-            ("tab.settings", playback),
+            ("tab.settings", [.playback, .subtitles, .playerControls, .downloads, .storage]),
             ("settings.mobile.services", [.servers, .seerr, .cloud]),
             ("settings.mobile.about", [.statistics, .changelog, .licenses, .diagnostics])
         ]
@@ -115,7 +108,7 @@ enum MobileSettingsPage: Hashable {
         case .servers: ServerManagementView()
         case .seerr: SeerrSettingsView()
         case .cloud: CloudSyncSettingsView()
-        case .statistics: WatchStatsView()
+        case .statistics: StatisticsView()
         case .changelog: ChangelogListView()
         case .licenses: LicensesView()
         case .diagnostics: DiagnosticLogView()
@@ -123,9 +116,34 @@ enum MobileSettingsPage: Hashable {
         case .assistant: AssistantModelSettingsView()
         case .downloads: DownloadSettingsView()
         #else
-        case .assistant, .downloads: EmptyView()
+        case .assistant: AssistantModelSettingsView()
+        case .downloads:
+            TVSettingsAvailabilityPage(
+                page: self,
+                message: String(localized: "settings.tv.downloads.availability", defaultValue:
+                    "Offline downloads are available on iPhone and iPad.")
+            )
         #endif
         }
+    }
+}
+
+struct SettingsDirectoryIcon: View {
+    let symbol: String
+    let tint: Color
+
+    var body: some View {
+        #if os(tvOS)
+        let size: CGFloat = 44
+        #else
+        let size: CGFloat = 32
+        #endif
+        Image(systemName: symbol)
+            .font(.body.weight(.semibold))
+            .foregroundStyle(.white)
+            .frame(width: size, height: size)
+            .background(tint.gradient, in: .rect(cornerRadius: size / 4))
+            .accessibilityHidden(true)
     }
 }
 #endif
@@ -149,9 +167,7 @@ struct SettingsView: View {
     @State private var isAtRoot = true
     #if os(tvOS)
     @State private var showsQuickConnect = false
-    @State private var showsAccount = false
-    @State private var settingsQuery = ""
-    @State private var searchedPage: MobileSettingsPage?
+    @State private var tvPage: MobileSettingsPage?
     #endif
 
     var body: some View {
@@ -168,7 +184,7 @@ struct SettingsView: View {
                     tvSettingsRoot
                 }
             }
-            .onExitCommandIfEnabled(onClose != nil) { onClose?() }
+            .onExitCommandIfEnabled(onClose != nil && tvPage == nil && !showsQuickConnect) { onClose?() }
             #else
             ScrollView {
                 VStack(spacing: 48) {
@@ -189,6 +205,8 @@ struct SettingsView: View {
         .environment(\.usesMobileSettingsAppearance, true)
         .background(MobileSettingsAppearance.background.ignoresSafeArea())
         .interactiveDismissDisabled(onClose != nil && !isAtRoot)
+        #elseif os(tvOS)
+        .environment(\.closeTVSettings, onClose)
         #endif
         // Both session actions ask first. Log Out reads far milder than it is: it does not just end
         // this session, it drops every server, profile and saved login on the device.
@@ -234,166 +252,151 @@ struct SettingsView: View {
     #if os(tvOS)
     private var tvSettingsRoot: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                HStack {
-                    Button(action: openQuickConnect) {
-                        Image(systemName: "qrcode")
-                            .font(.headline.weight(.semibold))
-                            .foregroundStyle(.primary)
-                            .frame(width: 62, height: 62)
-                            .glassEffect(.regular, in: .circle)
+            VStack(alignment: .leading, spacing: 32) {
+                TVSettingsHeader(title: Text("tab.settings")) {
+                    TVSettingsGlassButton(symbol: "qrcode", title: "auth.quickConnect.title", action: openQuickConnect)
+                        .accessibilityIdentifier("tv.settings.quickConnect")
+                } trailing: {
+                    if let onClose {
+                        TVSettingsGlassButton(symbol: "xmark", title: "common.close", action: onClose)
+                            .accessibilityIdentifier("tv.settings.close")
                     }
-                    .buttonStyle(GhostTileButtonStyle(cornerRadius: 31))
-                    .accessibilityLabel(Text("auth.quickConnect.title"))
-                    .accessibilityIdentifier("tv.settings.quickConnect")
-                    Spacer(minLength: 0)
-                    Text("tab.settings")
-                        .font(.title2.bold())
-                        .accessibilityAddTraits(.isHeader)
-                    Spacer(minLength: 0)
-                    Color.clear.frame(width: 62, height: 62).accessibilityHidden(true)
                 }
-                MobileBrowseSearchField(text: $settingsQuery, prompt: "tab.search")
-                    .accessibilityIdentifier("tv.settings.search")
-                    .padding(.bottom, 8)
-                let query = settingsQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-                if query.isEmpty {
-                    settingsList
-                    aboutFooter
-                } else {
-                    tvSettingsMatches(query)
+                tvDirectorySection(pages: [.account, .profiles])
+                let sections = MobileSettingsPage.sections(canManageRequests: canManageRequests)
+                ForEach(sections.indices, id: \.self) { index in
+                    tvDirectorySection(sections[index].title, pages: sections[index].pages)
                 }
+                Text("settings.about.tmdbAttribution")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .environment(\.usesGroupedTVSettingsTiles, true)
-            .frame(maxWidth: 1260)
+            .frame(maxWidth: 1120)
             .frame(maxWidth: .infinity)
             .screenContentInset()
         }
+        .hidesNavigationBarChrome()
         .drivesShellBar()
         .navigationDestination(isPresented: $showsQuickConnect) {
             TVQuickConnectAuthorizationView()
                 .hidesShellTabBar()
                 .themedNavigationDestination()
         }
-        .navigationDestination(isPresented: $showsAccount) {
-            tvAccount
-                .hidesShellTabBar()
-                .themedNavigationDestination()
-        }
-        .navigationDestination(item: $searchedPage) { page in
+        .navigationDestination(item: $tvPage) { page in
             page.destination { tvAccount }
                 .hidesShellTabBar()
                 .themedNavigationDestination()
         }
     }
 
-    @ViewBuilder
-    private func tvSettingsMatches(_ query: String) -> some View {
-        let name = appState.activeUser?.name ?? AppBrand.displayName
-        let matches = MobileSettingsPage.matches(query, accountName: name, canManageRequests: canManageRequests)
-        if matches.isEmpty {
-            ContentUnavailableView.search(text: query)
-        } else {
-            tvGroup {
-                ForEach(matches, id: \.self) { page in
-                    if page == .account {
-                        tvAccountRow
-                    } else {
-                        Button { openSettingsResult(page) } label: {
-                            SettingsTileLabel(
-                                icon: page.icon.symbol, title: LocalizedStringKey(String(localized: page.title)),
-                                subtitle: nil, tileTint: page.icon.tint
-                            )
-                        }
-                        .buttonStyle(SettingsTileButtonStyle())
-                    }
+    private func tvDirectorySection(_ title: LocalizedStringKey? = nil, pages: [MobileSettingsPage]) -> some View {
+        TVSettingsGroup(title, separatorLeading: 86) {
+            ForEach(pages, id: \.self, content: tvDirectoryRow)
+            if pages.last == .diagnostics,
+               let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String {
+                HStack(spacing: 20) {
+                    SettingsDirectoryIcon(symbol: "info.circle.fill", tint: .gray)
+                    Text("settings.about.version")
+                    Spacer(minLength: 12)
+                    Text(verbatim: version).monospacedDigit().foregroundStyle(.secondary)
                 }
+                .padding(.horizontal, 22)
+                .frame(minHeight: 76)
             }
         }
     }
 
-    private func openSettingsResult(_ page: MobileSettingsPage) {
-        guard let reason = page.pinReason(dependencies: dependencies) else {
-            searchedPage = page
-            return
-        }
-        let profile = dependencies.activeProfileRef()
-        Task {
-            if await dependencies.parentalGate.challenge(reason: reason), dependencies.isActiveProfile(profile) {
-                searchedPage = page
-            }
-        }
-    }
-
-    private var tvAccountRow: some View {
-        Button { showsAccount = true } label: {
+    private func tvDirectoryRow(_ page: MobileSettingsPage) -> some View {
+        Button {
+            tvAfterPIN(page.pinReason(dependencies: dependencies)) { tvPage = page }
+        } label: {
             HStack(spacing: 20) {
-                avatar.frame(width: 62, height: 62)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(verbatim: appState.activeUser?.name ?? AppBrand.displayName).font(.headline)
-                    Text("settings.mobile.profile.summary").font(.caption).foregroundStyle(.secondary)
+                if page == .account {
+                    avatar.frame(width: 62, height: 62)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(verbatim: appState.activeUser?.name ?? AppBrand.displayName).font(.headline)
+                        Text("settings.mobile.profile.summary").font(.caption).foregroundStyle(.secondary)
+                    }
+                } else {
+                    SettingsDirectoryIcon(symbol: page.icon.symbol, tint: page.icon.tint)
+                    Text(page.title)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 12)
-                Image(systemName: "chevron.forward").font(.caption).foregroundStyle(.tertiary)
+                Image(systemName: "chevron.forward").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
             }
             .padding(.horizontal, 22)
-            .padding(.vertical, 16)
+            .padding(.vertical, page == .account ? 16 : 10)
+            .frame(minHeight: 76)
             .contentShape(Rectangle())
-            .overlay(alignment: .bottom) {
-                Rectangle().fill(Color.primary.opacity(0.08))
-                    .frame(height: 1)
-                    .padding(.leading, 94)
-                    .padding(.trailing, 22)
-                    .allowsHitTesting(false)
-            }
         }
         .buttonStyle(SettingsTileButtonStyle())
+        .accessibilityIdentifier("tv.settings.page.\(page.rawValue)")
     }
 
     private var tvAccount: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                Text("settings.mobile.profile.mine")
-                    .font(.largeTitle.bold())
-                    .accessibilityAddTraits(.isHeader)
-                tvGroup {
-                    HStack(spacing: 22) {
-                        avatar.frame(width: 70, height: 70)
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(verbatim: appState.activeUser?.name ?? AppBrand.displayName).font(.headline)
-                            if let server = appState.activeServer {
-                                Text(verbatim: server.name).foregroundStyle(.secondary)
-                            }
+        TVSettingsPage(title: Text("settings.mobile.profile.mine"), onClose: initialMobilePage != nil ? onClose : nil) {
+            TVSettingsGroup {
+                HStack(spacing: 22) {
+                    avatar.frame(width: 70, height: 70)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(verbatim: appState.activeUser?.name ?? AppBrand.displayName).font(.headline)
+                        if let server = appState.activeServer {
+                            Text(verbatim: server.name).foregroundStyle(.secondary)
                         }
-                        Spacer(minLength: 0)
                     }
-                    .padding(22)
-                    serverInfo.padding(22)
+                    Spacer(minLength: 0)
                 }
-                HStack(spacing: 20) {
-                    logoutButton
-                    resetButton
+                .padding(22)
+                if let server = appState.activeServer {
+                    if let version = server.version {
+                        LabeledContent("settings.about.serverVersion", value: version).padding(22)
+                    }
+                    if let host = server.url.host {
+                        LabeledContent("settings.about.serverAddress", value: host).padding(22)
+                    }
                 }
             }
-            .frame(maxWidth: 1260)
-            .frame(maxWidth: .infinity)
-            .screenContentInset()
+            TVSettingsGroup {
+                tvAccountAction("settings.logout", action: { showLogoutConfirm = true })
+                tvAccountAction("settings.reset.button", action: { showResetConfirm = true })
+            }
         }
     }
 
-    private func openQuickConnect() {
-        guard dependencies.parentalGateRequiredForSessionAction() else {
-            showsQuickConnect = true
-            return
+    private func tvAccountAction(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .foregroundStyle(.red)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(22)
         }
+        .buttonStyle(SettingsTileButtonStyle())
+        .disabled(isResetting)
+    }
+
+    private func openQuickConnect() {
+        let reason: PINReason? = dependencies.parentalGateRequiredForSessionAction() ? .openParentalSettings : nil
+        tvAfterPIN(reason) { showsQuickConnect = true }
+    }
+
+    private func tvAfterPIN(_ reason: PINReason?, perform: @escaping () -> Void) {
+        guard let reason else { perform(); return }
         let profile = dependencies.activeProfileRef()
         Task {
-            if await dependencies.parentalGate.challenge(reason: .openParentalSettings),
-               dependencies.isActiveProfile(profile) {
-                showsQuickConnect = true
+            if await dependencies.parentalGate.challenge(reason: reason), dependencies.isActiveProfile(profile) {
+                perform()
             }
         }
+    }
+
+    private var canManageRequests: Bool {
+        SeerrSurfacePolicy.browsingEnabled(appState: appState, appearance: dependencies.appearancePreferences)
+            && appState.activeSeerrUser?.canManageRequests == true
     }
     #endif
 
@@ -428,43 +431,8 @@ struct SettingsView: View {
 
     // MARK: - Settings List
 
-    #if os(iOS) || os(tvOS)
-    private static let shelfSettingsTitle: LocalizedStringKey = "settings.mobile.home.title"
-    private static let shelfSettingsSubtitle: LocalizedStringKey = "settings.home.customizeSubtitle"
-    #if os(iOS)
-    private static let tabVisibilitySubtitle: LocalizedStringKey = "settings.mobile.tabs.subtitle"
-    #else
-    private static let tabVisibilitySubtitle: LocalizedStringKey = "settings.tabs.subtitle.order"
-    #endif
-    #else
-    private static let shelfSettingsTitle: LocalizedStringKey = "settings.home.customize"
-    private static let shelfSettingsSubtitle: LocalizedStringKey = "settings.home.customizeSubtitle"
-    private static let tabVisibilitySubtitle: LocalizedStringKey = "settings.tabs.subtitle.order"
-    #endif
-
+    #if os(macOS)
     private var settingsList: some View {
-        #if os(tvOS)
-        VStack(alignment: .leading, spacing: 24) {
-            tvGroup {
-                tvAccountRow
-                profileTile
-            }
-            tvGroup("settings.mobile.personalization") {
-                interfaceTiles
-                if canManageRequests { requestAdministrationTile }
-                parentalTile
-            }
-            tvGroup("tab.settings") {
-                playbackTiles
-                cachedDataTile
-            }
-            tvGroup("settings.mobile.services") { servicesTiles }
-            tvGroup("settings.mobile.about") {
-                aboutTiles
-                diagnosticLogTile
-            }
-        }
-        #else
         VStack(alignment: .leading, spacing: 4) {
             SettingsSectionHeader("settings.section.account", topPadding: 0)
             profileTile
@@ -479,52 +447,12 @@ struct SettingsView: View {
             SettingsSectionHeader("settings.section.troubleshooting")
             troubleshootingTiles
         }
-        #endif
     }
-
-    #if os(tvOS)
-    private func tvGroup<Rows: View>(_ title: LocalizedStringKey? = nil, @ViewBuilder rows: () -> Rows) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if let title {
-                Text(title)
-                    .font(.headline)
-                    .foregroundStyle(.secondary)
-                    .accessibilityAddTraits(.isHeader)
-                    .padding(.leading, 22)
-            }
-            VStack(spacing: 2, content: rows)
-                .background(Color.primary.opacity(0.06), in: .rect(cornerRadius: 22))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 22)
-                        .strokeBorder(Color.primary.opacity(0.08))
-                        .allowsHitTesting(false)
-                }
-        }
-    }
-
-    private var canManageRequests: Bool {
-        SeerrSurfacePolicy.browsingEnabled(appState: appState, appearance: dependencies.appearancePreferences)
-            && appState.activeSeerrUser?.canManageRequests == true
-    }
-
-    private var requestAdministrationTile: some View {
-        GatedSettingsTile(
-            icon: "shield.lefthalf.filled",
-            title: "settings.mobile.administration",
-            subtitle: "catalog.tab.allRequests",
-            reason: .openParentalSettings,
-            requiresPIN: { dependencies.parentalGateRequiredForSessionAction() },
-            tileTint: .red
-        ) {
-            RequestAdministrationSettingsView()
-        }
-    }
-    #endif
 
     private var profileTile: some View {
         GatedSettingsTile(
             icon: "person.2",
-            title: Self.profileTileTitle,
+            title: "settings.profile.title",
             subtitle: "settings.profile.subtitle",
             reason: .openParentalSettings,
             requiresPIN: { dependencies.parentalGateRequiredForSessionAction() }
@@ -532,14 +460,6 @@ struct SettingsView: View {
             ProfileSettingsView()
         }
     }
-
-    private static let profileTileTitle: LocalizedStringKey = {
-        #if os(tvOS)
-        "settings.mobile.profile.manage"
-        #else
-        "settings.profile.title"
-        #endif
-    }()
 
     private var parentalTile: some View {
         GatedSettingsTile(
@@ -613,27 +533,6 @@ struct SettingsView: View {
             PlaybackSettingsView(subtitlesOnly: true)
         }
 
-        // The Mac player has its own transport, which this screen does not arrange.
-        #if !os(macOS)
-        SettingsTile(
-            icon: "slider.horizontal.below.rectangle",
-            title: "settings.playerControls.title",
-            subtitle: "settings.playerControls.subtitle",
-            tileTint: .purple
-        ) {
-            PlayerControlsSettingsView()
-        }
-        #endif
-
-        #if os(iOS)
-        SettingsTile(
-            icon: "arrow.down.circle",
-            title: "settings.downloads.title",
-            subtitle: "settings.downloads.subtitle"
-        ) {
-            DownloadSettingsView()
-        }
-        #endif
     }
 
     @ViewBuilder
@@ -649,28 +548,18 @@ struct SettingsView: View {
 
         SettingsTile(
             icon: "square.grid.2x2",
-            title: Self.shelfSettingsTitle,
-            subtitle: Self.shelfSettingsSubtitle
+            title: "settings.home.customize",
+            subtitle: "settings.home.customizeSubtitle"
         ) {
             HomeCustomizeView()
         }
-
-        #if os(tvOS)
-        SettingsTile(
-            icon: "rectangle.stack.fill",
-            title: "settings.mobile.library.customize",
-            subtitle: "settings.mobile.library.customizeSubtitle"
-        ) {
-            HomeCustomizeView(librariesOnly: true)
-        }
-        #endif
 
         // Gated: hiding the Catalog tab is a parental measure (Sodalite#62), so an unlocked
         // profile must not be able to switch it back on.
         GatedSettingsTile(
             icon: "rectangle.3.group",
             title: "settings.tabs.title",
-            subtitle: Self.tabVisibilitySubtitle,
+            subtitle: "settings.tabs.subtitle.order",
             reason: .openParentalSettings,
             requiresPIN: { dependencies.parentalGateRequiredForSessionAction() },
             tileTint: .indigo
@@ -687,7 +576,7 @@ struct SettingsView: View {
             subtitle: "settings.stats.subtitle",
             tileTint: .teal
         ) {
-            WatchStatsView()
+            StatisticsView()
         }
 
         SettingsTile(
@@ -739,6 +628,7 @@ struct SettingsView: View {
     private var seerrSubtitle: LocalizedStringKey {
         appState.isSeerrConnected ? "settings.seerr.subtitle.connected" : "settings.seerr.subtitle.notConnected"
     }
+    #endif
 
     // MARK: - Server Info
 
@@ -988,25 +878,197 @@ struct RequestAdministrationSettingsView: View {
 #endif
 
 #if os(tvOS)
+struct TVSettingsGlassButton: View {
+    let symbol: String
+    let title: LocalizedStringKey
+    let action: () -> Void
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.headline.weight(.semibold))
+                .foregroundStyle(isFocused ? Color.black : Color.primary)
+                .frame(width: 42, height: 42)
+        }
+        .buttonStyle(.glass)
+        .buttonBorderShape(.circle)
+        .tint(.primary)
+        .focused($isFocused)
+        .accessibilityLabel(Text(title))
+    }
+}
+
+/// Keeps the row neutral and uses color on the switch itself for its current value.
+struct TVSettingsSwitchStyle: ToggleStyle {
+    var showsLabel = true
+
+    func makeBody(configuration: Configuration) -> some View {
+        Button {
+            configuration.isOn.toggle()
+        } label: {
+            HStack(spacing: 20) {
+                if showsLabel {
+                    configuration.label
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                Capsule()
+                    .fill(configuration.isOn ? Color.green : Color.secondary.opacity(0.35))
+                    .frame(width: 62, height: 36)
+                    .overlay(alignment: configuration.isOn ? .trailing : .leading) {
+                        Circle().fill(.white).padding(4).frame(width: 36, height: 36)
+                    }
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, showsLabel ? 22 : 8)
+            .padding(.vertical, showsLabel ? 14 : 8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(SettingsTileButtonStyle())
+        .accessibilityRemoveTraits(.isButton)
+        .accessibilityAddTraits(.isToggle)
+        .accessibilityValue(Text(configuration.isOn ? "common.on" : "common.off"))
+    }
+}
+
+private struct TVSettingsHeader<Leading: View, Trailing: View>: View {
+    let title: Text
+    @ViewBuilder let leading: () -> Leading
+    @ViewBuilder let trailing: () -> Trailing
+
+    var body: some View {
+        ZStack {
+            title.font(.title2.bold())
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 110)
+                .accessibilityAddTraits(.isHeader)
+            HStack {
+                leading()
+                Spacer(minLength: 0)
+                trailing()
+            }
+        }
+        .frame(minHeight: 76)
+    }
+}
+
+struct TVSettingsPage<Content: View>: View {
+    let title: Text
+    private let onClose: (() -> Void)?
+    private let content: Content
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.closeTVSettings) private var closeSettings
+
+    init(title: Text, onClose: (() -> Void)? = nil, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.onClose = onClose
+        self.content = content()
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 28) {
+                TVSettingsHeader(title: title) {
+                    if onClose == nil {
+                        TVSettingsGlassButton(symbol: "chevron.backward", title: "common.back") { dismiss() }
+                            .accessibilityIdentifier("tv.settings.back")
+                    }
+                } trailing: {
+                    if let close = onClose ?? closeSettings {
+                        TVSettingsGlassButton(symbol: "xmark", title: "common.close", action: close)
+                            .accessibilityIdentifier("tv.settings.close")
+                    }
+                }
+                content
+            }
+            .frame(maxWidth: 1120)
+            .frame(maxWidth: .infinity)
+            .screenContentInset()
+        }
+        .hidesNavigationBarChrome()
+    }
+}
+
+struct TVSettingsGroup<Rows: View>: View {
+    private let title: LocalizedStringKey?
+    private let separatorLeading: CGFloat
+    private let rows: Rows
+    @Environment(\.colorScheme) private var colorScheme
+
+    init(_ title: LocalizedStringKey? = nil, separatorLeading: CGFloat = 22, @ViewBuilder rows: () -> Rows) {
+        self.title = title
+        self.separatorLeading = separatorLeading
+        self.rows = rows()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let title {
+                Text(title).font(.headline).foregroundStyle(.secondary)
+                    .padding(.leading, 22)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            VStack(spacing: 0) {
+                Group(subviews: rows) { subviews in
+                    ForEach(subviews) { row in
+                        if row.id != subviews.first?.id {
+                            Divider()
+                                .padding(.leading, separatorLeading)
+                                .padding(.trailing, 22)
+                                .accessibilityHidden(true)
+                        }
+                        row
+                    }
+                }
+            }
+            .environment(\.usesGroupedTVSettingsTiles, true)
+            .background(Color.primary.opacity(colorScheme == .dark ? 0.16 : 0.07), in: .rect(cornerRadius: 24))
+        }
+    }
+}
+
+private struct TVSettingsAvailabilityPage: View {
+    let page: MobileSettingsPage
+    let message: String
+
+    var body: some View {
+        TVSettingsPage(title: Text(page.title)) {
+            TVSettingsGroup {
+                HStack(spacing: 20) {
+                    SettingsDirectoryIcon(symbol: page.icon.symbol, tint: page.icon.tint)
+                    Text(verbatim: message)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+                .padding(22)
+            }
+        }
+    }
+}
+
 struct TVQuickConnectAuthorizationView: View {
+    var onClose: (() -> Void)? = nil
     @Environment(\.dependencies) private var dependencies
     @State private var authorization = QuickConnectAuthorization()
 
     var body: some View {
         @Bindable var authorization = authorization
-        VStack(alignment: .leading, spacing: 26) {
-            Text("auth.quickConnect.title")
-                .font(.largeTitle.bold())
-                .accessibilityAddTraits(.isHeader)
-            Text("settings.mobile.quickConnect.instructions")
-                .foregroundStyle(.secondary)
-
-            TextField("settings.mobile.quickConnect.code", text: $authorization.code)
-                .monospacedDigit()
-                .keyboardType(.numberPad)
-                .accessibilityIdentifier("tv.quickConnect.code")
-                .disabled(authorization.isSubmitting || authorization.authorized)
-                .onChange(of: authorization.code) { authorization.normalizeCode() }
+        TVSettingsPage(title: Text("auth.quickConnect.title"), onClose: onClose) {
+            TVSettingsGroup {
+                VStack(alignment: .leading, spacing: 18) {
+                    Text("settings.mobile.quickConnect.instructions").foregroundStyle(.secondary)
+                    TextField("settings.mobile.quickConnect.code", text: $authorization.code)
+                        .monospacedDigit()
+                        .keyboardType(.numberPad)
+                        .accessibilityIdentifier("tv.quickConnect.code")
+                        .disabled(authorization.isSubmitting || authorization.authorized)
+                        .onChange(of: authorization.code) { authorization.normalizeCode() }
+                }
+                .padding(22)
+            }
 
             if authorization.authorized {
                 Label("settings.mobile.quickConnect.success", systemImage: "checkmark.circle.fill")
@@ -1025,17 +1087,16 @@ struct TVQuickConnectAuthorizationView: View {
                 }
             }
             .buttonStyle(.glass)
+            .tint(.primary)
             .foregroundStyle(.primary)
             .disabled(!authorization.canSubmit && !authorization.isSubmitting)
         }
-        .frame(maxWidth: 850)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .screenContentInset()
     }
 }
 
-private extension EnvironmentValues {
+extension EnvironmentValues {
     @Entry var usesGroupedTVSettingsTiles = false
+    @Entry var closeTVSettings: (() -> Void)? = nil
 }
 #endif
 
@@ -1083,9 +1144,6 @@ struct SettingsTile<Destination: View>: View {
             destination()
                 .hidesShellTabBar()
                 .themedNavigationDestination()
-                #if os(tvOS)
-                .environment(\.usesGroupedTVSettingsTiles, false)
-                #endif
         } label: {
             SettingsTileLabel(icon: icon, title: title, subtitle: subtitle, tileTint: tileTint)
         }
@@ -1115,9 +1173,6 @@ struct GatedSettingsTile<Destination: View>: View {
             destination()
                 .hidesShellTabBar()
                 .themedNavigationDestination()
-                #if os(tvOS)
-                .environment(\.usesGroupedTVSettingsTiles, false)
-                #endif
         }
     }
 
@@ -1138,15 +1193,12 @@ private struct SettingsTileLabel: View {
     let subtitle: LocalizedStringKey?
     let tileTint: Color
 
-    #if os(tvOS)
-    @Environment(\.usesGroupedTVSettingsTiles) private var isGrouped
-    #else
-    private let isGrouped = false
-    #endif
-
     var body: some View {
-        HStack(spacing: isGrouped ? 20 : 28) {
-            symbol
+        HStack(spacing: 28) {
+            Image(systemName: icon)
+                .font(.title2)
+                .frame(width: 56)
+                .foregroundStyle(.tint)
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.body.weight(.medium))
                 if let subtitle { Text(subtitle).font(.caption).foregroundStyle(.secondary) }
@@ -1156,34 +1208,8 @@ private struct SettingsTileLabel: View {
             Image(systemName: "chevron.forward").font(.caption).foregroundStyle(.tertiary)
         }
         .padding(.horizontal, 22)
-        .padding(.vertical, isGrouped ? 16 : 20)
+        .padding(.vertical, 20)
         .contentShape(Rectangle())
-        .overlay(alignment: .bottom) {
-            if isGrouped {
-                Rectangle().fill(Color.primary.opacity(0.08))
-                    .frame(height: 1)
-                    .padding(.leading, 94)
-                    .padding(.trailing, 22)
-                    .allowsHitTesting(false)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var symbol: some View {
-        if isGrouped {
-            Image(systemName: icon)
-                .font(.body.weight(.semibold))
-                .foregroundStyle(.white)
-                .frame(width: 52, height: 52)
-                .background(tileTint.gradient, in: .rect(cornerRadius: 13))
-                .accessibilityHidden(true)
-        } else {
-            Image(systemName: icon)
-                .font(.title2)
-                .frame(width: 56)
-                .foregroundStyle(.tint)
-        }
     }
 }
 

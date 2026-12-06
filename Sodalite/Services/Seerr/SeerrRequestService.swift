@@ -2,6 +2,7 @@ import Foundation
 
 /// Jellyseerr's POST /request signals some failures inside the 2xx range: NoSeasonsAvailableError comes back as 202 + `{status, message}` when every selected season is already requested, processing, or available. Without dedicated handling those bodies die in the SeerrRequest decode as a generic "could not process server response".
 enum SeerrRequestError: LocalizedError, Equatable {
+    case movieNotReleased(Date?)
     case noSeasonsAvailable
     /// 201 whose body is a request object without a top-level `id`: Jellyseerr auto-approved, failed the Sonarr/Radarr handover (e.g. the series has no TVDB entry yet), and removed the just-created request before serializing it (TypeORM's remove() strips the id).
     case requestDiscarded
@@ -9,6 +10,13 @@ enum SeerrRequestError: LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
+        case .movieNotReleased(let date?):
+            Self.upcomingMovieReleaseMessage(date)
+        case .movieNotReleased(nil):
+            String(
+                localized: "catalog.request.release.unconfirmed",
+                defaultValue: "Seerr has no confirmed digital or disc release for this movie. You can request it once a release is confirmed."
+            )
         case .noSeasonsAvailable:
             String(
                 localized: "error.seerr.noSeasonsAvailable",
@@ -22,6 +30,13 @@ enum SeerrRequestError: LocalizedError, Equatable {
         case .serverRejected(let message):
             message
         }
+    }
+
+    private static func upcomingMovieReleaseMessage(_ date: Date) -> String {
+        var format = Date.FormatStyle(date: .long, time: .omitted)
+        format.timeZone = .gmt
+        let day = date.formatted(format)
+        return String(localized: "catalog.request.release.upcoming \(day)")
     }
 }
 

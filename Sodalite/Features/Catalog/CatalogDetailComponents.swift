@@ -116,8 +116,10 @@ private struct CatalogOptionPanel<Rows: View>: View {
         .padding(.vertical, gutter)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         // tvOS gets its card from the menu cover; a second material here would stack two.
+        #if !os(tvOS)
+        .presentationBackground(Material.detailSheet)
+        #endif
         #if os(iOS)
-        .background(.thinMaterial)
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         #endif
@@ -154,10 +156,9 @@ private struct CatalogOptionPanel<Rows: View>: View {
     @ViewBuilder
     private var commitButton: some View {
         if let onCommit {
-            GlassActionButton(
+            SeerrRequestConfirmButton(
                 title: "common.done",
                 systemImage: "checkmark",
-                isProminent: true,
                 action: onCommit
             )
         }

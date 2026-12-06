@@ -32,6 +32,7 @@ struct ExpandableTextBox: View {
             .font(.body)
             .foregroundStyle(.secondary)
             .lineLimit(4)
+            .focusResponse(.inline, isFocused: !showsMaterialBackground && isFocused)
             .frame(maxWidth: .infinity, alignment: .leading)
             .frame(height: 110)
             // Sodalite#50: only the text is veiled, the material and the focus stroke stay sharp.
@@ -48,9 +49,10 @@ struct ExpandableTextBox: View {
                     }
                 }
             }
-            .focusStroke(cornerRadius: 16, isFocused: isFocused)
-            .focusResponse(.inline, isFocused: isFocused)
+            .focusStroke(cornerRadius: 16, isFocused: showsMaterialBackground && isFocused)
+            .focusResponse(.inline, isFocused: showsMaterialBackground && isFocused)
             .focusableSurface()
+            .focusEffectDisabled(!showsMaterialBackground)
             .focused($isFocused)
             .stableTap(isFocused: isFocused) {
                 // Sodalite#50: same two-step as EpisodeSynopsisBox, uncover first, expand second.
@@ -75,7 +77,7 @@ struct ExpandableTextBox: View {
             // episode); without this the caller would keep its buttons suppressed for good.
             .onDisappear { onFocusChanged?(false) }
             .fullScreenCoverCompat(isPresented: $showFullText) {
-                TextOverlay(text: text, isPresented: $showFullText)
+                TextOverlay(text: text, isPresented: $showFullText, usesTextOnlyFocus: !showsMaterialBackground)
             }
     }
 }
@@ -83,6 +85,7 @@ struct ExpandableTextBox: View {
 struct TextOverlay: View {
     let text: String
     @Binding var isPresented: Bool
+    var usesTextOnlyFocus = false
 
     @Environment(\.horizontalSizeClass) private var hSizeClass
 
@@ -97,7 +100,7 @@ struct TextOverlay: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     ForEach(Array(TextBlockSplitter.split(text).enumerated()), id: \.offset) { _, block in
-                        FocusableTextBlock(text: block)
+                        FocusableTextBlock(text: block, usesTextOnlyFocus: usesTextOnlyFocus)
                     }
                 }
                 .padding(60)
@@ -149,6 +152,7 @@ struct TextOverlay: View {
 /// One block of the overlay text, focusable so the remote can step (and thereby scroll) through it.
 private struct FocusableTextBlock: View {
     let text: String
+    let usesTextOnlyFocus: Bool
 
     // @FocusState not @Environment(\.isFocused): the latter doesn't propagate into a plain
     // .focusable() View on tvOS.
@@ -158,15 +162,17 @@ private struct FocusableTextBlock: View {
         Text(text)
             .font(.body)
             .foregroundStyle(.primary)
+            .focusResponse(.inline, isFocused: usesTextOnlyFocus && isFocused)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
             .background(
                 RoundedRectangle(cornerRadius: 14)
-                    .fill(isFocused ? Color.Theme.focusFill : .clear)
+                    .fill(isFocused && !usesTextOnlyFocus ? Color.Theme.focusFill : .clear)
             )
             .animation(.easeInOut(duration: 0.2), value: isFocused)
             .focusableSurface()
+            .focusEffectDisabled(usesTextOnlyFocus)
             .focused($isFocused)
     }
 }

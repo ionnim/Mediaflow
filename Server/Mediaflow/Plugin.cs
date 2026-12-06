@@ -1,0 +1,73 @@
+using MediaBrowser.Common.Configuration;
+using MediaBrowser.Common.Plugins;
+using MediaBrowser.Controller;
+using MediaBrowser.Controller.Plugins;
+using MediaBrowser.Model.Plugins;
+using MediaBrowser.Model.Serialization;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Controllers;
+using Microsoft.AspNetCore.Mvc.Filters;
+using Microsoft.Extensions.DependencyInjection;
+using System.Text.Json;
+
+namespace Mediaflow.Plugin;
+
+public sealed class Configuration : BasePluginConfiguration
+{
+    public bool EnableModelMirror { get; set; }
+    public long ModelQuotaBytes { get; set; } = 3_000_000_000;
+}
+
+public sealed class MediaflowPlugin : BasePlugin<Configuration>
+{
+    public static MediaflowPlugin Instance { get; private set; } = null!;
+    public override string Name => "Mediaflow";
+    public override Guid Id => Guid.Parse("61d43891-8aa9-4225-ba91-a091eace7262");
+
+    public MediaflowPlugin(IApplicationPaths paths, IXmlSerializer xml) : base(paths, xml) => Instance = this;
+}
+
+public sealed class Registration : IPluginServiceRegistrator
+{
+    public void RegisterServices(IServiceCollection services, IServerApplicationHost host)
+    {
+        services.AddSingleton<PluginDatabase>();
+        services.AddSingleton<ViewerAccess>();
+        services.AddSingleton<Models.ModelMirror>();
+        Statistics.StatisticsServices.AddStatistics(services);
+        Reviews.ReviewServices.AddReviews(services);
+        Index.IndexServices.AddIndex(services);
+        services.Configure<MvcOptions>(options => options.Filters.Add(new MediaflowResults()));
+    }
+}
+
+// Limit this wire format to the plugin's own routes. Jellyfin has its own global JSON conventions.
+internal sealed class MediaflowResults : IResultFilter
+{
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    public void OnResultExecuting(ResultExecutingContext ctx)
+    {
+        if (ctx.ActionDescriptor is not ControllerActionDescriptor action ||
+            action.ControllerTypeInfo.Assembly != typeof(MediaflowPlugin).Assembly) return;
+        ctx.HttpContext.Response.Headers.CacheControl = "private, no-store";
+        if (ctx.Result is ObjectResult { Value: not null } result)
+            ctx.Result = new JsonResult(result.Value, Json) { StatusCode = result.StatusCode };
+    }
+
+    public void OnResultExecuted(ResultExecutedContext ctx) { }
+}
+
+[ApiController, Authorize, Route("Mediaflow/v1/capabilities")]
+public sealed class CapabilitiesController(ViewerAccess access, IServerApplicationHost host) : ControllerBase
+{
+    [HttpGet]
+    public IActionResult Get()
+    {
+        var user = access.Current(User);
+        if (user is null) return Forbid();
+        List<string> features = ["statistics", "reviews", "index", "moods"];
+        if (MediaflowPlugin.Instance.Configuration.EnableModelMirror) features.Add("models");
+        return Ok(new { apiVersion = 1, serverId = host.SystemId, features });
+    }
+}

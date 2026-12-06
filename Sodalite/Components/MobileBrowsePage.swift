@@ -1,12 +1,12 @@
-#if os(iOS) || os(tvOS)
-import SwiftUI
-
 enum MobileBrowse {
     static let posterPreviewLimit = 15
     static let widePreviewLimit = 10
     static let rankedPreviewLimit = 10
     static let genrePreviewLimit = 8
 }
+
+#if os(iOS) || os(tvOS)
+import SwiftUI
 
 struct MobileLoadingArtwork: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -178,8 +178,13 @@ struct MobileBrowseHeader: View {
             button("chevron.backward", label: "common.back") { dismiss() }
             title.font(titleFont).accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
-            if let action {
-                button(action.symbol, label: action.title, perform: action.perform)
+            switch action {
+            case .button(let title, let symbol, let perform):
+                button(symbol, label: title, perform: perform)
+            case .control(let view):
+                view
+            case nil:
+                EmptyView()
             }
         }
     }
@@ -216,10 +221,13 @@ struct MobileBrowseHeader: View {
     }
 }
 
-struct MobileBrowseAction {
-    let title: LocalizedStringKey
-    let symbol: String
-    let perform: () -> Void
+enum MobileBrowseAction {
+    case button(title: LocalizedStringKey, symbol: String, perform: () -> Void)
+    case control(AnyView)
+
+    init(title: LocalizedStringKey, symbol: String, perform: @escaping () -> Void) {
+        self = .button(title: title, symbol: symbol, perform: perform)
+    }
 }
 
 struct MobileBrowseSearchField: View {

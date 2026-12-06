@@ -1,3 +1,4 @@
+#if canImport(llama)
 import CryptoKit
 import Foundation
 import llama
@@ -5,35 +6,8 @@ import llama
 enum LlamaMovieRanking {
     private static let backend: Void = llama_backend_init()
     static let defaultContextSize = 8_192
-    private static let profileTokenLimit = 4_096
-    private static let candidateTokenBudget = 3_000
     private static let batchSize = 256
-    private static let outputLimit = 8
-
-    private struct CandidateLayout {
-        let maximum: Int
-        let titleLimit: Int
-        let plotLimits: [Int]
-        let includesSecondaryGenre: Bool
-
-        init?(_ packing: AssistantCandidatePacking) {
-            switch packing {
-            case .compact:
-                self.init(maximum: 100, titleLimit: 42, plotLimits: [70, 55, 42, 32], includesSecondaryGenre: false)
-            case .detailed:
-                self.init(maximum: 36, titleLimit: 64, plotLimits: [180, 145, 115, 85], includesSecondaryGenre: true)
-            case .adaptive, .fixedGroups:
-                return nil
-            }
-        }
-
-        private init(maximum: Int, titleLimit: Int, plotLimits: [Int], includesSecondaryGenre: Bool) {
-            self.maximum = maximum
-            self.titleLimit = titleLimit
-            self.plotLimits = plotLimits
-            self.includesSecondaryGenre = includesSecondaryGenre
-        }
-    }
+    private static let outputLimit = AssistantRecommendationLimits.outputTokens
 
     static func prepareBackend() { _ = backend }
 
@@ -80,9 +54,9 @@ enum LlamaMovieRanking {
         let prepare = metrics?.begin(.tokenize)
         let profile = try prepareProfile(input, cache: profileCache, weightsDigest: weightsDigest,
                                          style: style, vocabulary: vocabulary)
-        if let layout = CandidateLayout(packing) {
-            let request = try packedRequest(input, layout: layout, style: style, vocabulary: vocabulary,
-                                            profile: profile, contextSize: contextSize)
+        if packing == .compact || packing == .detailed {
+            let request = try await packedRequest(input, packing: packing, style: style, vocabulary: vocabulary,
+                                                  profile: profile, contextSize: contextSize)
             if let prepare { metrics?.end(.tokenize, since: prepare) }
             metrics?.ranking(candidates: request?.input.candidates.count ?? 0)
             guard let request else { return nil }
@@ -172,52 +146,20 @@ enum LlamaMovieRanking {
         return nil
     }
 
-    private static func packedRequest(_ input: AssistantRankingInput, layout: CandidateLayout, style: AssistantModelAsset.ChatStyle,
-                                      vocabulary: OpaquePointer, profile: ProfileState?, contextSize: Int)
-        throws -> (input: AssistantRankingInput, tokens: [llama_token])? {
-        let prefix: [llama_token]
-        if let profile {
-            prefix = profile.tokens
-        } else {
-            let text = chatStart(style)
-                + input.cachedProfilePrompt(input.profile, overviewLimit: 55, supplementalLimit: 6_000) + "\n\n"
-            prefix = try tokenize(text, vocabulary: vocabulary)
+    private static func packedRequest(_ input: AssistantRankingInput, packing: AssistantCandidatePacking,
+                                      style: AssistantModelAsset.ChatStyle, vocabulary: OpaquePointer,
+                                      profile: ProfileState?, contextSize: Int) async throws
+        -> (input: AssistantRankingInput, tokens: [llama_token])? {
+        guard let prefix = try profile?.tokens ?? profileTokens(input, style: style, vocabulary: vocabulary) else { return nil }
+        func encode(_ text: String) throws -> [llama_token] {
+            try tokenize(text + chatEnd(style), vocabulary: vocabulary, addSpecialTokens: false)
         }
-        let budget = min(candidateTokenBudget, contextSize - prefix.count - outputLimit)
-        guard budget > 0 else { return nil }
-
-        func encode(_ rows: ArraySlice<String>) throws -> [llama_token] {
-            try Task.checkCancellation()
-            let text = input.compactRequestPrompt(rows: rows) + chatEnd(style)
-            return try tokenize(text, vocabulary: vocabulary, addSpecialTokens: false)
+        let budget = contextSize - prefix.count - outputLimit
+        guard let suffix = try await input.packedCandidates(packing, budget: budget, tokenCount: { try encode($0).count }) else {
+            return nil
         }
-
-        var shortestRows: [String] = []
-        for limit in layout.plotLimits {
-            shortestRows = input.compactCandidateRows(limit: layout.maximum, titleLimit: layout.titleLimit,
-                                                      plotLimit: limit, includeSecondaryGenre: layout.includesSecondaryGenre)
-            let suffix = try encode(shortestRows[...])
-            if suffix.count <= budget {
-                return (input.replacingCandidates(with: Array(input.candidates.prefix(shortestRows.count))), prefix + suffix)
-            }
-        }
-
-        // Keep complete rows in shortlist order. A candidate number still indexes the original shortlist.
-        var lower = 2
-        var upper = shortestRows.count - 1
-        var best: (count: Int, suffix: [llama_token])?
-        while lower <= upper {
-            let count = lower + (upper - lower) / 2
-            let suffix = try encode(shortestRows.prefix(count))
-            if suffix.count <= budget {
-                best = (count, suffix)
-                lower = count + 1
-            } else {
-                upper = count - 1
-            }
-        }
-        guard let best else { return nil }
-        return (input.replacingCandidates(with: Array(input.candidates.prefix(best.count))), prefix + best.suffix)
+        let candidates = input.replacingCandidates(with: Array(input.candidates.prefix(suffix.candidates)))
+        return (candidates, prefix + (try encode(suffix.text)))
     }
 
     private static func choose(_ input: AssistantRankingInput, tokens: [llama_token], vocabulary: OpaquePointer,
@@ -267,17 +209,21 @@ enum LlamaMovieRanking {
 
     private static func prepareProfile(_ input: AssistantRankingInput, cache: URL?, weightsDigest: String,
                                        style: AssistantModelAsset.ChatStyle, vocabulary: OpaquePointer) throws -> ProfileState? {
-        guard let cache, let profile = input.profile else { return nil }
-        for (history, saved) in [(55, 6_000), (36, 3_000), (16, 1_200)] {
-            let text = chatStart(style) + input.cachedProfilePrompt(profile, overviewLimit: history, supplementalLimit: saved) + "\n\n"
-            let tokens = try tokenize(text, vocabulary: vocabulary)
-            guard tokens.count <= profileTokenLimit else { continue }
-            let scope = hexDigest(Data(profile.scope.utf8))
-            let tokenDigest = tokens.withUnsafeBytes { hexDigest(Data($0)) }
-            let directory = cache.appendingPathComponent("profiles-v1", isDirectory: true)
-                .appendingPathComponent(scope, isDirectory: true)
-            let url = directory.appendingPathComponent("\(weightsDigest)-\(tokenDigest).state")
-            return ProfileState(tokens: tokens, url: url)
+        guard let cache, let profile = input.profile,
+              let tokens = try profileTokens(input, style: style, vocabulary: vocabulary) else { return nil }
+        let scope = hexDigest(Data(profile.scope.utf8))
+        let tokenDigest = tokens.withUnsafeBytes { hexDigest(Data($0)) }
+        let directory = cache.appendingPathComponent("profiles-v1", isDirectory: true)
+            .appendingPathComponent(scope, isDirectory: true)
+        let url = directory.appendingPathComponent("\(weightsDigest)-\(tokenDigest).state")
+        return ProfileState(tokens: tokens, url: url)
+    }
+
+    private static func profileTokens(_ input: AssistantRankingInput, style: AssistantModelAsset.ChatStyle,
+                                      vocabulary: OpaquePointer) throws -> [llama_token]? {
+        for variant in input.profilePromptVariants {
+            let tokens = try tokenize(chatStart(style) + variant + "\n\n", vocabulary: vocabulary)
+            if tokens.count <= AssistantRecommendationLimits.profileTokens { return tokens }
         }
         return nil
     }
@@ -379,7 +325,8 @@ enum LlamaMovieRanking {
     }
 
     private struct ProfileState {
-        private static let maximumBytes = 192 * 1_024 * 1_024
+        // A 4,096-token profile can take about 416 MiB with Ministral's FP16 KV state.
+        private static let maximumBytes = 512 * 1_024 * 1_024
         let tokens: [llama_token]
         let url: URL
 
@@ -436,3 +383,5 @@ enum LlamaMovieRanking {
         case modelLoad, contextLoad, tokenization, decoding
     }
 }
+
+#endif

@@ -167,14 +167,9 @@ struct NextEpisodePillTests {
         let overlay = try sourceFile("Sodalite/Player/UI/PlayerOverlayView.swift")
         let pill = try sourceFile("Sodalite/Player/UI/PlayerActionPill.swift")
         #expect(overlay.contains("playerGlassPill()"))
-        // The chrome is five literals that used to sit inline. They live in one file now, and a
-        // second copy in the overlay is the drift this issue is about.
-        for literal in [".white.opacity(0.35)", "radius: 14, y: 6"] {
-            #expect(pill.contains(literal))
-            #expect(!overlay.contains(literal), "\(literal) is back in PlayerOverlayView")
-        }
-        // The light-mode bug this fixes on the way past: the card was the only glass surface in the
-        // player that did not pin dark, under text hardcoded white.
+        #expect(pill.contains(".playerGlassPill(metrics: metrics)"))
+        #expect(pill.contains(".glassEffect(.regular, in: .capsule)"))
+        #expect(pill.contains(".glassEffect(.regular.interactive(), in: .capsule)"))
         #expect(!overlay.contains(".background(.thinMaterial)"))
         #expect(pill.contains("environment(\\.colorScheme, .dark)"))
     }

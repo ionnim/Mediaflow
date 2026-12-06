@@ -23,6 +23,11 @@ struct SeerrRequest: Codable, Sendable, Identifiable, Equatable {
     var isOpen: Bool {
         status == .pendingApproval || status == .approved
     }
+
+    var catalogMedia: SeerrMedia? {
+        guard type == .movie || type == .tv, let media, let tmdbID = media.tmdbId, tmdbID > 0 else { return nil }
+        return .stub(tmdbID: tmdbID, mediaType: type, mediaInfo: SeerrMediaInfo(requestMedia: media))
+    }
 }
 
 struct SeerrRequestMedia: Codable, Sendable, Equatable {

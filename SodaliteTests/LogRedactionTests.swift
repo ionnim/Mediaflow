@@ -417,6 +417,7 @@ struct LogRedactionEngineAuditTests {
 
     @Test("the other backends' credential names are covered", arguments: [
         ("Authorization: Bearer SECRETopaque12345", "Authorization: Bearer <redacted>"),
+        (#"WWW-Authenticate: Bearer realm="fixture""#, #"WWW-Authenticate: Bearer realm="<redacted>""#),
         ("Authorization: Basic dmluY2VudDpzZWNyZXQxMjM0", "Authorization: Basic <redacted>"),
         ("Cookie: PHPSESSID=SECRETsess123; other=1", "Cookie: <redacted>"),
         ("Set-Cookie: session=SECRETsess123; Path=/", "Set-Cookie: <redacted>; Path=/"),
@@ -438,7 +439,6 @@ struct LogRedactionEngineAuditTests {
     }
 
     @Test("prose around the new names is left alone", arguments: [
-        "[http] 401 with WWW-Authenticate: Bearer realm=\"fixture\"",
         "[auth] a bearer token was sent",
         "[auth] basic auth failed",
         "[x] X-Playback-Session-Id: 5A0C2D7E-1234",

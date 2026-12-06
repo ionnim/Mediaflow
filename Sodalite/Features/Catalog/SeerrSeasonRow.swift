@@ -23,11 +23,11 @@ struct SeerrSeasonRow: View {
         HStack(spacing: 14) {
             Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
                 .font(.title3)
-                .foregroundStyle(isOn ? AnyShapeStyle(.tint) : AnyShapeStyle(Color.white.opacity(0.5)))
+                .foregroundStyle(isOn ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
             Text(title)
                 .font(.callout)
                 .fontWeight(.medium)
-                .foregroundStyle(.white)
+                .foregroundStyle(.primary)
             Spacer(minLength: 12)
             if let status {
                 Label(status.seasonLabelKey, systemImage: status.systemImage)
@@ -43,7 +43,7 @@ struct SeerrSeasonRow: View {
             RoundedRectangle(cornerRadius: 14)
                 .fill(focused
                       ? AnyShapeStyle(TintShapeStyle.tint.opacity(0.18))
-                      : AnyShapeStyle(Color.Theme.restFill))
+                      : AnyShapeStyle(Color.Theme.titleDetailCardFill))
         )
         .focusStroke(cornerRadius: 14, isFocused: focused)
         .focusableSurface(true)

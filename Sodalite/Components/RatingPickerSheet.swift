@@ -66,8 +66,10 @@ struct RatingPickerSheet: View {
         }
         .padding(isCompact ? 24 : 80)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        #if !os(tvOS)
+        .presentationBackground(Material.detailSheet)
+        #endif
         #if os(iOS)
-        .background(.thinMaterial)
         .presentationDetents([.medium])
         #endif
         .onAppear { focused = .star(Self.initialStar(for: rating)) }

@@ -19,7 +19,8 @@ struct HomeRowConfigTests {
         ]
         let options = MobileHomeLayout().options(libraries: libraries)
         #expect(options.filter(\.isEnabled).map(\.section) == [
-            .row(.continueWatching), .requests, .row(.recentlyAdded), .assistant, .recommendedMovies, .recentlyWatched,
+            .row(.continueWatching), .row(.watchlist), .row(.recentlyAdded),
+            .assistant, .row(.topRatedShows), .recommendedMovies, .recentlyWatched,
         ])
         let sections = Set(options.map(\.section))
         #expect(sections.isDisjoint(with: [
@@ -29,6 +30,8 @@ struct HomeRowConfigTests {
         #expect(options.first { $0.section == .row(.favorites) }?.isEnabled == false)
         #expect(options.first { $0.section == .row(.genres) }?.isEnabled == false)
         #expect(options.first { $0.section == .row(.upcoming) }?.isEnabled == false)
+        #expect(options.first { $0.section == .requests }?.isEnabled == false)
+        #expect(options.first { $0.section == .row(.recentlyReleasedShows) }?.isEnabled == false)
         #expect(options.first { $0.section == .libraryLatest("m1") }?.isEnabled == false)
     }
 
@@ -46,8 +49,14 @@ struct HomeRowConfigTests {
         #expect(restored.fetchConfig(at: 0)?.libraryID == "t1")
     }
 
-    @Test func reorderingMobileSectionsPersistsAndKeepsHiddenDefaultsInPlace() {
+    @Test func reorderingMobileSectionsPersistsAndKeepsAnEnabledRequestsShelfInPlace() throws {
         var layout = MobileHomeLayout()
+        var customized = layout.options(libraries: [])
+        let index = try #require(customized.firstIndex { $0.section == .requests })
+        var requests = customized.remove(at: index)
+        requests.isEnabled = true
+        customized.insert(requests, at: 2)
+        layout.update(customized)
         let initial = layout.options(libraries: [])
         // Requests are hidden in Customize when the Catalog tab is disabled.
         let visible = initial.filter { $0.isEnabled && $0.section != .requests }.map(\.id)
@@ -58,7 +67,8 @@ struct HomeRowConfigTests {
         layout.save(scope: scope)
         let restored = MobileHomeLayout.load(scope: scope).options(libraries: [])
         #expect(restored.filter(\.isEnabled).map(\.section) == [
-            .row(.recentlyAdded), .requests, .assistant, .recommendedMovies, .recentlyWatched, .row(.continueWatching),
+            .row(.watchlist), .row(.recentlyAdded), .requests, .assistant, .row(.topRatedShows),
+            .recommendedMovies, .recentlyWatched, .row(.continueWatching),
         ])
         #expect(restored.filter { !$0.isEnabled }.map(\.id) == initial.filter { !$0.isEnabled }.map(\.id))
     }
@@ -74,10 +84,12 @@ struct HomeRowConfigTests {
         layout.update(options)
 
         let visible = layout.options(libraries: []).filter(\.isEnabled).map(\.id)
-        let moved = layout.moveEnabledSections(from: IndexSet(integer: 2), to: 0, visibleIDs: visible, libraries: [])
+        let fromIndex = try #require(visible.firstIndex(of: HomeRowType.recentlyAdded.rawValue))
+        let moved = layout.moveEnabledSections(from: IndexSet(integer: fromIndex), to: 0, visibleIDs: visible, libraries: [])
         #expect(moved)
         let restored = layout.options(libraries: libraries).filter(\.isEnabled).map(\.section)
-        #expect(Array(restored.prefix(4)) == [.row(.recentlyAdded), .libraryLatest("t1"), .row(.continueWatching), .requests])
+        #expect(Array(restored.prefix(5)) == [.row(.recentlyAdded), .libraryLatest("t1"), .row(.continueWatching),
+                                            .row(.watchlist), .assistant])
     }
 
     @Test func mobileCarouselFallsBackFromPreviouslyStoredOffMode() {

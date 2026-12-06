@@ -19,10 +19,13 @@ final class DownloadProgressActivity {
     private let liveProgress: () -> [String: Double]
     private let pause: ([String]) async -> Void
     private var batch: Set<String> = []
-    private var isRegistered = false
-    private var isSubmitted = false
-    private var task: BGContinuedProcessingTask?
-    private var feed: Task<Void, Never>?
+    private lazy var activity = DownloadLiveActivity(identifier: Self.identifier, display: { [weak self] in
+        self?.display()
+    }, didStop: { [weak self] in
+        self?.pauseUnfinished()
+    }, didEnd: { [weak self] in
+        self?.batch.removeAll()
+    })
 
     init(store: DownloadStore, liveProgress: @escaping () -> [String: Double], pause: @escaping ([String]) async -> Void) {
         self.store = store
@@ -35,12 +38,71 @@ final class DownloadProgressActivity {
         batch.formUnion(store.items.values
             .filter { $0.manifest.state == .queued || $0.manifest.state == .downloading }
             .map(\.id))
-        guard !isSubmitted, !batch.isEmpty else { return }
+        activity.begin()
+    }
+
+    private func display() -> DownloadLiveActivity.Display? {
+        guard let summary = DownloadActivitySummary.make(batch: batch, items: Array(store.items.values),
+                                                         liveProgress: liveProgress()) else { return nil }
+        let subtitle: String
+        if summary.totalBytes > 0 {
+            let received = summary.receivedBytes.formatted(.byteCount(style: .file))
+            let total = summary.totalBytes.formatted(.byteCount(style: .file))
+            subtitle = String(localized: "downloads.activity.subtitle \(summary.finished) \(summary.total) \(received) \(total)")
+        } else {
+            subtitle = String(localized: "downloads.activity.count \(summary.finished) \(summary.total)")
+        }
+        let total = summary.totalBytes > 0 ? summary.totalBytes : Int64(summary.total)
+        let received = summary.totalBytes > 0 ? summary.receivedBytes : Int64(summary.finished)
+        return .init(title: String(localized: "tab.downloads"), subtitle: subtitle,
+                     completed: summary.isDone ? total : min(received, total), total: total,
+                     completion: summary.isDone ? .success : nil)
+    }
+
+    private func pauseUnfinished() {
+        let unfinished = batch.filter {
+            let state = store.item($0)?.manifest.state
+            return state == .queued || state == .downloading
+        }
+        guard !unfinished.isEmpty else { return }
+        LogTap.shared.note("[Downloads] progress activity stopped, pausing \(unfinished.count)")
+        Task { await pause(Array(unfinished)) }
+    }
+}
+
+@MainActor
+final class DownloadLiveActivity {
+    enum Completion { case success, failure }
+
+    struct Display {
+        let title: String
+        let subtitle: String
+        let completed: Int64
+        let total: Int64
+        let completion: Completion?
+    }
+
+    private let identifier: String
+    private let display: () -> Display?
+    private let didStop: () -> Void
+    private let didEnd: () -> Void
+    private var isRegistered = false
+    private var isSubmitted = false
+    private var task: BGContinuedProcessingTask?
+    private var feed: Task<Void, Never>?
+
+    init(identifier: String, display: @escaping () -> Display?, didStop: @escaping () -> Void, didEnd: @escaping () -> Void) {
+        self.identifier = identifier
+        self.display = display
+        self.didStop = didStop
+        self.didEnd = didEnd
+    }
+
+    func begin() {
+        guard !isSubmitted, let display = display(), display.completion == nil else { return }
         register()
         let request = BGContinuedProcessingTaskRequest(
-            identifier: Self.identifier,
-            title: String(localized: "tab.downloads"),
-            subtitle: subtitle(for: summary()))
+            identifier: identifier, title: display.title, subtitle: display.subtitle)
         // Only now or never: an activity that shows up minutes later describes a queue that moved on.
         request.strategy = .fail
         do {
@@ -48,6 +110,7 @@ final class DownloadProgressActivity {
             isSubmitted = true
         } catch {
             LogTap.shared.note("[Downloads] progress activity not shown: \(error)")
+            didEnd()
         }
     }
 
@@ -56,77 +119,59 @@ final class DownloadProgressActivity {
         // @Sendable, or Swift 6 infers this closure main-actor isolated from the class around it,
         // and BackgroundTasks calls it on a queue of its own: the isolation check traps (crashed the
         // first download on the device, 2026-09-29).
-        isRegistered = BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.identifier, using: nil) { @Sendable [weak self] task in
+        isRegistered = BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: nil) { @Sendable [weak self] task in
             guard let continued = task as? BGContinuedProcessingTask else { task.setTaskCompleted(success: false); return }
             nonisolated(unsafe) let handed = continued
-            Task { @MainActor in self?.run(handed) }
+            Task { @MainActor in
+                guard let self else { handed.setTaskCompleted(success: false); return }
+                self.run(handed)
+            }
         }
     }
 
     private func run(_ task: BGContinuedProcessingTask) {
         self.task = task
         // Called on a system queue too, so not main-actor isolated either.
+        let taskID = ObjectIdentifier(task)
         task.expirationHandler = { @Sendable [weak self] in
-            Task { @MainActor in self?.stop() }
+            Task { @MainActor in self?.stop(taskID) }
         }
         feed = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
-                switch self.update() {
-                case .running:
+                guard let display = self.update() else { self.end(success: true); return }
+                if display.completion == nil {
                     try? await Task.sleep(for: .seconds(1))
-                case .finished:
-                    // Held on screen for a moment: completing at once took the activity away the
-                    // instant it reached 100 %, before anyone could see that it had.
+                } else {
                     try? await Task.sleep(for: Self.finishedHold)
-                    // A download started during the hold joined the batch: keep going for it.
-                    if self.update() == .running { continue }
-                    self.end(success: true)
-                    return
-                case .gone:
-                    self.end(success: true)
+                    guard !Task.isCancelled else { return }
+                    // A download started during the hold may have joined the activity.
+                    if let display = self.update() {
+                        guard let completion = display.completion else { continue }
+                        self.end(success: completion == .success)
+                    } else {
+                        self.end(success: true)
+                    }
                     return
                 }
             }
         }
     }
 
-    private enum Phase { case running, finished, gone }
+    private static let finishedHold: Duration = .seconds(3)
 
-    /// How long the finished numbers stay up before the task completes.
-    static let finishedHold: Duration = .seconds(3)
-
-    /// Pushes the current numbers. The final ones go out BEFORE completing: the system keeps the
-    /// last subtitle on the finished activity, which otherwise read "0 of 1" under the checkmark.
-    private func update() -> Phase {
-        guard let task, let summary = summary() else { return .gone }
-        show(summary, on: task)
-        return summary.isDone ? .finished : .running
+    private func update() -> Display? {
+        guard let task, let display = display() else { return nil }
+        task.progress.totalUnitCount = display.total
+        task.progress.completedUnitCount = display.completed
+        task.updateTitle(display.title, subtitle: display.subtitle)
+        return display
     }
 
-    private func show(_ summary: DownloadActivitySummary, on task: BGContinuedProcessingTask) {
-        // Bytes where the sizes are known, items otherwise: a transcode has no size until it ends.
-        if summary.totalBytes > 0 {
-            task.progress.totalUnitCount = summary.totalBytes
-            task.progress.completedUnitCount = summary.isDone
-                ? summary.totalBytes : min(summary.receivedBytes, summary.totalBytes)
-        } else {
-            task.progress.totalUnitCount = Int64(summary.total)
-            task.progress.completedUnitCount = Int64(summary.finished)
-        }
-        task.updateTitle(String(localized: "tab.downloads"), subtitle: subtitle(for: summary))
-    }
-
-    /// The viewer's stop and the system's expiry are one callback, so both pause the batch.
-    private func stop() {
-        let unfinished = batch.filter {
-            let state = store.item($0)?.manifest.state
-            return state == .queued || state == .downloading
-        }
+    private func stop(_ taskID: ObjectIdentifier) {
+        guard let task, ObjectIdentifier(task) == taskID else { return }
+        didStop()
         end(success: false)
-        guard !unfinished.isEmpty else { return }
-        LogTap.shared.note("[Downloads] progress activity stopped, pausing \(unfinished.count)")
-        Task { await pause(Array(unfinished)) }
     }
 
     private func end(success: Bool) {
@@ -135,21 +180,7 @@ final class DownloadProgressActivity {
         task?.setTaskCompleted(success: success)
         task = nil
         isSubmitted = false
-        batch = []
-    }
-
-    private func summary() -> DownloadActivitySummary? {
-        DownloadActivitySummary.make(batch: batch, items: Array(store.items.values), liveProgress: liveProgress())
-    }
-
-    private func subtitle(for summary: DownloadActivitySummary?) -> String {
-        guard let summary else { return "" }
-        guard summary.totalBytes > 0 else {
-            return String(localized: "downloads.activity.count \(summary.finished) \(summary.total)")
-        }
-        let received = summary.receivedBytes.formatted(.byteCount(style: .file))
-        let total = summary.totalBytes.formatted(.byteCount(style: .file))
-        return String(localized: "downloads.activity.subtitle \(summary.finished) \(summary.total) \(received) \(total)")
+        didEnd()
     }
 }
 #endif

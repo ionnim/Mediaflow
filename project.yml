@@ -103,6 +103,7 @@ targets:
       - package: AetherEngine
       - package: SwiftAssRenderer
       - target: MediaflowTopShelf
+      - package: MediaflowAI
   Mediaflow-iOS:
     type: application
     platform: iOS
@@ -213,6 +214,8 @@ targets:
   MediaflowTests:
     type: bundle.unit-test
     platform: tvOS
+    configFiles:
+      Debug: SupportingFiles/Mediaflow-tvOS-Debug.xcconfig
     sources:
       - path: SodaliteTests
         name: MediaflowTests
@@ -223,6 +226,9 @@ targets:
         SWIFT_EMIT_LOC_STRINGS: NO
         TEST_HOST: $(BUILT_PRODUCTS_DIR)/Mediaflow.app/Mediaflow
         BUNDLE_LOADER: $(TEST_HOST)
+      configs:
+        Debug:
+          "DEVELOPMENT_TEAM[sdk=appletvos*]": "$(MEDIAFLOW_TVOS_DEVELOPMENT_TEAM)"
     dependencies:
       - target: Mediaflow-tvOS
   MediaflowMobileTests:
@@ -234,6 +240,8 @@ targets:
       - path: SodaliteTests/MobilePlayerPresentationStateTests.swift
       - path: SodaliteTests/PlayerTouchInputTests.swift
       - path: SodaliteTests/LibraryChannelTests.swift
+      - path: SodaliteTests/StatisticsTests.swift
+      - path: SodaliteTests/WatchStatsCancelRecoveryTests.swift
     settings:
       base:
         PRODUCT_NAME: MediaflowMobileTests

@@ -23,9 +23,9 @@ struct CatalogView: View {
     @State private var selectedSection: Section = .discover
 
     private enum Section: Hashable {
-        case discover, myRequests, allRequests
+        case discover, myRequests, allRequests, watchlist
         #if os(tvOS)
-        case watchlist, directory(TVCatalogDirectory)
+        case directory(TVCatalogDirectory)
         #endif
     }
 
@@ -49,6 +49,7 @@ struct CatalogView: View {
                     VStack(spacing: 0) {
                         Picker("", selection: $selectedSection) {
                             Text("catalog.tab.discover").tag(Section.discover)
+                            Text("catalog.mobile.watchlist").tag(Section.watchlist)
                             Text("catalog.tab.myRequests").tag(Section.myRequests)
                             if appState.activeSeerrUser?.canManageRequests == true {
                                 Text("catalog.tab.allRequests").tag(Section.allRequests)
@@ -71,6 +72,8 @@ struct CatalogView: View {
                             CatalogMyRequestsView(viewModel: vm)
                         case .allRequests:
                             CatalogAllRequestsView(viewModel: vm)
+                        case .watchlist:
+                            CatalogWatchlistPage(viewModel: vm)
                         }
                     }
                     #endif
@@ -115,11 +118,9 @@ struct CatalogView: View {
             }
         }
         .onAppear(perform: bootstrap)
-        #if os(iOS) || os(tvOS)
         .onReceive(NotificationCenter.default.publisher(for: .seerrWatchlistDidChange)) { _ in
             Task { await viewModel?.loadWatchlist() }
         }
-        #endif
         .onChange(of: selectedSection) { _, newValue in
             guard let vm = viewModel else { return }
             switch newValue {
@@ -135,9 +136,9 @@ struct CatalogView: View {
                 }
             case .discover:
                 break
-            #if os(tvOS)
             case .watchlist:
                 Task { await vm.loadWatchlist() }
+            #if os(tvOS)
             case .directory:
                 break
             #endif
@@ -180,20 +181,16 @@ struct CatalogView: View {
                 selectedSection = .discover
             }
         }
-        #if os(iOS) || os(tvOS)
         .onChange(of: appState.activeSeerrServer?.id) { oldID, newID in
             if oldID != nil, newID != nil {
-                #if os(tvOS)
                 selectedSection = .discover
-                #endif
                 viewModel = nil
                 selectedMedia = nil
                 selectedFilter = nil
                 bootstrap()
             }
         }
-        #endif
-        #if os(tvOS)
+        #if !os(iOS)
         .onChange(of: appState.activeSeerrUser?.id) { oldID, newID in
             guard newID != nil else { return }
             if oldID != nil {
@@ -226,7 +223,7 @@ struct CatalogView: View {
             Group {
                 switch section {
                 case .watchlist:
-                    TVCatalogWatchlist(viewModel: vm)
+                    CatalogWatchlistPage(viewModel: vm)
                 case .myRequests:
                     CatalogMyRequestsView(viewModel: vm, showsArtworkGrid: true,
                                           offersAdministrativeQueue: true, opensLibraryDetail: true)
@@ -241,7 +238,7 @@ struct CatalogView: View {
             .hidesShellTabBar()
             .themedNavigationDestination()
         }
-        .televisionWatchlistAlert(vm, isActive: selectedSection == .discover && selectedMedia == nil)
+        .seerrWatchlistAlert(vm, isActive: selectedSection == .discover && selectedMedia == nil)
     }
     #endif
 

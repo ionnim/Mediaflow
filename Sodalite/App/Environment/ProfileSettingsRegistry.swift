@@ -141,7 +141,7 @@ final class ProfileSettingsRegistry {
         guard defaults.bool(forKey: Keys.migrated), !defaults.bool(forKey: Keys.migrationSeedsMarked) else { return }
         var marked = 0
         for key in knownProfiles {
-            for kind in ProfileRecordKind.allCases where isProvisional(key, kind) {
+            for kind in ProfileRecordKind.preferenceKinds where isProvisional(key, kind) {
                 defaults.set(true, forKey: Keys.migrationSeed(key, kind))
                 marked += 1
             }
@@ -154,7 +154,7 @@ final class ProfileSettingsRegistry {
     /// by a cloud record.
     func unclaimedMigrationSeeds() -> [(key: ProfileKey, kind: ProfileRecordKind)] {
         knownProfiles.flatMap { key in
-            ProfileRecordKind.allCases
+            ProfileRecordKind.preferenceKinds
                 .filter { isProvisional(key, $0) && defaults.bool(forKey: Keys.migrationSeed(key, $0)) }
                 .map { (key: key, kind: $0) }
         }
@@ -259,7 +259,7 @@ final class ProfileSettingsRegistry {
         ProfilePlaybackPayload(collecting: source.settings.playback, stamp: .distantPast).apply(to: target.playback)
         ProfileAppearancePayload(collecting: source.settings.appearance, stamp: .distantPast).apply(to: target.appearance)
         ProfileHomeStore.copy(fromScope: source.homeScope, toScope: key.storageScope)
-        for kind in ProfileRecordKind.allCases {
+        for kind in ProfileRecordKind.preferenceKinds {
             defaults.set(true, forKey: Keys.provisional(key, kind))
             if migration { defaults.set(true, forKey: Keys.migrationSeed(key, kind)) }
         }

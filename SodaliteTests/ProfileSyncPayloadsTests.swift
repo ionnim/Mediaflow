@@ -139,10 +139,12 @@ struct ProfileSyncPayloadsTests {
                 updatedAt: .now, configsJSON: Data("[]".utf8), mergeCWNextUp: true, rewatchNextUp: false,
                 collectionGrouping: "auto", librarySorts: ["lib": "name"]
             ))
+        case .watchlist:
+            return .watchlist(ProfileWatchlistPayload(updatedAt: .now, state: WatchlistState()))
         }
     }
 
-    @Test("a record from the first shipped build still decodes", arguments: ProfileRecordKind.allCases)
+    @Test("a preference record from the first shipped build still decodes", arguments: ProfileRecordKind.preferenceKinds)
     func firstShippedRecordDecodes(kind: ProfileRecordKind) throws {
         let current = try #require(
             JSONSerialization.jsonObject(with: currentPayload(kind).encoded()) as? [String: Any]

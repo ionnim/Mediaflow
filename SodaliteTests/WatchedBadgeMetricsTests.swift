@@ -56,8 +56,8 @@ struct WatchedBadgeMetricsTests {
         #expect(card.contains("private var tierPosterWidth: CGFloat { LayoutMetrics.current(hSizeClass).posterSize.width }"))
 
         let episode = try source("Sodalite/Features/Detail/EpisodeRowComponents.swift")
-        #expect(episode.contains("posterWidth: LayoutMetrics.current(hSizeClass).posterSize.width"))
-        #expect(!episode.contains("Image(systemName: \"checkmark.circle.fill\")"))
+        let badge = #"ArtworkStateBadges\(\s*isFavorite: isFavorite,\s*isPlayed: isPlayed,\s*posterWidth: LayoutMetrics\.current\(hSizeClass\)\.posterSize\.width\s*\)"#
+        #expect(episode.range(of: badge, options: .regularExpression) != nil)
     }
 
     /// The glyph is drawn, not knocked out. Two styles on the symbol is what selects palette

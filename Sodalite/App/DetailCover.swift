@@ -26,9 +26,10 @@ extension View {
     /// so has nothing to push onto: the router's deep links.
     func detailCoverModal<Item: Identifiable, Content: View>(
         item: Binding<Item?>,
+        onDismiss: (() -> Void)? = nil,
         @ViewBuilder content: @escaping (Item) -> Content
     ) -> some View {
-        modifier(DetailCoverPresenter(item: item, coverContent: content))
+        modifier(DetailCoverPresenter(item: item, onDismiss: onDismiss, coverContent: content))
     }
 
     /// For a screen that is sometimes a cover's page and sometimes straight in a tab's stack (a
@@ -79,7 +80,33 @@ private struct DetailDestinationPresenter<Item: Identifiable & Hashable, Destina
     }
 }
 
-#if os(macOS) || os(iOS)
+#if os(iOS)
+/// SwiftUI holds the selected value throughout the transition, including the interactive pop.
+private struct DetailPushPresenter<Item: Identifiable, Destination: View>: ViewModifier {
+    @Binding var item: Item?
+    @ViewBuilder let destination: (Item) -> Destination
+
+    private struct Selection: Hashable {
+        let item: Item
+
+        static func == (lhs: Self, rhs: Self) -> Bool { lhs.item.id == rhs.item.id }
+        func hash(into hasher: inout Hasher) { hasher.combine(item.id) }
+    }
+
+    private var selection: Binding<Selection?> {
+        Binding(get: { item.map { Selection(item: $0) } },
+                set: { if $0 == nil { item = nil } })
+    }
+
+    func body(content: Content) -> some View {
+        content.navigationDestination(item: selection) { selection in
+            destination(selection.item)
+                .themedStaticBackground()
+                .detailCoverPush()
+        }
+    }
+}
+#elseif os(macOS)
 /// `navigationDestination(item:)` wants a Hashable item and these are only Identifiable, so the push
 /// is driven by presence instead. The pushed value is held here rather than read back from the
 /// binding: a pop clears the binding before the page has finished sliding out, and a destination
@@ -120,11 +147,12 @@ private struct DetailCoverPresenter<Item: Identifiable, CoverContent: View>: Vie
     @State private var nowPlayingHost = NowPlayingPresentation.HostToken()
     #endif
     @Binding var item: Item?
+    let onDismiss: (() -> Void)?
     @ViewBuilder let coverContent: (Item) -> CoverContent
 
     func body(content: Content) -> some View {
         content
-            .fullScreenCoverCompat(item: $item) { value in
+            .fullScreenCoverCompat(item: $item, onDismiss: onDismiss) { value in
                 DetailCoverHost(dismiss: { item = nil }) {
                     coverContent(value)
                 }

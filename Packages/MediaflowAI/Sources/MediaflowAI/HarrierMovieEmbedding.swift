@@ -1,3 +1,4 @@
+#if canImport(llama)
 import Foundation
 import llama
 
@@ -69,3 +70,5 @@ final class HarrierMovieEmbedding {
         case model, input, output
     }
 }
+
+#endif

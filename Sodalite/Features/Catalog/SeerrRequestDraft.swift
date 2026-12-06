@@ -16,6 +16,9 @@ final class SeerrRequestOptions {
     private(set) var implicit: SeerrRequestDefaults.Implicit?
     /// Distinguishes "still resolving" from "this server offers no options", which an empty section cannot.
     private(set) var isLoading = false
+    private var requester: SeerrUser?
+
+    var canChooseRootFolder: Bool { requester?.isAdmin == true }
 
     /// Seeded from the page that pushed this one, where it already resolved them.
     init(
@@ -45,6 +48,7 @@ final class SeerrRequestOptions {
     }
 
     var rootFolderPayload: String? {
+        guard canChooseRootFolder else { return nil }
         guard let implicit else { return rootFolder }
         return rootFolder == implicit.rootFolder ? nil : rootFolder
     }
@@ -60,10 +64,31 @@ final class SeerrRequestOptions {
         details?.tags ?? []
     }
 
+    var isRequesterTagMissing: Bool {
+        requester != nil && details?.tags != nil && requesterTag == nil
+    }
+
+    private var requesterTag: SeerrTag? {
+        requester.flatMap { SeerrRequestDefaults.requesterTag(for: $0, in: availableTags) }
+    }
+
+    private var defaultTagIDs: Set<Int> {
+        var defaults = implicit?.tagIDs ?? []
+        if let requesterTag { defaults.insert(requesterTag.id) }
+        return defaults
+    }
+
+    func setRequester(_ user: SeerrUser?) {
+        guard requester != user else { return }
+        let keepSelection = requester?.id == user?.id && tagIDs != defaultTagIDs
+        requester = user
+        if !keepSelection { tagIDs = defaultTagIDs }
+    }
+
     /// Best-effort: a Seerr with no Radarr/Sonarr configured, or a lookup that fails, leaves the fields
     /// empty and the request goes out on the server's own defaults.
     func load(service: SeerrServiceConfigServiceProtocol, mediaType: SeerrMediaType) async {
-        guard details == nil else { return }
+        guard details == nil, !isLoading else { return }
         isLoading = true
         defer { isLoading = false }
         do {
@@ -75,7 +100,7 @@ final class SeerrRequestOptions {
             profileID = resolved.profileID
             rootFolder = resolved.rootFolder
             implicit = resolved.implicit
-            tagIDs = resolved.implicit.tagIDs
+            tagIDs = defaultTagIDs
         } catch {
             // Swallow: the option rows simply stay absent.
         }
@@ -91,6 +116,7 @@ final class SeerrRequestOptions {
 final class SeerrRequestDraft {
     let mediaType: SeerrMediaType
     let tmdbID: Int
+    var movieReleaseDate: Date?
 
     /// The seasons on offer, specials already filtered out by the page.
     var seasons: [SeerrSeason] = []
@@ -104,19 +130,32 @@ final class SeerrRequestDraft {
     /// One-shot, so reopening the sheet does not wipe a selection the user has since adjusted.
     private var didSeed = false
 
-    init(mediaType: SeerrMediaType, tmdbID: Int, options: SeerrRequestOptions = SeerrRequestOptions()) {
+    init(
+        mediaType: SeerrMediaType,
+        tmdbID: Int,
+        movieReleaseDate: Date? = nil,
+        options: SeerrRequestOptions = SeerrRequestOptions()
+    ) {
         self.mediaType = mediaType
         self.tmdbID = tmdbID
+        self.movieReleaseDate = movieReleaseDate
         self.options = options
     }
 
     // MARK: - Selection
 
-    /// A series request without a season is the one payload Jellyseerr cannot place, so it gates the
-    /// primary action; a movie is always ready.
+    var movieReleaseBlock: SeerrRequestError? {
+        guard mediaType == .movie, movieReleaseDate.map({ $0 <= Date.now }) != true else { return nil }
+        return .movieNotReleased(movieReleaseDate)
+    }
+
     var canSubmit: Bool {
+        !options.isLoading && isRequestable
+    }
+
+    private var isRequestable: Bool {
         switch mediaType {
-        case .movie: true
+        case .movie: movieReleaseBlock == nil
         case .tv: !selectedSeasons.isEmpty
         case .person, .unknown: false
         }
@@ -183,27 +222,39 @@ final class SeerrRequestDraft {
     /// leave it standing (with its message) on failure.
     @discardableResult
     func submit(service: SeerrRequestServiceProtocol) async -> Bool {
-        guard canSubmit, !isSubmitting else { return false }
+        guard !isSubmitting, !options.isLoading else { return false }
+        if let movieReleaseBlock {
+            error = movieReleaseBlock.localizedDescription
+            return false
+        }
+        guard isRequestable else { return false }
         isSubmitting = true
         error = nil
         defer { isSubmitting = false }
         do {
-            _ = try await service.createRequest(
-                mediaType: mediaType,
-                tmdbID: tmdbID,
-                seasons: seasonsPayload,
-                serverID: options.serverIDPayload,
-                profileID: options.profileIDPayload,
-                rootFolder: options.rootFolderPayload,
-                languageProfileID: nil,
-                tags: options.tagsPayload
-            )
+            try await send(using: service)
             didSubmit = true
             return true
         } catch {
             self.error = ErrorText.user(for: error)
             return false
         }
+    }
+
+    /// Also used for each confirmed movie in a collection. The final gate belongs beside the POST.
+    func send(using service: SeerrRequestServiceProtocol) async throws {
+        try Task.checkCancellation()
+        if let movieReleaseBlock { throw movieReleaseBlock }
+        _ = try await service.createRequest(
+            mediaType: mediaType,
+            tmdbID: tmdbID,
+            seasons: seasonsPayload,
+            serverID: options.serverIDPayload,
+            profileID: options.profileIDPayload,
+            rootFolder: options.rootFolderPayload,
+            languageProfileID: nil,
+            tags: options.tagsPayload
+        )
     }
 }
 
@@ -285,9 +336,25 @@ enum SeerrRequestDefaults {
 
     /// Only tags the instance still has: a deleted tag would tick nothing and keep the label wrong.
     private static func defaultTags(chosen: SeerrServiceServer, details: SeerrServiceDetails) -> Set<Int> {
-        let configured = chosen.activeTags ?? details.server.activeTags ?? []
+        let configured = details.server.activeTags ?? chosen.activeTags ?? []
         let known = Set((details.tags ?? []).map(\.id))
         return Set(configured).intersection(known)
+    }
+
+    static func requesterTag(for user: SeerrUser, in tags: [SeerrTag]) -> SeerrTag? {
+        // Match Seerr's old and current account tag formats before checking manually named tags.
+        if let tag = tags.first(where: { $0.label.hasPrefix("\(user.id) - ") })
+            ?? tags.first(where: { $0.label.hasPrefix("\(user.id)-") }) {
+            return tag
+        }
+        let names = [user.username, user.displayName, user.jellyfinUsername, user.plexUsername]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+        for name in names where !name.isEmpty {
+            if let tag = tags.first(where: { $0.label.caseInsensitiveCompare(name) == .orderedSame }) {
+                return tag
+            }
+        }
+        return nil
     }
 
     private static func isSeerrDefault(_ server: SeerrServiceServer) -> Bool {

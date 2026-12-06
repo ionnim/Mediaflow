@@ -1,29 +1,49 @@
 import SwiftUI
 
 struct WatchStatsView: View {
+    let statistics: StatisticsViewModel
     @Environment(\.appState) private var appState
     @Environment(\.dependencies) private var dependencies
     @Environment(\.horizontalSizeClass) private var hSizeClass
 
     @State private var viewModel: WatchStatsViewModel?
     @State private var selectedItem: JellyfinItem?
+    @State private var loadedProfile: ProfileRef?
+
+    private var profile: ProfileRef? {
+        guard let server = appState.activeServer, let user = appState.activeUser else { return nil }
+        return ProfileRef(serverID: server.id, userID: user.id)
+    }
 
     var body: some View {
         page
         .detailDestination(item: $selectedItem) { item in
             DetailRouterView(item: item)
         }
-        .task {
-            guard let userID = appState.activeUser?.id else { return }
+        .task(id: profile) {
+            guard let profile else { return }
+            if loadedProfile != profile {
+                viewModel = nil
+                selectedItem = nil
+                loadedProfile = profile
+            }
             let vm: WatchStatsViewModel
             if let existing = viewModel {
                 vm = existing
             } else {
-                vm = WatchStatsViewModel(
-                    libraryService: dependencies.jellyfinLibraryService,
-                    imageService: dependencies.jellyfinImageService,
-                    userID: userID
-                )
+                let source = dependencies.jellyfinClient, token = dependencies.jellyfinClient.accessToken
+                let current = { dependencies.isActiveProfile(profile) && source.accessToken == token }
+                let bound = JellyfinClient(httpClient: source.httpClient)
+                bound.baseURL = source.baseURL
+                bound.accessToken = token
+                bound.routeGate = source.routeGate
+                bound.baseURLSource = { source.baseURL }
+                bound.sessionIsStillCurrent = current
+                vm = WatchStatsViewModel(libraryService: JellyfinLibraryService(client: bound),
+                    imageService: JellyfinImageService(endpoint: { _ in
+                        guard current(), let base = bound.verifiedBaseURL else { return nil }
+                        return (base, token)
+                    }), userID: profile.userID)
                 viewModel = vm
             }
             // A cancel mid-scan (tvOS keeps this view's @State alive across a tab switch but still
@@ -41,6 +61,8 @@ struct WatchStatsView: View {
         MobileSettingsForm(title: "settings.stats.title") {
             content
         }
+        #elseif os(tvOS)
+        TVSettingsPage(title: Text("settings.stats.title")) { content }
         #else
         ScrollView {
             VStack(alignment: .leading, spacing: 40) {
@@ -57,15 +79,13 @@ struct WatchStatsView: View {
 
     @ViewBuilder
     private var content: some View {
-        if let vm = viewModel, let stats = vm.stats {
-            if stats.isEmpty {
-                emptyState
-                #if os(iOS)
-                    .mobileSettingsRow()
-                #endif
-            } else {
-                statsContent(vm: vm, stats: stats)
-            }
+        #if os(iOS)
+        Section { StatisticsObservedHistoryView(model: statistics, personal: true).mobileSettingsRow() }
+        #else
+        StatisticsObservedHistoryView(model: statistics, personal: true)
+        #endif
+        if loadedProfile == profile, let vm = viewModel, let stats = vm.stats {
+            statsContent(vm: vm, stats: stats)
         } else if let message = viewModel?.errorMessage {
             errorState(message: message)
             #if os(iOS)
@@ -124,10 +144,12 @@ struct WatchStatsView: View {
     @ViewBuilder
     private func statsContent(vm: WatchStatsViewModel, stats: WatchStats) -> some View {
         #if os(iOS)
+        if stats.isEmpty { Section { emptyState.mobileSettingsRow() } }
         Section {
             watchTimeHeadline(stats).mobileSettingsRow()
             countGrid(stats).mobileSettingsRow()
         }
+        Section { StatisticsPersonalCoverageView(model: vm).mobileSettingsRow() }
         if !stats.topGenres.isEmpty {
             Section { topGenres(stats).mobileSettingsRow() }
         }
@@ -143,10 +165,13 @@ struct WatchStatsView: View {
                     .mobileSettingsRow()
             }
         }
+        Section { StatisticsPersonalSourceNotice().mobileSettingsRow() }
         #else
         VStack(alignment: .leading, spacing: 48) {
+            if stats.isEmpty { emptyState }
             watchTimeHeadline(stats)
             countGrid(stats)
+            StatisticsPersonalCoverageView(model: vm)
             if !stats.topGenres.isEmpty { topGenres(stats) }
             if !stats.mostRewatched.isEmpty {
                 itemRail(title: "stats.mostRewatched", items: stats.mostRewatched, vm: vm)
@@ -154,12 +179,14 @@ struct WatchStatsView: View {
             if !stats.recentlyWatched.isEmpty {
                 itemRail(title: "stats.recentlyWatched", items: stats.recentlyWatched, vm: vm)
             }
+            StatisticsPersonalSourceNotice()
         }
         #endif
     }
 
     private func watchTimeHeadline(_ stats: WatchStats) -> some View {
         VStack(spacing: 8) {
+            Text("stats.watchTime.estimated").font(.subheadline).foregroundStyle(.secondary)
             Text("stats.watchTime.value \(stats.estimatedHours)")
                 .font(.system(size: hSizeClass == .compact ? 30 : 48, weight: .bold, design: .rounded))
                 .monospacedDigit()
@@ -175,6 +202,10 @@ struct WatchStatsView: View {
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
             }
+            if stats.missingRuntimeItems > 0 {
+                Text("stats.watchTime.missingRuntime \(stats.missingRuntimeItems)")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }
         .frame(maxWidth: .infinity)
     }
@@ -183,8 +214,8 @@ struct WatchStatsView: View {
         let columns = Array(repeating: GridItem(.flexible()), count: hSizeClass == .compact ? 2 : 4)
         let completion = (stats.completionRate * 100).formatted(.number.precision(.fractionLength(0)))
         return LazyVGrid(columns: columns, spacing: 16) {
-            StatTile(icon: "film", value: "\(stats.moviesWatched)", label: "stats.movies")
-            StatTile(icon: "tv", value: "\(stats.episodesWatched)", label: "stats.episodes")
+            StatTile(icon: "film", value: "\(stats.moviesWatched) / \(stats.totalMovies)", label: "stats.movies")
+            StatTile(icon: "tv", value: "\(stats.episodesWatched) / \(stats.totalEpisodes)", label: "stats.episodes")
             StatTile(icon: "rectangle.stack", value: "\(stats.seriesStarted)", label: "stats.seriesStarted")
             StatTile(icon: "checkmark.seal", value: "\(completion)%", label: "stats.completion")
         }

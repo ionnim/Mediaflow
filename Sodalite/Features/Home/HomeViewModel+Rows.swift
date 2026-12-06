@@ -97,14 +97,28 @@ extension HomeViewModel {
         }
     }
 
-    /// The source's library list, awaited rather than read off `myMediaLibraries`: the fan-out
-    /// fills that field from the same task group, so on the first load of a session it is empty.
+    /// Await the source's own listing. Home fills `myMediaLibraries` from the same task group.
+    private func fetchedHomeLibraries(source: HomeSource) async -> [JellyfinLibrary]? {
+        let task = librariesTasks[source.serverID] ?? (source.isActive ? librariesTask : nil)
+        return await task?.value
+    }
+
     private func homeLibraries(source: HomeSource) async -> [JellyfinLibrary] {
-        if let task = librariesTasks[source.serverID] ?? (source.isActive ? librariesTask : nil),
-           let fetched = await task.value {
-            return fetched
-        }
+        if let fetched = await fetchedHomeLibraries(source: source) { return fetched }
         return myMediaLibraries.filter { ($0.serverID ?? source.serverID) == source.serverID }
+    }
+
+    /// Jellyfin uses `tvshows` for every library organized into series and seasons, including anime.
+    private static func televisionLibrary(in libraries: [JellyfinLibrary]) -> JellyfinLibrary? {
+        let shows = libraries.filter { $0.libraryType == .tvshows }
+        for name in ["телешоу", "tv shows"] {
+            if let library = shows.first(where: {
+                $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == name
+            }) {
+                return library
+            }
+        }
+        return nil
     }
 
     /// The active server's row, errors read as "no answer", which is what Home has always done.
@@ -280,16 +294,34 @@ extension HomeViewModel {
                 let response = try await source.libraryService.getItems(userID: source.userID, query: query)
                 items = response.items
 
-            case .topRatedShows:
-                let query = ItemQuery(
-                    includeItemTypes: [.series],
-                    sortBy: "CommunityRating",
-                    sortOrder: "Descending",
-                    limit: limit ?? 20,
-                    fields: JellyfinEndpoint.homeRowFields
-                )
-                let response = try await source.libraryService.getItems(userID: source.userID, query: query)
-                items = response.items
+            case .topRatedShows, .recentlyReleasedShows:
+                guard let libraries = await fetchedHomeLibraries(source: source) else { return nil }
+                guard let library = Self.televisionLibrary(in: libraries),
+                      !libraryLayout.isHidden(library, fallbackServerID: source.serverID) else {
+                    items = []
+                    break
+                }
+
+                if type == .topRatedShows {
+                    let query = ItemQuery(
+                        parentID: library.id,
+                        includeItemTypes: [.series],
+                        sortBy: "CommunityRating",
+                        sortOrder: "Descending",
+                        limit: limit ?? 20,
+                        fields: JellyfinEndpoint.homeRowFields
+                    )
+                    items = try await source.libraryService.getItems(userID: source.userID, query: query).items
+                } else {
+                    // Rank a show by its latest aired episode, then display the parent series.
+                    let count = limit ?? 16
+                    let response = try await source.libraryService.getItems(
+                        userID: source.userID,
+                        query: HomeReleaseRowQuery.episodes(parentID: library.id, now: Date(), limit: count * 4)
+                    )
+                    let aired = HomeReleaseRowQuery.airedOnly(response.items)
+                    items = Array(await foldIntoSeries(aired, source: source).prefix(count))
+                }
 
             case .recentlyAdded:
                 let query = ItemQuery(
@@ -308,17 +340,6 @@ extension HomeViewModel {
                     query: HomeReleaseRowQuery.movies(now: Date(), limit: limit ?? 20)
                 )
                 items = HomeReleaseRowQuery.airedOnly(response.items)
-
-            case .recentlyReleasedShows:
-                // Episodes folded onto their series, so a show that aired last night ranks by that
-                // episode rather than by the date the show first started (see HomeReleaseRowQuery).
-                let count = limit ?? 16
-                let response = try await source.libraryService.getItems(
-                    userID: source.userID,
-                    query: HomeReleaseRowQuery.episodes(now: Date(), limit: count * 4)
-                )
-                let aired = HomeReleaseRowQuery.airedOnly(response.items)
-                items = Array(await foldIntoSeries(aired, source: source).prefix(count))
 
             case .collections:
                 let query = ItemQuery(
@@ -361,7 +382,7 @@ extension HomeViewModel {
                 )
                 items = Array(await foldIntoSeries(latest, source: source).prefix(count))
 
-            case .myMedia, .genres, .discoverProviders:
+            case .myMedia, .genres, .discoverProviders, .watchlist:
                 return nil
             }
 

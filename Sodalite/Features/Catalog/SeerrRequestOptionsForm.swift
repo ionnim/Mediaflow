@@ -32,68 +32,86 @@ struct SeerrRequestOptionsForm: View {
     }
 
     private func fields(details: SeerrServiceDetails) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("catalog.request.advanced")
-                .font(.title3)
-                .fontWeight(.semibold)
+        VStack(alignment: .leading, spacing: 8) {
+            SettingsSectionHeader("catalog.request.advanced", topPadding: 0)
 
-            // Stacked full-width: quality-profile names get long ("[German] HD Bluray + WEB") and wrap in a half-width column.
-            pickerRow(
-                label: "catalog.request.qualityProfile",
-                value: profileName(details: details),
-                field: .profile
-            )
-            pickerRow(
-                label: "catalog.request.rootFolder",
-                value: options.rootFolder ?? String(localized: "catalog.request.rootFolder.default", defaultValue: "Default"),
-                field: .rootFolder,
-                truncation: .middle
-            )
-            if !options.availableTags.isEmpty {
+            VStack(spacing: 0) {
                 pickerRow(
-                    label: "catalog.request.tags",
-                    value: tagsLabel,
-                    field: .tags
+                    label: "catalog.request.qualityProfile",
+                    value: profileName(details: details),
+                    field: .profile
                 )
+                if options.canChooseRootFolder {
+                    Divider().padding(.horizontal, 16)
+                    pickerRow(
+                        label: "catalog.request.rootFolder",
+                        value: options.rootFolder ?? String(localized: "catalog.request.rootFolder.default", defaultValue: "Default"),
+                        field: .rootFolder
+                    )
+                }
+                if !options.availableTags.isEmpty {
+                    Divider().padding(.horizontal, 16)
+                    pickerRow(label: "catalog.request.tags", value: tagsLabel, field: .tags)
+                }
+            }
+            .background(Color.Theme.titleDetailCardFill, in: .rect(cornerRadius: 16))
+
+            if options.isRequesterTagMissing {
+                Text("catalog.request.tags.requesterUnavailable")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 16)
             }
         }
         .menuPresentation(item: $openField) { field in
             panel(for: field, details: details)
+        }
+        .onChange(of: options.canChooseRootFolder) { _, canChoose in
+            if !canChoose, openField == .rootFolder { openField = nil }
         }
     }
 
     private func pickerRow(
         label: LocalizedStringKey,
         value: String,
-        field: Field,
-        truncation: Text.TruncationMode = .tail
+        field: Field
     ) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(label)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+        let valueText = Text(verbatim: value)
+            .foregroundStyle(.secondary)
 
-            Button {
-                openField = field
-            } label: {
-                HStack {
-                    Text(value)
-                        .fontWeight(.medium)
-                        .lineLimit(1)
-                        .truncationMode(truncation)
-                    Spacer()
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+        return Button {
+            openField = field
+        } label: {
+            HStack(spacing: 12) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 16) {
+                        Text(label).fixedSize()
+                        Spacer(minLength: 0)
+                        valueText.fixedSize()
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(label)
+                            .fixedSize(horizontal: false, vertical: true)
+                        valueText
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 14)
-                .frame(maxWidth: .infinity)
-                .background(Color.Theme.restFill, in: RoundedRectangle(cornerRadius: 12))
+
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
             }
-            .buttonStyle(CatalogPickerButtonStyle())
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+            .frame(maxWidth: .infinity)
+            .contentShape(.rect(cornerRadius: 12))
         }
-        .frame(maxWidth: .infinity)
+        .buttonStyle(CatalogPickerButtonStyle())
+        .accessibilityLabel(Text(label))
+        .accessibilityValue(Text(verbatim: value))
     }
 
     @ViewBuilder
@@ -111,16 +129,18 @@ struct SeerrRequestOptionsForm: View {
                 onCancel: { openField = nil }
             )
         case .rootFolder:
-            CatalogPickerSheet(
-                title: String(localized: "catalog.request.rootFolder", defaultValue: "Root folder"),
-                options: details.rootFolders.map { .init(id: $0.path, label: $0.path) },
-                selectedID: options.rootFolder,
-                onSelect: { path in
-                    options.rootFolder = path
-                    openField = nil
-                },
-                onCancel: { openField = nil }
-            )
+            if options.canChooseRootFolder {
+                CatalogPickerSheet(
+                    title: String(localized: "catalog.request.rootFolder", defaultValue: "Root folder"),
+                    options: details.rootFolders.map { .init(id: $0.path, label: $0.path) },
+                    selectedID: options.rootFolder,
+                    onSelect: { path in
+                        if options.canChooseRootFolder { options.rootFolder = path }
+                        openField = nil
+                    },
+                    onCancel: { openField = nil }
+                )
+            }
         case .tags:
             CatalogMultiSelectSheet(
                 title: String(localized: "catalog.request.tags", defaultValue: "Tags"),

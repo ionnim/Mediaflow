@@ -6,11 +6,17 @@ import Foundation
 /// rules get their own tests (Sodalite#57).
 @MainActor
 struct PersonLibraryTests {
-    private func person(_ id: String, _ name: String, tmdb: Int? = nil) throws -> JellyfinItem {
-        let providers = tmdb.map { #","ProviderIds":{"Tmdb":"\#($0)"}"# } ?? ""
+    private func person(_ id: String, _ name: String, tmdb: Int? = nil, imdb: String? = nil,
+                        birthday: String? = nil) throws -> JellyfinItem {
+        var object: [String: Any] = ["Id": id, "Name": name, "Type": "Person"]
+        var providers: [String: String] = [:]
+        if let tmdb { providers["Tmdb"] = String(tmdb) }
+        if let imdb { providers["Imdb"] = imdb }
+        if !providers.isEmpty { object["ProviderIds"] = providers }
+        if let birthday { object["PremiereDate"] = birthday }
         return try JSONDecoder().decode(
             JellyfinItem.self,
-            from: Data(#"{"Id":"\#(id)","Name":"\#(name)","Type":"Person"\#(providers)}"#.utf8)
+            from: JSONSerialization.data(withJSONObject: object)
         )
     }
 
@@ -89,6 +95,92 @@ struct PersonLibraryTests {
         let matches = PersonLibrary.aliases(of: english, in: [russian], catalogID: english.identity,
                                              names: ["Том Хэнкс"])
         #expect(matches.map(\.id) == ["en"])
+    }
+
+    @Test func anIMDbLinkJoinsConflictingTMDBRecordsAndKeepsTheNamesakeSeparate() throws {
+        let english = LibraryPerson(try person("en", "Chris Evans", tmdb: 1212362, imdb: "nm0262635",
+                                               birthday: "1981-06-12T21:00:00Z"))
+        let russian = LibraryPerson(try person("ru", "Крис Эванс", tmdb: 16828, imdb: "nm0262635",
+                                               birthday: "1981-06-12T21:00:00Z"))
+        let namesake = LibraryPerson(try person("other", "Крис Эванс", tmdb: 1212362, imdb: "nm0262632",
+                                                birthday: "1966-04-01T00:00:00Z"))
+        let directory = PersonDirectory(.init(fetchedAt: .now, people: [english, russian, namesake]))
+        let catalog = [SeerrPersonSearchResult(id: 16828, name: "Крис Эванс")]
+
+        let fromLibrary = PersonSearchHit.merge(local: [english, russian, namesake], catalog: catalog,
+                                                directory: directory, russian: true)
+        let fromCatalog = PersonSearchHit.merge(local: [], catalog: catalog, directory: directory, russian: true)
+
+        #expect(fromLibrary.count == 2)
+        #expect(fromCatalog.count == 1)
+        for hits in [fromLibrary, fromCatalog] {
+            #expect(hits.first?.name == "Крис Эванс")
+            #expect(hits.first?.person?.id == "ru")
+            #expect(hits.first?.tmdbID == 16828)
+            #expect(Set(hits.first?.people.map(\.id) ?? []) == ["en", "ru"])
+        }
+        #expect(fromLibrary.last?.people.map(\.id) == ["other"])
+
+        let unrelatedCatalog = [SeerrPersonSearchResult(id: 999, name: "Крис Эванс")]
+        let unmatched = PersonSearchHit.merge(local: [english, russian], catalog: unrelatedCatalog,
+                                               directory: directory, russian: true)
+        #expect(unmatched.count == 2)
+        #expect(unmatched.first?.catalog == nil)
+    }
+
+    @Test func conflictingLocalBirthdaysPreventUsingAnIMDbLinkToOverrideTMDB() throws {
+        let first = LibraryPerson(try person("first", "Chris Evans", tmdb: 16828, imdb: "nm0262635",
+                                             birthday: "1981-06-12T21:00:00Z"))
+        let second = LibraryPerson(try person("second", "Крис Эванс", tmdb: 1212362, imdb: "nm0262635",
+                                              birthday: "1966-04-01T00:00:00Z"))
+        let matches = PersonLibrary.aliases(of: first, in: [second], catalogID: first.identity, names: [])
+        #expect(matches.map(\.id) == ["first"])
+    }
+
+    @Test func searchJoinsMadsenAndRossTranslationsWithoutJoiningOtherPeople() throws {
+        let rows = try [
+            person("madsen-ru", "Майкл Медсен", tmdb: 147, imdb: "nm0000514", birthday: "1957-09-24"),
+            person("madsen-en", "Michael Madsen", tmdb: 224610, imdb: "nm0000514", birthday: "1957-09-24"),
+            person("ross-ru", "Мэтт Росс", tmdb: 11154, imdb: "nm0743671", birthday: "1970-01-02"),
+            person("ross-en", "Matt Ross", tmdb: 1540621, imdb: "nm0743671", birthday: "1970-01-02"),
+            person("brandon", "Matthew Brandon", tmdb: 1454290, imdb: "nm0743671", birthday: "1970-01-02"),
+            person("reynolds", "Ryan Reynolds", tmdb: 10859, imdb: "nm0005351", birthday: "1976-08-22"),
+            person("sydney", "Sydney Ryan", tmdb: 1869299, imdb: "nm0005351", birthday: "1976-08-22"),
+        ].map(LibraryPerson.init)
+        let directory = PersonDirectory(.init(fetchedAt: .now, people: rows))
+        let catalog = [SeerrPersonSearchResult(id: 147, name: "Майкл Медсен"),
+                       SeerrPersonSearchResult(id: 11154, name: "Мэтт Росс"),
+                       SeerrPersonSearchResult(id: 1869299, name: "Sydney Ryan")]
+        let hits = PersonSearchHit.merge(local: Array(rows.reversed()), catalog: catalog,
+                                         directory: directory, russian: true)
+        let groups = Set(hits.map { Set($0.people.map(\.id)) })
+
+        #expect(groups == [["madsen-ru", "madsen-en"], ["ross-ru", "ross-en"],
+                           ["brandon"], ["reynolds"], ["sydney"]])
+        #expect(hits.first { $0.tmdbID == 147 }?.name == "Майкл Медсен")
+        #expect(hits.first { $0.tmdbID == 11154 }?.name == "Мэтт Росс")
+        #expect(hits.first { $0.tmdbID == 1869299 }?.person?.id == "sydney")
+
+        let fromCatalog = PersonSearchHit.merge(local: [], catalog: catalog, directory: directory, russian: true)
+        #expect(Set(fromCatalog.map { Set($0.people.map(\.id)) }) == [
+            ["madsen-ru", "madsen-en"], ["ross-ru", "ross-en"], ["sydney"],
+        ])
+    }
+
+    @Test func anUnverifiedIMDBDoesNotMergeDifferentNamesOrIdenticalNamesakes() throws {
+        let reynolds = LibraryPerson(try person("ryan", "Ryan Reynolds", tmdb: 10859, imdb: "nm0005351",
+                                                birthday: "1976-08-22"))
+        let sydney = LibraryPerson(try person("sydney", "Sydney Ryan", imdb: "nm0005351",
+                                              birthday: "1976-08-22"))
+        let first = LibraryPerson(try person("first", "Raúl Castillo", tmdb: 17857, imdb: "nm1950004",
+                                             birthday: "1977-08-29"))
+        let second = LibraryPerson(try person("second", "Raúl Castillo", tmdb: 557579, imdb: "nm1950004",
+                                              birthday: "1977-08-29"))
+
+        #expect(PersonLibrary.aliases(of: reynolds, in: [sydney], catalogID: reynolds.identity,
+                                      names: []).map(\.id) == ["ryan"])
+        #expect(PersonLibrary.aliases(of: first, in: [second], catalogID: first.identity,
+                                      names: []).map(\.id) == ["first"])
     }
 
     @Test func articlesComeFromBothPersonIDsWithEpisodesBeyondTheFirstPage() async throws {
@@ -257,6 +349,7 @@ struct PersonLibraryTests {
         var details: [String: JellyfinItem] = [:]
         var itemsByPerson: [String: [ItemType: [JellyfinItem]]] = [:]
         var directory: PersonDirectory?
+        var directoryOnRefresh: PersonDirectory?
 
         func getItemDetail(userID: String, itemID: String) async throws -> JellyfinItem {
             guard let item = details[itemID] else { throw Boom() }
@@ -291,7 +384,9 @@ struct PersonLibraryTests {
             if throwOnPersonSearch { throw Boom() }
             return persons
         }
-        func peopleDirectory(userID: String, serverID: String, refresh: Bool) async -> PersonDirectory? { directory }
+        func peopleDirectory(userID: String, serverID: String, refresh: Bool) async -> PersonDirectory? {
+            refresh ? directoryOnRefresh ?? directory : directory
+        }
         func deleteItem(itemID: String) async throws {}
 
         private struct Boom: Error {}

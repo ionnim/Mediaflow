@@ -1,0 +1,14 @@
+[
+  {
+    "id": "harrier", "name": "Microsoft Harrier 270M", "format": "GGUF · Q8_0",
+    "repository": "sonalect/harrier-oss-v1-270m-GGUF", "version": "61ef596dcd326bf442e6838fb958d9a9112f29ed",
+    "filename": "harrier-oss-v1-270m-q8_0.gguf", "bytes": 299746688,
+    "sha256": "8f568596ed2ca5a089fad916fc6c331c81df6b1a685319d2fb46dd693249fb8a", "license": "MIT"
+  },
+  {
+    "id": "ministral", "name": "Ministral 3 3B Instruct", "format": "Q4_K_M",
+    "repository": "mistralai/Ministral-3-3B-Instruct-2512-GGUF", "version": "eb599d408350ea2bb60452cb86be7c7b2fc28227",
+    "filename": "Ministral-3-3B-Instruct-2512-Q4_K_M.gguf", "bytes": 2147023008,
+    "sha256": "9ed150d4367e68df0ac8e1540f6ddc65b42d0ee26378329d1ecbca60f93fc5f8", "license": "Apache-2.0"
+  }
+]

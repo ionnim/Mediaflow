@@ -260,7 +260,12 @@ struct LibraryChannelWatermark: View {
         let margin = min(24, max(8, picture.height * 0.03)) + 8
         let preferredSize = min(92, max(24, picture.width * 0.095)) / 2.5
         let availableSize = min(right - picture.minX, picture.maxY - top) - 2 * margin
-        let size = min(preferredSize * platformScale * (isNickelodeon ? 3.5 : 1), availableSize)
+        let fittedSize = min(preferredSize * platformScale * (isNickelodeon ? 3.5 : 1), availableSize)
+        #if os(tvOS)
+        let size = fittedSize * 0.85
+        #else
+        let size = fittedSize
+        #endif
         guard size > 0 else { return .zero }
         return CGRect(x: right - margin - size, y: top + margin, width: size, height: size)
     }

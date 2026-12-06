@@ -135,7 +135,8 @@ struct TrackPickSelectionTests {
     /// The simulator's locale decides the words, so the expectations are built from the catalog and
     /// the locale's own language names rather than from English.
     private func language(_ code: String) -> String {
-        Locale.current.localizedString(forLanguageCode: code) ?? code
+        let name = Locale.current.localizedString(forLanguageCode: code) ?? code.uppercased()
+        return name.prefix(1).uppercased() + name.dropFirst()
     }
 
     @Test func pillSubtitleAutomatic() throws {

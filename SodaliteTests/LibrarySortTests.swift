@@ -186,6 +186,18 @@ struct LibrarySortStoreTests {
         #expect(LibrarySortStore.sort(scope("library-1", serverID: serverID)) == .default)
     }
 
+    @Test("the library fallback applies until the viewer has saved an order")
+    func fallbackBeforeSavedSort() {
+        let serverID = "test-\(UUID().uuidString)"
+        defer { cleanUp(serverID: serverID) }
+        let movies = LibrarySortScope.library(id: "movies", scope: serverID)
+        let newest = LibrarySort(key: .releaseDate, descending: true)
+
+        #expect(LibrarySortStore.sort(movies, fallback: newest) == newest)
+        LibrarySortStore.setSort(.default, scope: movies)
+        #expect(LibrarySortStore.sort(movies, fallback: newest) == .default)
+    }
+
     @Test("scopes on the same server stay independent")
     func scopesAreIndependent() {
         let serverID = "test-\(UUID().uuidString)"

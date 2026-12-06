@@ -76,7 +76,7 @@ struct CloudSyncProfileUploadTests {
         service.pushLocalSettingsToAllDevices()
         let saves = Set(prefs.drainPendingChanges().saves)
 
-        for kind in ProfileRecordKind.allCases {
+        for kind in ProfileRecordKind.preferenceKinds {
             #expect(saves.contains(CloudSyncRecordName.profile(kind, alice)))
             #expect(!container.profileSettings.isProvisional(alice, kind))
             #expect(!saves.contains(CloudSyncRecordName.profile(kind, bob)))

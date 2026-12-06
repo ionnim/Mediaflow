@@ -1,12 +1,13 @@
 import Foundation
 
-/// Which of a profile's three records a payload belongs to. Three rather than one because playback,
-/// appearance and home rows have always resolved last-writer-wins separately, and one record would
-/// let an accent change on the iPhone erase a subtitle change made on the Apple TV at the same time.
+/// A profile's preferences sync separately; the watchlist merges changes by title.
 enum ProfileRecordKind: String, CaseIterable, Codable, Sendable {
     case playback
     case appearance
     case home
+    case watchlist
+
+    nonisolated static var preferenceKinds: [Self] { [.playback, .appearance, .home] }
 
     /// The pre-change record that still mirrors this kind for older builds. Home rows are mirrored
     /// by the server record instead, which the home change notifications already republish.
@@ -14,7 +15,7 @@ enum ProfileRecordKind: String, CaseIterable, Codable, Sendable {
         switch self {
         case .playback: .playback
         case .appearance: .appearance
-        case .home: nil
+        case .home, .watchlist: nil
         }
     }
 }
@@ -374,17 +375,24 @@ struct ProfileHomePayload: Codable, Equatable {
     var mobileLayoutJSON: Data?
 }
 
+struct ProfileWatchlistPayload: Codable, Equatable {
+    let updatedAt: Date
+    let state: WatchlistState
+}
+
 /// Type-erased profile payload, the per-profile counterpart of `SettingsSyncPayload`.
 enum ProfileSyncPayload: Equatable {
     case playback(ProfilePlaybackPayload)
     case appearance(ProfileAppearancePayload)
     case home(ProfileHomePayload)
+    case watchlist(ProfileWatchlistPayload)
 
     var kind: ProfileRecordKind {
         switch self {
         case .playback: .playback
         case .appearance: .appearance
         case .home: .home
+        case .watchlist: .watchlist
         }
     }
 
@@ -393,6 +401,7 @@ enum ProfileSyncPayload: Equatable {
         case .playback(let p): p.updatedAt
         case .appearance(let p): p.updatedAt
         case .home(let p): p.updatedAt
+        case .watchlist(let p): p.updatedAt
         }
     }
 
@@ -401,6 +410,7 @@ enum ProfileSyncPayload: Equatable {
         case .playback(let p): CloudSyncForwardCompat.storedPropertyNames(of: p)
         case .appearance(let p): CloudSyncForwardCompat.storedPropertyNames(of: p)
         case .home(let p): CloudSyncForwardCompat.storedPropertyNames(of: p)
+        case .watchlist(let p): CloudSyncForwardCompat.storedPropertyNames(of: p)
         }
     }
 
@@ -409,6 +419,7 @@ enum ProfileSyncPayload: Equatable {
         case .playback(let p): try JSONEncoder().encode(p)
         case .appearance(let p): try JSONEncoder().encode(p)
         case .home(let p): try JSONEncoder().encode(p)
+        case .watchlist(let p): try JSONEncoder().encode(p)
         }
     }
 
@@ -417,6 +428,7 @@ enum ProfileSyncPayload: Equatable {
         case .playback: .playback(try JSONDecoder().decode(ProfilePlaybackPayload.self, from: data))
         case .appearance: .appearance(try JSONDecoder().decode(ProfileAppearancePayload.self, from: data))
         case .home: .home(try JSONDecoder().decode(ProfileHomePayload.self, from: data))
+        case .watchlist: .watchlist(try JSONDecoder().decode(ProfileWatchlistPayload.self, from: data))
         }
     }
 }

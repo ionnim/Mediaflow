@@ -31,7 +31,7 @@ struct ProfileSettingsRegistryTests {
 
         #expect(registry.settings(for: alice).playback.subtitleFontSize == .xlarge)
         #expect(registry.settings(for: bob).appearance.largeCards)
-        #expect(ProfileRecordKind.allCases.allSatisfy { registry.isProvisional(alice, $0) })
+        #expect(ProfileRecordKind.preferenceKinds.allSatisfy { registry.isProvisional(alice, $0) })
         #expect(defaults.string(forKey: "\(alice.storageScope)/playback.subtitleFontSize") == "xlarge")
     }
 
@@ -200,7 +200,7 @@ struct ProfileSettingsRegistryTests {
         _ = registry.settings(for: carol)
 
         let seeds = registry.unclaimedMigrationSeeds()
-        #expect(seeds.count == ProfileRecordKind.allCases.count)
+        #expect(seeds.count == ProfileRecordKind.preferenceKinds.count)
         #expect(seeds.allSatisfy { $0.key == alice })
     }
 

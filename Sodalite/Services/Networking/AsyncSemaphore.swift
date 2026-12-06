@@ -1,6 +1,7 @@
 import Foundation
 
-/// FIFO counting semaphore for async/await; caps HTTPClient in-flight requests so a Home fan-out can't trip the CDN/WAF (Sodalite#12/#14). Timeout clock only starts once issued, so a queued waiter never times out. Cancellation-aware: a cancelled waiter throws CancellationError and dequeues so it never strands a permit (else cancelled fan-out tasks leak permits until the pool starves). `nonisolated` (opts out of MainActor): NSLock provides thread-safety for the Sendable cancel handler touching `waiters`.
+/// Counting semaphore for async/await. Caps HTTP requests and gives interactive waiters priority,
+/// with arrival order within each lane. Cancelled waiters release their place in the queue.
 nonisolated final class AsyncSemaphore: @unchecked Sendable {
     private struct Waiter {
         let id: UInt64
@@ -24,6 +25,8 @@ nonisolated final class AsyncSemaphore: @unchecked Sendable {
     private var waiters: [Waiter] = []
     private var nextID: UInt64 = 0
     private let lock = NSLock()
+
+    var pendingCount: Int { lock.withLock { waiters.count } }
 
     init(limit: Int) {
         precondition(limit > 0, "AsyncSemaphore needs at least one permit")

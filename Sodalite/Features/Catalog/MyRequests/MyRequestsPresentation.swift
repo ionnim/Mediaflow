@@ -153,6 +153,9 @@ private struct MyRequestsPresentation: ViewModifier {
                 perform(flow.bannerOpened(itemID, panelPresented: isPresented))
             }
             .onChange(of: watcher.unseenEvents.count) { _, _ in evaluate() }
+            .onChange(of: appState.isAuthenticated && !appState.isLoading) { _, ready in
+                if ready { evaluate() }
+            }
             .onChange(of: profileLocked) { _, locked in
                 if locked { perform(flow.closeUnread(panelPresented: isPresented)) } else { evaluate() }
             }

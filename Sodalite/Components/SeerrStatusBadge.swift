@@ -31,6 +31,7 @@ struct SeerrStatusBadge: View {
 /// Collapses `request.status` × `request.media?.status` into one badge. Two side-by-side badges produced confusing pairs ("Completed · Downloading") and never surfaced a completed-then-deleted item (looked like an endless download).
 struct SeerrEffectiveRequestBadge: View {
     let request: SeerrRequest
+    var usesSubtleStyle = false
 
     var body: some View {
         Label {
@@ -40,11 +41,12 @@ struct SeerrEffectiveRequestBadge: View {
         } icon: {
             Image(systemName: icon)
                 .font(.caption)
+                .foregroundStyle(usesSubtleStyle ? color : .white)
         }
-        .foregroundStyle(.white)
+        .foregroundStyle(usesSubtleStyle ? Color.primary : .white)
         .padding(.horizontal, 10)
         .padding(.vertical, 4)
-        .background(color, in: Capsule())
+        .background(usesSubtleStyle ? color.opacity(0.14) : color, in: Capsule())
     }
 
     private enum Effective {

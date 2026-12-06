@@ -1,0 +1,75 @@
+// Build against the client-pinned llama.cpp b12939. Input: one UTF-8 document per line.
+// Output: exactly 640 IEEE754 little-endian floats per document.
+#include <llama.h>
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cmath>
+#include <cstdint>
+#include <iostream>
+#include <string>
+#include <vector>
+
+static int encode(const char *weights, std::istream &input, std::ostream &output) {
+    static_assert(std::endian::native == std::endian::little && sizeof(float) == 4);
+    llama_log_set([](ggml_log_level, const char *, void *) {}, nullptr);
+    llama_backend_init();
+    auto mp = llama_model_default_params();
+    mp.n_gpu_layers = 0;
+    ggml_backend_dev_t cpuOnly[] = {nullptr};
+    mp.devices = cpuOnly;
+    auto model = llama_model_load_from_file(weights, mp);
+    if (!model || llama_model_n_embd_out(model) != 640) return 3;
+    auto vocab = llama_model_get_vocab(model);
+    auto cp = llama_context_default_params();
+    cp.n_ctx = cp.n_batch = cp.n_ubatch = 1024;
+    cp.n_threads = cp.n_threads_batch = 2;
+    cp.embeddings = true;
+    cp.pooling_type = LLAMA_POOLING_TYPE_LAST;
+    cp.attention_type = LLAMA_ATTENTION_TYPE_CAUSAL;
+    cp.offload_kqv = cp.op_offload = false;
+    auto ctx = llama_init_from_model(model, cp);
+    if (!ctx || !vocab) return 4;
+    auto batch = llama_batch_ext_init(ctx);
+    if (!batch) return 4;
+    std::string text;
+    while (std::getline(input, text)) {
+        if (text.size() > 32768) return 5;
+        std::vector<llama_token> tokens(text.size() + 8);
+        int n = llama_tokenize(vocab, text.data(), text.size(), tokens.data(), tokens.size(), true, false);
+        if (n <= 0) return 6;
+        auto eos = llama_vocab_eos(vocab);
+        if (eos < 0) return 6;
+        if (tokens[n-1] != eos) tokens[n++] = eos;
+        std::array<float, 640> vector{};
+        if (n <= 1024) {
+            if (auto memory = llama_get_memory(ctx)) llama_memory_clear(memory, false);
+            llama_batch_ext_clear(batch);
+            for (int i = 0; i < n; ++i) {
+                auto k = llama_batch_ext_add_token(batch, 0, tokens[i]);
+                llama_pos pos = i;
+                if (k < 0 || !llama_batch_ext_set_pos(batch, k, &pos)
+                    || !llama_batch_ext_set_output_logits(batch, k, i + 1 == n)) return 7;
+            }
+            if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch) != 0) return 7;
+            auto p = llama_get_embeddings_seq(ctx, 0);
+            if (!p) return 8;
+            double sum = 0;
+            for (size_t j = 0; j < vector.size(); ++j) sum += double(p[j]) * p[j];
+            if (!(sum > 0) || !std::isfinite(sum)) return 8;
+            const auto norm = std::sqrt(sum);
+            for (size_t j = 0; j < vector.size(); ++j) vector[j] = float(p[j] / norm);
+        }
+        output.write(reinterpret_cast<const char *>(vector.data()), sizeof(vector));
+        if (!output) return 9;
+    }
+    llama_batch_ext_free(batch);
+    llama_free(ctx);
+    llama_model_free(model);
+    llama_backend_free();
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    return argc == 2 ? encode(argv[1], std::cin, std::cout) : 2;
+}

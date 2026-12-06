@@ -141,15 +141,17 @@ final class PersonDetailViewModel {
         let seed = person.map(LibraryPerson.init) ?? libraryPersonID.flatMap { directory?.byID[$0] }
         let provider = PersonProviderIDs(tmdbID: catalogID ?? seed?.identity.tmdbID)
         let rawName = seed?.name ?? name
-        var matches = knownPeople(seed: seed, provider: provider, catalog: nil, directory: directory, searched: [])
-        let initialIDs = personIDs(matches: matches, fallback: libraryPersonID)
+        let initialMatches = knownPeople(seed: seed, provider: provider, catalog: nil, directory: directory, searched: [])
+        let initialIDs = personIDs(matches: initialMatches, fallback: libraryPersonID)
         async let libraryTitles = loadLibrary(personIDs: initialIDs)
-        async let seerrSide = loadSeerr(tmdbID: provider.tmdbID, name: rawName, sourceTMDBID: sourceTMDBID)
+        async let seerrSide = loadSeerr(tmdbID: provider.tmdbID, people: initialMatches, name: rawName,
+                                       sourceTMDBID: sourceTMDBID, directory: directory)
         let (titles, seerr) = await (libraryTitles, seerrSide)
         guard !Task.isCancelled else { return }
         let catalog = seerr.detail
         let identified = PersonProviderIDs(tmdbID: catalog?.id ?? provider.tmdbID, imdbID: catalog?.imdbId)
 
+        var matches = initialMatches
         if let userID, let catalog {
             let names = aliasSearchTerms(catalog)
             let found = await PersonLibrary.searchAliasNames(itemService: itemService, userID: userID,
@@ -171,12 +173,24 @@ final class PersonDetailViewModel {
             let resolved = knownPeople(seed: seed, provider: identified, catalog: catalog,
                                        directory: refreshed, searched: matches)
             let ids = personIDs(matches: resolved, fallback: libraryPersonID)
-            guard !Task.isCancelled, ids != hydratedIDs else { return }
-            async let newDetails = loadDetails(personIDs: ids.filter { !hydratedIDs.contains($0) })
-            let updated = await loadLibrary(personIDs: ids)
-            details += await newDetails
-            guard !Task.isCancelled, !updated.isEmpty || library.isEmpty else { return }
-            publish(titles: updated, details: details, matches: resolved, seerr: seerr)
+            guard !Task.isCancelled else { return }
+            var updated = hydratedTitles
+            if ids != hydratedIDs {
+                async let newDetails = loadDetails(personIDs: ids.filter { !hydratedIDs.contains($0) })
+                updated = await loadLibrary(personIDs: ids)
+                details += await newDetails
+                guard !Task.isCancelled, !updated.isEmpty || library.isEmpty else { return }
+                publish(titles: updated, details: details, matches: resolved, seerr: seerr)
+            }
+
+            if isSeerrConnected, catalog == nil || (ids != hydratedIDs && catalog?.imdbId == nil) {
+                // Refresh can resolve an IMDb collision even if the actor's library IDs stay the same.
+                let recovered = await loadSeerr(tmdbID: provider.tmdbID, people: resolved, name: rawName,
+                                                sourceTMDBID: sourceTMDBID, directory: refreshed)
+                if !Task.isCancelled, recovered.detail != nil {
+                    publish(titles: updated, details: details, matches: resolved, seerr: recovered)
+                }
+            }
         }
     }
 
@@ -194,6 +208,7 @@ final class PersonDetailViewModel {
 
         switch seerr {
         case .loaded(let detail, let credits):
+            filmographyState = .loaded
             profile = PersonProfile(seerr: detail, libraryPerson: item)
             filmography = Self.computeFilmography(from: credits, library: titles)
         case .unavailable(let reason, let silent):
@@ -277,8 +292,10 @@ final class PersonDetailViewModel {
 
     private func loadSeerr(
         tmdbID: Int?,
+        people: [LibraryPerson],
         name: String,
-        sourceTMDBID: Int?
+        sourceTMDBID: Int?,
+        directory: PersonDirectory?
     ) async -> SeerrOutcome {
         guard isSeerrConnected else {
             return .unavailable(String(
@@ -286,26 +303,72 @@ final class PersonDetailViewModel {
                 defaultValue: "Seerr is not connected. Connect Seerr in Settings to view this page."
             ), silent: true)
         }
-        let id: Int?
-        if let tmdbID {
-            id = tmdbID
-        } else {
-            id = await searchedTMDBID(name: name, sourceTMDBID: sourceTMDBID)
+        var ids = tmdbID.map { [$0] } ?? []
+        for id in people.compactMap(\.identity.tmdbID) where !ids.contains(id) {
+            ids.append(id)
         }
-        guard let id else {
-            return .unavailable(String(
-                localized: "person.noTmdbID",
-                defaultValue: "This person could not be matched to TMDB, so there is no filmography to show."
-            ), silent: false)
+        if ids.isEmpty, let found = await searchedTMDBID(name: name, sourceTMDBID: sourceTMDBID) {
+            ids.append(found)
         }
-        resolvedTMDBID = id
-        do {
-            async let detail = mediaService.personDetail(tmdbID: id)
-            async let credits = mediaService.personCredits(tmdbID: id)
-            return .loaded(try await detail, try? await credits)
-        } catch {
-            return .unavailable(ErrorText.user(for: error), silent: false)
+        let expectedIMDbID = people.lazy.compactMap(\.identity.imdbID).first
+        var firstError: Error?
+        var alternatives: [(person: SeerrPersonDetail, local: LibraryPerson)] = []
+        for id in ids where !Task.isCancelled {
+            do {
+                async let detail = mediaService.personDetail(tmdbID: id)
+                async let credits = mediaService.personCredits(tmdbID: id)
+                let person = try await detail
+                let actualIMDbID = PersonProviderIDs(tmdbID: nil, imdbID: person.imdbId).imdbID
+                if let expectedIMDbID, expectedIMDbID != actualIMDbID {
+                    if let local = people.first(where: {
+                        $0.identity.tmdbID == id && PersonName.matchesPublishedNames($0.names, person.names)
+                    }) {
+                        alternatives.append((person, local))
+                    }
+                    continue
+                }
+                if expectedIMDbID != nil,
+                   !people.contains(where: {
+                       $0.identity.tmdbID == id || PersonName.matchesPublishedNames($0.names, person.names)
+                   }) { continue }
+                resolvedTMDBID = id
+                return .loaded(person, try? await credits)
+            } catch {
+                if firstError == nil { firstError = error }
+            }
         }
+        if let expectedIMDbID {
+            for (person, local) in alternatives where !Task.isCancelled {
+                if person.imdbId != nil {
+                    guard await imdbBelongsToAnotherPerson(expectedIMDbID, local: local, directory: directory) else {
+                        continue
+                    }
+                }
+                resolvedTMDBID = person.id
+                return .loaded(person, try? await mediaService.personCredits(tmdbID: person.id))
+            }
+        }
+        return .unavailable(firstError.map { ErrorText.user(for: $0) } ?? String(
+            localized: "person.noTmdbID",
+            defaultValue: "This person could not be matched to TMDB, so there is no filmography to show."
+        ), silent: false)
+    }
+
+    /// A Jellyfin IMDb value can be copied from a second person. Confirm its owner through Seerr
+    /// before trusting a disagreeing TMDB profile that matches the selected person's name.
+    private func imdbBelongsToAnotherPerson(_ imdbID: String, local: LibraryPerson,
+                                           directory: PersonDirectory?) async -> Bool {
+        let candidates = directory?.candidates(ids: local.identity, names: []) ?? []
+        for candidate in candidates where candidate.identity.imdbID == imdbID && !Task.isCancelled {
+            guard let tmdbID = candidate.identity.tmdbID, tmdbID != local.identity.tmdbID,
+                  !PersonName.namesMatch(candidate.names, local.names),
+                  let person = try? await mediaService.personDetail(tmdbID: tmdbID),
+                  PersonProviderIDs(tmdbID: nil, imdbID: person.imdbId).imdbID == imdbID,
+                  PersonName.matchesPublishedNames(candidate.names, person.names),
+                  !PersonName.matchesPublishedNames(local.names, person.names) else { continue }
+            return true
+        }
+        return false
     }
 
     private func resolveLibraryPersonID(

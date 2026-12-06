@@ -9,10 +9,6 @@ import SwiftUI
 /// confirmation are one screen now, and the page's season section went back to being a place to
 /// browse episodes.
 ///
-/// Shape and chrome follow `SeerrRequestEditSheet`, which already solved this layout for editing an
-/// existing request, so requesting and editing look the same. The footer sits outside the scroll
-/// area: a 40-season list would otherwise push the primary action off the bottom, and on tvOS that
-/// means travelling through 40 focus stops to reach it.
 struct SeerrRequestSheet: View {
     let draft: SeerrRequestDraft
     let title: String
@@ -24,91 +20,38 @@ struct SeerrRequestSheet: View {
     let onCancel: () -> Void
 
     @Environment(\.dependencies) private var dependencies
-    @Environment(\.horizontalSizeClass) private var hSizeClass
-    @Environment(\.verticalSizeClass) private var vSizeClass
-    @FocusState private var focusedField: Field?
-
-    private enum Field: Hashable { case submit }
-    private var isCompact: Bool { hSizeClass == .compact }
-
-    /// The phone in portrait is the one tier that cannot fit the two footer buttons on a line. Measured
-    /// on a 402pt iPhone: side by side they want about 390pt, which is more than the 362pt left inside
-    /// the panel's padding, so the whole stack overflowed and its 20pt gutter collapsed to 4pt on both
-    /// sides. Same split the detail pages use for their action rows.
-    private var isPhonePortrait: Bool {
-        #if os(iOS)
-        hSizeClass == .compact && vSizeClass != .compact
-        #else
-        false
-        #endif
-    }
-
-    /// The panel's horizontal inset, carried by each section rather than by the panel.
-    ///
-    /// The scrolling middle has to reach the panel edge even though its rows do not: a focused row
-    /// wears `FocusResponse.inline`, so it grows 1% per side, which is 7pt on the 704pt rows this
-    /// panel lays out, and a ScrollView clips whatever leaves its bounds. With the inset on the panel
-    /// the viewport was exactly as wide as the rows, so every focused row lost its stroke left and
-    /// right (seen on the Apple TV, 2026-09-09). Insetting the CONTENT instead leaves the viewport
-    /// the full width, and the gutter doubles as the headroom the lift needs.
-    private var gutter: CGFloat { isCompact ? 20 : 48 }
+    @Environment(\.appState) private var appState
+    @FocusState private var submitIsFocused: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: isCompact ? 18 : 24) {
-            header
-                .padding(.horizontal, gutter)
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: isCompact ? 20 : 28) {
-                    seasonSection
-                    SeerrRequestOptionsForm(options: draft.options)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, gutter)
-                .padding(.vertical, 4)
-            }
-            .focusSectionCompat()
-
-            if let error = draft.error {
-                Text(error)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, gutter)
-            }
-
-            footer
-                .padding(.horizontal, gutter)
+        SeerrRequestPanel(
+            title: Text(verbatim: title),
+            subtitle: subtitle.map { Text(verbatim: $0) },
+            error: draft.error,
+            prefersLargeSheet: draft.mediaType == .tv,
+            isSubmitting: draft.isSubmitting,
+            onCancel: onCancel
+        ) {
+            seasonSection
+            SeerrRequestOptionsForm(options: draft.options)
+        } confirm: {
+            SeerrRequestConfirmButton(
+                title: submitTitle,
+                systemImage: "tray.and.arrow.down",
+                isLoading: draft.isSubmitting,
+                action: submit
+            )
+            .focused($submitIsFocused)
+            .disabled(draft.isSubmitting || !draft.canSubmit)
         }
-        .padding(.vertical, gutter)
-        .frame(maxWidth: 800)
-        .frame(maxWidth: .infinity)
-        #if os(tvOS)
-        .background(.ultraThinMaterial)
-        .clipShape(RoundedRectangle(cornerRadius: 24))
-        #else
-        .background(.thinMaterial)
-        .presentationDetents([.large])
-        .presentationDragIndicator(.visible)
-        #endif
         .onAppear {
-            // Opens on the primary action, with the ticked seasons in view above it: the alternative is
-            // the focus engine's own first target, which on a long series is the top of the season list.
-            deferOnMain(by: 0.1) { focusedField = .submit }
+            deferOnMain(by: 0.1) { submitIsFocused = true }
         }
-    }
-
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title)
-                .font(isCompact ? .title3 : .title2)
-                .fontWeight(.bold)
-                .fixedSize(horizontal: false, vertical: true)
-            if let subtitle {
-                Text(subtitle)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
+        .onChange(of: appState.activeSeerrUser) { _, requester in
+            draft.options.setRequester(requester)
+        }
+        .task {
+            await draft.options.load(service: dependencies.seerrServiceConfigService, mediaType: draft.mediaType)
         }
     }
 
@@ -116,9 +59,7 @@ struct SeerrRequestSheet: View {
     private var seasonSection: some View {
         if draft.mediaType == .tv, !draft.seasons.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
-                Text("catalog.seasons.title")
-                    .font(.title3)
-                    .fontWeight(.semibold)
+                SettingsSectionHeader("catalog.seasons.title", topPadding: 0)
 
                 SeerrSeasonRow(
                     title: allSeasonsTitle,
@@ -145,46 +86,6 @@ struct SeerrRequestSheet: View {
         }
     }
 
-    @ViewBuilder
-    private var footer: some View {
-        if isPhonePortrait {
-            // Primary on top, the way the detail pages stack their action rows.
-            VStack(spacing: 12) {
-                submitButton
-                cancelButton
-            }
-        } else {
-            HStack(spacing: 24) {
-                cancelButton
-                submitButton
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    private var cancelButton: some View {
-        GlassActionButton(
-            title: "common.cancel",
-            systemImage: "xmark",
-            action: onCancel
-        )
-        .disabled(draft.isSubmitting)
-        .frame(maxWidth: isPhonePortrait ? .infinity : nil)
-    }
-
-    private var submitButton: some View {
-        GlassActionButton(
-            title: submitTitle,
-            systemImage: "tray.and.arrow.down",
-            isProminent: true,
-            isLoading: draft.isSubmitting,
-            action: submit
-        )
-        .focused($focusedField, equals: .submit)
-        .disabled(draft.isSubmitting || !draft.canSubmit)
-        .frame(maxWidth: isPhonePortrait ? .infinity : nil)
-    }
-
     private var allSeasonsTitle: String {
         draft.allSeasonsSelected
             ? String(localized: "catalog.seasons.deselectAll", defaultValue: "Deselect all")
@@ -204,9 +105,141 @@ struct SeerrRequestSheet: View {
 
     private func submit() {
         Task {
+            draft.options.setRequester(appState.activeSeerrUser)
             if await draft.submit(service: dependencies.seerrRequestService) {
                 onSubmitted()
             }
         }
+    }
+}
+
+/// Keeps the confirmation reachable while the seasons and routing options scroll.
+struct SeerrRequestPanel<Content: View, Confirm: View>: View {
+    let title: Text
+    var subtitle: Text? = nil
+    var error: String? = nil
+    var prefersLargeSheet = false
+    let isSubmitting: Bool
+    let onCancel: () -> Void
+    @ViewBuilder let content: () -> Content
+    @ViewBuilder let confirm: () -> Confirm
+
+    @Environment(\.horizontalSizeClass) private var hSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var hasWideFooter = false
+
+    // Inset the scroll content so the focus lift on Apple TV stays within the viewport.
+    private var gutter: CGFloat { hSizeClass == .compact ? 20 : 36 }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 6) {
+                title
+                    .font(hSizeClass == .compact ? .title2.bold() : .largeTitle.bold())
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                if let subtitle {
+                    subtitle
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.horizontal, gutter)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    content()
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, gutter)
+                .padding(.vertical, 6)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .focusSectionCompat()
+
+            if let error {
+                Text(verbatim: error)
+                    .font(.callout)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, gutter)
+            }
+
+            Divider().padding(.horizontal, gutter)
+            footer
+                .onGeometryChange(for: Bool.self) { $0.size.width >= 440 } action: { hasWideFooter = $0 }
+                .padding(.horizontal, gutter)
+        }
+        .padding(.vertical, gutter)
+        .frame(maxWidth: 800)
+        #if os(tvOS)
+        .background(Color.Theme.surfaceElevated, in: .rect(cornerRadius: 28))
+        .overlay {
+            RoundedRectangle(cornerRadius: 28).strokeBorder(Color.Theme.panelEdge)
+                .allowsHitTesting(false)
+        }
+        .environment(\.colorScheme, .dark)
+        .padding(.vertical, 60)
+        .onExitCommand { if !isSubmitting { onCancel() } }
+        #else
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .presentationBackground(Material.detailSheet)
+        #if os(iOS)
+        .presentationDetents(prefersLargeSheet || dynamicTypeSize.isAccessibilitySize ? [.large] : [.height(400), .large])
+        #else
+        .presentationDetents([.large])
+        #endif
+        .presentationDragIndicator(.visible)
+        .interactiveDismissDisabled(isSubmitting)
+        #endif
+    }
+
+    private var footer: some View {
+        let stacked = !hasWideFooter || dynamicTypeSize.isAccessibilitySize
+        let layout = stacked ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(spacing: 20))
+        return layout {
+            if !stacked { cancel }
+            confirm()
+            if stacked { cancel }
+        }
+        .frame(maxWidth: .infinity, alignment: stacked ? .center : .trailing)
+    }
+
+    private var cancel: some View {
+        Button(action: onCancel) {
+            Label("common.cancel", systemImage: "xmark")
+                .foregroundStyle(.primary)
+        }
+        .buttonStyle(.glass)
+        .tint(.primary)
+        .disabled(isSubmitting)
+    }
+}
+
+struct SeerrRequestConfirmButton: View {
+    let title: LocalizedStringKey
+    let systemImage: String
+    var isLoading = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                if isLoading {
+                    ProgressView().controlSize(.small).accessibilityHidden(true)
+                } else {
+                    Image(systemName: systemImage)
+                }
+                Text(title)
+            }
+            .font(.body.weight(.semibold))
+            .foregroundStyle(.primary)
+        }
+        .buttonStyle(.glass)
+        .buttonBorderShape(.capsule)
+        .tint(.primary)
+        .disabled(isLoading)
+        .accessibilityLabel(Text(title))
     }
 }

@@ -112,7 +112,8 @@ struct AppearanceSurfaceStructureTests {
     @Test("backdrop-less Auth pushes clear their destination hosts")
     func authDestinationHosts() throws {
         let expectedCounts = [
-            "Sodalite/Features/Auth/ServerDiscoveryView.swift": 2,
+            // Login and manual entry have platform branches. iOS also owns the credentials push.
+            "Sodalite/Features/Auth/ServerDiscoveryView.swift": 5,
             "Sodalite/Features/Auth/LaunchProfilePickerView.swift": 1,
             // One shared destination modifier, used by all three platform variants (audit ASD-R202).
             "Sodalite/Features/Auth/ServerAddressEntryView.swift": 1,
@@ -140,12 +141,15 @@ struct AppearanceSurfaceStructureTests {
         let licenses = try sourceFile("Sodalite/Features/Settings/Licenses/LicensesView.swift")
         let changelog = try sourceFile("Sodalite/Features/Changelog/ChangelogListView.swift")
 
-        #expect(tabRoot.contains(
-            "SettingsView(onClose: { profileDestination = nil }, initialMobilePage: settingsPage(for: destination))\n"
-                + "                    .id(settingsEpoch)\n"
-                + "                    .parentalGateHost(Self.settingsGateHost)\n"
-                + "                    .themedPresentationBackground()"
-        ))
+        let settingsRoute = """
+            SettingsView(onClose: { profileDestination = nil }, initialMobilePage: settingsPage(for: destination))
+            .id(settingsEpoch)
+            .parentalGateHost(Self.settingsGateHost)
+            .themedPresentationBackground()
+            """
+        let trimmedSource = tabRoot.split(separator: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: "\n")
+        #expect(trimmedSource.contains(settingsRoute))
         #expect(settings.contains("ThemeNavigationStack {"))
         #expect(!seerr.contains(".themedStaticBackground()"))
         #expect(!licenses.contains(".themedStaticBackground()"))
@@ -160,7 +164,10 @@ struct AppearanceSurfaceStructureTests {
         let form = try sourceFile("Sodalite/Platforms/iOS/MobileSettingsRoot.swift")
         #expect(source.contains("ThemeNavigationStack {"))
         #expect(source.contains("MobileSettingsForm(title: title)"))
-        #expect(form.contains(".scrollContentBackground(.hidden)"))
+        #expect(form.contains("Form(content: content)"))
+        #expect(form.contains(".mobileSettingsForm()"))
+        #expect(form.contains(".mobileSettingsAppearance()"))
+        #expect(form.contains("scrollContentBackground(.hidden)"))
         #expect(source.contains(".themedPresentationBackground()"))
     }
 

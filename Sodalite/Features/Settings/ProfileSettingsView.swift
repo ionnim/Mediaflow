@@ -139,6 +139,29 @@ struct ProfileSettingsView: View {
     private var content: some View {
         #if os(iOS)
         mobileContent
+        #elseif os(tvOS)
+        TVSettingsPage(title: Text("settings.mobile.profile.manage")) {
+            if let server = appState.activeServer, !rememberedUsers.isEmpty {
+                TVSettingsGroup(separatorLeading: 96) {
+                    ForEach(settingsProfiles) { user in
+                        profileCard(user, server: server, presentation: .settingsRow)
+                    }
+                }
+                Text("settings.profile.switchTo.hint").font(.caption).foregroundStyle(.secondary).padding(.horizontal, 22)
+            }
+            addProfileButton
+            TVSettingsGroup {
+                ValuePickerRow(
+                    icon: "person.crop.circle",
+                    title: "settings.profile.launch.title",
+                    subtitle: LocalizedStringKey(authPreferences.launchBehavior.detail),
+                    options: AuthPreferences.LaunchBehavior.allCases,
+                    selection: Bindable(authPreferences).launchBehavior,
+                    label: \.label
+                )
+            }
+            if authPreferences.launchBehavior == .useDefault { defaultProfilePicker }
+        }
         #else
         ScrollView {
             VStack(spacing: 40) {
@@ -155,6 +178,13 @@ struct ProfileSettingsView: View {
         }
         #endif
     }
+
+    #if os(iOS) || os(tvOS)
+    private var settingsProfiles: [RememberedUser] {
+        let currentID = appState.activeUser?.id
+        return rememberedUsers.filter { $0.id == currentID } + rememberedUsers.filter { $0.id != currentID }
+    }
+    #endif
 
     #if os(iOS)
     private var mobileContent: some View {
@@ -179,7 +209,7 @@ struct ProfileSettingsView: View {
             if let server = appState.activeServer {
                 if !rememberedUsers.isEmpty {
                     Section {
-                        ForEach(mobileProfiles) { user in
+                        ForEach(settingsProfiles) { user in
                             profileCard(user, server: server, presentation: .settingsRow)
                                 .listRowBackground(MobileSettingsAppearance.panel)
                         }
@@ -197,11 +227,6 @@ struct ProfileSettingsView: View {
         }
         .mobileSettingsForm()
         .navigationBarTitleDisplayMode(.inline)
-    }
-
-    private var mobileProfiles: [RememberedUser] {
-        let currentID = appState.activeUser?.id
-        return rememberedUsers.filter { $0.id == currentID } + rememberedUsers.filter { $0.id != currentID }
     }
 
     @ViewBuilder
@@ -301,8 +326,13 @@ struct ProfileSettingsView: View {
                 .padding(.horizontal, 28)
                 .padding(.vertical, 14)
             }
-            // Default tvOS bordered style tints the label invisible; SettingsTileButtonStyle uses white-opacity fill.
+            #if os(tvOS)
+            .buttonStyle(.glass)
+            .tint(.primary)
+            .foregroundStyle(.primary)
+            #else
             .buttonStyle(SettingsTileButtonStyle())
+            #endif
             .focused($addProfileButtonFocused)
         }
     }

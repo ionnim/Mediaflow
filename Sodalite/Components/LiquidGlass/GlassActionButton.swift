@@ -18,12 +18,12 @@ extension View {
 #if os(iOS)
 extension View {
     func detailArtworkGlass() -> some View {
-        buttonStyle(DetailArtworkGlassButtonStyle())
+        buttonStyle(CapsuleGlassButtonStyle())
             .environment(\.colorScheme, .dark)
     }
 }
 
-private struct DetailArtworkGlassButtonStyle: ButtonStyle {
+struct CapsuleGlassButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .glassEffect(.regular.interactive(), in: .capsule)

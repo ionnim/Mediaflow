@@ -1,7 +1,7 @@
 import SwiftUI
 import AetherEngine
 
-/// Playback preferences UI; each row is a focusable left/right value cycler (no click), like native tvOS Settings.
+/// Playback preferences with separate language, episode, streaming and presentation controls.
 struct PlaybackSettingsView: View {
     var subtitlesOnly = false
 
@@ -553,6 +553,8 @@ struct PlaybackSettingsView: View {
         .mobileSettingsForm()
         .navigationTitle(subtitlesOnly ? "player.subtitles" : "settings.playback.title")
         .navigationBarTitleDisplayMode(.inline)
+        #elseif os(tvOS)
+        TVSettingsPage(title: Text(subtitlesOnly ? "player.subtitles" : "settings.playback.title"), content: content)
         #else
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
@@ -574,6 +576,8 @@ struct PlaybackSettingsView: View {
         } header: {
             Text(key).textCase(nil)
         }
+        #elseif os(tvOS)
+        TVSettingsGroup(key, rows: content)
         #else
         SettingsSectionHeader(key)
         content()

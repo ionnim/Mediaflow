@@ -8,6 +8,18 @@ struct UserPickerView: View {
     let server: JellyfinServer
     var addMode: Bool = false
     var onCompletion: (() -> Void)? = nil
+    #if os(iOS)
+    var onChoose: ((Credentials) -> Void)? = nil
+
+    struct Credentials: Hashable {
+        let user: JellyfinUser?
+
+        static func == (lhs: Self, rhs: Self) -> Bool { lhs.user?.id == rhs.user?.id }
+        func hash(into hasher: inout Hasher) { hasher.combine(user?.id) }
+    }
+
+    @State private var credentials: Credentials?
+    #endif
 
     @State private var users: [JellyfinUser] = []
     @State private var isLoading = true
@@ -19,11 +31,19 @@ struct UserPickerView: View {
     /// This picker's own client (see `DependencyContainer.makeSignInClient`); never the live one.
     @State private var signInClient: JellyfinClient?
 
+    @ViewBuilder
     var body: some View {
-        screen
-            .task {
-                await loadUsers()
+        let root = screen.task { await loadUsers() }
+        #if os(iOS)
+        if onChoose == nil {
+            root.navigationDestination(item: $credentials) { selection in
+                loginView(for: selection.user)
             }
+        } else {
+            root
+        }
+        #else
+        root
             .navigationDestination(isPresented: Binding(
                 get: { selectedUser != nil || manualLogin },
                 set: { active in
@@ -33,14 +53,14 @@ struct UserPickerView: View {
                     }
                 }
             )) {
-                LoginView(
-                    server: server,
-                    preSelectedUser: selectedUser,
-                    addMode: addMode,
-                    onCompletion: onCompletion
-                )
-                .themedNavigationDestination()
+                loginView(for: selectedUser)
             }
+        #endif
+    }
+
+    private func loginView(for user: JellyfinUser?) -> some View {
+        LoginView(server: server, preSelectedUser: user, addMode: addMode, onCompletion: onCompletion)
+            .themedNavigationDestination()
     }
 
     @ViewBuilder
@@ -91,7 +111,7 @@ struct UserPickerView: View {
                 ) {
                     ForEach(users) { user in
                         UserPickerCard(user: user, baseURL: signInClient?.baseURL) {
-                            selectedUser = user
+                            choose(user)
                         }
                     }
                 }
@@ -102,13 +122,18 @@ struct UserPickerView: View {
                 OnboardingPrimaryButton(title: "home.retry") {
                     Task { await loadUsers() }
                 }
-                OnboardingSecondaryButton(title: "auth.users.signIn") { manualLogin = true }
+                OnboardingSecondaryButton(title: "auth.users.signIn") { choose(nil) }
             } else if users.isEmpty && !isLoading {
-                OnboardingPrimaryButton(title: "auth.users.signIn") { manualLogin = true }
+                OnboardingPrimaryButton(title: "auth.users.signIn") { choose(nil) }
             } else if !isLoading {
-                OnboardingSecondaryButton(title: "auth.users.manual") { manualLogin = true }
+                OnboardingSecondaryButton(title: "auth.users.manual") { choose(nil) }
             }
         }
+    }
+
+    private func choose(_ user: JellyfinUser?) {
+        let selection = Credentials(user: user)
+        if let onChoose { onChoose(selection) } else { credentials = selection }
     }
 
     private func touchNotice(systemImage: String, message: String) -> some View {

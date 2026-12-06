@@ -1,8 +1,9 @@
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import CryptoKit
-import BackgroundTasks
 import Foundation
+#if os(iOS)
 import FoundationModels
+#endif
 import MediaflowAI
 import Observation
 import os
@@ -25,11 +26,14 @@ struct MobileMovieRecommendations {
         let isFavorite: Bool
         let rating: Double?
         var reaction: AssistantReaction? = nil
+        var savedMatch = false
+
+        var matchWeight: Double { savedMatch && reaction == nil && (rating ?? 6) >= 6 ? 4 : 0 }
 
         var weight: Double {
             if let reaction { return reaction == .like ? 12 : -12 }
             let watchWeight: Double = watchRank.map { $0 < 10 ? 2 : 1 } ?? 0
-            return watchWeight + (isFavorite ? 3 : 0) + (rating.map { ($0 - 6) * 1.5 } ?? 0)
+            return watchWeight + (isFavorite ? 3 : 0) + (rating.map { ($0 - 6) * 1.5 } ?? 0) + matchWeight
         }
     }
 
@@ -44,18 +48,24 @@ struct MobileMovieRecommendations {
 
         var provider: ModelProvider {
             switch self {
-            case .automatic: .apple
+            case .automatic:
+                #if os(iOS)
+                .apple
+                #else
+                .metadata
+                #endif
             case .local(let model, _): .local(model)
             }
         }
     }
 
-    enum ModelProvider: Equatable {
-        case apple, local(AssistantModel)
+    nonisolated enum ModelProvider: Equatable, Sendable {
+        case apple, metadata, local(AssistantModel)
 
         var name: String {
             switch self {
             case .apple: "Apple Intelligence"
+            case .metadata: String(localized: "settings.assistant.index.jellyfin")
             case .local(let model): "\(model.asset.name) · \(model.asset.format)"
             }
         }
@@ -63,13 +73,20 @@ struct MobileMovieRecommendations {
         var logName: String {
             switch self {
             case .apple: "Foundation Models"
+            case .metadata: "metadata"
             case .local(let model): "local \(model.rawValue)"
             }
         }
     }
 
+    nonisolated struct SavedMatch: Codable, Equatable, Sendable {
+        let itemID: String
+        // Keep previously saved picks readable if a model is removed from the catalogue.
+        let source: String
+    }
+
     nonisolated enum Fallback: String, Sendable {
-        case fewCandidates, noSignals, appleUnavailable, missingWeights, lowMemory, noChoice, engineError, timedOut
+        case fewCandidates, noSignals, appleUnavailable, metadataOnly, missingWeights, lowMemory, noChoice, engineError, timedOut
     }
 
     nonisolated enum ModelOutcome: Sendable {
@@ -113,9 +130,10 @@ struct MobileMovieRecommendations {
         let model: ModelReport
         let elapsed: Duration
         let usedHarrier: Bool
+        let importedMoodCount: Int
 
         init(candidates: [JellyfinItem], jellyfinIDs: Set<String>, model: ModelReport, elapsed: Duration,
-             usedHarrier: Bool = false, verified: [JellyfinItem]? = nil) {
+             usedHarrier: Bool = false, verified: [JellyfinItem]? = nil, importedMoodCount: Int = 0) {
             items = Array(MobileMovieRecommendations.prioritize(model.selection, in: candidates)
                 .compactMap { item in
                     if let verified { return verified.first { $0.id == item.id } }
@@ -126,6 +144,7 @@ struct MobileMovieRecommendations {
             self.model = model
             self.elapsed = elapsed
             self.usedHarrier = usedHarrier
+            self.importedMoodCount = importedMoodCount
         }
 
         func modelUsed(forCardAt index: Int) -> ModelProvider? {
@@ -147,16 +166,16 @@ struct MobileMovieRecommendations {
         let reviewNotes: [String]
         let modelProfile: AssistantRankingInput.Profile
 
-        var bonsaiInput: AssistantRankingInput {
+        var rankingInput: AssistantRankingInput {
             AssistantRankingInput(evidence: [], candidates: [], extraRatings: extraRatings,
                                   reviewNotes: reviewNotes, profile: modelProfile)
         }
     }
 
     func prepareProfile(session: ServerSession) async throws -> PreparedProfile {
-        async let snapshot = catalogue()
+        async let snapshot = catalogue(vectors: false)
         async let preferences = loadPreferences(session: session)
-        let (catalogue, _) = try await snapshot
+        let (catalogue, _, _) = try await snapshot
         let (watched, favorites, people, ratings) = await preferences
         try Task.checkCancellation()
 
@@ -174,7 +193,7 @@ struct MobileMovieRecommendations {
             }
         let actors = Self.actorPreferences(history, favorites: people)
         let counts = ModelInput(candidates: 0, evidence: history, extraRatings: extraRatings.count)
-        let modelProfile = AssistantRankingInput.Profile(scope: profile.storageScope, evidence: history.map(Self.modelEvidence),
+        let modelProfile = AssistantRankingInput.Profile(scope: profile.storageScope, evidence: history.map { Self.modelEvidence($0) },
                                                          actors: actors.names, summary: Self.profileSummary(for: history, counts: counts))
         return PreparedProfile(watched: watched, history: history, favoriteActors: people, extraRatings: extraRatings,
                                reviewNotes: reviewNotes, modelProfile: modelProfile)
@@ -183,41 +202,55 @@ struct MobileMovieRecommendations {
     func load(preparedProfile: Task<PreparedProfile, Error>, engine: Engine = .automatic, indexFile: URL? = nil,
               jellyfinRecommendations: [JellyfinItem] = [], feedback: [Feedback] = [],
               alreadyShown: [JellyfinItem] = [], execution: AssistantExecution = .accelerated,
-              metrics: AssistantRunMetrics? = nil,
+              metrics: AssistantRunMetrics? = nil, viewingRequest: AssistantViewingRequest = .init(),
               onBuildingIndex: @MainActor (Bool) -> Void = { _ in }) async throws -> Batch {
         let start = ContinuousClock.now
         let index = MobileMovieLibraryIndex.shared
         let canIndex = indexFile != nil && Self.hasMemory(for: .harrier)
-        var showingFirstBuild = canIndex ? !(await index.hasCompleteIndex(for: profile)) : false
-        if showingFirstBuild { onBuildingIndex(true) }
+        var showingFirstBuild = false
         defer { if showingFirstBuild { onBuildingIndex(false) } }
 
         let catalogueStart = metrics?.begin(.catalogue)
-        let (snapshot, fromCache) = try await catalogue()
+        let (snapshot, fromCache, remote) = try await catalogue(vectors: canIndex)
         let catalogue = snapshot.movies
         if let catalogueStart { metrics?.end(.catalogue, since: catalogueStart) }
         metrics?.catalogue(movies: catalogue.count, fromCache: fromCache)
+        let moods: MovieMoods
+        if let remote { moods = remote.moods }
+        else { moods = await index.importedMoods(for: profile) }
+        let importedMoodCount = catalogue.lazy.filter { moods[$0.id] != nil }.count
         let preferencesStart = metrics?.begin(.preferences)
         let preferences = try await preparedProfile.value
         if let preferencesStart { metrics?.end(.preferences, since: preferencesStart) }
         try Task.checkCancellation()
 
         let currentFeedback = feedback.filter { $0.item.serverID == profile.serverID }
-        let signals = Self.applying(currentFeedback, to: preferences.history)
+        let savedMatches = await index.savedMatches(for: profile)
+        let matchIDs = Set(savedMatches.map(\.itemID))
+        let matchedMovies = Dictionary(catalogue.lazy.filter { matchIDs.contains($0.id) }.map { ($0.id, $0) },
+                                       uniquingKeysWith: { first, _ in first })
+        let signals = Self.applying(currentFeedback, to: preferences.history,
+                                    savedMatches: savedMatches.compactMap { matchedMovies[$0.itemID] })
         let seen = alreadyShown.filter { $0.serverID == profile.serverID }
         let recommendedIDs = Set(jellyfinRecommendations.lazy.filter { $0.serverID == profile.serverID }.map(\.id))
         var vectors: [String: [Float]] = [:]
         if let indexFile, canIndex {
             do {
-                if let cached = await index.preparedVectors(for: profile, catalogue: snapshot.id) {
+                if let remote, remote.vectors.count == catalogue.count {
+                    vectors = remote.vectors
+                    metrics?.index(vectors: vectors.count)
+                } else if let cached = await index.preparedVectors(for: profile, catalogue: snapshot.id) {
                     let cachedAt = metrics?.begin(.indexCache)
                     vectors = cached
                     metrics?.index(vectors: vectors.count)
                     if let cachedAt { metrics?.end(.indexCache, since: cachedAt) }
                 } else {
+                    showingFirstBuild = !(await index.hasCompleteIndex(for: profile))
+                    if showingFirstBuild { onBuildingIndex(true) }
                     let documents = catalogue.lazy.filter { !$0.isVirtual }.map { ($0.id, Self.modelMovie($0)) }
                     vectors = try await index.vectors(for: profile, movies: Array(documents), file: indexFile,
-                                                      catalogue: snapshot.id, execution: execution, metrics: metrics)
+                                                      catalogue: snapshot.id, execution: execution, metrics: metrics,
+                                                      supplied: remote?.vectors ?? [:])
                 }
             } catch is CancellationError {
                 throw CancellationError()
@@ -231,20 +264,27 @@ struct MobileMovieRecommendations {
         }
         let shortlistStart = metrics?.begin(.shortlist)
         let actorPreferences = Self.actorPreferences(signals, favorites: preferences.favoriteActors)
+        let query = viewingRequest.searchTerms.retrievalText
+        var queryVector: [Float] = []
+        if let indexFile, !vectors.isEmpty, !query.isEmpty {
+            do {
+                queryVector = try await AssistantInference.shared.libraryQueryVector(query, file: indexFile, execution: execution)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                LogTap.shared.note("[HomeAssistant] Harrier query unavailable, using Jellyfin metadata")
+            }
+        }
         let plan = Self.candidatePool(catalogue, signals: signals, watched: preferences.watched + seen,
                                       feedback: currentFeedback, suggestedIDs: recommendedIDs,
-                                      actorPreferences: actorPreferences, vectors: vectors)
-        let cachedProfile: AssistantRankingInput.Profile?
-        if case .local(.bonsai, _) = engine {
-            cachedProfile = preferences.modelProfile
-        } else {
-            cachedProfile = nil
-        }
+                                      actorPreferences: actorPreferences, vectors: vectors, moods: moods,
+                                      viewingRequest: viewingRequest, queryVector: queryVector)
         if let shortlistStart { metrics?.end(.shortlist, since: shortlistStart) }
         let rankingStart = metrics?.begin(.ranking)
         var report = await Self.choose(engine: engine, candidates: plan.movies, signals: signals, genres: plan.genres,
-                                       actors: actorPreferences, extraRatings: preferences.extraRatings, cachedProfile: cachedProfile,
-                                       reviewNotes: preferences.reviewNotes, direction: plan.direction, execution: execution, metrics: metrics)
+                                       actors: actorPreferences, extraRatings: preferences.extraRatings, cachedProfile: preferences.modelProfile,
+                                       reviewNotes: preferences.reviewNotes, direction: plan.direction, execution: execution, metrics: metrics,
+                                       moods: moods, viewingRequest: viewingRequest, requestedCredits: plan.requestedCredits)
         if let rankingStart { metrics?.end(.ranking, since: rankingStart) }
         try Task.checkCancellation()
 
@@ -257,17 +297,23 @@ struct MobileMovieRecommendations {
             report = .init(provider: report.provider, outcome: .fallback(.noChoice), input: report.input)
         }
         let batch = Batch(candidates: plan.movies, jellyfinIDs: recommendedIDs, model: report,
-                          elapsed: start.duration(to: .now), usedHarrier: !vectors.isEmpty, verified: verified)
+                          elapsed: start.duration(to: .now), usedHarrier: !vectors.isEmpty, verified: verified,
+                          importedMoodCount: importedMoodCount)
         let source = report.selection == nil ? "metadata" : report.provider.logName
         let fallback = if case .fallback(let reason) = report.outcome { ", reason=\(reason.rawValue)" } else { "" }
-        LogTap.shared.note("[HomeAssistant] \(source), candidates=\(batch.candidateCount), modelInput=\(report.input?.candidates ?? 0), cards=\(batch.items.count), elapsedMs=\(batch.elapsedMilliseconds)\(fallback)")
+        LogTap.shared.note("[HomeAssistant] \(source), candidates=\(batch.candidateCount), modelInput=\(report.input?.candidates ?? 0), cards=\(batch.items.count), moodLabels=\(batch.importedMoodCount), elapsedMs=\(batch.elapsedMilliseconds)\(fallback)")
         return batch
     }
 
-    private func catalogue() async throws -> (MobileMovieLibraryIndex.Catalogue, fromCache: Bool) {
-        try await MobileMovieLibraryIndex.shared.movies(for: profile) {
+    private func catalogue(vectors: Bool) async throws -> (MobileMovieLibraryIndex.Catalogue, Bool, MobileAssistantServerIndex?) {
+        if let service = library as? JellyfinLibraryService,
+           let remote = try await service.assistantIndex(for: profile, vectors: vectors) {
+            return (.init(id: remote.id, fetchedAt: .now, movies: remote.items), false, remote)
+        }
+        let local = try await MobileMovieLibraryIndex.shared.movies(for: profile) {
             try await allItems(of: .movie, fields: Self.catalogueFields)
         }
+        return (local.0, local.1, nil)
     }
 
     private func loadPreferences(session: ServerSession) async
@@ -390,11 +436,13 @@ struct MobileMovieRecommendations {
     }
 
     private static func actors(for item: JellyfinItem) -> [String] {
-        (item.people ?? []).lazy.filter { $0.type?.lowercased() == "actor" }
+        (item.people ?? []).lazy.filter(isActor)
             .prefix(8).map(\.name)
     }
 
-    static func applying(_ feedback: [Feedback], to signals: [Signal]) -> [Signal] {
+    private static func isActor(_ person: PersonInfo) -> Bool { person.type?.lowercased() == "actor" }
+
+    static func applying(_ feedback: [Feedback], to signals: [Signal], savedMatches: [JellyfinItem] = []) -> [Signal] {
         let previous = Dictionary(signals.map { ($0.item.originKey, $0) }, uniquingKeysWith: { first, _ in first })
         var reacted = Set<String>()
         let updated = feedback.compactMap { feedback -> Signal? in
@@ -406,7 +454,21 @@ struct MobileMovieRecommendations {
             signal.reaction = feedback.reaction
             return signal
         }
-        return updated + signals.filter { !reacted.contains($0.item.originKey) }
+        let combined = updated + signals.filter { !reacted.contains($0.item.originKey) }
+        guard !savedMatches.isEmpty else { return combined }
+        var remaining = Set(savedMatches.map(\.originKey))
+        let withMatches = combined.map { signal in
+            var signal = signal
+            if remaining.remove(signal.item.originKey) != nil { signal.savedMatch = true }
+            return signal
+        }
+        let newMatches = savedMatches.compactMap { item -> Signal? in
+            guard remaining.remove(item.originKey) != nil else { return nil }
+            let rating = item.userData?.rating.flatMap { (0...10).contains($0) ? $0 : nil }
+            return Signal(item: item, watchRank: nil, isFavorite: item.userData?.isFavorite == true,
+                          rating: rating, savedMatch: true)
+        }
+        return withMatches + newMatches
     }
 
     static func genreWeights(for signals: [Signal]) -> [String: Double] {
@@ -423,10 +485,11 @@ struct MobileMovieRecommendations {
 
     static func rankedMovies(_ candidates: [JellyfinItem], weights: [String: Double], watched: [JellyfinItem],
                              suggestedIDs: Set<String> = [], disliked: [JellyfinItem] = [],
+                             requestPriority: (JellyfinItem) -> (Int, Double) = { _ in (0, 0) },
                              additionalScore: (JellyfinItem) -> Double = { _ in 0 }) -> [JellyfinItem] {
         var seen = Set((watched + disliked).flatMap(movieKeys))
         let eligible = candidates.filter(isEligible)
-        let scored: [(item: JellyfinItem, score: Double)] = eligible.map { item in
+        let scored: [(item: JellyfinItem, priority: (Int, Double), score: Double)] = eligible.map { item in
             let match: Double = genres(for: item).enumerated().reduce(0.0) {
                 $0 + weights[$1.element, default: 0] * genreShare(at: $1.offset)
             }
@@ -435,10 +498,13 @@ struct MobileMovieRecommendations {
             let quality: Double = (0.0...10.0).contains(rating) ? rating / 10 : 0
             let serverRecommendation: Double = suggestedIDs.contains(item.id) ? 1 : 0
             let score = match + favorite + quality + serverRecommendation + additionalScore(item)
-            return (item, score)
+            return (item, requestPriority(item), score)
         }
-        let ranked = scored.sorted { $0.score == $1.score ? $0.item.id < $1.item.id : $0.score > $1.score }
-        return ranked.compactMap { item, _ -> JellyfinItem? in
+        let ranked = scored.sorted { lhs, rhs in
+            if lhs.priority != rhs.priority { return lhs.priority > rhs.priority }
+            return lhs.score == rhs.score ? lhs.item.id < rhs.item.id : lhs.score > rhs.score
+        }
+        return ranked.compactMap { item, _, _ -> JellyfinItem? in
             let keys = movieKeys(item)
             guard seen.isDisjoint(with: keys) else { return nil }
             seen.formUnion(keys)
@@ -455,12 +521,25 @@ struct MobileMovieRecommendations {
         let movies: [JellyfinItem]
         let genres: [String]
         let direction: AssistantRankingInput.Direction
+        var requestedCredits: [String: AssistantMovie.RequestedCredits] = [:]
     }
+
+    private struct RequestMatch {
+        let credits: AssistantMovie.RequestedCredits
+        let lexical: Double
+        let relevance: Double
+        let excluded: Bool
+
+        var creditCount: Int { credits.actors.count + credits.characters.count }
+    }
+
+    typealias MovieMoods = [String: [AssistantMovieMood]]
 
     static func candidatePool(_ catalogue: [JellyfinItem], signals: [Signal], watched: [JellyfinItem],
                               feedback: [Feedback], suggestedIDs: Set<String> = [],
                               actorPreferences: ActorPreferences = .init(names: [], weights: [:]),
-                              vectors: [String: [Float]] = [:]) -> CandidatePool {
+                              vectors: [String: [Float]] = [:], moods: MovieMoods = [:],
+                              viewingRequest: AssistantViewingRequest = .init(), queryVector: [Float] = []) -> CandidatePool {
         let weights = genreWeights(for: signals)
         let genreOrder = weights.filter { $0.value > 0 }.sorted {
             $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value
@@ -476,15 +555,68 @@ struct MobileMovieRecommendations {
         let scale = max(1, weights.values.map(abs).max() ?? 0)
         let actorScale = max(1, actorPreferences.weights.values.map(abs).max() ?? 0)
         let preference = preferenceVector(signals, vectors: vectors)
-        let ranked = rankedMovies(catalogue, weights: weights, watched: watched, suggestedIDs: suggestedIDs,
-                                  disliked: feedback.filter { $0.reaction == .dislike }.map(\.item)) { movie in
+        var moodWeights: [AssistantMovieMood: Double] = [:]
+        for signal in signals where signal.reaction == nil && (signal.isFavorite || signal.rating != nil || signal.savedMatch) {
+            for (position, mood) in (moods[signal.item.id] ?? []).enumerated() {
+                moodWeights[mood, default: 0] += signal.weight * genreShare(at: position)
+            }
+        }
+        let moodScale = max(1, moodWeights.values.map(abs).max() ?? 0)
+        let likedMoods = liked.flatMap { moods[$0.id] } ?? []
+        let dislikedMoods = recentDislikes.prefix(4).compactMap { moods[$0.id] }
+        let requested = viewingRequest.searchTerms
+        let moodEligible = requested.unwantedMoods.isEmpty ? catalogue : catalogue.filter { movie in
+            requested.unwantedMoods.isDisjoint(with: moods[movie.id] ?? [])
+        }
+        let textMatches = viewingRequest.text.isEmpty ? [:] : requestMatches(in: moodEligible, request: requested,
+                                                                           vectors: vectors, queryVector: queryVector)
+        let eligible = textMatches.isEmpty ? moodEligible : moodEligible.filter { textMatches[$0.id]?.excluded != true }
+        let ranked = rankedMovies(eligible, weights: weights, watched: watched, suggestedIDs: suggestedIDs,
+                                  disliked: feedback.filter { $0.reaction == .dislike }.map(\.item), requestPriority: { movie in
+            guard let match = textMatches[movie.id] else { return (0, 0) }
+            return (match.creditCount, match.relevance)
+        }) { movie in
             let semantic = vectors[movie.id].map { dot($0, preference) } ?? 0
             let cast = actors(for: movie).map { actorPreferences.weights[$0.lowercased(), default: 0] }.max() ?? 0
             let affinity = liked.map { similarity(movie, $0, vectors: vectors) } ?? 0
             let avoidance = recentDislikes.prefix(4).map { similarity(movie, $0, vectors: vectors) }.max() ?? 0
             let actorBoost = 0.17 * cast / actorScale
             let recentBoost = 0.8 * affinity - (shift ? 1.1 : 0.5) * avoidance
-            return scale * (0.35 * semantic + actorBoost + recentBoost)
+            let tags = moods[movie.id] ?? []
+            let taste = tags.enumerated().reduce(0.0) {
+                $0 + moodWeights[$1.element, default: 0] * genreShare(at: $1.offset)
+            } / moodScale
+            let similar = moodOverlap(tags, likedMoods)
+            let change = dislikedMoods.map { moodOverlap(tags, $0) }.max() ?? 0
+            let moodBoost = 0.18 * taste + 0.65 * similar - (shift ? 0.65 : 0.42) * change
+            let requestBoost = viewingRequest.isEmpty ? 0 : requestedMoodScore(movie, moods: tags, request: requested)
+            return scale * (0.35 * semantic + actorBoost + recentBoost + moodBoost + requestBoost)
+        }
+
+        if !viewingRequest.isEmpty {
+            if let best = ranked.first.flatMap({ textMatches[$0.id] }),
+               best.creditCount > 0 || (requested.hasTextTerms && best.relevance > 0) {
+                // Credits and concrete plot matches set the scope before history or mood can narrow it.
+                var matching = ranked[...]
+                if best.creditCount > 0 {
+                    matching = matching.prefix(while: { textMatches[$0.id]?.creditCount == best.creditCount })
+                }
+                if best.lexical >= (best.creditCount > 0 ? 0.60 : 0.75) {
+                    let threshold = best.relevance - 0.40
+                    matching = matching.prefix(while: { (textMatches[$0.id]?.relevance ?? -.infinity) >= threshold })
+                }
+                let movies = Array(matching.prefix(candidateLimit))
+                let credits = best.creditCount == 0 ? [:] : Dictionary(uniqueKeysWithValues: movies.compactMap { movie in
+                    textMatches[movie.id].map { (movie.id, $0.credits) }
+                })
+                return CandidatePool(movies: movies, genres: [], direction: direction, requestedCredits: credits)
+            }
+            let chosen = Set(viewingRequest.moods).subtracting(requested.unwantedMoods)
+            let exact = chosen.isEmpty ? [] : ranked.filter { movie in
+                chosen.isSubset(of: moods[movie.id] ?? [])
+            }
+            return CandidatePool(movies: Array((exact.isEmpty ? ranked : exact).prefix(candidateLimit)),
+                                 genres: [], direction: direction)
         }
 
         let rejectedGenres = Set(recentDislikes.compactMap { genres(for: $0).first })
@@ -515,6 +647,76 @@ struct MobileMovieRecommendations {
             pool = pool.filter { diverseIDs.contains($0.id) }
         }
         return CandidatePool(movies: pool, genres: leading, direction: direction)
+    }
+
+    private static func moodOverlap(_ left: [AssistantMovieMood], _ right: [AssistantMovieMood]) -> Double {
+        guard let primary = left.first, let reference = right.first else { return 0 }
+        if primary == reference { return 1 }
+        return left.contains(where: right.contains) ? 0.6 : 0
+    }
+
+    private static func requestMatches(in movies: [JellyfinItem], request: AssistantViewingRequest.SearchTerms,
+                                       vectors: [String: [Float]], queryVector: [Float]) -> [String: RequestMatch] {
+        var mentions: [String: AssistantViewingRequest.SearchTerms.CreditMention] = [:]
+        func mention(_ value: String, character: Bool) -> AssistantViewingRequest.SearchTerms.CreditMention {
+            let key = (character ? "role:" : "actor:") + value
+            if let result = mentions[key] { return result }
+            let result = request.creditMention(value, character: character)
+            mentions[key] = result
+            return result
+        }
+
+        var matches: [String: RequestMatch] = [:]
+        for movie in movies where isEligible(movie) {
+            var actors: [String] = []
+            var characters: [String] = []
+            var excluded = false
+            for person in movie.people ?? [] where isActor(person) {
+                switch mention(person.name, character: false) {
+                case .wanted: if !actors.contains(person.name) { actors.append(person.name) }
+                case .unwanted: excluded = true
+                case .none: break
+                }
+                for role in person.role?.components(separatedBy: CharacterSet(charactersIn: "/;")) ?? [] {
+                    let name = role.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !name.isEmpty else { continue }
+                    switch mention(name, character: true) {
+                    case .wanted: if !characters.contains(name) { characters.append(name) }
+                    case .unwanted: excluded = true
+                    case .none: break
+                    }
+                }
+            }
+            let genres = genres(for: movie)
+            let genresInRussian = genres.map { GenreFilter.displayName($0, russian: true) }
+            let head = ([movie.name, movie.originalTitle ?? ""] + genres + genresInRussian).joined(separator: " ")
+            let lexical = request.textScore(titleAndGenres: head, plot: String((movie.overview ?? "").prefix(1_500)))
+            let semantic = queryVector.isEmpty ? 0 : vectors[movie.id].map { dot($0, queryVector) } ?? 0
+            matches[movie.id] = RequestMatch(credits: .init(actors: actors, characters: characters), lexical: lexical,
+                                            relevance: lexical + semantic, excluded: excluded)
+        }
+        return matches
+    }
+
+    private static func requestedMoodScore(_ movie: JellyfinItem, moods: [AssistantMovieMood],
+                                           request: AssistantViewingRequest.SearchTerms) -> Double {
+        let genres = genres(for: movie)
+        let known = moods.filter(\.isDetailed)
+        let quality = known.isEmpty ? 0.42 : 1.0
+        let relevant = known.isEmpty ? approximateMoods(for: genres, tone: moods.first) : known
+        let matches = Double(relevant.enumerated().filter { request.wantedMoods.contains($0.element) }.count)
+        let leading = relevant.first.map { request.wantedMoods.contains($0) } ?? false
+        let excludes = request.unwantedMoods.isDisjoint(with: relevant) ? 0.0 : 1.4
+        return quality * (matches + (leading ? 0.8 : 0) - excludes)
+    }
+
+    private static func approximateMoods(for genres: [String], tone: AssistantMovieMood?) -> [AssistantMovieMood] {
+        let mappings: [String: AssistantMovieMood] = [
+            "Comedy": .funny, "Family": .cozy, "Romance": .romantic, "Action": .exciting,
+            "Adventure": .exciting, "Thriller": .tense, "Horror": .dark
+        ]
+        if tone == .heavy { return [.dark, .sad] }
+        return Array(genres.prefix(2).compactMap { mappings[$0] })
     }
 
     private static func preferenceVector(_ signals: [Signal], vectors: [String: [Float]]) -> [Float] {
@@ -569,50 +771,55 @@ struct MobileMovieRecommendations {
                        cachedProfile: AssistantRankingInput.Profile? = nil,
                        reviewNotes: [String] = [],
                        direction: AssistantRankingInput.Direction = .usual, execution: AssistantExecution = .accelerated,
-                       metrics: AssistantRunMetrics? = nil) async -> ModelReport {
+                       metrics: AssistantRunMetrics? = nil, moods: MovieMoods = [:],
+                       viewingRequest: AssistantViewingRequest = .init(),
+                       requestedCredits: [String: AssistantMovie.RequestedCredits] = [:]) async -> ModelReport {
         let provider = engine.provider
+        if provider == .metadata { return .init(provider: provider, outcome: .fallback(.metadataOnly)) }
         guard candidates.count > 1 else { return .init(provider: provider, outcome: .fallback(.fewCandidates)) }
         let evidence = signals.filter { $0.weight != 0 || $0.watchRank != nil || $0.rating != nil || $0.isFavorite }
-        let counts = ModelInput(candidates: candidates.count, evidence: evidence, extraRatings: extraRatings.count)
-        func rankingInput() -> AssistantRankingInput {
-            AssistantRankingInput(evidence: evidence.map(modelEvidence), candidates: candidates.map { modelMovie($0) },
-                                  preferredGenres: genres, preferredActors: actors.names, extraRatings: extraRatings,
-                                  reviewNotes: reviewNotes, profileSummary: profileSummary(for: evidence, counts: counts),
-                                  direction: direction, profile: cachedProfile)
-        }
+        let hasSignals = !evidence.isEmpty || !actors.names.isEmpty || !extraRatings.isEmpty || !reviewNotes.isEmpty || !viewingRequest.isEmpty
+        let finalists = candidates.prefix(AssistantRecommendationLimits.candidates)
+        let counts = ModelInput(candidates: finalists.count, evidence: evidence, extraRatings: extraRatings.count)
+        let input = AssistantRankingInput(evidence: evidence.map { modelEvidence($0, moods: moods[$0.item.id] ?? []) },
+                                          candidates: finalists.map { modelMovie($0, moods: moods[$0.id] ?? [],
+                                                                                 requestedCredits: requestedCredits[$0.id] ?? .init()) },
+                                          preferredGenres: genres, preferredActors: actors.names, extraRatings: extraRatings,
+                                          reviewNotes: reviewNotes, profileSummary: profileSummary(for: evidence, counts: counts),
+                                          direction: direction, profile: cachedProfile, viewingRequest: viewingRequest)
+        let metrics = metrics ?? AssistantRunMetrics(measuresResources: false)
+        var report: ModelReport
         switch engine {
         case .automatic:
-            guard !evidence.isEmpty || !actors.names.isEmpty || !extraRatings.isEmpty || !reviewNotes.isEmpty
-            else { return .init(provider: provider, outcome: .fallback(.noSignals)) }
+            guard hasSignals else { return .init(provider: provider, outcome: .fallback(.noSignals)) }
+            #if os(iOS)
             let model = SystemLanguageModel.default
             guard model.availability == .available, model.supportsLocale(Locale(identifier: "en-US")) else {
                 return .init(provider: provider, outcome: .fallback(.appleUnavailable))
             }
-            metrics?.ranking(candidates: candidates.count)
-            metrics?.ranking(backend: "Apple Intelligence · Foundation Models")
-            return await chooseWithApple(model, ranking: rankingInput(), counts: counts, metrics: metrics)
+            metrics.ranking(backend: "Apple Intelligence · Foundation Models", context: model.contextSize)
+            report = await chooseWithApple(model, ranking: input, counts: counts, metrics: metrics)
+            #else
+            return .init(provider: provider, outcome: .fallback(.metadataOnly))
+            #endif
         case let .local(model, file):
             guard let file else { return .init(provider: provider, outcome: .fallback(.missingWeights)) }
             guard hasMemory(for: model) else { return .init(provider: provider, outcome: .fallback(.lowMemory)) }
-            guard !evidence.isEmpty || !actors.names.isEmpty || !extraRatings.isEmpty || !reviewNotes.isEmpty
-            else { return .init(provider: provider, outcome: .fallback(.noSignals)) }
-            let input = rankingInput()
-            let packing: AssistantCandidatePacking = model == .bonsai ? .detailed : .adaptive
-            let seconds = execution == .cpu ? 180 : (candidates.count <= 32 ? 26 : 110)
-            var report = await attempt(provider, input: counts, deadline: .seconds(seconds)) {
+            guard hasSignals else { return .init(provider: provider, outcome: .fallback(.noSignals)) }
+            let seconds = execution == .cpu ? 180 : (finalists.count <= 32 ? 26 : 110)
+            report = await attempt(provider, input: counts, deadline: .seconds(seconds)) {
                 try await AssistantInference.shared.rank(input, model: model, file: file, execution: execution,
-                                                         metrics: metrics, packing: packing)
+                                                         metrics: metrics, packing: .detailed)
             }
-            if model == .bonsai, let sent = metrics?.snapshot.candidates {
-                report.input = ModelInput(candidates: sent, evidence: evidence, extraRatings: extraRatings.count)
-            }
-            return report
         }
+        report.input = ModelInput(candidates: metrics.snapshot.candidates, evidence: evidence, extraRatings: extraRatings.count)
+        return report
     }
 
-    private static func modelEvidence(_ signal: Signal) -> AssistantEvidence {
-        AssistantEvidence(movie: modelMovie(signal.item, favorite: signal.isFavorite), watched: signal.watchRank != nil,
-                          rating: signal.rating, weight: signal.weight, reaction: signal.reaction)
+    private static func modelEvidence(_ signal: Signal, moods: [AssistantMovieMood] = []) -> AssistantEvidence {
+        AssistantEvidence(movie: modelMovie(signal.item, favorite: signal.isFavorite, moods: moods), watched: signal.watchRank != nil,
+                          rating: signal.rating, weight: signal.weight, reaction: signal.reaction,
+                          confirmedMatch: signal.matchWeight > 0)
     }
 
     private static func profileSummary(for evidence: [Signal], counts: ModelInput) -> String {
@@ -645,9 +852,11 @@ struct MobileMovieRecommendations {
         return ModelReport(provider: provider, outcome: outcome, input: input)
     }
 
-    private static func modelMovie(_ item: JellyfinItem, favorite: Bool? = nil) -> AssistantMovie {
+    private static func modelMovie(_ item: JellyfinItem, favorite: Bool? = nil, moods: [AssistantMovieMood] = [],
+                                   requestedCredits: AssistantMovie.RequestedCredits = .init()) -> AssistantMovie {
         AssistantMovie(title: item.name, overview: item.overview, genres: genres(for: item), actors: actors(for: item),
-                       year: item.productionYear, favorite: favorite ?? (item.userData?.isFavorite == true))
+                       year: item.productionYear, favorite: favorite ?? (item.userData?.isFavorite == true), moods: moods,
+                       requestedCredits: requestedCredits)
     }
 
     static func hasMemory(for model: AssistantModel) -> Bool {
@@ -660,6 +869,7 @@ struct MobileMovieRecommendations {
         #endif
     }
 
+    #if os(iOS)
     @Generable
     fileprivate struct Choice {
         @Guide(description: "The numeric ID of one movie in the candidate list.")
@@ -667,19 +877,114 @@ struct MobileMovieRecommendations {
     }
 
     private static func chooseWithApple(_ model: SystemLanguageModel, ranking: AssistantRankingInput,
-                                        counts: ModelInput, metrics: AssistantRunMetrics?) async -> ModelReport {
+                                        counts: ModelInput, metrics: AssistantRunMetrics) async -> ModelReport {
         await attempt(.apple, input: counts, deadline: .seconds(counts.candidates <= 16 ? 12 : 85)) { @MainActor in
-            try await ranking.rankInGroups(size: 16) { group in
-                let session = LanguageModelSession(model: model, instructions: "Return one candidate ID from the supplied list.")
+            let instructions = Instructions("Return one candidate ID from the supplied list.")
+            let options = GenerationOptions(samplingMode: .greedy, maximumResponseTokens: 48)
+            if #available(iOS 26.4, *) {
+                let tokenize = metrics.begin(.tokenize)
+                let schemaTokens = try await model.tokenCount(for: Choice.generationSchema)
+                let instructionTokens = try await model.tokenCount(for: instructions)
+                let budget = model.contextSize - schemaTokens - instructionTokens - 112
+                let prompt = try await ranking.recommendationPrompt(contextBudget: budget,
+                                                                    profileBudget: min(AssistantRecommendationLimits.profileTokens, budget / 2)) {
+                    try await model.tokenCount(for: $0)
+                }
+                metrics.end(.tokenize, since: tokenize)
+                guard let prompt else { return nil }
+                metrics.ranking(candidates: prompt.candidates)
+                metrics.pass(candidates: prompt.candidates, inputTokens: prompt.tokens)
+                let session = LanguageModelSession(model: model, instructions: instructions)
+                let choice = try await session.respond(to: prompt.text, generating: Choice.self, options: options).content.candidateID
+                metrics.didReadPass()
+                return (1...prompt.candidates).contains(choice) ? choice : nil
+            }
+            // Older versions have no public tokenizer for fitting the whole request in the system context.
+            metrics.ranking(candidates: ranking.candidates.count)
+            return try await ranking.rankInGroups(size: 16) { group in
+                let session = LanguageModelSession(model: model, instructions: instructions)
                 let prompt = group.prompt(overviewLimit: 110, historyOverviewLimit: 0, supplementalLimit: 900)
-                metrics?.pass(candidates: group.candidates.count)
-                let result = try await session.respond(to: prompt, generating: Choice.self,
-                                                       options: GenerationOptions(samplingMode: .greedy, maximumResponseTokens: 48))
+                metrics.pass(candidates: group.candidates.count)
+                let result = try await session.respond(to: prompt, generating: Choice.self, options: options)
                     .content.candidateID
-                metrics?.didReadPass()
+                metrics.didReadPass()
                 return result
             }
         }
+    }
+    #endif
+}
+
+/// A live, profile-bound snapshot. Server metadata and vectors are published only after the last page validates.
+nonisolated struct MobileAssistantServerIndex {
+    struct Endpoint: APIEndpoint {
+        let path = "/Mediaflow/v1/index"
+        let method = HTTPMethod.get
+        let bypassesResponseCache = true
+        let revision: String?
+        let after: String?
+        let vectors: Bool
+        var queryItems: [URLQueryItem]? {
+            [URLQueryItem(name: "vectors", value: vectors ? "true" : "false")]
+                + [revision.map { URLQueryItem(name: "revision", value: $0) },
+                   after.map { URLQueryItem(name: "after", value: $0) }].compactMap { $0 }
+        }
+    }
+
+    struct Page: Decodable, Sendable {
+        struct Row: Decodable, Sendable {
+            let item: JellyfinItem
+            let moods: [String]
+            let vector: Data?
+        }
+
+        let schema, moodSchema, dimensions: Int
+        let revision, serverId, userId, model, sha256, normalization: String
+        let rows: [Row]
+        let next: String?
+        var compatible: Bool {
+            schema == 1 && moodSchema == 2 && model == "harrier" && sha256 == AssistantModel.harrier.asset.sha256
+                && dimensions == 640 && normalization == "movie-text-v1/eos-last-causal/l2-f32le"
+        }
+    }
+
+    var id = UUID()
+    private(set) var revision: String?
+    private(set) var items: [JellyfinItem] = []
+    private(set) var moods: [String: [AssistantMovieMood]] = [:]
+    private(set) var vectors: [String: [Float]] = [:]
+
+    mutating func append(_ page: Page, profile: ProfileKey, after: String?, reusable: [String: [Float]] = [:]) throws {
+        func canonical(_ id: String) -> String { id.replacingOccurrences(of: "-", with: "").lowercased() }
+        guard page.compatible, canonical(page.serverId) == canonical(profile.serverID),
+              canonical(page.userId) == canonical(profile.userID),
+              !page.revision.isEmpty, revision == nil || revision == page.revision, page.rows.count <= 128,
+              page.next == nil || (!page.rows.isEmpty && page.next == page.rows.last?.item.id)
+        else { throw APIError.invalidResponse }
+        var previous = after ?? ""
+        for row in page.rows {
+            let id = row.item.id
+            let labels = row.moods.compactMap(AssistantMovieMood.init(rawValue:))
+            guard id > previous, id.count == 32, id.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+                  row.item.type == .movie, row.moods.count <= 2,
+                  labels.count == row.moods.count, labels.allSatisfy(\.isDetailed) else { throw APIError.invalidResponse }
+            previous = id
+            var item = row.item
+            item.serverID = profile.serverID
+            items.append(item)
+            if !labels.isEmpty { moods[id] = labels }
+            if let data = row.vector {
+                guard data.count == 640 * MemoryLayout<Float>.size else { throw APIError.invalidResponse }
+                var values = [Float](repeating: 0, count: 640)
+                _ = values.withUnsafeMutableBytes { data.copyBytes(to: $0) }
+                let norm = values.reduce(0.0) { $0 + Double($1) * Double($1) }
+                guard (0.995...1.005).contains(norm) else { throw APIError.invalidResponse }
+                vectors[id] = values
+            } else if let value = reusable[id] {
+                vectors[id] = value
+            }
+        }
+        revision = page.revision
     }
 }
 
@@ -711,8 +1016,15 @@ actor MobileMovieLibraryIndex {
         var rows: [String: Row]
     }
 
+    private struct MoodImport<Moods: Decodable & Sendable>: Decodable, Sendable {
+        let version: Int
+        let scope: String
+        let movies: [String: Moods]
+    }
+
     nonisolated let directory: URL
     nonisolated var catalogueDirectory: URL { directory.appendingPathComponent("Catalogues-v1", isDirectory: true) }
+    nonisolated var matchesDirectory: URL { directory.appendingPathComponent("Matches-v1", isDirectory: true) }
     struct Catalogue: Codable, Sendable {
         let id: UUID
         let fetchedAt: Date
@@ -721,6 +1033,7 @@ actor MobileMovieLibraryIndex {
 
     private let buildVectors: (@Sendable ([AssistantMovie], URL) async throws -> [[Float]])?
     private var catalogue: (scope: String, value: Catalogue)?
+    private var recentMatches: (scope: String, value: [MobileMovieRecommendations.SavedMatch])?
     private var refreshes: [String: Task<Catalogue, Error>] = [:]
     private var refreshAttempts: [String: Date] = [:]
     private var catalogueGeneration = UUID()
@@ -736,6 +1049,39 @@ actor MobileMovieLibraryIndex {
     init(directory: URL, buildVectors: (@Sendable ([AssistantMovie], URL) async throws -> [[Float]])? = nil) {
         self.directory = directory
         self.buildVectors = buildVectors
+    }
+
+    func importedMoods(for profile: ProfileKey) -> MobileMovieRecommendations.MovieMoods {
+        #if DEBUG
+        let file = url(for: profile).deletingPathExtension()
+        let detailedFile = catalogueDirectory.appendingPathComponent(file.lastPathComponent).appendingPathExtension("moods-v2.json")
+        let decoder = JSONDecoder()
+        if let data = try? Data(contentsOf: detailedFile),
+           let snapshot = try? decoder.decode(MoodImport<[AssistantMovieMood]>.self, from: data),
+           snapshot.version == 2, snapshot.scope == file.lastPathComponent {
+            return snapshot.movies.compactMapValues { moods in
+                let labels = Array(moods.filter(\.isDetailed).prefix(2))
+                return labels.isEmpty ? nil : labels
+            }
+        }
+        guard let data = try? Data(contentsOf: file.appendingPathExtension("moods.json")),
+              let snapshot = try? decoder.decode(MoodImport<AssistantMovieMood>.self, from: data),
+              snapshot.version == 1, snapshot.scope == file.lastPathComponent else { return [:] }
+        return snapshot.movies.compactMapValues { mood in mood == .unknown ? nil : [mood] }
+        #else
+        return [:]
+        #endif
+    }
+
+    func savedMatches(for profile: ProfileKey) -> [MobileMovieRecommendations.SavedMatch] {
+        let scope = Self.scope(for: profile)
+        if let recentMatches, recentMatches.scope == scope { return recentMatches.value }
+        let file = matchesDirectory.appendingPathComponent(url(for: profile).lastPathComponent)
+        let matches = (try? Data(contentsOf: file)).flatMap {
+            try? PropertyListDecoder().decode([MobileMovieRecommendations.SavedMatch].self, from: $0)
+        } ?? []
+        recentMatches = (scope, matches)
+        return matches
     }
 
     func cachedMovies(for profile: ProfileKey) -> Catalogue? {
@@ -795,7 +1141,8 @@ actor MobileMovieLibraryIndex {
     func hasCompleteIndex(for profile: ProfileKey) -> Bool { read(profile).complete }
 
     func vectors(for profile: ProfileKey, movies: [(String, AssistantMovie)], file: URL, catalogue: UUID? = nil,
-                 execution: AssistantExecution = .accelerated, metrics: AssistantRunMetrics? = nil) async throws -> [String: [Float]] {
+                 execution: AssistantExecution = .accelerated, metrics: AssistantRunMetrics? = nil,
+                 supplied: [String: [Float]] = [:]) async throws -> [String: [Float]] {
         let scope = Self.scope(for: profile)
         while updatingScopes.contains(scope) { try await Task.sleep(for: .milliseconds(25)) }
         try Task.checkCancellation()
@@ -812,6 +1159,7 @@ actor MobileMovieLibraryIndex {
         let removed = cache.rows.keys.contains { !ids.contains($0) }
         cache.rows = cache.rows.filter { ids.contains($0.key) }
         let pending = movies.compactMap { id, movie -> (String, AssistantMovie, Data)? in
+            guard supplied[id] == nil else { return nil }
             let digest = Data(SHA256.hash(data: Data(movie.indexText.utf8)))
             guard cache.rows[id]?.textDigest != digest || cache.rows[id]?.values == nil else { return nil }
             // A stale vector must not be used for a changed film, even on an interrupted build.
@@ -841,8 +1189,8 @@ actor MobileMovieLibraryIndex {
             if let saveStart { metrics?.end(.indexSave, since: saveStart) }
         }
         try Task.checkCancellation()
-        let vectors = cache.rows.compactMapValues(\.values)
-        if complete, let catalogue { prepared = (scope, catalogue, vectors) }
+        let vectors = cache.rows.compactMapValues(\.values).merging(supplied) { _, server in server }
+        if vectors.count == ids.count, let catalogue { prepared = (scope, catalogue, vectors) }
         metrics?.index(vectors: vectors.count)
         return vectors
     }
@@ -859,6 +1207,7 @@ actor MobileMovieLibraryIndex {
         refreshes.removeAll()
         refreshAttempts.removeAll()
         catalogue = nil
+        recentMatches = nil
         discardVectors()
         do {
             try FileManager.default.removeItem(at: directory)
@@ -926,19 +1275,20 @@ final class MobileAssistantPreparation {
         if session?.profile != profile { useSession(nil) }
     }
 
-    func prepareOnHome(for session: Session, bonsaiFile: URL?, load: @escaping Loader) {
+    func prepareOnHome(for session: Session, rankingModel: (model: AssistantModel, file: URL)?, load: @escaping Loader) {
         guard !isClearing else { return }
         useSession(session)
         guard !didPrepareOnHome else { return }
         didPrepareOnHome = true
         let preferences = preferences(for: session, load: load)
-        guard let bonsaiFile else { return }
+        guard let rankingModel else { return }
         warmup = Task(priority: .utility) {
             do {
                 let profile = try await preferences.value
                 try Task.checkCancellation()
                 guard !profile.history.isEmpty || !profile.favoriteActors.isEmpty || !profile.extraRatings.isEmpty || !profile.reviewNotes.isEmpty else { return }
-                try await AssistantInference.shared.prepareBonsaiProfile(profile.bonsaiInput, file: bonsaiFile)
+                try await AssistantInference.shared.prepareRankingProfile(profile.rankingInput, model: rankingModel.model,
+                                                                         file: rankingModel.file)
             } catch is CancellationError {
             } catch {
                 LogTap.shared.note("[HomeAssistant] Profile preparation failed")
@@ -998,7 +1348,7 @@ final class MobileAssistantPreparation {
 @Observable
 final class MobileAssistantSearch {
     typealias Loader = @MainActor (
-        [MobileMovieRecommendations.Feedback], [JellyfinItem], AssistantExecution, AssistantRunMetrics,
+        [MobileMovieRecommendations.Feedback], [JellyfinItem], AssistantViewingRequest, AssistantExecution, AssistantRunMetrics,
         @MainActor (Bool) -> Void
     ) async throws -> MobileMovieRecommendations.Batch
 
@@ -1006,9 +1356,9 @@ final class MobileAssistantSearch {
         let id = UUID()
         let load: Loader
         let acceptsBackgroundCPU: Bool
+        let viewingRequest: AssistantViewingRequest
     }
 
-    private static let backgroundID = "\(Bundle.main.bundleIdentifier ?? "com.ionnim.mediaflow").assistant.search"
     private(set) var profile: ProfileKey?
     private(set) var result: MobileMovieRecommendations.Batch?
     private(set) var showsCard = false
@@ -1017,6 +1367,7 @@ final class MobileAssistantSearch {
     private(set) var buildingIndex = false
     private(set) var messageKey: String?
     private(set) var metrics: AssistantRunMetrics?
+    private(set) var viewingRequest = AssistantViewingRequest()
     private var feedback: [MobileMovieRecommendations.Feedback] = []
     private var shown: [JellyfinItem] = []
     private var modelRevision: UUID?
@@ -1025,9 +1376,6 @@ final class MobileAssistantSearch {
     @ObservationIgnored private var attempt: UUID?
     @ObservationIgnored private var execution: AssistantExecution?
     @ObservationIgnored private var sampling: Task<Void, Never>?
-    @ObservationIgnored private var didRegisterBackground = false
-    @ObservationIgnored private var submittedBackground = false
-    @ObservationIgnored private var background: BGContinuedProcessingTask?
     @ObservationIgnored private var assertion: UIBackgroundTaskIdentifier = .invalid
 
     var suggestion: JellyfinItem? { showsCard ? result?.items.first : nil }
@@ -1036,6 +1384,7 @@ final class MobileAssistantSearch {
     func synchronize(profile: ProfileKey?, modelRevision: UUID) {
         guard self.profile != profile || self.modelRevision != modelRevision else { return }
         cancel()
+        if self.profile != profile { viewingRequest = .init() }
         self.profile = profile
         self.modelRevision = modelRevision
         result = nil
@@ -1050,7 +1399,7 @@ final class MobileAssistantSearch {
         let models = AssistantModelStore.shared
         synchronize(profile: profile, modelRevision: models.revision)
         guard request == nil else { return }
-        let request = Request(load: load, acceptsBackgroundCPU: models.selected != nil)
+        let request = Request(load: load, acceptsBackgroundCPU: models.selected != nil, viewingRequest: viewingRequest)
         self.request = request
         let metrics = AssistantRunMetrics(measuresResources: models.showsSearchDiagnostics)
         self.metrics = metrics
@@ -1058,15 +1407,25 @@ final class MobileAssistantSearch {
         showsCard = false
         searching = true
         messageKey = nil
-        sampling = Task { [weak self] in
+        sampling = Task {
             while !Task.isCancelled {
                 metrics.sample()
-                self?.updateBackgroundProgress()
                 try? await Task.sleep(for: .milliseconds(300))
             }
         }
-        if request.acceptsBackgroundCPU { submitBackground() }
+        beginBackgroundTime(for: request)
         launch(.accelerated)
+    }
+
+    func submit(_ viewingRequest: AssistantViewingRequest, for profile: ProfileKey, load: @escaping Loader) {
+        synchronize(profile: profile, modelRevision: AssistantModelStore.shared.revision)
+        if self.viewingRequest != viewingRequest {
+            cancel()
+            self.viewingRequest = viewingRequest
+            feedback = []
+            shown = []
+        }
+        start(for: profile, load: load)
     }
 
     func react(_ reaction: AssistantReaction, to item: JellyfinItem, for profile: ProfileKey, load: @escaping Loader) {
@@ -1088,27 +1447,30 @@ final class MobileAssistantSearch {
     func willResignActive() {
         guard let request else { return }
         if execution == .accelerated { pauseAttempt() }
-        guard request.acceptsBackgroundCPU, background == nil, assertion == .invalid else { return }
-        assertion = UIApplication.shared.beginBackgroundTask(withName: "Mediaflow assistant") { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                self.endAssertion()
-                if self.background == nil { self.pauseAttempt() }
-            }
-        }
+        beginBackgroundTime(for: request)
     }
 
-    func didEnterBackground() { launchBackgroundIfPossible() }
+    func didEnterBackground() {
+        guard request?.acceptsBackgroundCPU == true, assertion != .invalid else { return }
+        launch(.cpu)
+    }
 
     func didBecomeActive() {
-        endAssertion()
-        if request != nil, work == nil { launch(.accelerated) }
+        guard let request else { return }
+        beginBackgroundTime(for: request)
+        if work == nil { launch(.accelerated) }
     }
 
-    private func launchBackgroundIfPossible() {
-        guard UIApplication.shared.applicationState == .background, request?.acceptsBackgroundCPU == true,
-              work == nil, background != nil || assertion != .invalid else { return }
-        launch(.cpu)
+    private func beginBackgroundTime(for request: Request) {
+        guard request.acceptsBackgroundCPU, assertion == .invalid else { return }
+        let id = request.id
+        assertion = UIApplication.shared.beginBackgroundTask(withName: "Mediaflow assistant") { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.request?.id == id else { return }
+                if UIApplication.shared.applicationState == .background { self.pauseAttempt() }
+                self.endAssertion()
+            }
+        }
     }
 
     private func pauseAttempt() {
@@ -1131,7 +1493,7 @@ final class MobileAssistantSearch {
         let shown = self.shown
         work = Task { [weak self] in
             do {
-                let result = try await request.load(feedback, shown, execution, metrics) {
+                let result = try await request.load(feedback, shown, request.viewingRequest, execution, metrics) {
                     if self?.attempt == id { self?.buildingIndex = $0 }
                 }
                 guard !Task.isCancelled, let self, self.attempt == id else { return }
@@ -1142,80 +1504,22 @@ final class MobileAssistantSearch {
                 } else {
                     self.messageKey = self.canReset ? "home.mobile.assistant.feedback.empty" : "home.mobile.assistant.empty"
                 }
-                self.finish(success: !result.items.isEmpty)
+                self.finish()
             } catch {
                 guard let self, self.attempt == id else { return }
                 self.messageKey = error is CancellationError ? nil : "home.mobile.assistant.failed"
-                self.finish(success: false)
+                self.finish()
             }
         }
-    }
-
-    func registerBackground() {
-        guard !didRegisterBackground else { return }
-        didRegisterBackground = BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.backgroundID, using: nil) {
-            @Sendable [weak self] task in
-            guard let continued = task as? BGContinuedProcessingTask else {
-                task.setTaskCompleted(success: false)
-                return
-            }
-            nonisolated(unsafe) let handed = continued
-            Task { @MainActor in
-                if let self { self.attach(handed) } else { handed.setTaskCompleted(success: false) }
-            }
-        }
-    }
-
-    private func submitBackground() {
-        guard didRegisterBackground else { return }
-        let work = BGContinuedProcessingTaskRequest(identifier: Self.backgroundID,
-                                                    title: String(localized: "home.mobile.assistant"),
-                                                    subtitle: String(localized: "home.mobile.assistant.loading"))
-        work.strategy = .fail
-        do {
-            try BGTaskScheduler.shared.submit(work)
-            submittedBackground = true
-        } catch {
-            LogTap.shared.note("[HomeAssistant] Continued processing unavailable")
-        }
-    }
-
-    private func attach(_ task: BGContinuedProcessingTask) {
-        guard submittedBackground, let request else { task.setTaskCompleted(success: false); return }
-        background = task
-        let id = request.id
-        task.expirationHandler = { @Sendable [weak self] in
-            Task { @MainActor in
-                guard let self, self.request?.id == id else { return }
-                self.messageKey = "home.mobile.assistant.background.stopped"
-                self.cancel()
-            }
-        }
-        task.progress.totalUnitCount = 100
-        updateBackgroundProgress()
-        endAssertion()
-        launchBackgroundIfPossible()
-    }
-
-    private func updateBackgroundProgress() {
-        guard let background, let data = metrics?.snapshot else { return }
-        let progress: Int64 = if buildingIndex {
-            15 + Int64(30 * data.encoded / max(1, data.movies))
-        } else if data.candidates > 0 {
-            50 + Int64(40 * min(data.readCandidateEntries, data.candidates) / data.candidates)
-        } else {
-            10
-        }
-        background.progress.completedUnitCount = max(background.progress.completedUnitCount, progress)
     }
 
     fileprivate func cancel() {
         attempt = nil
         work?.cancel()
-        finish(success: false)
+        finish()
     }
 
-    private func finish(success: Bool) {
+    private func finish() {
         work = nil
         attempt = nil
         request = nil
@@ -1226,14 +1530,6 @@ final class MobileAssistantSearch {
         sampling?.cancel()
         sampling = nil
         metrics?.finish()
-        if let background {
-            if success { background.progress.completedUnitCount = 100 }
-            background.setTaskCompleted(success: success)
-        } else if submittedBackground {
-            BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.backgroundID)
-        }
-        background = nil
-        submittedBackground = false
         endAssertion()
     }
 
@@ -1248,21 +1544,24 @@ extension DependencyContainer {
     func prepareMovieAssistant(for profile: ProfileKey) {
         guard let (identity, recommendations) = try? movieAssistantContext(for: profile) else { return }
         let models = AssistantModelStore.shared
-        let bonsaiFile = models.selected == .bonsai && MobileMovieRecommendations.hasMemory(for: .bonsai)
-            ? models.installedURL(for: .bonsai) : nil
-        mobileAssistantPreparation.prepareOnHome(for: identity, bonsaiFile: bonsaiFile,
+        let rankingModel: (AssistantModel, URL)? = if let model = models.selected, model.supportsProfileCache,
+                 MobileMovieRecommendations.hasMemory(for: model), let file = models.installedURL(for: model) {
+            (model, file)
+        } else { nil }
+        mobileAssistantPreparation.prepareOnHome(for: identity, rankingModel: rankingModel,
                                                  load: assistantPreferences(identity, recommendations))
     }
 
     func clearAssistantCachedData() async throws {
         let identity = appState?.profileKey.flatMap { try? movieAssistantContext(for: $0).0 }
         mobileAssistantSearch.cancel()
+        mobileAssistantSearch.closeCard()
         try await mobileAssistantPreparation.clearCaches(for: identity)
     }
 
     func mobileMovieSuggestions(for profile: ProfileKey, jellyfinRecommendations: [JellyfinItem],
                                 feedback: [MobileMovieRecommendations.Feedback], alreadyShown: [JellyfinItem],
-                                execution: AssistantExecution, metrics: AssistantRunMetrics,
+                                viewingRequest: AssistantViewingRequest, execution: AssistantExecution, metrics: AssistantRunMetrics,
                                 onBuildingIndex: @MainActor (Bool) -> Void) async throws -> MobileMovieRecommendations.Batch {
         let (identity, recommendations) = try movieAssistantContext(for: profile)
         let models = AssistantModelStore.shared
@@ -1274,7 +1573,7 @@ extension DependencyContainer {
         let preferences = mobileAssistantPreparation.preferences(for: identity, load: assistantPreferences(identity, recommendations))
         let results = try await recommendations.load(preparedProfile: preferences, engine: engine, indexFile: indexFile,
                                                       jellyfinRecommendations: jellyfinRecommendations, feedback: feedback,
-                                                      alreadyShown: alreadyShown, execution: execution, metrics: metrics,
+                                                      alreadyShown: alreadyShown, execution: execution, metrics: metrics, viewingRequest: viewingRequest,
                                                       onBuildingIndex: onBuildingIndex)
         guard isCurrentAssistantSession(identity), models.revision == revision else {
             throw CancellationError()

@@ -56,6 +56,7 @@ final class DependencyContainer {
     /// Per-profile playback and appearance settings plus the shared device values. The two
     /// properties below resolve to the active profile, so a view that reads them follows a switch.
     let profileSettings: ProfileSettingsRegistry
+    let watchlistStore: WatchlistStore
     var playbackPreferences: PlaybackPreferences { profileSettings.current.playback }
     var appearancePreferences: AppearancePreferences { profileSettings.current.appearance }
     var devicePreferences: DevicePreferences { profileSettings.device }
@@ -82,9 +83,11 @@ final class DependencyContainer {
     /// Nil on tvOS, where nothing downloads. Created last in init because its backend reads the
     /// session through the container.
     private(set) var downloadManager: DownloadManager?
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     let mobileAssistantSearch = MobileAssistantSearch()
     let mobileAssistantPreparation = MobileAssistantPreparation()
+    #endif
+    #if os(iOS)
     /// Sodalite#81: the Dynamic Island / Lock Screen progress of running downloads.
     private(set) var downloadActivity: DownloadProgressActivity?
     #endif
@@ -219,6 +222,7 @@ final class DependencyContainer {
         discoveryHTTPClient: HTTPClientProtocol? = nil,
         defaults: UserDefaults = .standard
     ) {
+        self.watchlistStore = WatchlistStore(defaults: defaults)
         self.serverRouteStore = ServerRouteStore(defaults: defaults)
         self.serverSyncMetadata = ServerSyncMetadataStore(defaults: defaults)
         self.serverActivation = ServerActivationStore(defaults: defaults)

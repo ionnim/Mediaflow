@@ -1,3 +1,4 @@
+#if os(iOS) || os(tvOS)
 import CryptoKit
 import Foundation
 import MediaflowAI
@@ -17,20 +18,63 @@ nonisolated struct AssistantModelFile: Sendable {
     }
 }
 
+private nonisolated struct ModelLeaseEndpoint: APIEndpoint {
+    let path: String
+    let method = HTTPMethod.post
+    let bypassesResponseCache = true
+    let timeoutInterval: TimeInterval? = 4
+}
+
+nonisolated struct AssistantModelLease: Decodable {
+    struct Asset: Decodable {
+        let id: String
+        let format: String
+        let version: String
+        let bytes: Int64
+        let sha256: String
+    }
+    let schemaVersion: Int
+    let model: Asset
+    let key: String
+
+    func downloadRequest(for selected: AssistantModel, at baseURL: URL) -> URLRequest? {
+        let asset = selected.asset
+        guard schemaVersion == 1, model.id == selected.rawValue, model.bytes == asset.bytes,
+              model.sha256 == asset.sha256, model.format == asset.format,
+              model.version == asset.revision, key.utf8.count == 64, key.allSatisfy(\.isHexDigit) else { return nil }
+        // Only this server's fixed route may receive the short-lived, single-model lease.
+        var request = URLRequest(url: baseURL.appendingPathComponent("Mediaflow/v1/models/\(selected.rawValue)/file"))
+        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        return request
+    }
+}
+
 @MainActor
 @Observable
 final class AssistantModelStore {
+    #if os(iOS)
+    static let downloadActivityIdentifier = "\(Bundle.main.bundleIdentifier ?? "de.superuser404.Sodalite").assistant.downloads.progress"
+    #endif
+
+    private static let modelsRoot: URL = {
+        #if os(tvOS)
+        URL.cachesDirectory
+        #else
+        URL.applicationSupportDirectory
+        #endif
+    }()
     static let shared = AssistantModelStore(
-        directory: URL.applicationSupportDirectory.appendingPathComponent("AssistantModels", isDirectory: true),
+        directory: modelsRoot.appendingPathComponent("AssistantModels", isDirectory: true),
         defaults: .standard,
-        configuration: .background(withIdentifier: AssistantModelTransfer.sessionID)
+        configuration: .background(withIdentifier: AssistantModelTransfer.sessionID),
+        showsDownloadActivity: true
     )
 
     enum Status: Equatable {
         case available, downloading(AssistantModelDownloadProgress), verifying, installed, failed(Failure)
     }
 
-    enum Failure: Error, Equatable {
+    enum Failure: Equatable {
         case download, interrupted, insufficientStorage, integrity, storage
     }
 
@@ -44,12 +88,25 @@ final class AssistantModelStore {
     @ObservationIgnored private var attempts: [AssistantModel: UUID] = [:]
     @ObservationIgnored private var verification: [AssistantTransferTag: Task<Void, Never>] = [:]
     @ObservationIgnored private var tasks: [AssistantTransferTag: URLSessionTask] = [:]
+    @ObservationIgnored private var pausing: Set<AssistantTransferTag> = []
+    #if os(iOS)
+    @ObservationIgnored private var activityModels: Set<AssistantModel> = []
+    @ObservationIgnored private lazy var downloadActivity = DownloadLiveActivity(
+        identifier: Self.downloadActivityIdentifier,
+        display: { [weak self] in self?.downloadActivityDisplay() },
+        didStop: { [weak self] in self?.pauseActivityDownloads() },
+        didEnd: { [weak self] in self?.activityModels.removeAll() }
+    )
+    #endif
     @ObservationIgnored private var eventTask: Task<Void, Never>?
     @ObservationIgnored private let session: URLSession
     @ObservationIgnored private var receipts: [String: String] = [:]
     private let files: [AssistantModel: AssistantModelFile]
     private let directory: URL
     private let defaults: UserDefaults
+    #if os(iOS)
+    private let showsDownloadActivity: Bool
+    #endif
 
     private static let selectionKey = "assistant.localModel.selection"
     private static let indexSelectionKey = "assistant.libraryIndex.selection"
@@ -58,10 +115,13 @@ final class AssistantModelStore {
     private static let receiptsKey = "assistant.localModel.verified"
 
     init(directory: URL, defaults: UserDefaults, configuration: URLSessionConfiguration,
-         files: [AssistantModel: AssistantModelFile] = AssistantModelFile.catalog) {
+         files: [AssistantModel: AssistantModelFile] = AssistantModelFile.catalog, showsDownloadActivity: Bool = false) {
         self.directory = directory
         self.defaults = defaults
         self.files = files
+        #if os(iOS)
+        self.showsDownloadActivity = showsDownloadActivity
+        #endif
         self.showsSearchDiagnostics = defaults.bool(forKey: Self.searchDiagnosticsKey)
         try? Self.prepareDirectory(directory)
         let transfer = AssistantModelTransfer(directory: directory)
@@ -77,14 +137,15 @@ final class AssistantModelStore {
                 statuses[model] = .installed
             }
         }
-        if let key = defaults.string(forKey: Self.selectionKey), let model = AssistantModel(rawValue: key), model != .harrier,
+        if let key = defaults.string(forKey: Self.selectionKey), let model = AssistantModel(rawValue: key),
+           model != .harrier, model.hasRuntime,
            status(of: model) == .installed {
             selected = model
         } else {
             defaults.removeObject(forKey: Self.selectionKey)
         }
         if defaults.string(forKey: Self.indexSelectionKey) == AssistantModel.harrier.rawValue,
-           status(of: .harrier) == .installed {
+           AssistantModel.harrier.hasRuntime, status(of: .harrier) == .installed {
             selectedIndex = .harrier
         } else {
             defaults.removeObject(forKey: Self.indexSelectionKey)
@@ -108,7 +169,14 @@ final class AssistantModelStore {
     deinit { eventTask?.cancel() }
 
     func status(of model: AssistantModel) -> Status {
-        statuses[model, default: .available]
+        let status = statuses[model, default: .available]
+        #if os(tvOS)
+        // tvOS may evict the cache even when a verification receipt still exists.
+        if status == .installed, let file = files[model], Self.length(of: fileURL(for: file)) != file.bytes {
+            return .available
+        }
+        #endif
+        return status
     }
 
     func installedURL(for model: AssistantModel) -> URL? {
@@ -118,7 +186,7 @@ final class AssistantModelStore {
     }
 
     func select(_ model: AssistantModel?) {
-        if let model, model == .harrier || installedURL(for: model) == nil { return }
+        if let model, model == .harrier || !model.hasRuntime || installedURL(for: model) == nil { return }
         guard model != selected else { return }
         selected = model
         defaults.set(model?.rawValue, forKey: Self.selectionKey)
@@ -126,7 +194,7 @@ final class AssistantModelStore {
     }
 
     func selectIndex(_ model: AssistantModel?) {
-        if let model, model != .harrier || installedURL(for: model) == nil { return }
+        if let model, model != .harrier || !model.hasRuntime || installedURL(for: model) == nil { return }
         guard selectedIndex != model else { return }
         selectedIndex = model
         defaults.set(model?.rawValue, forKey: Self.indexSelectionKey)
@@ -134,19 +202,51 @@ final class AssistantModelStore {
     }
 
     func isSelected(_ model: AssistantModel) -> Bool {
-        model == .harrier ? selectedIndex == model : selected == model
+        guard model.hasRuntime, status(of: model) == .installed else { return false }
+        return model == .harrier ? selectedIndex == model : selected == model
     }
 
-    func download(_ model: AssistantModel) {
-        guard let file = files[model] else { return }
+    func download(_ model: AssistantModel, from client: JellyfinClient, viewerID: String,
+                  isCurrent: @escaping @MainActor () -> Bool) async {
+        guard let token = client.accessToken, let address = client.baseURL else {
+            if isCurrent() { download(model) }
+            return
+        }
+        let live = { isCurrent() && client.accessToken == token && client.baseURL == address && !Task.isCancelled }
+        var mirror: URLRequest?
+        do {
+            let features = try await client.mediaflowFeatures(viewerID: viewerID, token: token, isCurrent: live)
+            if features.contains("models") {
+                let endpoint = ModelLeaseEndpoint(path: "/Mediaflow/v1/models/\(model.rawValue)/lease")
+                let lease = try await client.request(endpoint: endpoint, responseType: AssistantModelLease.self, sessionIsCurrent: live)
+                if let verified = client.verifiedBaseURL { mirror = lease.downloadRequest(for: model, at: verified) }
+            }
+        } catch { /* The built-in catalog remains available when the mirror is offline. */ }
+        guard live() else { return }
+        // Resume data belongs to the originating server and viewer. The account token is never
+        // attached to the background model transfer or its persisted request.
+        let scope = mirror.map { _ in
+            SHA256.hash(data: Data("\(address.absoluteString)|\(viewerID)|\(token)".utf8))
+                .map { String(format: "%02x", $0) }.joined()
+        }
+        download(model, mirror: mirror, scope: scope)
+    }
+
+    func download(_ model: AssistantModel, mirror: URLRequest? = nil, scope: String? = nil) {
+        guard model.hasRuntime, let file = files[model] else { return }
         switch status(of: model) {
         case .available, .failed: break
         default: return
         }
         do {
             try Self.prepareDirectory(directory)
+            #if os(tvOS)
+            let capacity = try? directory.resourceValues(forKeys: [.volumeAvailableCapacityKey])
+                .volumeAvailableCapacity.map(Int64.init)
+            #else
             let capacity = try? directory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
                 .volumeAvailableCapacityForImportantUsage
+            #endif
             let pendingBytes = statuses.reduce(Int64.zero) { total, entry in
                 if entry.key != model, case .downloading(let progress) = entry.value {
                     return total + max(0, (files[entry.key]?.bytes ?? 0) - progress.receivedBytes)
@@ -164,12 +264,26 @@ final class AssistantModelStore {
             statuses[model] = .downloading(.init())
             saveAttempts()
             let resumeURL = resumeURL(for: model)
-            let resume = try? Data(contentsOf: resumeURL)
+            let scopeKey = "assistant.localModel.resumeSource." + model.rawValue
+            let sameSource = defaults.string(forKey: scopeKey) == scope
+            let resume = sameSource ? try? Data(contentsOf: resumeURL) : nil
+            defaults.set(scope, forKey: scopeKey)
             try? FileManager.default.removeItem(at: resumeURL)
-            let task = resume.map(session.downloadTask(withResumeData:)) ?? session.downloadTask(with: file.url)
+            let task = resume.map(session.downloadTask(withResumeData:)) ?? session.downloadTask(with: mirror ?? URLRequest(url: file.url))
             task.taskDescription = tag.value
             tasks[tag] = task
             task.resume()
+            #if os(iOS)
+            if showsDownloadActivity {
+                activityModels.formUnion(attempts.keys.filter { model in
+                    switch status(of: model) {
+                    case .downloading, .verifying: true
+                    default: false
+                    }
+                })
+                downloadActivity.begin()
+            }
+            #endif
         } catch {
             statuses[model] = .failed(.storage)
         }
@@ -233,10 +347,13 @@ final class AssistantModelStore {
                 return
             }
             validate(tag, file: file)
+        case let .mirrorUnavailable(tag):
+            guard currentTag(for: tag.model) == tag, !pausing.contains(tag) else { return }
+            finish(tag, status: .available)
+            download(tag.model)
         case let .failed(tag, resume):
-            guard currentTag(for: tag.model) == tag, verification[tag] == nil else { return }
-            if let resume { try? resume.write(to: resumeURL(for: tag.model), options: .atomic) }
-            finish(tag, status: .failed(.download))
+            guard !pausing.contains(tag) else { return }
+            interrupt(tag, resume: resume, reason: .download)
         case .backgroundEventsFinished:
             DownloadRelaunch.sessionFinishedEvents(AssistantModelTransfer.sessionID)
         }
@@ -244,6 +361,7 @@ final class AssistantModelStore {
 
     private func validate(_ tag: AssistantTransferTag, file: URL) {
         guard let asset = files[tag.model], verification[tag] == nil else { return }
+        pausing.remove(tag)
         tasks[tag] = nil
         statuses[tag.model] = .verifying
         verification[tag] = Task { [weak self] in
@@ -272,6 +390,7 @@ final class AssistantModelStore {
                 defaults.set(receipts, forKey: Self.receiptsKey)
                 try? FileManager.default.removeItem(at: resumeURL(for: tag.model))
                 finish(tag, status: .installed)
+                if selected == tag.model || selectedIndex == tag.model { revision = UUID() }
             } catch {
                 finish(tag, status: .failed(.storage))
             }
@@ -287,6 +406,7 @@ final class AssistantModelStore {
     }
 
     private func discard(_ tag: AssistantTransferTag) {
+        pausing.remove(tag)
         tasks.removeValue(forKey: tag)?.cancel()
         verification.removeValue(forKey: tag)?.cancel()
         try? FileManager.default.removeItem(at: tag.stagingURL(in: directory))
@@ -295,6 +415,93 @@ final class AssistantModelStore {
     private func currentTag(for model: AssistantModel) -> AssistantTransferTag? {
         attempts[model].map { AssistantTransferTag(model: model, attempt: $0) }
     }
+
+    #if os(iOS)
+    private func pauseActivityDownloads() {
+        for model in activityModels {
+            guard let tag = currentTag(for: model), let transfer = tasks[tag] as? URLSessionDownloadTask,
+                  pausing.insert(tag).inserted else { continue }
+            transfer.cancel(byProducingResumeData: { @Sendable [weak self] resume in
+                Task { @MainActor in
+                    guard let self, self.pausing.remove(tag) != nil else { return }
+                    self.interrupt(tag, resume: resume, reason: .interrupted)
+                }
+            })
+        }
+    }
+    #endif
+
+    private func interrupt(_ tag: AssistantTransferTag, resume: Data?, reason: Failure) {
+        guard currentTag(for: tag.model) == tag, verification[tag] == nil else { return }
+        if let resume { try? resume.write(to: resumeURL(for: tag.model), options: .atomic) }
+        finish(tag, status: .failed(reason))
+    }
+
+    #if os(iOS)
+    private func downloadActivityDisplay() -> DownloadLiveActivity.Display? {
+        let states = Dictionary(uniqueKeysWithValues: activityModels.map { ($0, status(of: $0)) })
+        return Self.activityDisplay(for: states, expectedBytes: { files[$0]?.bytes })
+    }
+
+    static func activityDisplay(for states: [AssistantModel: Status], expectedBytes: (AssistantModel) -> Int64?,
+                                now: ContinuousClock.Instant = .now) -> DownloadLiveActivity.Display? {
+        guard !states.isEmpty else { return nil }
+        var received: Int64 = 0
+        var expected: Int64 = 0
+        var speed: Int64 = 0
+        var downloading = false
+        var verifying = false
+        var installed = 0
+        for (model, status) in states {
+            let size = max(0, expectedBytes(model) ?? 0)
+            expected += size
+            switch status {
+            case .downloading(let progress):
+                downloading = true
+                received += max(0, min(progress.receivedBytes, size))
+                speed += progress.recentSpeed(at: now) ?? 0
+            case .verifying:
+                verifying = true
+                received += size
+            case .installed:
+                installed += 1
+                received += size
+            case .failed, .available:
+                break
+            }
+        }
+        let title: String
+        if states.count == 1, let model = states.keys.first {
+            title = "\(model.asset.name) · \(model.asset.format)"
+        } else {
+            title = String(localized: "settings.assistant.activity.title")
+        }
+        let total = max(1, expected)
+        // Keep the last percent for the checksum, and report bytes so slow transfers still move the system's progress.
+        let transferred = min(received, total - max(1, total / 100))
+        let subtitle: String
+        let completion: DownloadLiveActivity.Completion?
+        if downloading {
+            let percentLabel = (Double(transferred) / Double(total)).formatted(.percent.precision(.fractionLength(0)))
+            let transferLabel = speed > 0 ? String(localized: "settings.assistant.downloading.speed \(assistantModelSize(speed))")
+                : String(localized: "settings.assistant.downloading")
+            subtitle = "\(percentLabel) · \(transferLabel)"
+            completion = nil
+        } else if verifying {
+            subtitle = String(localized: "settings.assistant.verifying")
+            completion = nil
+        } else if installed == states.count {
+            subtitle = String(localized: "settings.assistant.installed")
+            completion = .success
+        } else {
+            subtitle = String(localized: "settings.assistant.download.failed")
+            completion = .failure
+        }
+        return .init(title: title, subtitle: subtitle, completed: completion == .success ? total : transferred,
+                     total: total, completion: completion)
+    }
+
+    #endif
 
     private func saveAttempts() {
         let values = Dictionary(uniqueKeysWithValues: attempts.map { ($0.key.rawValue, $0.value.uuidString) })
@@ -311,10 +518,12 @@ final class AssistantModelStore {
 
     private static func prepareDirectory(_ directory: URL) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        #if os(iOS)
         var target = directory
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try target.setResourceValues(values)
+        #endif
     }
 
     private nonisolated static func length(of file: URL) -> Int64? {
@@ -333,3 +542,5 @@ final class AssistantModelStore {
         return hash.finalize().map { String(format: "%02x", $0) }.joined() == asset.sha256
     }
 }
+
+#endif

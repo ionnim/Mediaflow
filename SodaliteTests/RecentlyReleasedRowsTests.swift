@@ -48,7 +48,8 @@ struct RecentlyReleasedRowsTests {
     /// long-running show that aired an episode last night. The row asks for episodes and folds them
     /// onto their series instead.
     @Test func showsQueryAsksForAiredEpisodesNotSeries() {
-        let items = HomeReleaseRowQuery.episodes(now: reference, limit: 64).toQueryItems()
+        let items = HomeReleaseRowQuery.episodes(parentID: "tv-library", now: reference, limit: 64).toQueryItems()
+        #expect(value(items, "ParentId") == "tv-library")
         #expect(value(items, "IncludeItemTypes") == "Episode")
         #expect(value(items, "SortBy") == "PremiereDate")
         #expect(value(items, "SortOrder") == "Descending")
@@ -59,7 +60,7 @@ struct RecentlyReleasedRowsTests {
     /// Folding several episodes of one series into a single tile shrinks the list, so the query has
     /// to ask for more than the row shows (same rationale as the Latest Shows row).
     @Test func showsQueryOverFetchesToSurviveFolding() {
-        #expect(HomeReleaseRowQuery.episodes(now: reference, limit: 64).limit == 64)
+        #expect(HomeReleaseRowQuery.episodes(parentID: "tv-library", now: reference, limit: 64).limit == 64)
         #expect(HomeReleaseRowQuery.movies(now: reference, limit: 20).limit == 20)
     }
 

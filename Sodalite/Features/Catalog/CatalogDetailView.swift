@@ -65,12 +65,13 @@ struct CatalogDetailView: View {
 
     /// The request sheet: seasons, options and the confirm, all in one panel (Sodalite#132).
     @State private var showRequestSheet = false
+    @State private var releaseMessage: String?
 
     /// First-screen focus. Seeded to `.request` once loaded so no focus lands below the fold and triggers an on-open auto-scroll (old tab-bar-stuck-hidden bug).
     @FocusState private var focusedField: DetailFocus?
     /// Overview box below the fold holds focus: Withdraw request leaves the focus engine for that
     /// time so an up-move can only land on the request button (Sodalite#53 follow-up).
-    private enum DetailFocus: Hashable { case request }
+    private enum DetailFocus: Hashable { case request, watchlist }
 
     init(media: SeerrMedia, opensLibraryDetail: Bool = false) {
         self.media = media
@@ -151,6 +152,14 @@ struct CatalogDetailView: View {
                 },
                 onCancel: { showRequestSheet = false }
             )
+        }
+        .alert("catalog.request.release.title", isPresented: Binding(
+            get: { releaseMessage != nil },
+            set: { if !$0 { releaseMessage = nil } }
+        )) {
+            Button("common.ok", role: .cancel) {}
+        } message: {
+            if let releaseMessage { Text(verbatim: releaseMessage) }
         }
         .detailDestination(item: $playLibraryItem) { item in
             DetailRouterView(item: item, autoPlay: true)
@@ -291,6 +300,11 @@ struct CatalogDetailView: View {
                     )
                     .focused($focusedField, equals: .request)
                 }
+                TitleWatchlistButton(title: WatchlistTitle(catalog: media, name: displayTitle,
+                                                           year: displayYear, posterPath: posterPath))
+                    #if os(tvOS)
+                    .focused($focusedField, equals: .watchlist)
+                    #endif
                 if let isWatchlisted {
                     Button { Task { await toggleWatchlist(isSaved: isWatchlisted) } } label: {
                         TitleDetailCircle(
@@ -415,6 +429,12 @@ struct CatalogDetailView: View {
     /// It used to scroll the page to the season chips on the first press and submit on the second,
     /// which is what Sodalite#132 reported.
     private func openRequestSheet(seasonNumber: Int? = nil) {
+        draft.movieReleaseDate = movieDetail?.releases?.earliestDownloadRelease
+        if let block = draft.movieReleaseBlock {
+            releaseMessage = block.localizedDescription
+            return
+        }
+        draft.options.setRequester(appState.activeSeerrUser)
         if let seasons = availableSeasons, !seasons.isEmpty {
             draft.seed(seasons: seasons, status: { seasonStatus(number: $0) })
             if let seasonNumber, seasons.contains(where: { $0.seasonNumber == seasonNumber }) {
@@ -854,6 +874,7 @@ struct CatalogDetailView: View {
     }
 
     private func loadCatalogExtras() {
+        draft.options.setRequester(appState.activeSeerrUser)
         Task { await draft.options.load(service: dependencies.seerrServiceConfigService, mediaType: media.mediaType) }
         Task { await loadRecommendations() }
         Task { await loadRatings() }

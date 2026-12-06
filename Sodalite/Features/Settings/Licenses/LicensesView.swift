@@ -26,6 +26,18 @@ struct LicensesView: View {
                 Text("settings.licenses.footer")
             }
         }
+        #elseif os(tvOS)
+        TVSettingsPage(title: Text("settings.licenses.title")) {
+            TVSettingsGroup(separatorLeading: 104) {
+                ForEach(OpenSourceLicenses.components) { component in
+                    ComponentRow(component: component)
+                }
+            }
+            Text("settings.licenses.footer")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 22)
+        }
         #else
         ScrollView {
             VStack(spacing: 0) {

@@ -3,6 +3,7 @@ import SwiftUI
 enum HomeRowType: String, Codable, Sendable, CaseIterable, Identifiable {
     // Declaration order = default display order for fresh installs / Reset (defaultConfig uses allCases.enumerated()); existing users keep their saved order.
     case continueWatching
+    case watchlist
     case nextUp
     /// Announced episodes of the shows the profile is caught up on (Sodalite#198). Off by default:
     /// it needs a metadata plugin that lists unaired episodes, or Seerr.
@@ -34,7 +35,7 @@ enum HomeRowType: String, Codable, Sendable, CaseIterable, Identifiable {
         // collections/playlists included: a server without either renders nothing (HomeViewModel
         // drops empty rows), so the default costs users who have none exactly one query each and
         // saves the rest a trip through Customize Home (mikepaggi, Sodalite#73).
-        case .continueWatching, .nextUp, .myMedia, .favorites, .favoriteEpisodes, .latestMovies,
+        case .continueWatching, .watchlist, .nextUp, .myMedia, .favorites, .favoriteEpisodes, .latestMovies,
              .latestShows, .discoverProviders, .genres, .collections, .playlists:
             true
         default:
@@ -76,6 +77,7 @@ enum HomeRowType: String, Codable, Sendable, CaseIterable, Identifiable {
     var localizedTitle: LocalizedStringKey {
         switch self {
         case .continueWatching: "home.continueWatching"
+        case .watchlist: "watchlist.title"
         case .nextUp: "home.nextUp"
         case .upcoming: "home.upcoming"
         case .latestMovies: "home.latestMovies"
@@ -101,6 +103,7 @@ enum HomeRowType: String, Codable, Sendable, CaseIterable, Identifiable {
     var systemImage: String {
         switch self {
         case .continueWatching: "play.circle"
+        case .watchlist: "bookmark"
         case .nextUp: "forward"
         case .upcoming: "calendar.badge.plus"
         case .latestMovies: "film"
@@ -378,7 +381,7 @@ struct MobileHomeLayout: Codable, Equatable, Sendable {
         /// Rows with their own UI (including the shared Search premieres and providers) load separately.
         func fetchConfig(at index: Int) -> HomeRowConfig? {
             switch section {
-            case .row(.upcoming), .row(.discoverProviders): nil
+            case .row(.watchlist), .row(.upcoming), .row(.discoverProviders): nil
             case .row(let type): HomeRowConfig(type: type, isEnabled: isEnabled, sortOrder: index)
             case .libraryLatest(let id): HomeRowConfig(
                 type: .libraryLatest, isEnabled: isEnabled, sortOrder: index, libraryID: id,
@@ -390,12 +393,14 @@ struct MobileHomeLayout: Codable, Equatable, Sendable {
     }
 
     private static let shownByDefault: [MobileHomeSection] = [
-        .row(.continueWatching), .requests, .row(.recentlyAdded), .assistant, .recommendedMovies, .recentlyWatched,
+        .row(.continueWatching), .row(.watchlist), .row(.recentlyAdded), .assistant,
+        .row(.topRatedShows), .recommendedMovies, .recentlyWatched,
     ]
 
-    private static let optionalRows: [HomeRowType] = [
-        .nextUp, .upcoming, .favorites, .latestShows, .recentlyReleasedMovies, .recentlyReleasedShows,
-        .discoverProviders, .genres, .topRatedMovies, .topRatedShows,
+    private static let optionalSections: [MobileHomeSection] = [
+        .requests, .row(.nextUp), .row(.upcoming), .row(.favorites), .row(.latestShows),
+        .row(.recentlyReleasedMovies), .row(.recentlyReleasedShows), .row(.discoverProviders),
+        .row(.genres), .row(.topRatedMovies),
     ]
 
     private var entries: [Entry] = []
@@ -403,7 +408,7 @@ struct MobileHomeLayout: Codable, Equatable, Sendable {
     func options(libraries: [JellyfinLibrary]) -> [Option] {
         let videoLibraries = libraries.filter { $0.collectionType == "movies" || $0.collectionType == "tvshows" }
         let available = Self.shownByDefault.map { Option(section: $0, isEnabled: true) }
-            + Self.optionalRows.map { Option(section: .row($0), isEnabled: false) }
+            + Self.optionalSections.map { Option(section: $0, isEnabled: false) }
             + HomeRowConfig.splitLatestLibraries(videoLibraries).map {
                 Option(section: .libraryLatest($0.id), library: $0, isEnabled: false)
             }

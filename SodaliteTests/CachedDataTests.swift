@@ -41,6 +41,32 @@ struct CachedDataTests {
         #expect(cache.diskUsage() == 0, "cleared entries are still counted")
     }
 
+    @Test func legacyHomeFeedDiscardsTheUnscopedTelevisionShelves() throws {
+        struct LegacyFeed: Encodable {
+            let rows: [HomeRowData]
+            let libraries: [JellyfinLibrary]
+        }
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = FilterCache(directory: directory)
+        let identity = CacheIdentity(serverID: "s1", userID: "u1")
+        let item = JellyfinItem(seriesStub: "show", name: "Show")
+        let types: [HomeRowType] = [.continueWatching, .topRatedShows, .recentlyReleasedShows]
+        let rows = types.map { HomeRowData(type: $0, items: [item]) }
+        let libraries = [JellyfinLibrary(id: "tv", name: "Телешоу", collectionType: "tvshows", imageTags: nil)]
+
+        cache.setHomeFeed(rows, libraries: libraries, identity: identity)
+        #expect(cache.homeFeed(identity: identity)?.rows.map(\.type) == types)
+        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        let feedURL = try #require(files.first)
+        try JSONEncoder().encode(LegacyFeed(rows: rows, libraries: libraries)).write(to: feedURL)
+
+        let restored = try #require(cache.homeFeed(identity: identity))
+        #expect(restored.rows.map(\.type) == [.continueWatching])
+        #expect(restored.libraries == libraries)
+    }
+
     /// A directory that is not there yet (first launch, or right after a clear on some filesystems)
     /// reports nothing rather than failing the screen that asks.
     @Test("a cache directory that does not exist reports no bytes")

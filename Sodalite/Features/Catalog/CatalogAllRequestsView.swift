@@ -1,7 +1,6 @@
 import SwiftUI
 
 struct CatalogAllRequestsView: View {
-    @Environment(\.appState) private var appState
     @Environment(\.dependencies) private var dependencies
     @Bindable var viewModel: CatalogViewModel
     @State private var requestPendingDecline: SeerrRequest?
@@ -23,11 +22,12 @@ struct CatalogAllRequestsView: View {
             if let msg = toastMessage {
                 Text(msg)
                     .font(.callout)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(.primary)
                     .padding(.horizontal, 24)
                     .padding(.vertical, 14)
-                    .background(Color.Theme.scrimHeavy, in: RoundedRectangle(cornerRadius: 14))
+                    .glassEffect(.regular, in: .capsule)
                     .padding(.bottom, 32)
+                    .allowsHitTesting(false)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
@@ -114,43 +114,83 @@ struct CatalogAllRequestsView: View {
     }
 
     private var catalogPage: some View {
+        #if os(iOS) || os(tvOS)
+        MobileBrowsePage(title: Text("catalog.tab.allRequests")) {
+            VStack(alignment: .leading, spacing: metrics.rowVerticalPadding) {
+                filterChips
+                queueContent
+            }
+            .padding(.horizontal, metrics.rowInset)
+        }
+        #else
         VStack(spacing: 0) {
             filterChips
                 .padding(.leading, leadingInset)
                 .padding(.trailing, metrics.rowInset)
-                .padding(.top, 24)
-                .padding(.bottom, 12)
+                .padding(.vertical, metrics.rowVerticalPadding)
 
-            content
+            ScrollView {
+                queueContent
+                    .padding(.leading, leadingInset)
+                    .padding(.trailing, metrics.rowInset)
+                    .padding(.bottom, metrics.rowVerticalPadding)
+            }
         }
+        #endif
     }
 
     // MARK: - Filter chips
 
     private var filterChips: some View {
-        #if os(iOS)
-        Picker("", selection: Binding(
-            get: { viewModel.allRequestsFilter },
-            set: { newValue in Task { await viewModel.setAllRequestsFilter(newValue) } }
-        )) {
+        FlowLayout(spacing: 8, balanced: true) {
             ForEach(SeerrRequestFilter.allCases) { filter in
-                Text(filterTitle(filter)).tag(filter)
+                filterButton(filter)
             }
         }
-        .pickerStyle(.segmented)
-        #else
-        HStack(spacing: 12) {
-            ForEach(SeerrRequestFilter.allCases) { filter in
-                FilterChip(
-                    title: filterTitle(filter),
-                    count: viewModel.allRequestsCounts[filter],
-                    isSelected: viewModel.allRequestsFilter == filter,
-                    action: { Task { await viewModel.setAllRequestsFilter(filter) } }
-                )
-            }
-            Spacer()
-        }
+        #if os(tvOS)
+        .focusSection()
         #endif
+    }
+
+    private func filterButton(_ filter: SeerrRequestFilter) -> some View {
+        let isSelected = viewModel.allRequestsFilter == filter
+        let glass = isSelected ? Glass.regular.tint(Color.primary.opacity(0.24)) : .regular
+        #if os(tvOS)
+        let minHeight: CGFloat = 54
+        let padding: CGFloat = 18
+        #else
+        let minHeight: CGFloat = 44
+        let padding: CGFloat = 11
+        #endif
+        return Button {
+            Task { await viewModel.setAllRequestsFilter(filter) }
+        } label: {
+            HStack(spacing: 6) {
+                Text(filterTitle(filter))
+                if hSizeClass != .compact, let count = viewModel.allRequestsCounts[filter] {
+                    Text(count, format: .number)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.primary)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, padding)
+            .frame(minWidth: minHeight, minHeight: minHeight)
+            #if os(tvOS)
+            .glassEffect(glass, in: .capsule)
+            #else
+            .glassEffect(glass.interactive(), in: .capsule)
+            #endif
+        }
+        #if os(iOS) || os(tvOS)
+        .libraryToolbarButtonStyle()
+        #else
+        .buttonStyle(.plain)
+        #endif
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityIdentifier("catalog.allRequests.filter.\(filter.rawValue)")
     }
 
     private func filterTitle(_ filter: SeerrRequestFilter) -> LocalizedStringKey {
@@ -165,37 +205,27 @@ struct CatalogAllRequestsView: View {
     // MARK: - List body
 
     @ViewBuilder
-    private var content: some View {
+    private var queueContent: some View {
         if viewModel.isLoadingAllRequests && viewModel.allRequests.isEmpty {
-            #if os(iOS)
+            #if os(iOS) || os(tvOS)
             MobileLoadingRows()
-                .padding(.horizontal, 16)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .padding(.top, metrics.rowVerticalPadding)
             #else
-            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            ProgressView().frame(maxWidth: .infinity, minHeight: 160)
             #endif
         } else if viewModel.allRequests.isEmpty, let error = viewModel.allRequestsError {
             errorState(message: error)
         } else if viewModel.allRequests.isEmpty {
             emptyState
         } else {
-            ScrollView {
-                LazyVStack(spacing: 12) {
-                    ForEach(Array(viewModel.allRequests.enumerated()), id: \.element.id) { index, request in
-                        requestRow(request, at: index)
-                    }
-
-                    if viewModel.isLoadingMoreAllRequests {
-                        #if os(iOS)
-                        MobileLoadingRows(rows: 2).padding(.vertical, 12)
-                        #else
-                        ProgressView().padding(.vertical, 20)
-                        #endif
-                    }
+            LazyVStack(spacing: metrics.rowVerticalPadding) {
+                ForEach(Array(viewModel.allRequests.enumerated()), id: \.element.id) { index, request in
+                    requestRow(request, at: index)
                 }
-                .padding(.leading, leadingInset)
-                .padding(.trailing, 50)
-                .padding(.bottom, 40)
+
+                if viewModel.isLoadingMoreAllRequests {
+                    ProgressView().padding(.vertical, metrics.rowVerticalPadding)
+                }
             }
         }
     }
@@ -222,19 +252,22 @@ struct CatalogAllRequestsView: View {
         VStack(spacing: 16) {
             Image(systemName: "exclamationmark.triangle")
                 .font(.system(size: 36))
-                .foregroundStyle(.tint)
+                .foregroundStyle(.secondary)
             Text(message)
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 600)
-            GlassActionButton(
-                title: "home.retry",
-                systemImage: "arrow.clockwise",
-                action: { Task { await viewModel.loadAllRequests() } }
-            )
+            Button {
+                Task { await viewModel.loadAllRequests() }
+            } label: {
+                Label("home.retry", systemImage: "arrow.clockwise")
+            }
+            .buttonStyle(.glass)
+            .buttonBorderShape(.capsule)
+            .tint(.primary)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity, minHeight: 240)
     }
 
     private var emptyState: some View {
@@ -246,7 +279,7 @@ struct CatalogAllRequestsView: View {
                 .font(.headline)
                 .foregroundStyle(.secondary)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity, minHeight: 240)
     }
 
     private var emptyKey: LocalizedStringKey {

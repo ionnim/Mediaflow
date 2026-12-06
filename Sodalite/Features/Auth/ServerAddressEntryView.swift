@@ -7,6 +7,9 @@ struct ServerAddressEntryView: View {
 
     var addMode: Bool = false
     var onCompletion: (() -> Void)? = nil
+    #if os(iOS)
+    let onServerFound: (JellyfinServer) -> Void
+    #endif
 
     @FocusState private var addressFocused: Bool
 
@@ -20,6 +23,14 @@ struct ServerAddressEntryView: View {
                     )
                 }
             }
+            #if os(iOS)
+            .onChange(of: viewModel?.showLogin) { _, showLogin in
+                guard showLogin == true, let viewModel, let server = viewModel.discoveredServer else { return }
+                viewModel.showLogin = false
+                addressFocused = false
+                onServerFound(server)
+            }
+            #endif
     }
 
     @ViewBuilder
@@ -185,15 +196,14 @@ struct ServerAddressEntryView: View {
     #endif
 }
 
-/// The certificate question and the step to the user picker, which every variant of the screen
-/// answers the same way (ASD-R202).
+/// The certificate question and the focus-based screens' step to the user picker.
 private struct TrustAndLoginDestination: ViewModifier {
     let vm: ServerAddressEntryViewModel
     let addMode: Bool
     let onCompletion: (() -> Void)?
 
     func body(content: Content) -> some View {
-        content
+        let prompt = content
             .menuPresentation(item: Bindable(vm).pendingTrust) { pending in
                 CertificateTrustSheet(
                     pending: pending,
@@ -202,11 +212,16 @@ private struct TrustAndLoginDestination: ViewModifier {
                     onCancel: { vm.pendingTrust = nil }
                 )
             }
+        #if os(iOS)
+        prompt
+        #else
+        prompt
             .navigationDestination(isPresented: Bindable(vm).showLogin) {
                 if let server = vm.discoveredServer {
                     UserPickerView(server: server, addMode: addMode, onCompletion: onCompletion)
                         .themedNavigationDestination()
                 }
             }
+        #endif
     }
 }

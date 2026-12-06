@@ -56,7 +56,7 @@ extension MyRequestEvent {
         }
     }
 
-    private var seasonText: String? {
+    var seasonText: String? {
         guard mediaType == .tv, !seasons.isEmpty else { return nil }
         let format = String(localized: "catalog.allRequests.edit.season.format", defaultValue: "Season %d")
         return seasons.map { String(format: format, $0) }.joined(separator: ", ")

@@ -39,6 +39,14 @@ struct ParentalControlsSettingsView: View {
                 }
             }
         }
+        #elseif os(tvOS)
+        TVSettingsPage(title: Text("parental.title")) {
+            TVSettingsGroup { pinRows }
+            if pinIsSet {
+                TVSettingsGroup("parental.profiles.header") { profileRows }
+                Text("parental.profiles.subtitle").font(.caption).foregroundStyle(.secondary).padding(.horizontal, 22)
+            }
+        }
         #else
         ScrollView {
             VStack(spacing: 32) {

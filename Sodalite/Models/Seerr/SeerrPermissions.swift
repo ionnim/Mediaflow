@@ -14,9 +14,12 @@ struct SeerrPermissions: OptionSet, Sendable {
 }
 
 extension SeerrUser {
+    var isAdmin: Bool {
+        SeerrPermissions(rawValue: permissions ?? 0).contains(.admin)
+    }
+
     /// ADMIN bit implicitly grants all (per Jellyseerr), so OR it with manageRequests. False when `permissions == nil` (pre-field cached sessions).
     var canManageRequests: Bool {
-        let mask = SeerrPermissions(rawValue: permissions ?? 0)
-        return mask.contains(.admin) || mask.contains(.manageRequests)
+        isAdmin || SeerrPermissions(rawValue: permissions ?? 0).contains(.manageRequests)
     }
 }

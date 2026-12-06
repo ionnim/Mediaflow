@@ -7,11 +7,15 @@ final class WatchStatsViewModel {
     var errorMessage: String?
     /// Items summed so far during the scan, surfaced as live progress.
     var progressCount = 0
+    var coverage: WatchLibraryCoverage?
+    var isLoadingCoverage = false
+    var coverageError = false
 
     let imageService: JellyfinImageService
 
     private let libraryService: JellyfinLibraryServiceProtocol
     private let userID: String
+    private var generation = UUID()
 
     private let pageSize = 500
     private let scanCap = 20_000
@@ -27,6 +31,8 @@ final class WatchStatsViewModel {
     }
 
     func loadStats() async {
+        let request = UUID()
+        generation = request
         errorMessage = nil
         progressCount = 0
         do {
@@ -39,7 +45,7 @@ final class WatchStatsViewModel {
 
             let scan = try await runScan()
 
-            stats = WatchStats(
+            let result = WatchStats(
                 moviesWatched: try await playedMovies,
                 totalMovies: try await totalMovies,
                 episodesWatched: try await playedEpisodes,
@@ -50,20 +56,60 @@ final class WatchStatsViewModel {
                 mostRewatched: try await rewatched,
                 recentlyWatched: try await recent,
                 scannedItemCount: scan.count,
-                scanCapped: scan.capped
+                scanCapped: scan.capped,
+                missingRuntimeItems: scan.missingRuntimeItems
             )
+            try Task.checkCancellation()
+            guard generation == request else { return }
+            stats = result
         } catch is CancellationError {
             // View went away mid-load; leave state as-is.
         } catch {
+            guard generation == request, !Task.isCancelled else { return }
             errorMessage = String(localized: "stats.error.generic", defaultValue: "Couldn't load your stats.")
         }
     }
 
     // MARK: - Cheap count
 
+    func loadCoverage() async {
+        guard !isLoadingCoverage else { return }
+        isLoadingCoverage = true
+        coverageError = false
+        defer { isLoadingCoverage = false }
+        var accumulator = WatchCoverageAccumulator()
+        var start = 0
+        do {
+            while true {
+                try Task.checkCancellation()
+                var query = ItemQuery(fields: "")
+                query.includeItemTypes = [.movie, .episode]
+                query.isMissing = false
+                query.isVirtualItem = false
+                query.sortBy = "SortName"
+                query.sortOrder = "Ascending"
+                query.startIndex = start
+                query.limit = min(pageSize, scanCap - start)
+                let page = try await libraryService.getItems(userID: userID, query: query)
+                try Task.checkCancellation()
+                accumulator.add(page.items)
+                start += page.items.count
+                let complete = start >= page.totalRecordCount
+                if complete || start >= scanCap || page.items.isEmpty {
+                    coverage = accumulator.snapshot(availableItems: page.totalRecordCount, complete: complete)
+                    return
+                }
+            }
+        } catch is CancellationError { } catch {
+            if !Task.isCancelled { coverageError = true }
+        }
+    }
+
     private func count(types: [ItemType], playedOnly: Bool) async throws -> Int {
         var q = ItemQuery(fields: "")  // no per-item payload needed for a count
         q.includeItemTypes = types
+        q.isMissing = false
+        q.isVirtualItem = false
         q.limit = 0
         if playedOnly { q.filters = ["IsPlayed"] }
         let resp = try await libraryService.getItems(userID: userID, query: q)
@@ -75,6 +121,8 @@ final class WatchStatsViewModel {
     private func fetchRail(sortBy: String, rewatchedOnly: Bool) async throws -> [JellyfinItem] {
         var q = ItemQuery(fields: JellyfinEndpoint.homeRowFields)
         q.includeItemTypes = [.movie, .episode]
+        q.isMissing = false
+        q.isVirtualItem = false
         q.filters = ["IsPlayed"]
         q.sortBy = sortBy
         q.sortOrder = "Descending"
@@ -91,6 +139,7 @@ final class WatchStatsViewModel {
 
     private struct ScanResult {
         var seconds: Int64
+        var missingRuntimeItems: Int
         var topGenres: [GenreCount]
         var distinctSeries: Int
         var count: Int
@@ -98,28 +147,29 @@ final class WatchStatsViewModel {
     }
 
     private func runScan() async throws -> ScanResult {
-        var seconds: Int64 = 0
+        var estimate = WatchTimeEstimate()
         var genreCounts: [String: Int] = [:]
         var seriesIDs = Set<String>()
         var start = 0
         var capped = false
 
         while true {
+            try Task.checkCancellation()
             var q = ItemQuery(fields: "Genres")  // runtime / seriesId / userData ride along free
             q.includeItemTypes = [.movie, .episode]
+            q.isMissing = false
+            q.isVirtualItem = false
             q.filters = ["IsPlayed"]
             q.sortBy = "DatePlayed"
             q.sortOrder = "Descending"
             q.limit = pageSize
             q.startIndex = start
             let resp = try await libraryService.getItems(userID: userID, query: q)
+            try Task.checkCancellation()
             if resp.items.isEmpty { break }
 
-            for item in resp.items {
-                let plays = Int64(max(item.userData?.playCount ?? 1, 1))
-                if let ticks = item.runTimeTicks {
-                    seconds += (ticks / 10_000_000) * plays
-                }
+            for item in resp.items where !item.isVirtual {
+                estimate.add(runtimeTicks: item.runTimeTicks, playCount: item.userData?.playCount)
                 for genre in item.displayGenres { genreCounts[genre, default: 0] += 1 }
                 if item.type == .episode, let sid = item.seriesId {
                     seriesIDs.insert(sid)
@@ -129,8 +179,8 @@ final class WatchStatsViewModel {
             start += resp.items.count
             progressCount = start
 
-            if start >= scanCap { capped = true; break }
             if start >= resp.totalRecordCount { break }
+            if start >= scanCap { capped = true; break }
             if resp.items.count < pageSize { break }
         }
 
@@ -140,7 +190,8 @@ final class WatchStatsViewModel {
             .map { GenreCount(name: $0.key, count: $0.value) }
 
         return ScanResult(
-            seconds: seconds,
+            seconds: estimate.seconds,
+            missingRuntimeItems: estimate.missingRuntimeItems,
             topGenres: Array(top),
             distinctSeries: seriesIDs.count,
             count: start,

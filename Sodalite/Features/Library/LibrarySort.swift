@@ -160,7 +160,12 @@ enum LibrarySortStore {
     }
 
     static func sort(_ scope: LibrarySortScope) -> LibrarySort {
-        LibrarySort(storedValue: UserDefaults.standard.string(forKey: storageKey(scope)))
+        sort(scope, fallback: .default)
+    }
+
+    static func sort(_ scope: LibrarySortScope, fallback: LibrarySort) -> LibrarySort {
+        guard let stored = UserDefaults.standard.string(forKey: storageKey(scope)) else { return fallback }
+        return LibrarySort(storedValue: stored)
     }
 
     static func setSort(_ sort: LibrarySort, scope: LibrarySortScope) {
@@ -190,10 +195,36 @@ enum LibrarySortStore {
 }
 
 extension LibrarySort {
+    struct Values {
+        let name: String
+        let releaseDate: String?
+        let dateAdded: String?
+        let rating: Double?
+        let runtime: Int64?
+
+        init(name: String, releaseDate: String? = nil, dateAdded: String? = nil,
+             rating: Double? = nil, runtime: Int64? = nil) {
+            self.name = name
+            self.releaseDate = releaseDate
+            self.dateAdded = dateAdded
+            self.rating = rating
+            self.runtime = runtime
+        }
+
+        init(_ item: JellyfinItem) {
+            self.init(name: item.sortName ?? item.name, releaseDate: item.premiereDate, dateAdded: item.dateCreated,
+                      rating: item.communityRating, runtime: item.runTimeTicks)
+        }
+    }
+
     /// The client-side order a merged grid needs, matching what the server returns for this sort:
     /// the key in the chosen direction, a missing value as the smallest, SortName as the
     /// tiebreaker. nil only for two items the order cannot tell apart.
     func orders(_ lhs: JellyfinItem, before rhs: JellyfinItem) -> Bool? {
+        orders(Values(lhs), before: Values(rhs))
+    }
+
+    func orders(_ lhs: Values, before rhs: Values) -> Bool? {
         func compare<T: Comparable>(_ l: T?, _ r: T?) -> Bool? {
             switch (l, r) {
             case let (l?, r?): l == r ? nil : (descending ? l > r : l < r)
@@ -208,13 +239,13 @@ extension LibrarySort {
         let primary: Bool?
         switch key {
         case .title: primary = nil
-        case .releaseDate: primary = compare(lhs.premiereDate, rhs.premiereDate)
-        case .dateAdded: primary = compare(lhs.dateCreated, rhs.dateCreated)
-        case .rating: primary = compare(lhs.communityRating, rhs.communityRating)
-        case .runtime: primary = compare(lhs.runTimeTicks, rhs.runTimeTicks)
+        case .releaseDate: primary = compare(lhs.releaseDate, rhs.releaseDate)
+        case .dateAdded: primary = compare(lhs.dateAdded, rhs.dateAdded)
+        case .rating: primary = compare(lhs.rating, rhs.rating)
+        case .runtime: primary = compare(lhs.runtime, rhs.runtime)
         }
         if let primary { return primary }
-        let byName = (lhs.sortName ?? lhs.name).localizedStandardCompare(rhs.sortName ?? rhs.name)
+        let byName = lhs.name.localizedStandardCompare(rhs.name)
         guard byName != .orderedSame else { return nil }
         // Title sorts honour the direction; for the other keys SortName is a tiebreaker and runs in
         // the same direction, as the server's single SortOrder does.

@@ -57,7 +57,10 @@ struct SpoilerSurfaceTests {
         let movie = try sourceFile("Sodalite/Features/Detail/MovieDetailView.swift")
         #expect(movie.contains("spoilerItem: vm.item"))
         let series = try sourceFile("Sodalite/Features/Detail/SeriesDetailView.swift")
-        #expect(series.contains("spoilerItem: displayItem"))
+        #expect(series.contains("let shown = displayItem"))
+        #expect(series.contains("spoilerItem: shown"))
+        let page = try sourceFile("Sodalite/Features/Detail/TitleDetailPage.swift")
+        #expect(page.contains("isPending: synopsisIsPending, spoilerItem: spoilerItem"))
     }
 
     @Test("a veiled episode never paints its own backdrop full bleed")

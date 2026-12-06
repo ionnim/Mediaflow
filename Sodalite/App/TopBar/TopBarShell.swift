@@ -98,10 +98,7 @@ struct TopBarShell<Content: View>: View {
         .onExitCommandIfEnabled(!selectedHidesChrome && exitOutcome != .leaveApp) {
             switch exitOutcome {
             case .focusRail:
-                // The system bar scrolled the page back to its top here. Left where it was, the bar
-                // came down over a page still scrolled deep into its rows.
-                scrollToTopRequests[selectedTab, default: 0] += 1
-                focus = .item(selectedTab)
+                focusBar(for: selectedTab)
             case .selectHome:
                 selectedTab = .home
                 focus = .item(.home)
@@ -122,6 +119,7 @@ struct TopBarShell<Content: View>: View {
             .environment(\.shellProvidesProfileButton, true)
             .environment(\.shellBarScroll, ShellBarScroll(ride: ride, tab: tab))
             .environment(\.shellBarScrollToTop, scrollToTopRequests[tab] ?? 0)
+            .environment(\.focusShellTab, { focusBar(for: tab) })
             .environment(\.shellPageFocusRequest, pageFocusRequests[tab] ?? 0)
             .environment(\.shellPageIsShown, isShown)
             .onPreferenceChange(ShellChromeHiddenKey.self) { hidden in
@@ -143,11 +141,37 @@ struct TopBarShell<Content: View>: View {
             .prefersDefaultFocus(isSelected, in: shellFocus)
     }
 
+    private func focusBar(for tab: ShellTab) {
+        guard tab == selectedTab, !selectedHidesChrome else { return }
+        scrollToTopRequests[tab, default: 0] += 1
+        focus = .item(tab)
+    }
+
     private var slideDistance: CGFloat {
         reduceMotion ? 0 : TopBarMetrics.pageSlide
     }
 
     private var bar: some View {
+        ZStack(alignment: .trailing) {
+            tabStrip
+                .accessibilityElement(children: .contain)
+                .onMoveCommand { direction in
+                    if direction == .up, focus == .item(selectedTab), showsProfileButton {
+                        focus = .profile
+                    }
+                }
+                .frame(maxWidth: .infinity)
+
+            if showsProfileButton {
+                TVProfileButton(topBarFocus: $focus)
+                    .padding(.trailing, 24)
+            }
+        }
+        // The entire row forms a focus section, including the space to either side of the tabs.
+        .focusSectionCompat()
+    }
+
+    private var tabStrip: some View {
         HStack(spacing: TopBarMetrics.itemSpacing) {
             ForEach(tabs, id: \.self) { tab in
                 TopBarItem(
@@ -173,22 +197,6 @@ struct TopBarShell<Content: View>: View {
         .animation(.smooth(duration: 0.32), value: focus)
         .animation(.smooth(duration: 0.32), value: selectedTab)
         .animation(.smooth(duration: 0.32), value: focusIsInBar)
-        // Screen-wide, like the system bar's frame: a focus section only catches a move whose path
-        // crosses it, and an up-press from a card at the leading edge passes left of the capsule.
-        .frame(maxWidth: .infinity)
-        .overlay(alignment: .trailing) {
-            if showsProfileButton {
-                TVProfileButton(topBarFocus: $focus)
-                    .padding(.trailing, 24)
-            }
-        }
-        .focusSectionCompat()
-        .onMoveCommand { direction in
-            // Left/Right selects tabs as before. Up at the top row moves to its profile shortcut.
-            if direction == .up, focus == .item(selectedTab), showsProfileButton {
-                focus = .profile
-            }
-        }
     }
 }
 
@@ -257,6 +265,8 @@ extension EnvironmentValues {
     #if os(tvOS)
     /// The top bar hosts the profile button for its pages. Sidebar pages keep their header button.
     @Entry var shellProvidesProfileButton = false
+    /// Lets controls beyond the tab strip's horizontal bounds move focus up to the selected tab.
+    @Entry var focusShellTab: (() -> Void)?
     #endif
     /// False while a kept tab page sits hidden behind the one on screen. Kept pages stay mounted,
     /// so anything that animates on a clock (the Home banner's dwell line) has to stop by itself:

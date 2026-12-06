@@ -47,6 +47,7 @@ nonisolated struct PersonProviderIDs: Hashable, Sendable {
     }
 
     var tmdbID: Int? { values["tmdb"].flatMap(Int.init) }
+    var imdbID: String? { values["imdb"] }
     var keys: Set<String> { Set(values.map { "\($0.key):\($0.value)" }) }
 
     func conflicts(with other: Self) -> Bool {
@@ -76,6 +77,71 @@ nonisolated enum PersonName {
 
     static func romanKey(_ name: String) -> String {
         key(isRussian(name) ? (name.applyingTransform(.toLatin, reverse: false) ?? name) : name)
+    }
+
+    static func namesMatch(_ lhs: [String], _ rhs: [String]) -> Bool {
+        lhs.contains { left in rhs.contains { namesMatch(left, $0) } }
+    }
+
+    static func matchesPublishedNames(_ names: [String], _ published: [String]) -> Bool {
+        if namesMatch(names, published) { return true }
+        // The catalog can list a full legal name where the library omits middle names.
+        return names.contains { name in
+            let words = key(name).split(separator: " ")
+            guard words.count == 2 else { return false }
+            return published.contains { alias in
+                let full = key(alias).split(separator: " ")
+                return full.count > 2 && full.first == words.first && full.last == words.last
+            }
+        }
+    }
+
+    private static func namesMatch(_ lhs: String, _ rhs: String) -> Bool {
+        let left = romanKey(lhs)
+        let right = romanKey(rhs)
+        guard !left.isEmpty, !right.isEmpty else { return false }
+        if left == right { return true }
+
+        // Compare a localized spelling token by token. Phonetics are used only across scripts.
+        guard isRussian(lhs) != isRussian(rhs),
+              (isRussian(lhs) ? rhs : lhs).range(of: #"\p{Latin}"#, options: .regularExpression) != nil else {
+            return false
+        }
+        let leftWords = left.split(separator: " ")
+        let rightWords = right.split(separator: " ")
+        guard leftWords.count >= 2, leftWords.count == rightWords.count else { return false }
+        return zip(leftWords, rightWords).allSatisfy { first, second in
+            if first == second { return true }
+            guard first.count >= 3, second.count >= 3 else { return false }
+            let phonetics = soundex(first)
+            return phonetics.count > 1 && phonetics == soundex(second)
+        }
+    }
+
+    /// Full Soundex consonant groups, retaining the entire token for name comparisons.
+    private static func soundex(_ word: Substring) -> String {
+        var result = ""
+        var previous: Character?
+        for letter in word {
+            let code: Character
+            switch letter {
+            case "b", "f", "p", "v": code = "1"
+            case "c", "g", "j", "k", "q", "s", "x", "z": code = "2"
+            case "d", "t": code = "3"
+            case "l": code = "4"
+            case "m", "n": code = "5"
+            case "r": code = "6"
+            case "a", "e", "i", "o", "u", "y":
+                if result.isEmpty { result.append("0") }
+                previous = nil
+                continue
+            case "h", "w": continue
+            default: return ""
+            }
+            if code != previous { result.append(code) }
+            previous = code
+        }
+        return result
     }
 
     static func display(_ names: [String], russian: Bool = usesRussian) -> String {
@@ -119,8 +185,12 @@ nonisolated struct PersonDirectory: Sendable {
 
     func candidates(ids: PersonProviderIDs, names: [String]) -> [LibraryPerson] {
         let providers = ids.keys.sorted().flatMap { byProvider[$0] ?? [] }
+        // A catalog route can start with just a TMDB ID. A direct match can supply the IMDb
+        // ID needed to find a second library record with a conflicting TMDB ID.
+        let imdbIDs = Set(providers.filter { $0.identity.identifies(ids) }.compactMap(\.identity.imdbID))
+        let linked = imdbIDs.sorted().flatMap { byProvider["imdb:\($0)"] ?? [] }
         let named = names.flatMap { byName[PersonName.key($0)] ?? [] }
-        return PersonLibrary.uniquePeople(providers + named)
+        return PersonLibrary.uniquePeople(providers + linked + named)
     }
 
     func search(_ term: String, limit: Int) -> [LibraryPerson] {
@@ -157,7 +227,7 @@ nonisolated struct PersonSearchHit: Identifiable, Sendable {
         if let person, person.imageTag != nil { return person }
         return people.first { $0.imageTag != nil }
     }
-    var tmdbID: Int? { catalog?.id ?? people.lazy.compactMap { $0.identity.tmdbID }.first }
+    var tmdbID: Int? { catalog?.id ?? PersonLibrary.unambiguousTMDBID(people) }
     var id: String { person.map { "jellyfin-\($0.id)" } ?? "tmdb-\(tmdbID ?? 0)" }
     var name: String {
         PersonName.display((person?.names ?? []) + people.flatMap(\.names) + (catalog.map { [$0.name] } ?? []), russian: russian)
@@ -178,8 +248,10 @@ nonisolated struct PersonSearchHit: Identifiable, Sendable {
 
         var catalogIDs = Set<Int>()
         for person in catalog where catalogIDs.insert(person.id).inserted {
-            if let index = hits.firstIndex(where: { $0.tmdbID == person.id }) {
-                hits[index].catalog = person
+            let identified = hits.firstIndex { PersonLibrary.unambiguousTMDBID($0.people) == person.id }
+                ?? hits.firstIndex { hit in hit.people.contains { $0.identity.tmdbID == person.id } }
+            if let index = identified {
+                if case nil = hits[index].catalog { hits[index].catalog = person }
                 continue
             }
             let target = PersonName.key(person.name)
@@ -187,7 +259,8 @@ nonisolated struct PersonSearchHit: Identifiable, Sendable {
                 let hit = hits[index]
                 return hit.people.contains { $0.names.map(PersonName.key).contains(target) }
             }
-            if named.count == 1, let index = named.first, hits[index].tmdbID == nil,
+            if named.count == 1, let index = named.first, case nil = hits[index].catalog,
+               hits[index].people.allSatisfy({ $0.identity.tmdbID == nil }),
                catalog.filter({ PersonName.key($0.name) == target }).count == 1 {
                 hits[index].catalog = person
                 continue
@@ -375,6 +448,11 @@ enum PersonLibrary {
         }
     }
 
+    nonisolated static func unambiguousTMDBID(_ people: [LibraryPerson]) -> Int? {
+        let ids = Set(people.compactMap(\.identity.tmdbID))
+        return ids.count == 1 ? ids.first : nil
+    }
+
     static func searchAliasNames(itemService: JellyfinItemServiceProtocol, userID: String,
                                  names: [String], excluding: [LibraryPerson]) async -> [LibraryPerson] {
         var known = Set(excluding.flatMap(\.names).map(PersonName.key))
@@ -397,8 +475,8 @@ enum PersonLibrary {
         }
     }
 
-    /// External IDs outrank spelling. Birth dates plus equivalent spellings and exact, published
-    /// aliases can account for an unindexed local record when the candidate name is unambiguous.
+    /// Matching TMDB IDs identify records directly. IMDb IDs can carry a copied birth date,
+    /// so a conflicting provider requires independent agreement in the names as well.
     nonisolated static func aliases(of seed: LibraryPerson?, in people: [LibraryPerson],
                                    catalogID: PersonProviderIDs, names: [String],
                                    birthDate: String? = nil) -> [LibraryPerson] {
@@ -410,7 +488,8 @@ enum PersonLibrary {
             let provider = candidate.identity
             guard !provider.conflicts(with: catalogID),
                   matched.allSatisfy({ !provider.conflicts(with: $0.identity) }) else { continue }
-            if provider.identifies(catalogID) || matched.contains(where: { provider.identifies($0.identity) }) {
+            if let tmdbID = provider.tmdbID,
+               tmdbID == catalogID.tmdbID || matched.contains(where: { $0.identity.tmdbID == tmdbID }) {
                 matched.append(candidate)
                 continue
             }
@@ -425,6 +504,37 @@ enum PersonLibrary {
                 matched.append(candidate)
             }
         }
-        return matched
+
+        let imdbIDs = Set(([catalogID] + matched.map(\.identity)).compactMap(\.imdbID))
+        let localBirthdays = Set(matched.compactMap(\.birthDate))
+        guard imdbIDs.count == 1, let imdbID = imdbIDs.first, localBirthdays.count <= 1 else { return matched }
+
+        // Use the records already identified above. A tentative alias cannot validate another one.
+        let anchors = matched
+        let seen = Set(anchors.map(\.id))
+        let aliases = candidates.filter { candidate in
+            let provider = candidate.identity
+            guard !seen.contains(candidate.id), provider.imdbID == imdbID else { return false }
+            let agreesOnBirthDate: Bool
+            if let localBirthday = localBirthdays.first, let birthday = candidate.birthDate {
+                guard birthday == localBirthday else { return false }
+                agreesOnBirthDate = true
+            } else {
+                agreesOnBirthDate = false
+            }
+            let providerConflict = provider.conflicts(with: catalogID) || anchors.contains {
+                provider.conflicts(with: $0.identity)
+            }
+            if providerConflict && !agreesOnBirthDate { return false }
+            let candidateName = PersonName.key(candidate.name)
+            return anchors.contains { anchor in
+                let anchorName = PersonName.key(anchor.name)
+                // In a provider conflict, the same display name could belong to two namesakes.
+                guard !providerConflict || anchorName != candidateName else { return false }
+                return PersonName.namesMatch(anchor.names, candidate.names)
+                    || (knownNames.contains(anchorName) && knownNames.contains(candidateName))
+            }
+        }
+        return matched + aliases
     }
 }

@@ -223,7 +223,7 @@ struct MobileSettingsRoot: View {
                 if pages.last == .diagnostics, !version.isEmpty {
                     Divider().padding(.leading, 59).padding(.trailing, 16)
                     HStack(spacing: 12) {
-                        icon("info.circle.fill", tint: .gray)
+                        SettingsDirectoryIcon(symbol: "info.circle.fill", tint: .gray)
                         Text("settings.about.version")
                         Spacer()
                         Text(verbatim: version).foregroundStyle(.secondary)
@@ -246,7 +246,7 @@ struct MobileSettingsRoot: View {
                         Text("settings.mobile.profile.summary").font(.subheadline).foregroundStyle(.secondary)
                     }
                 } else {
-                    icon(page.icon.symbol, tint: page.icon.tint)
+                    SettingsDirectoryIcon(symbol: page.icon.symbol, tint: page.icon.tint)
                     Text(page.title)
                 }
                 Spacer(minLength: 8)
@@ -258,14 +258,6 @@ struct MobileSettingsRoot: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-    }
-
-    private func icon(_ symbol: String, tint: Color) -> some View {
-        Image(systemName: symbol).font(.body.weight(.semibold))
-            .foregroundStyle(.white)
-            .frame(width: 32, height: 32)
-            .background(tint.gradient, in: .rect(cornerRadius: 8))
-            .accessibilityHidden(true)
     }
 
     private func avatar(diameter: CGFloat) -> some View {

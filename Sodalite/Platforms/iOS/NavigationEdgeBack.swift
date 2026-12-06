@@ -10,6 +10,18 @@ extension View {
                 .frame(width: 0, height: 0)
         }
     }
+
+    /// With the iPad sidebar open, the media page's leading edge sits inside the window.
+    @ViewBuilder
+    func restoresSplitPaneEdgeSwipeBack() -> some View {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            background(alignment: .leading) {
+                SplitPaneEdgeBack().frame(width: 0, height: 0)
+            }
+        } else {
+            self
+        }
+    }
 }
 
 private struct NavigationEdgeBack: UIViewControllerRepresentable {
@@ -86,6 +98,64 @@ private struct NavigationEdgeBack: UIViewControllerRepresentable {
             guard takesPriorityOverScrolling, gestureRecognizer === edgeGesture,
                   let scrollView = otherGestureRecognizer.view as? UIScrollView else { return false }
             return scrollView.panGestureRecognizer === otherGestureRecognizer
+        }
+    }
+}
+
+private struct SplitPaneEdgeBack: UIViewControllerRepresentable {
+    @Environment(\.dismiss) private var dismiss
+
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.goBack = { dismiss() }
+    }
+
+    final class Controller: UIViewController, UIGestureRecognizerDelegate {
+        var goBack: (() -> Void)?
+        private lazy var swipe = UIPanGestureRecognizer(target: self, action: #selector(handleSwipe(_:)))
+        private weak var page: UIViewController?
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            guard let page = navigationController?.topViewController else { return }
+            self.page = page
+            swipe.delegate = self
+            swipe.maximumNumberOfTouches = 1
+            page.view.addGestureRecognizer(swipe)
+        }
+
+        override func viewDidDisappear(_ animated: Bool) {
+            super.viewDidDisappear(animated)
+            swipe.view?.removeGestureRecognizer(swipe)
+            page = nil
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let navigationController, let page, navigationController.topViewController === page,
+                  navigationController.viewControllers.count > 1, navigationController.transitionCoordinator == nil,
+                  navigationController.presentedViewController == nil, let window = page.view.window else { return false }
+            let bar = navigationController.navigationBar
+            let barLeading = max(bar.safeAreaInsets.left, bar.layoutMargins.left - 10)
+            let paneEdge = max(view.convert(.zero, to: window).x,
+                               bar.convert(CGPoint(x: barLeading, y: 0), to: window).x)
+            // The native screen-edge gesture owns the full-width layout.
+            guard paneEdge > window.bounds.minX + 24 else { return false }
+            let movement = swipe.translation(in: window)
+            let start = swipe.location(in: window).x - movement.x
+            let velocity = swipe.velocity(in: window)
+            return (paneEdge - 8...paneEdge + 24).contains(start) && velocity.x > abs(velocity.y)
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            (otherGestureRecognizer.view as? UIScrollView)?.panGestureRecognizer === otherGestureRecognizer
+        }
+
+        @objc private func handleSwipe(_ gesture: UIPanGestureRecognizer) {
+            guard gesture.state == .ended, let page, navigationController?.topViewController === page,
+                  gesture.translation(in: page.view).x >= 64 else { return }
+            goBack?()
         }
     }
 }

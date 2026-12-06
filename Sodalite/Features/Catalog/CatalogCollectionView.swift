@@ -6,6 +6,7 @@ import SwiftUI
 struct CatalogCollectionView: View {
     let collection: SeerrCollectionRef
 
+    @Environment(\.appState) private var appState
     @Environment(\.dependencies) private var dependencies
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var hSizeClass
@@ -20,14 +21,16 @@ struct CatalogCollectionView: View {
     /// the first frame; only a cold entry has to resolve them here.
     @State private var options: SeerrRequestOptions
 
-    @State private var showRequestOptions = false
+    @State private var requestPlan: SeerrCollectionRequestPlan?
+    @State private var isCheckingReleases = false
+    @State private var showUnconfirmedReleases = false
     @State private var isSubmitting = false
     @State private var requestError: String?
     @State private var bulkResult: BulkRequestResult?
 
     /// First-screen focus, seeded onto the action button so nothing below the fold claims it and auto-scrolls the page on open.
     @FocusState private var focusedField: Focus?
-    private enum Focus: Hashable { case action }
+    private enum Focus: Hashable { case action, confirm }
 
     private var metrics: LayoutMetrics { LayoutMetrics.current(hSizeClass) }
     private var isPhonePortrait: Bool {
@@ -85,8 +88,13 @@ struct CatalogCollectionView: View {
             CatalogDetailView(media: media)
                 .detailCoverPush()
         }
-        .menuPresentation(isPresented: $showRequestOptions) {
-            requestOptionsSheet
+        .menuPresentation(item: $requestPlan, panel: .plain) { plan in
+            requestOptionsSheet(plan)
+        }
+        .alert("catalog.request.release.title", isPresented: $showUnconfirmedReleases) {
+            Button("common.ok", role: .cancel) {}
+        } message: {
+            Text("catalog.collection.release.unconfirmed")
         }
         .onChange(of: isLoading) { _, loading in
             // Defer dodges the focus-commit race, same as the movie detail.
@@ -95,6 +103,9 @@ struct CatalogCollectionView: View {
             }
         }
         .task { await load() }
+        .task(id: isCheckingReleases) {
+            if isCheckingReleases { await prepareRequest() }
+        }
     }
 
     @ViewBuilder
@@ -167,10 +178,12 @@ struct CatalogCollectionView: View {
                 title: actionTitle,
                 systemImage: hasMissingParts ? "tray.and.arrow.down" : "checkmark.circle.fill",
                 isProminent: hasMissingParts,
-                isLoading: isSubmitting,
+                isLoading: isCheckingReleases || isSubmitting,
+                disablesWhileLoading: false,
                 action: {
+                    guard !isCheckingReleases, !isSubmitting else { return }
                     if hasMissingParts {
-                        showRequestOptions = true
+                        isCheckingReleases = true
                     } else {
                         dismiss()
                     }
@@ -218,47 +231,38 @@ struct CatalogCollectionView: View {
 
     // MARK: - Request options sheet
 
-    // No ScrollView wrapper: a ScrollView root under-reports its height to a tvOS sheet and clips the focused confirm button's halo.
-    private var requestOptionsSheet: some View {
-        VStack(alignment: .leading, spacing: 28) {
-            Text(detail?.name ?? collection.name)
-                .font(.title2)
-                .fontWeight(.bold)
-
-            Text("catalog.collection.requestMissing.explain \(missingParts.count)")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-
-            // The form itself renders the "still resolving" line: an empty section reads as "this server
-            // has none" while the Radarr lookup is in flight.
-            SeerrRequestOptionsForm(options: options)
-
-            // Always closes: the outcome (count plus the first failure) is rendered on the page behind, so a partial
-            // result is not stranded inside a sheet the user then has to dismiss to act on.
-            Button {
-                Task {
-                    await submitMissing()
-                    showRequestOptions = false
-                }
-            } label: {
-                if isSubmitting {
-                    ProgressView()
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 14)
-                } else {
-                    Label("catalog.collection.requestMissing", systemImage: "tray.and.arrow.down")
-                        .font(.body)
-                        .fontWeight(.semibold)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 14)
-                }
+    private func requestOptionsSheet(_ plan: SeerrCollectionRequestPlan) -> some View {
+        SeerrRequestPanel(
+            title: Text(verbatim: detail?.name ?? collection.name),
+            subtitle: Text("catalog.collection.release.eligible \(plan.movies.count)"),
+            isSubmitting: isSubmitting,
+            onCancel: { requestPlan = nil }
+        ) {
+            if plan.skippedCount > 0 {
+                Label("catalog.collection.release.skipped \(plan.skippedCount)", systemImage: "info.circle")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .buttonStyle(SettingsTileButtonStyle())
-            .disabled(isSubmitting || missingParts.isEmpty)
+            SeerrRequestOptionsForm(options: options)
+        } confirm: {
+            SeerrRequestConfirmButton(
+                title: "catalog.button.request",
+                systemImage: "tray.and.arrow.down",
+                isLoading: isSubmitting,
+                action: {
+                    Task {
+                        await submitMissing(plan)
+                        requestPlan = nil
+                    }
+                }
+            )
+            .focused($focusedField, equals: .confirm)
+            .disabled(isSubmitting || options.isLoading)
         }
-        .padding(48)
-        .frame(maxWidth: 900, alignment: .leading)
-        .frame(maxWidth: .infinity)
+        .onAppear { deferOnMain(by: 0.1) { focusedField = .confirm } }
+        .onChange(of: appState.activeSeerrUser) { _, requester in options.setRequester(requester) }
+        .task { await options.load(service: dependencies.seerrServiceConfigService, mediaType: .movie) }
     }
 
     private func errorState(message: String) -> some View {
@@ -319,6 +323,7 @@ struct CatalogCollectionView: View {
         defer { isLoading = false }
 
         // Fire-and-forget: the grid must not wait on best-effort Radarr config that only feeds optional dropdowns.
+        options.setRequester(appState.activeSeerrUser)
         Task {
             await options.load(service: dependencies.seerrServiceConfigService, mediaType: .movie)
         }
@@ -330,13 +335,34 @@ struct CatalogCollectionView: View {
         }
     }
 
-    /// Requests every missing part in turn. Jellyseerr has no bulk endpoint, its own collection page posts one request
-    /// per movie too. Sequential rather than fanned out: a collection is a handful of titles, and a burst of parallel
-    /// POSTs against a remote instance buys nothing but a contended request pool.
-    private func submitMissing() async {
-        guard !isSubmitting else { return }
-        let targets = missingParts
-        guard !targets.isEmpty else { return }
+    private func prepareRequest() async {
+        defer { isCheckingReleases = false }
+        let profile = appState.activeSeerrProfile
+        let serverID = appState.activeSeerrServer?.id
+        let requesterID = appState.activeSeerrUser?.id
+        let service = dependencies.seerrMediaService
+        let plan = await SeerrCollectionRequestPlan.resolve(in: parts, loadReleases: { id in
+            try await service.movieDetail(tmdbID: id).releases
+        })
+        guard !Task.isCancelled,
+              appState.activeSeerrProfile == profile,
+              appState.activeSeerrServer?.id == serverID,
+              appState.activeSeerrUser?.id == requesterID
+        else { return }
+        guard !plan.movies.isEmpty else {
+            showUnconfirmedReleases = true
+            return
+        }
+        options.setRequester(appState.activeSeerrUser)
+        requestPlan = plan
+    }
+
+    /// Seerr accepts one POST per movie. Send the reviewed set in order.
+    private func submitMissing(_ plan: SeerrCollectionRequestPlan) async {
+        guard !isSubmitting, !options.isLoading else { return }
+        let profile = appState.activeSeerrProfile
+        let serverID = appState.activeSeerrServer?.id
+        let requesterID = appState.activeSeerrUser?.id
 
         isSubmitting = true
         requestError = nil
@@ -345,18 +371,19 @@ struct CatalogCollectionView: View {
         var requested = 0
         var firstFailure: String?
 
-        for part in targets {
+        for movie in plan.movies {
+            guard !Task.isCancelled,
+                  appState.activeSeerrProfile == profile,
+                  appState.activeSeerrServer?.id == serverID,
+                  appState.activeSeerrUser?.id == requesterID
+            else { break }
+            options.setRequester(appState.activeSeerrUser)
+            let draft = SeerrRequestDraft(
+                mediaType: .movie, tmdbID: movie.id,
+                movieReleaseDate: movie.releaseDate, options: options
+            )
             do {
-                _ = try await dependencies.seerrRequestService.createRequest(
-                    mediaType: .movie,
-                    tmdbID: part.id,
-                    seasons: nil,
-                    serverID: options.serverIDPayload,
-                    profileID: options.profileIDPayload,
-                    rootFolder: options.rootFolderPayload,
-                    languageProfileID: nil,
-                    tags: options.tagsPayload
-                )
+                try await draft.send(using: dependencies.seerrRequestService)
                 requested += 1
             } catch SeerrRequestError.noSeasonsAvailable {
                 // 202: this title turned out to be requested or available after all. Not an error, just nothing to do.
@@ -367,7 +394,7 @@ struct CatalogCollectionView: View {
             }
         }
 
-        bulkResult = BulkRequestResult(requested: requested, attempted: targets.count)
+        bulkResult = BulkRequestResult(requested: requested, attempted: plan.movies.count)
         requestError = firstFailure
 
         if requested > 0 {

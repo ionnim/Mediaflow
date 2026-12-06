@@ -697,6 +697,12 @@ struct SeriesDetailView: View {
             } secondary: {
                 secondaryActionButtons(vm: vm)
             } trailing: {
+                if !isShowingEpisode {
+                    TitleWatchlistButton(item: vm.item, session: session, tmdbID: item.tmdbID, isReady: vm.hasFullDetail)
+                        #if os(tvOS)
+                        .focused($focusedAction, equals: .watchlist)
+                        #endif
+                }
                 #if os(iOS)
                 if !isShowingEpisode {
                     DetailReviewsButton(item: vm.item, hasFullDetail: vm.hasFullDetail,

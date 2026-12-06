@@ -69,10 +69,23 @@ private struct WindowAppearance: UIViewRepresentable {
 }
 #endif
 
+#if os(tvOS)
+final class TVAssistantDownloadDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
+                     completionHandler: @escaping () -> Void) {
+        guard identifier == AssistantModelTransfer.sessionID else { completionHandler(); return }
+        DownloadRelaunch.store(completionHandler, for: identifier)
+        _ = AssistantModelStore.shared
+    }
+}
+#endif
+
 @main
 struct MediaflowApp: App {
     #if os(iOS)
     @UIApplicationDelegateAdaptor(OrientationAppDelegate.self) private var orientationDelegate
+    #elseif os(tvOS)
+    @UIApplicationDelegateAdaptor(TVAssistantDownloadDelegate.self) private var assistantDownloadDelegate
     #endif
 
     // Shared singletons, NOT fresh instances: SwiftUI may build the App value and the @Environment default separately, and a fresh DependencyContainer spawns a zombie MusicPlaybackCoordinator that clears system Now-Playing on every engine state change.
@@ -108,7 +121,6 @@ struct MediaflowApp: App {
         #endif
 
         #if os(iOS)
-        dependencies.mobileAssistantSearch.registerBackground()
         // Register the background refresh that fires a local notification when new requests await approval.
         let deps = dependencies
         PendingRequestsBackgroundRefresh.register {
@@ -258,7 +270,7 @@ struct MediaflowApp: App {
                 .onReceive(NotificationCenter.default.publisher(for: .cloudSyncDidApplyChanges)) { _ in
                     mirrorHiddenShowsToShelf()
                 }
-                #if os(iOS)
+                #if os(iOS) || os(tvOS)
                 .onChange(of: appState.profileKey, initial: true) { _, profile in
                     dependencies.mobileAssistantPreparation.synchronize(profile: profile)
                     dependencies.mobileAssistantSearch.synchronize(profile: profile, modelRevision: AssistantModelStore.shared.revision)

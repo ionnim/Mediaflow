@@ -646,7 +646,7 @@ struct TabRootView: View {
             #if os(iOS)
             MobileQuickConnectSheet()
             #else
-            TVQuickConnectAuthorizationView()
+            TVQuickConnectAuthorizationView(onClose: { profileDestination = nil })
                 .onExitCommand { profileDestination = nil }
                 .themedPresentationBackground()
             #endif
@@ -781,6 +781,7 @@ struct TVProfileButton: View {
             .glassEffect(.regular, in: .circle)
         }
         .buttonStyle(GhostTileButtonStyle(cornerRadius: 31))
+        .contentShape([.interaction, .accessibility], Circle())
         .accessibilityLabel(Text("settings.profile.title"))
         .accessibilityValue(Text(verbatim: user.name))
         .accessibilityIdentifier("mediaflow.profile")

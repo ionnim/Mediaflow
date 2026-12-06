@@ -63,6 +63,7 @@ nonisolated final class FilterCache: @unchecked Sendable {
         /// key, and a required one would throw the whole shelf away on the first launch after an
         /// update, which is the one launch this cache exists for.
         let libraries: [JellyfinLibrary]?
+        let tvShowsAreLibraryScoped: Bool?
     }
 
     struct CatalogEntry: Codable, Sendable {
@@ -208,12 +209,16 @@ nonisolated final class FilterCache: @unchecked Sendable {
         guard let entry = read(
             HomeFeedEntry.self, slice: Self.homeFeedSlice, key: key ?? Self.homeFeedKey, identity: identity
         ) else { return nil }
-        return HomeFeed(rows: entry.rows, libraries: entry.libraries ?? [])
+        // Older feeds mixed series from all libraries into these two shelves.
+        let rows = entry.tvShowsAreLibraryScoped == true ? entry.rows : entry.rows.filter {
+            $0.type != .topRatedShows && $0.type != .recentlyReleasedShows
+        }
+        return HomeFeed(rows: rows, libraries: entry.libraries ?? [])
     }
 
     func setHomeFeed(_ rows: [HomeRowData], libraries: [JellyfinLibrary], identity: CacheIdentity, key: String? = nil) {
         write(
-            HomeFeedEntry(rows: rows, libraries: libraries),
+            HomeFeedEntry(rows: rows, libraries: libraries, tvShowsAreLibraryScoped: true),
             slice: Self.homeFeedSlice, key: key ?? Self.homeFeedKey, identity: identity
         )
     }

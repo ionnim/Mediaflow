@@ -62,7 +62,7 @@ func jellyfinCastMembers(
                 maxWidth: imageWidth,
                 serverID: serverID
             ),
-            personID: aliases.lazy.compactMap { $0.identity.tmdbID }.first,
+            personID: PersonLibrary.unambiguousTMDBID(aliases),
             jellyfinPersonID: preferred?.id ?? person.id
         )
     }

@@ -672,6 +672,7 @@ struct ItemQuery: Sendable {
     var imageTypes: [ImageType]?
     /// Omit to keep Jellyfin's default. A scan that pages until empty can skip counting matches.
     var enableTotalRecordCount: Bool?
+    var enableUserData: Bool?
     var searchTerm: String?
     var genres: [String]?
     var studioNames: [String]?
@@ -687,6 +688,8 @@ struct ItemQuery: Sendable {
     /// Jellyfin applies it to episodes only, and it covers missing but not unaired ones, so callers
     /// still check `isVirtual` on what comes back (Sodalite#57).
     var isMissing: Bool?
+    /// Statistics counts physical/remote catalog entries, excluding virtual future episodes.
+    var isVirtualItem: Bool?
     /// `MaxPremiereDate=`: upper bound on the release/air date. Only the release-ordered home rows
     /// pass it, and they must: `SortBy=PremiereDate` puts unaired titles first, and Jellyfin lists
     /// unaired episodes as virtual items whenever the admin enables "display missing episodes".
@@ -768,6 +771,7 @@ struct ItemQuery: Sendable {
         if let startIndex { items.append(URLQueryItem(name: "StartIndex", value: String(startIndex))) }
         appendList("ImageTypes", imageTypes?.map(\.rawValue), separator: ",", to: &items)
         appendFlag("EnableTotalRecordCount", enableTotalRecordCount, to: &items)
+        appendFlag("EnableUserData", enableUserData, to: &items)
         if let searchTerm { items.append(URLQueryItem(name: "SearchTerm", value: searchTerm)) }
         if let nameLessThan { items.append(URLQueryItem(name: "NameLessThan", value: nameLessThan)) }
         if let nameStartsWithOrGreater {
@@ -790,6 +794,7 @@ struct ItemQuery: Sendable {
             items.append(URLQueryItem(name: "PersonIds", value: personIDs.joined(separator: ",")))
         }
         if let isMissing { items.append(URLQueryItem(name: "IsMissing", value: String(isMissing))) }
+        appendFlag("IsVirtualItem", isVirtualItem, to: &items)
         if let minPremiereDate {
             items.append(
                 URLQueryItem(name: "MinPremiereDate", value: Self.premiereDateFormatter.string(from: minPremiereDate))

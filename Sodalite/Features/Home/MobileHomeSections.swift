@@ -1,9 +1,7 @@
 #if os(iOS) || os(tvOS)
 import CoreText
 import SwiftUI
-#if os(iOS)
 import MediaflowAI
-#endif
 
 extension MobileHomeSection {
     var title: LocalizedStringKey {
@@ -359,20 +357,14 @@ struct MobileHomeRequestsRow: View {
     @State private var batch: Batch?
     @State private var revision = 0
 
-    private struct Account: Equatable {
-        let profile: ProfileKey
-        let serverID: String
-        let userID: Int
-    }
-
     private struct Refresh: Equatable {
-        let account: Account?
+        let account: WatchlistRequestAccount?
         let revision: Int
         let active: Bool
     }
 
     private struct Batch {
-        let account: Account
+        let account: WatchlistRequestAccount
         let revision: Int
         let state: LoadState
     }
@@ -399,12 +391,9 @@ struct MobileHomeRequestsRow: View {
         }
     }
 
-    private var account: Account? {
-        guard SeerrSurfacePolicy.browsingEnabled(appState: appState, appearance: dependencies.appearancePreferences),
-              let profile = appState.profileKey,
-              let serverID = appState.activeSeerrServer?.id,
-              let userID = dependencies.myRequestsSeerrUserID else { return nil }
-        return Account(profile: profile, serverID: serverID, userID: userID)
+    private var account: WatchlistRequestAccount? {
+        guard SeerrSurfacePolicy.browsingEnabled(appState: appState, appearance: dependencies.appearancePreferences) else { return nil }
+        return dependencies.watchlistRequestAccount
     }
 
     var body: some View {
@@ -504,24 +493,17 @@ struct MobileHomeRequestsRow: View {
             return
         }
 
-        var seen = Set<String>()
-        let titles = result.results.compactMap { request -> SeerrMedia? in
-            guard request.requestedBy?.id == account.userID,
-                  request.type == .movie || request.type == .tv,
-                  let requestMedia = request.media, let tmdbID = requestMedia.tmdbId else { return nil }
-            let media = SeerrMedia.stub(tmdbID: tmdbID, mediaType: request.type, mediaInfo: SeerrMediaInfo(requestMedia: requestMedia))
-            return seen.insert(media.stableKey).inserted ? media : nil
-        }
-        let preview = titles.prefix(MobileBrowse.posterPreviewLimit)
+        let requests = WatchlistRequest.titles(in: result.results, userID: account.userID)
+        let preview = requests.prefix(MobileBrowse.posterPreviewLimit)
         var slots = Array<SeerrMedia?>(repeating: nil, count: preview.count)
         if !keepsPosters && !slots.isEmpty {
             batch = Batch(account: account, revision: refresh.revision, state: .loading(slots))
         }
         let service = dependencies.seerrMediaService
         await withTaskGroup(of: (Int, SeerrMedia?).self) { group in
-            for (index, title) in preview.enumerated() {
+            for (index, request) in preview.enumerated() {
                 group.addTask {
-                    (index, try? await Self.details(for: title, service: service))
+                    (index, try? await service.details(forRequest: request.media))
                 }
             }
             for await (index, item) in group {
@@ -538,32 +520,12 @@ struct MobileHomeRequestsRow: View {
         }
         guard isCurrent() else { return }
         let items = slots.compactMap { $0 }
-        if !titles.isEmpty && items.isEmpty {
+        if !requests.isEmpty && items.isEmpty {
             if !keepsPosters { batch = Batch(account: account, revision: refresh.revision, state: .failed) }
             return
         }
+        dependencies.recordWatchlistRequests(Array(preview), details: items, for: account)
         batch = Batch(account: account, revision: refresh.revision, state: .loaded(items, at: .now))
-    }
-
-    private static func details(for title: SeerrMedia, service: SeerrMediaServiceProtocol) async throws -> SeerrMedia {
-        switch title.mediaType {
-        case .movie:
-            let detail = try await service.movieDetail(tmdbID: title.id)
-            return SeerrMedia(
-                id: detail.id, mediaType: .movie, title: detail.title, name: nil,
-                originalTitle: detail.originalTitle, originalName: nil, overview: detail.overview,
-                posterPath: detail.posterPath, backdropPath: detail.backdropPath, releaseDate: detail.releaseDate,
-                firstAirDate: nil, voteAverage: detail.voteAverage, mediaInfo: detail.mediaInfo ?? title.mediaInfo
-            )
-        default:
-            let detail = try await service.tvDetail(tmdbID: title.id)
-            return SeerrMedia(
-                id: detail.id, mediaType: .tv, title: nil, name: detail.name,
-                originalTitle: nil, originalName: detail.originalName, overview: detail.overview,
-                posterPath: detail.posterPath, backdropPath: detail.backdropPath, releaseDate: nil,
-                firstAirDate: detail.firstAirDate, voteAverage: detail.voteAverage, mediaInfo: detail.mediaInfo ?? title.mediaInfo
-            )
-        }
     }
 }
 
@@ -600,18 +562,25 @@ struct MobileHomeAssistant: View {
     let onSelect: (JellyfinItem) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
     @ScaledMetric(relativeTo: .title2) private var minimumBannerHeight: CGFloat = 216
+    @ScaledMetric(relativeTo: .subheadline) private var reactionControlHeight: CGFloat = 58
     @State private var isVisible = false
     @State private var showsDiagnostics = false
+    @State private var showsHelp = false
+    @State private var showsViewingRequest = false
 
     private var usesTabletBanner: Bool { UIDevice.current.userInterfaceIdiom == .pad }
     private var isCurrentProfile: Bool { search.profile == profile }
     private var suggestion: JellyfinItem? { isCurrentProfile ? search.suggestion : nil }
+    private var viewingRequest: AssistantViewingRequest { isCurrentProfile ? search.viewingRequest : .init() }
+    private var reactionIconSize: CGSize { CGSize(width: 46, height: reactionControlHeight) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             MediaRowHeading(title: Text("home.mobile.assistant"))
+            viewingRequestButton
             recommendationCard
             if let suggestion {
                 reactionButtons(for: suggestion)
@@ -620,6 +589,35 @@ struct MobileHomeAssistant: View {
                 diagnostics
             }
         }
+        .sheet(isPresented: $showsViewingRequest) {
+            MobileAssistantViewingRequestSheet(current: viewingRequest) { request in
+                search.submit(request, for: profile, load: loadSuggestions)
+            }
+        }
+    }
+
+    private var viewingRequestButton: some View {
+        Button {
+            showsViewingRequest = true
+        } label: {
+            HStack(spacing: 8) {
+                Label("home.mobile.assistant.viewing.mood", systemImage: "slider.horizontal.3")
+                    .fixedSize(horizontal: !dynamicTypeSize.isAccessibilitySize, vertical: false)
+                if !viewingRequest.isEmpty {
+                    if viewingRequest.moods.isEmpty {
+                        Text(verbatim: viewingRequest.text)
+                            .lineLimit(1)
+                    } else {
+                        Text(verbatim: viewingRequest.moods.map(\.localizedViewingLabel).joined(separator: " · "))
+                            .lineLimit(1)
+                    }
+                }
+            }
+        }
+        .buttonStyle(.glass)
+        .font(.subheadline)
+        .foregroundStyle(.primary)
+        .accessibilityIdentifier("home.assistant.viewingRequest")
     }
 
     private var recommendationCard: some View {
@@ -743,41 +741,260 @@ struct MobileHomeAssistant: View {
     }
 
     private func reactionButtons(for item: JellyfinItem) -> some View {
-        HStack(spacing: 8) {
-            Button {
-                search.react(.like, to: item, for: profile, load: loadSuggestions)
-            } label: {
-                Label("home.mobile.assistant.similar", systemImage: "hand.thumbsup")
-                    .frame(minHeight: 44)
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 8) {
+                    reactionButton(.like, for: item)
+                    reactionButton(.dislike, for: item)
+                    HStack(spacing: 6) { assistantActions(for: item) }
+                }
+            } else {
+                HStack(alignment: .center, spacing: 4) {
+                    reactionButton(.like, for: item)
+                    reactionButton(.dislike, for: item)
+                    assistantActions(for: item)
+                }
             }
-            .foregroundStyle(.primary)
-            .accessibilityIdentifier("home.assistant.like")
+        }
+        .buttonStyle(CapsuleGlassButtonStyle())
+        .font(.subheadline)
+        .foregroundStyle(.primary)
+    }
 
-            Button {
-                search.react(.dislike, to: item, for: profile, load: loadSuggestions)
-            } label: {
-                Label("home.mobile.assistant.dislike", systemImage: "hand.thumbsdown")
-                    .frame(minHeight: 44)
+    private func reactionButton(_ reaction: AssistantReaction, for item: JellyfinItem) -> some View {
+        let isLike = reaction == .like
+        let title: LocalizedStringKey = isLike ? "home.mobile.assistant.similar" : "home.mobile.assistant.dislike"
+        return Button {
+            search.react(reaction, to: item, for: profile, load: loadSuggestions)
+        } label: {
+            HStack(alignment: .center, spacing: 6) {
+                Image(systemName: isLike ? "hand.thumbsup" : "hand.thumbsdown")
+                    .accessibilityHidden(true)
+                Text(title)
+                    .multilineTextAlignment(.leading)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                    .minimumScaleFactor(0.85)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .foregroundStyle(.primary)
-            .accessibilityIdentifier("home.assistant.dislike")
+            .padding(.horizontal, 12)
+            .frame(minHeight: reactionControlHeight)
+        }
+        .accessibilityIdentifier(isLike ? "home.assistant.like" : "home.assistant.dislike")
+    }
 
-            Spacer(minLength: 0)
-            Button {
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.3)) { search.closeCard() }
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.footnote.weight(.semibold))
-                    .frame(minWidth: 44, minHeight: 44)
+    @ViewBuilder
+    private func assistantActions(for item: JellyfinItem) -> some View {
+        Button { showsHelp = true } label: {
+            assistantActionIcon("info")
+        }
+        .accessibilityLabel(Text("home.mobile.assistant.help.title"))
+        .accessibilityIdentifier("home.assistant.help")
+        .popover(isPresented: $showsHelp) {
+            MobileAssistantHelp()
+                .frame(idealWidth: 360, idealHeight: 380)
+                .presentationCompactAdaptation(.sheet)
+                .presentationDetents([.medium, .large])
+        }
+
+        TitleWatchlistButton(item: item, profile: profile, compactIconSize: reactionIconSize)
+
+        Button {
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.3)) { search.closeCard() }
+        } label: {
+            assistantActionIcon("xmark")
+        }
+        .accessibilityLabel(Text("common.close"))
+        .accessibilityIdentifier("home.assistant.close")
+    }
+
+    private func assistantActionIcon(_ symbol: String) -> some View {
+        Image(systemName: symbol)
+            .font(.footnote.weight(.semibold))
+            .frame(width: reactionIconSize.width, height: reactionIconSize.height)
+    }
+}
+
+#endif
+
+extension AssistantMovieMood {
+    var localizedViewingLabel: String {
+        switch self {
+        case .funny: String(localized: "home.mobile.assistant.viewing.funny")
+        case .cozy: String(localized: "home.mobile.assistant.viewing.cozy")
+        case .uplifting: String(localized: "home.mobile.assistant.viewing.uplifting")
+        case .romantic: String(localized: "home.mobile.assistant.viewing.romantic")
+        case .exciting: String(localized: "home.mobile.assistant.viewing.exciting")
+        case .tense: String(localized: "home.mobile.assistant.viewing.tense")
+        case .sad: String(localized: "home.mobile.assistant.viewing.sad")
+        case .dark: String(localized: "home.mobile.assistant.viewing.dark")
+        default: rawValue
+        }
+    }
+}
+
+#if os(iOS)
+struct MobileAssistantViewingRequestSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var moods: Set<AssistantMovieMood>
+    @State private var details: String
+    let submit: (AssistantViewingRequest) -> Void
+
+    init(current: AssistantViewingRequest, submit: @escaping (AssistantViewingRequest) -> Void) {
+        _moods = State(initialValue: Set(current.moods))
+        _details = State(initialValue: current.text)
+        self.submit = submit
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("home.mobile.assistant.viewing.limit")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
+                            ForEach(AssistantMovieMood.choices, id: \.self) { mood in
+                                moodButton(mood)
+                            }
+                        }
+                    }
+                    TextField("home.mobile.assistant.viewing.details", text: $details,
+                              prompt: Text("home.mobile.assistant.viewing.example"), axis: .vertical)
+                        .lineLimit(3...5)
+                        .padding(14)
+                        .background(.secondary.opacity(0.12), in: .rect(cornerRadius: 16))
+                        .accessibilityIdentifier("home.assistant.viewingDetails")
+                        .onChange(of: details) { _, value in
+                            if value.count > AssistantViewingRequest.textLimit {
+                                details = String(value.prefix(AssistantViewingRequest.textLimit))
+                            }
+                        }
+                    if !moods.isEmpty || !details.isEmpty {
+                        Button("home.mobile.assistant.viewing.clear") {
+                            moods.removeAll()
+                            details = ""
+                        }
+                    }
+                }
+                .padding(20)
+                .frame(maxWidth: 720)
+                .frame(maxWidth: .infinity)
             }
-            .accessibilityLabel(Text("common.close"))
-            .accessibilityIdentifier("home.assistant.close")
-            .foregroundStyle(.primary)
+            .scrollDismissesKeyboard(.interactively)
+            .safeAreaInset(edge: .bottom) {
+                Button {
+                    submit(AssistantViewingRequest(moods: moods, text: details))
+                    dismiss()
+                } label: {
+                    Text("home.mobile.assistant.viewing.submit")
+                        .font(.body.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.glass)
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 20)
+                .frame(maxWidth: 720)
+                .frame(maxWidth: .infinity)
+                .padding(.bottom, 12)
+                .accessibilityIdentifier("home.assistant.viewingSubmit")
+            }
+            .navigationTitle("home.mobile.assistant.viewing.title")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("common.cancel") { dismiss() }
+                        .foregroundStyle(.primary)
+                }
+            }
+        }
+        .tint(.primary)
+        .presentationDetents([.large])
+    }
+
+    private var columns: [GridItem] {
+        if dynamicTypeSize.isAccessibilitySize { return [GridItem(.flexible())] }
+        return [GridItem(.adaptive(minimum: 160), spacing: 8)]
+    }
+
+    private func moodButton(_ mood: AssistantMovieMood) -> some View {
+        let selected = moods.contains(mood)
+        return Button {
+            if selected {
+                moods.remove(mood)
+            } else if moods.count < AssistantViewingRequest.moodLimit {
+                moods.insert(mood)
+            }
+        } label: {
+            HStack(spacing: 5) {
+                if selected { Image(systemName: "checkmark").accessibilityHidden(true) }
+                Text(verbatim: mood.localizedViewingLabel)
+            }
+            .frame(maxWidth: .infinity, minHeight: 44)
         }
         .buttonStyle(.glass)
         .font(.subheadline)
+        .foregroundStyle(.primary)
+        .disabled(!selected && moods.count >= AssistantViewingRequest.moodLimit)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("home.assistant.mood.\(mood.rawValue)")
+    }
+}
+
+struct MobileAssistantHelp: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack {
+                    Text("home.mobile.assistant.help.title")
+                        .font(.headline)
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 8)
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark")
+                            .font(.footnote.weight(.semibold))
+                            .frame(minWidth: 44, minHeight: 44)
+                    }
+                    .buttonStyle(.glass)
+                    .buttonBorderShape(.circle)
+                    .accessibilityLabel(Text("common.close"))
+                }
+                AssistantHelpContent()
+            }
+            .font(.subheadline)
+            .foregroundStyle(.primary)
+            .padding(20)
+        }
+        .accessibilityIdentifier("home.assistant.help.details")
+    }
+}
+#endif
+
+struct AssistantHelpContent: View {
+    var body: some View {
+        Text("home.mobile.assistant.help.overview")
+            .foregroundStyle(.secondary)
+        explanation("home.mobile.assistant.viewing.mood", icon: "slider.horizontal.3", text: "home.mobile.assistant.viewing.help")
+        explanation("home.mobile.assistant.similar", icon: "hand.thumbsup", text: "home.mobile.assistant.help.similar")
+        explanation("home.mobile.assistant.dislike", icon: "hand.thumbsdown", text: "home.mobile.assistant.help.dislike")
+        explanation("watchlist.title", icon: "bookmark", text: "home.mobile.assistant.help.watchlist")
+        explanation("common.close", icon: "xmark", text: "home.mobile.assistant.help.close")
     }
 
+    private func explanation(_ title: LocalizedStringKey, icon: String, text: LocalizedStringKey) -> some View {
+        Label {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).fontWeight(.semibold)
+                Text(text).foregroundStyle(.secondary)
+            }
+        } icon: {
+            Image(systemName: icon)
+        }
+        .accessibilityElement(children: .combine)
+    }
 }
 
 struct MobileAssistantDiagnostics: View {
@@ -789,14 +1006,9 @@ struct MobileAssistantDiagnostics: View {
     var selectedModel: AssistantModel?
 
     var body: some View {
+        #if os(iOS)
         DisclosureGroup(isExpanded: $isExpanded) {
-            if searching {
-                TimelineView(.periodic(from: .now, by: 0.5)) { _ in
-                    details(metrics?.snapshot)
-                }
-            } else {
-                details(metrics?.snapshot)
-            }
+            liveDetails
         } label: {
             VStack(alignment: .leading, spacing: 3) {
                 Text("home.mobile.assistant.diagnostics.title")
@@ -809,6 +1021,22 @@ struct MobileAssistantDiagnostics: View {
         .padding(12)
         .background(.secondary.opacity(0.10), in: .rect(cornerRadius: 16))
         .accessibilityIdentifier("home.assistant.diagnostics")
+        #else
+        VStack(alignment: .leading, spacing: 16) {
+            source.font(.headline)
+            liveDetails
+        }
+        #endif
+    }
+
+    @ViewBuilder private var liveDetails: some View {
+        if searching {
+            TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+                details(metrics?.snapshot)
+            }
+        } else {
+            details(metrics?.snapshot)
+        }
     }
 
     private var source: Text {
@@ -825,7 +1053,7 @@ struct MobileAssistantDiagnostics: View {
         let usesHarrier = batch?.usedHarrier ?? ((data?.vectors ?? 0) > 0 || data?.indexBackend != nil)
         return VStack(alignment: .leading, spacing: 8) {
             LabeledContent("home.mobile.assistant.diagnostics.model") {
-                Text(verbatim: batch?.model.provider.name ?? selectedModel?.asset.name ?? "Apple Intelligence")
+                Text(verbatim: batch?.model.provider.name ?? selectedModel?.asset.name ?? MobileMovieRecommendations.Engine.automatic.provider.name)
                     .multilineTextAlignment(.trailing)
             }
             if let data, let backend = data.rankingBackend {
@@ -852,6 +1080,9 @@ struct MobileAssistantDiagnostics: View {
                 }
             }
             if let batch {
+                if batch.importedMoodCount > 0 {
+                    count("home.mobile.assistant.diagnostics.knownMoods", batch.importedMoodCount)
+                }
                 count("home.mobile.assistant.diagnostics.candidates", batch.candidateCount)
                 count("home.mobile.assistant.diagnostics.jellyfin", batch.jellyfinCandidateCount)
                 count("home.mobile.assistant.diagnostics.picks", batch.model.selection == nil ? 0 : 1)
@@ -864,7 +1095,7 @@ struct MobileAssistantDiagnostics: View {
                 count("home.mobile.assistant.diagnostics.history", input.history)
                 Text("home.mobile.assistant.diagnostics.signals \(input.watched) \(input.favorites) \(input.rated) \(input.reactions)")
             }
-            if let batch, case .fallback(let reason) = batch.model.outcome {
+            if let batch, case .fallback(let reason) = batch.model.outcome, reason != .metadataOnly {
                 Text(explanation(for: reason))
             }
             if let data {
@@ -943,6 +1174,7 @@ struct MobileAssistantDiagnostics: View {
         case .fewCandidates: "home.mobile.assistant.diagnostics.fewCandidates"
         case .noSignals: "home.mobile.assistant.diagnostics.noSignals"
         case .appleUnavailable: "home.mobile.assistant.diagnostics.appleUnavailable"
+        case .metadataOnly: "home.mobile.assistant.diagnostics.metadata"
         case .missingWeights: "home.mobile.assistant.diagnostics.missingWeights"
         case .lowMemory: "home.mobile.assistant.diagnostics.lowMemory"
         case .noChoice: "home.mobile.assistant.diagnostics.noChoice"
@@ -951,8 +1183,6 @@ struct MobileAssistantDiagnostics: View {
         }
     }
 }
-
-#endif
 
 struct MobileHomeMediaPage: View {
     let section: MobileHomeSection
@@ -976,6 +1206,8 @@ struct MobileHomeMediaPage: View {
     @State private var query = ""
 
     #if os(tvOS)
+    @Environment(\.dismiss) private var dismiss
+
     private struct TelevisionDestination: Identifiable {
         let item: JellyfinItem
         var autoPlay = false
@@ -1035,6 +1267,7 @@ struct MobileHomeMediaPage: View {
             playItem = item
         })
         #if os(tvOS)
+        .onExitCommandIfEnabled(televisionDestination.wrappedValue == nil) { dismiss() }
         .detailCover(item: televisionDestination) { destination in
             DetailRouterView(item: destination.item, autoPlay: destination.autoPlay,
                              autoPlayFromBeginning: destination.fromBeginning)
@@ -1228,6 +1461,7 @@ struct MobileHomeArtworkGrid<Content: View>: View {
     var search: Binding<String>? = nil
     var emptyQuery: String? = nil
     var action: MobileBrowseAction? = nil
+    var emptyContent: AnyView? = nil
     var isLoading = false
     @ViewBuilder let content: (CGSize) -> Content
 
@@ -1259,6 +1493,8 @@ struct MobileHomeArtworkGrid<Content: View>: View {
                             .padding(.horizontal, metrics.rowInset)
                     } else if let emptyQuery {
                         ContentUnavailableView.search(text: emptyQuery)
+                    } else if let emptyContent {
+                        emptyContent
                     } else {
                         LazyVGrid(columns: columns, spacing: spacing) {
                             content(CGSize(width: width, height: height))

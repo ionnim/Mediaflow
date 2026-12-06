@@ -1,0 +1,453 @@
+import Foundation
+import SQLite3
+import Testing
+@testable import Mediaflow
+
+@MainActor
+struct StatisticsTests {
+    private let profile = ProfileRef(serverID: "fixture-server", userID: "fixture-viewer")
+    private let admin = #"{"Id":"fixture-viewer","Name":"Fixture","ServerId":"fixture-server","Policy":{"IsAdministrator":true}}"#
+    private let viewer = #"{"Id":"fixture-viewer","Name":"Fixture","ServerId":"fixture-server","Policy":{"IsAdministrator":false}}"#
+
+    @Test func viewerNeverRequestsAdministrativeData() async {
+        let http = StatisticsHTTPStub([viewer, ""], statusCodes: [200, 404])
+        let vm = StatisticsViewModel(service: service(http))
+        vm.section = .history
+        await vm.loadSelection()
+        #expect(vm.role == .viewer)
+        #expect(vm.streams == nil && vm.report == nil && vm.users.isEmpty)
+        #expect(http.paths == ["/Users/Me", "/Mediaflow/v1/statistics/capabilities"])
+        #expect(vm.observedAvailable == false && vm.displayedObservedHistory == nil && vm.failure == nil)
+    }
+
+    @Test func pluginPersonalPagingKeepsTheOriginalWindowAndOmitsOtherViewerFilters() async throws {
+        let http = StatisticsHTTPStub([viewer, capabilities, observedPage(cursor: "page-2"), observedPage(id: "second")])
+        let vm = StatisticsViewModel(service: service(http))
+        vm.personalRange.period = .all
+        vm.personalFilters.search = "Бэтмен & Robin"
+        vm.personalFilters.userID = "another-viewer"
+        vm.personalFilters.client = "Jellyfin Web"
+        vm.personalFilters.method = "directPlay"
+        vm.personalFilters.sort = .duration
+        await vm.loadSelection()
+        #expect(vm.role == .viewer && vm.observedAvailable == true)
+        #expect(vm.displayedObservedHistory?.activeSeconds == 65)
+        #expect(vm.displayedObservedHistory?.rows.first?.progress == 0.5)
+        let first = try #require(vm.displayedObservedHistory?.coverage)
+        #expect(first.gaps.count == 1 && first.gaps[0].end == nil)
+        #expect(first.retentionBoundary == "2026-12-06T00:00:00Z")
+
+        await vm.loadMoreObservedHistory()
+        #expect(vm.displayedObservedHistory?.rows.map(\.id) == ["first", "second"])
+        #expect(vm.displayedObservedHistory?.nextCursor == nil)
+        #expect(http.paths == ["/Users/Me", "/Mediaflow/v1/statistics/capabilities",
+                               "/Mediaflow/v1/statistics/self/history/page", "/Mediaflow/v1/statistics/self/history/page"])
+        let query = Dictionary(uniqueKeysWithValues: http.queries[2].compactMap { item in item.value.map { (item.name, $0) } })
+        let second = Dictionary(uniqueKeysWithValues: http.queries[3].compactMap { item in item.value.map { (item.name, $0) } })
+        #expect(query["userId"] == nil && query["from"] == nil)
+        #expect(query["search"] == "Бэтмен & Robin" && query["client"] == "Jellyfin Web" && query["method"] == "directPlay")
+        #expect(query["sort"] == "duration" && query["cursor"] == nil && second["cursor"] == "page-2")
+        #expect(query["to"] != nil && query["to"] == second["to"])
+        #expect(http.freshRequests.allSatisfy { $0 })
+    }
+
+    @Test func pluginAdminHistoryChecksRoleAgainAndFiltersOnServer() async throws {
+        let http = StatisticsHTTPStub([admin, capabilities, admin, observedPage(administrative: true), admin, "[\(admin)]"])
+        let vm = StatisticsViewModel(service: service(http))
+        vm.section = .history
+        vm.historyFilters.userID = "selected-viewer"
+        await vm.loadSelection()
+        #expect(vm.role == .administrator && vm.report == nil && vm.failure == nil)
+        #expect(vm.displayedObservedHistory?.rows.first?.userName == "Fixture viewer")
+        #expect(http.paths == ["/Users/Me", "/Mediaflow/v1/statistics/capabilities", "/Users/Me",
+                               "/Mediaflow/v1/statistics/admin/history/page", "/Users/Me", "/Users"])
+        #expect(http.queries[3].first { $0.name == "userId" }?.value == "selected-viewer")
+    }
+
+    @Test func pluginHistoryNeverFallsBackAfterAnAccessError() async {
+        let http = StatisticsHTTPStub([admin, capabilities, admin, ""], statusCodes: [200, 200, 200, 403])
+        let vm = StatisticsViewModel(service: service(http))
+        vm.section = .history
+        await vm.loadSelection()
+        #expect(vm.role == .denied && vm.failure == .access)
+        #expect(vm.displayedObservedHistory == nil && vm.report == nil && vm.users.isEmpty)
+        #expect(http.paths.last == "/Mediaflow/v1/statistics/admin/history/page" && http.paths.count == 4)
+    }
+
+    @Test func pluginPersonalHistoryRejectsAnAdministrativeRow() async {
+        let http = StatisticsHTTPStub([viewer, capabilities, observedPage(administrative: true)])
+        let vm = StatisticsViewModel(service: service(http))
+        await vm.loadSelection()
+        #expect(vm.role == .viewer && vm.failure == .invalid && vm.displayedObservedHistory == nil)
+    }
+
+    @Test func pluginCapabilitiesMustBelongToTheActiveServer() async {
+        let http = StatisticsHTTPStub([viewer, capabilities.replacingOccurrences(of: "fixture-server", with: "another-server")])
+        let vm = StatisticsViewModel(service: service(http))
+        await vm.loadSelection()
+        #expect(vm.role == .denied && vm.failure == .access)
+        #expect(http.paths.count == 2 && vm.displayedObservedHistory == nil)
+    }
+
+    @Test func legacyHistoryRemainsReadableWhenPluginIsMissing() async throws {
+        let http = StatisticsHTTPStub([admin, "", admin, admin, admin, "[\(admin)]"], statusCodes: [200, 404])
+        http.database = try StatisticsSQLiteFixture()
+        let vm = StatisticsViewModel(service: service(http))
+        vm.section = .history
+        vm.range.period = .all
+        await vm.loadSelection()
+        #expect(vm.role == .administrator && vm.observedAvailable == false && vm.failure == nil)
+        #expect(vm.report?.total?.sessions == 4 && vm.historyRows.count == 4)
+        #expect(!http.paths.contains { $0.hasSuffix("/history/page") })
+    }
+
+    @Test func observedCustomDayUsesLocalDateAndExclusiveEnd() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "Europe/Moscow"))
+        var range = StatisticsRange()
+        range.period = .custom
+        range.start = try #require(ISODateParser.parse("2026-12-05T22:30:00Z"))
+        range.end = range.start
+        let later = try #require(ISODateParser.parse("2026-12-07T05:30:00Z"))
+        let window = StatisticsObservedHistoryWindow(range: range, asOf: later, calendar: calendar)
+        #expect(window.from == ISODateParser.parse("2026-12-05T21:00:00Z"))
+        #expect(window.to == ISODateParser.parse("2026-12-06T21:00:00Z"))
+        #expect(StatisticsObservedHistoryWindow(range: range, asOf: range.end, calendar: calendar).to == range.end)
+    }
+
+    @Test func absentPolicyDoesNotGrantAdministration() async throws {
+        let http = StatisticsHTTPStub([#"{"Id":"fixture-viewer","Name":"Fixture","ServerId":"fixture-server"}"#])
+        await #expect(throws: StatisticsServiceError.self) { try await service(http).liveStreams() }
+        #expect(http.paths == ["/Users/Me"])
+    }
+
+    @Test func identityMismatchCannotUseAnAdministratorResponse() async {
+        let http = StatisticsHTTPStub([admin.replacingOccurrences(of: "fixture-server", with: "another-server")])
+        let vm = StatisticsViewModel(service: service(http))
+        await vm.loadSelection()
+        #expect(vm.role == .denied && vm.failure == .access)
+        #expect(http.paths == ["/Users/Me"])
+    }
+
+    @Test func emptyServerAndDeniedServerAreDifferent() async {
+        let empty = StatisticsHTTPStub([admin, admin, "[]"])
+        let vm = StatisticsViewModel(service: service(empty))
+        await vm.loadSelection()
+        #expect(vm.role == .administrator && vm.streams == [])
+        #expect(vm.failure == nil && vm.updatedAt != nil)
+        #expect(empty.freshRequests.allSatisfy { $0 })
+
+        let forbidden = StatisticsHTTPStub([admin, admin, "[]"], statusCodes: [200, 200, 403])
+        let denied = StatisticsViewModel(service: service(forbidden))
+        await denied.loadSelection()
+        #expect(denied.role == .denied && denied.streams == nil)
+        #expect(denied.failure == .access)
+    }
+
+    @Test func expiredSessionDoesNotLookLikeAnEmptyServer() async {
+        let http = StatisticsHTTPStub([""], statusCodes: [401])
+        let vm = StatisticsViewModel(service: service(http))
+        await vm.loadSelection()
+        #expect(vm.role == .denied && vm.failure == .access && vm.streams == nil)
+    }
+
+    @Test func roleRevocationClearsAdministrativeRows() async {
+        let http = StatisticsHTTPStub([admin, admin, sessionJSON, viewer])
+        let vm = StatisticsViewModel(service: service(http))
+        await vm.loadSelection()
+        #expect(vm.streams?.count == 1)
+        await vm.loadSelection()
+        #expect(vm.role == .viewer && vm.streams == nil && vm.users.isEmpty)
+        #expect(http.paths.filter { $0 == "/Sessions" }.count == 1)
+    }
+
+    @Test func tokenChangeAfterPreflightCannotSendASessionRequest() async {
+        let http = StatisticsHTTPStub([admin])
+        let client = client(http)
+        let bound = JellyfinStatisticsService(client: client, profile: profile) { true }
+        http.didRespond = { _ in client.accessToken = "replacement-fixture-token" }
+        await #expect(throws: CancellationError.self) { try await bound.liveStreams() }
+        #expect(http.paths == ["/Users/Me"])
+    }
+
+    @Test func serverSwitchDuringAReplyCannotPublishOldStreams() async {
+        let http = StatisticsHTTPStub([admin, admin, sessionJSON])
+        var current = true
+        let bound = JellyfinStatisticsService(client: client(http), profile: profile) { current }
+        let vm = StatisticsViewModel(service: bound)
+        http.didRespond = { count in
+            if count == 3 { current = false; vm.invalidate() }
+        }
+        await vm.loadSelection()
+        #expect(vm.role == .checking && vm.streams == nil && vm.updatedAt == nil)
+        #expect(vm.failure == nil)
+    }
+
+    @Test func cancellationEvenIfTransportIgnoresItCannotPublish() async {
+        let http = StatisticsHTTPStub([admin, admin, sessionJSON])
+        let vm = StatisticsViewModel(service: service(http))
+        http.delay = .milliseconds(50)
+        let task = Task { await vm.loadSelection() }
+        try? await Task.sleep(for: .milliseconds(15))
+        task.cancel()
+        await task.value
+        #expect(vm.streams == nil && vm.failure == nil)
+    }
+
+    @Test func sparseSessionAndTranscodeBitrateRemainUnknown() async throws {
+        let rows = """
+        [{"Id":"s1","UserName":"Fixture","Client":"Web","DeviceName":"Browser","RemoteEndPoint":"[::1]:8096",
+          "NowPlayingItem":{"Id":"m1","Name":"Movie","RunTimeTicks":1000000000,
+           "MediaSources":[{"Id":"v1","Bitrate":9000000}]},
+          "PlayState":{"PositionTicks":500000000,"IsPaused":true,"PlayMethod":"Transcode"}},
+         {"Id":"s2","NowPlayingItem":{"Name":"Live"}},
+         {"Id":"idle","NowViewingItem":{"Name":"Only browsing"}}]
+        """
+        let http = StatisticsHTTPStub([admin, rows])
+        let result = try await service(http).liveStreams()
+        #expect(result.count == 2)
+        let first = try #require(result.first { $0.id == "s1" })
+        #expect(first.progress == 0.5 && first.paused == true)
+        #expect(first.bitrate == nil && first.method == .transcode && first.network == .local)
+        let sparse = try #require(result.first { $0.id == "s2" })
+        #expect(sparse.progress == nil && sparse.paused == nil && sparse.method == .unknown)
+    }
+
+    @Test(arguments: ["10.1.2.3", "172.16.0.4:8096", "192.168.9.4", "127.0.0.1", "169.254.1.1", "[fd12::1]:443", "fe80::1%en0", "::ffff:192.168.1.1"])
+    func localNetworkDoesNotNeedExternalGeocoding(_ address: String) {
+        #expect(StatisticsNetwork.classify(address) == .local)
+    }
+
+    @Test func publicAndMissingAddressesHaveNoLocation() {
+        #expect(StatisticsNetwork.classify("203.0.113.1:8096") == .locationUnavailable)
+        #expect(StatisticsNetwork.classify("2001:db8::1") == .locationUnavailable)
+        #expect(StatisticsNetwork.classify(nil) == .unknown)
+    }
+
+    @Test func reportingAbsenceIsNotZeroActivity() async {
+        let http = StatisticsHTTPStub([admin, ""], statusCodes: [200, 404])
+        await #expect(throws: StatisticsServiceError.self) { try await service(http).playbackReport(range: .init(period: .all)) }
+    }
+
+    @Test func realSQLiteQueriesCountSessionsAndExcludeInvalidDurations() async throws {
+        let database = try StatisticsSQLiteFixture()
+        let http = StatisticsHTTPStub([admin])
+        http.database = database
+        let report = try await service(http).playbackReport(range: .init(period: .all))
+        let total = try #require(report.total)
+        #expect(total.sessions == 4 && total.seconds == 350)
+        #expect(total.viewers == 2 && total.direct == 1 && total.transcoded == 1)
+        #expect(total.directRate == 0.25)
+        #expect(report.invalidDurations == 1 && report.retainedSessions == 4)
+        #expect(report.earliest == "2026-01-01 10:00:00")
+        #expect(report.rows("content").count == 2)
+        #expect(report.rows("user").first { $0.key == "u1" }?.seconds == 300)
+        #expect(http.sql.allSatisfy { $0.hasPrefix("SELECT") || $0.hasPrefix("WITH") })
+    }
+
+    @Test func customPeriodIsInclusiveAndUsesTheServerCalendar() async throws {
+        let database = try StatisticsSQLiteFixture()
+        let http = StatisticsHTTPStub([admin]); http.database = database
+        let calendar = Calendar(identifier: .gregorian)
+        let day = try #require(calendar.date(from: DateComponents(year: 2026, month: 1, day: 1)))
+        let report = try await service(http).playbackReport(range: .init(period: .custom, start: day, end: day))
+        #expect(report.total?.sessions == 3 && report.total?.seconds == 350)
+        #expect(report.retainedSessions == 4) // coverage remains the full source retention window
+    }
+
+    @Test func historyPreservesInvalidDurationAndUsesAStableCursor() async throws {
+        let http = StatisticsHTTPStub([admin, admin]); http.database = try StatisticsSQLiteFixture()
+        let bound = service(http)
+        let page = try await bound.history(range: .init(period: .all), before: nil)
+        #expect(page.rows.count == 4 && !page.hasMore)
+        #expect(page.rows.first?.duration == nil)
+        let next = try await bound.history(range: .init(period: .all), before: page.rows[1])
+        #expect(next.rows.map(\.id) == [2, 1])
+        #expect(http.sql.last?.contains("rowid < 3") == true)
+    }
+
+    @Test func downloadLogOnlyIncludesConfirmedDownloadEventsAndKeepsTheRawCursor() async throws {
+        let log = #"{"Items":[{"Id":1,"Name":"Fixture requested a file","Type":"UserDownloadingContent","Date":"2026-01-01T10:00:00Z","UserId":"fixture-viewer","ItemId":"m1"},{"Id":2,"Type":"VideoPlayback","Date":"2026-01-01T11:00:00Z"}],"TotalRecordCount":8}"#
+        let http = StatisticsHTTPStub([admin, log])
+        let page = try await service(http).downloads(startIndex: 0)
+        #expect(page.events.count == 1 && page.scannedCount == 2 && page.totalCount == 8)
+    }
+
+    @Test func librarySeparatesLogicalItemsVersionsAndMissingSizes() throws {
+        let source = #"{"Id":"v1","Path":"/fixture/shared.mkv","Size":512,"MediaStreams":[{"Index":0,"Type":"Video","Width":3840,"Height":2160,"Codec":"hevc"}]}"#
+        let a = try item(id: "m1", sources: "[\(source),\(source)]")
+        let b = try item(id: "m2", sources: "[\(source)]")
+        let missing = try item(id: "m3", sources: "null")
+        var accumulator = StatisticsLibraryAccumulator()
+        accumulator.add(folder: .init(name: "A", itemID: "a", collectionType: "movies"), items: [a, missing], total: 3, complete: false)
+        accumulator.add(folder: .init(name: "B", itemID: "b", collectionType: "movies"), items: [b, a], total: 2, complete: true)
+        let snapshot = accumulator.snapshot()
+        #expect(snapshot.logicalItems == 3 && snapshot.movies == 3)
+        #expect(snapshot.knownBytes == 512 && snapshot.versions == 1 && snapshot.unknownSizes == 1)
+        #expect(snapshot.libraries[1].knownBytes == 0)
+        #expect(!snapshot.complete && snapshot.resolutions.first?.name == "4K+")
+    }
+
+    @Test func personalCoverageUsesAvailableEpisodesAndNeverCompletesATruncatedSeries() throws {
+        let json = #"[{"Id":"m1","Name":"Complete","Type":"Movie","UserData":{"Played":true}}, {"Id":"m2","Name":"Progress","Type":"Movie","UserData":{"Played":false,"PlaybackPositionTicks":10}}, {"Id":"m3","Name":"New","Type":"Movie","UserData":{"Played":false,"PlaybackPositionTicks":0}}, {"Id":"e1","Name":"One","Type":"Episode","SeriesId":"s1","UserData":{"Played":true}}, {"Id":"e2","Name":"Two","Type":"Episode","SeriesId":"s1","UserData":{"Played":true}}, {"Id":"e3","Name":"One","Type":"Episode","SeriesId":"s2","UserData":{"Played":true}}, {"Id":"e4","Name":"Two","Type":"Episode","SeriesId":"s2","UserData":{"Played":false,"PlaybackPositionTicks":0}}, {"Id":"virtual","Name":"Unaired","Type":"Episode","SeriesId":"s1","LocationType":"Virtual","UserData":{"Played":false,"PlaybackPositionTicks":0}}]"#
+        let items = try JSONDecoder().decode([JellyfinItem].self, from: Data(json.utf8))
+        var accumulator = WatchCoverageAccumulator()
+        accumulator.add(items + items) // duplicate pages do not inflate the denominator
+        let full = accumulator.snapshot(availableItems: 7, complete: true)
+        #expect(full.scanned == 7 && full.movies.total == 3 && full.series.total == 2)
+        #expect(full.movies.completed == 1 && full.movies.inProgress == 1 && full.movies.notStarted == 1)
+        #expect(full.series.completed == 1 && full.series.inProgress == 1)
+        let partial = accumulator.snapshot(availableItems: 100, complete: false)
+        #expect(partial.series.completed == 0 && partial.series.unknown == 2)
+    }
+
+    @Test func personalStatisticsExcludeVirtualItemsOnTheWire() {
+        var query = ItemQuery(fields: "")
+        query.isVirtualItem = false
+        let fields = JellyfinEndpoint.items(userID: "fixture-viewer", query: query).queryItems ?? []
+        #expect(fields.contains { $0.name == "IsVirtualItem" && $0.value == "false" })
+    }
+
+    @Test func personalTimeIsAnEstimateAndMissingRuntimeIsNotAZeroLengthView() {
+        var estimate = WatchTimeEstimate()
+        estimate.add(runtimeTicks: 54_000_000_000, playCount: 2)
+        estimate.add(runtimeTicks: nil, playCount: 3)
+        estimate.add(runtimeTicks: -1, playCount: 1)
+        #expect(estimate.seconds == 10_800 && estimate.missingRuntimeItems == 2)
+        estimate.add(runtimeTicks: .max, playCount: .max)
+        #expect(estimate.seconds == .max) // malformed metadata cannot trap on multiplication
+    }
+
+    @Test func qualityBucketsPreserveCropsAndDoNotCallQHDFourK() throws {
+        for (width, height, expected) in [(3840, 1600, "4K+"), (2560, 1440, "1440p"),
+            (1920, 800, "1080p"), (1080, 1920, "1080p"), (1280, 720, "720p"), (720, 576, "SD")] {
+            let source = "[{\"Id\":\"v1\",\"Size\":1,\"MediaStreams\":[{\"Index\":0,\"Type\":\"Video\",\"Width\":\(width),\"Height\":\(height)}]}]"
+            var scan = StatisticsLibraryAccumulator()
+            scan.add(folder: .init(name: "Fixture", itemID: "library", collectionType: "movies"),
+                     items: [try item(id: "movie", sources: source)], total: 1, complete: true)
+            #expect(scan.snapshot().resolutions.first?.name == expected)
+        }
+    }
+
+    private var sessionJSON: String {
+        #"[{"Id":"session","UserName":"Fixture","NowPlayingItem":{"Id":"movie","Name":"Fixture movie"},"PlayState":{"IsPaused":false,"PlayMethod":"DirectPlay"}}]"#
+    }
+
+    private var observedCoverage: String {
+        #"{"collectionStartedAt":"2026-12-05T23:30:00Z","earliestRecordedAt":"2026-12-06T05:30:00Z","latestRecordedAt":"2026-12-06T05:30:00Z","retainedSince":"2026-12-06T00:00:00Z","gaps":[{"start":"2026-12-06T12:15:00Z","end":null}],"asOf":"2026-12-06T15:00:00.1234567+00:00"}"#
+    }
+
+    private var capabilities: String {
+        "{\"apiVersion\":1,\"serverId\":\"fixture-server\",\"coverage\":\(observedCoverage)}"
+    }
+
+    private func observedPage(id: String = "first", cursor: String? = nil, administrative: Bool = false) -> String {
+        let cursorJSON = cursor.map { "\"\($0)\"" } ?? "null"
+        let identity = administrative ? #""userId":"viewer-id","userName":"Fixture viewer","# : ""
+        return """
+        {"rows":[{"id":"\(id)",\(identity)"itemId":"movie","title":"Fixture movie","itemType":"Movie",
+         "client":"Jellyfin Web","startedAt":"2026-12-06T05:30:00.2Z","endedAt":"2026-12-06T05:40:00.62Z",
+         "activeSeconds":65,"positionTicks":500000000,"runtimeTicks":1000000000,"isIncomplete":true}],
+         "totalSessions":2,"activeSeconds":65,"nextCursor":\(cursorJSON),"coverage":\(observedCoverage)}
+        """
+    }
+    private func item(id: String, sources: String) throws -> JellyfinItem {
+        try JSONDecoder().decode(JellyfinItem.self, from: Data("{\"Id\":\"\(id)\",\"Name\":\"Fixture\",\"Type\":\"Movie\",\"MediaSources\":\(sources)}".utf8))
+    }
+    private func client(_ http: StatisticsHTTPStub) -> JellyfinClient {
+        let client = JellyfinClient(httpClient: http)
+        client.baseURL = URL(string: "https://statistics.example.invalid")
+        client.accessToken = "fixture-token"
+        return client
+    }
+    private func service(_ http: StatisticsHTTPStub) -> JellyfinStatisticsService {
+        JellyfinStatisticsService(client: client(http), profile: profile) { true }
+    }
+}
+
+@MainActor
+private final class StatisticsHTTPStub: HTTPClientProtocol, @unchecked Sendable {
+    let responses: [String]
+    let statusCodes: [Int]
+    var paths: [String] = []
+    var queries: [[URLQueryItem]] = []
+    var freshRequests: [Bool] = []
+    var sql: [String] = []
+    var database: StatisticsSQLiteFixture?
+    var didRespond: ((Int) -> Void)?
+    var delay: Duration = .zero
+    private var plainReplyIndex = 0
+    init(_ responses: [String], statusCodes: [Int] = []) { self.responses = responses; self.statusCodes = statusCodes }
+
+    func request<T: Decodable>(baseURL: URL, endpoint: APIEndpoint, headers: [String: String], responseType: T.Type) async throws -> T {
+        let (data, _) = try await requestData(baseURL: baseURL, endpoint: endpoint, headers: headers)
+        return try JSONDecoder().decode(responseType, from: data)
+    }
+    func request(baseURL: URL, endpoint: APIEndpoint, headers: [String: String]) async throws {
+        _ = try await requestData(baseURL: baseURL, endpoint: endpoint, headers: headers)
+    }
+    func requestData(baseURL: URL, endpoint: APIEndpoint, headers: [String: String]) async throws -> (Data, HTTPURLResponse) {
+        paths.append(endpoint.path)
+        queries.append(endpoint.queryItems ?? [])
+        freshRequests.append(endpoint.bypassesResponseCache)
+        if delay > .zero { try? await Task.sleep(for: delay) }
+        let data: Data
+        var status = 200
+        if endpoint.path == "/user_usage_stats/submit_custom_query", let database, let body = endpoint.body {
+            let object = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(body)) as? [String: Any])
+            let query = try #require(object["CustomQueryString"] as? String)
+            sql.append(query)
+            data = try database.query(query)
+        } else {
+            let index = plainReplyIndex
+            plainReplyIndex += 1
+            data = Data((responses.indices.contains(index) ? responses[index] : "[]").utf8)
+            status = statusCodes.indices.contains(index) ? statusCodes[index] : 200
+        }
+        didRespond?(paths.count)
+        if status == 401 { throw APIError.unauthorized(message: nil) }
+        guard (200...299).contains(status) else { throw APIError.httpError(statusCode: status, data: nil) }
+        return (data, try #require(HTTPURLResponse(url: baseURL, statusCode: status, httpVersion: nil, headerFields: nil)))
+    }
+}
+
+@MainActor
+private final class StatisticsSQLiteFixture {
+    private let db: OpaquePointer
+    init() throws {
+        var pointer: OpaquePointer?
+        guard sqlite3_open(":memory:", &pointer) == SQLITE_OK, let pointer else { throw APIError.invalidResponse }
+        db = pointer
+        let setup = """
+            CREATE TABLE PlaybackActivity (DateCreated DATETIME NOT NULL, UserId TEXT, ItemId TEXT, ItemType TEXT,
+              ItemName TEXT, PlaybackMethod TEXT, ClientName TEXT, DeviceName TEXT, PlayDuration INT);
+            INSERT INTO PlaybackActivity VALUES ('2026-01-01 10:00:00','u1','m1','Movie','Movie A','DirectPlay','Web','Browser',100);
+            INSERT INTO PlaybackActivity VALUES ('2026-01-01 10:00:00','u1','m1','Movie','Movie A','Transcode (v:h264 a:aac)','TV','TV',200);
+            INSERT INTO PlaybackActivity VALUES ('2026-01-01 11:00:00','u2','m2','Movie','Movie B','DirectStream','Web','Browser',50);
+            INSERT INTO PlaybackActivity VALUES ('2026-01-02 12:00:00','u2','m2','Movie','Movie B','na','Web','Browser',-4);
+            """
+        guard sqlite3_exec(db, setup, nil, nil, nil) == SQLITE_OK else { throw APIError.invalidResponse }
+    }
+    isolated deinit { sqlite3_close(db) }
+    func query(_ sql: String) throws -> Data {
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else { throw APIError.invalidResponse }
+        defer { sqlite3_finalize(statement) }
+        let count = sqlite3_column_count(statement)
+        let columns = (0..<count).map { String(cString: sqlite3_column_name(statement, $0)) }
+        var rows: [[Any]] = []
+        var status = sqlite3_step(statement)
+        while status == SQLITE_ROW {
+            rows.append((0..<count).map { index -> Any in
+                switch sqlite3_column_type(statement, index) {
+                case SQLITE_INTEGER: sqlite3_column_int64(statement, index)
+                case SQLITE_NULL: NSNull()
+                default: String(cString: sqlite3_column_text(statement, index))
+                }
+            })
+            status = sqlite3_step(statement)
+        }
+        guard status == SQLITE_DONE else { throw APIError.invalidResponse }
+        return try JSONSerialization.data(withJSONObject: ["colums": columns, "results": rows, "message": "Query executed successfully"])
+    }
+}

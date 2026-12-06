@@ -30,11 +30,6 @@ struct HomeView: View {
         MobileTabProfileControls.usesToolbar ? nil : profileControls
     }
 
-    private var assistantPreparationProfile: ProfileKey? {
-        guard !showsLibrary, !homeIsHidden, scenePhase == .active,
-              viewModel?.mobileHomeOptions.contains(where: { $0.section == .assistant && $0.isEnabled }) == true else { return nil }
-        return appState.profileKey
-    }
     #elseif os(tvOS)
     @State private var showsSeerrSettings = false
     @State private var presentedHeroTrailer: TVHeroTrailerHandoff?
@@ -82,6 +77,14 @@ struct HomeView: View {
     }
     #endif
 
+    #if os(iOS) || os(tvOS)
+    private var assistantPreparationProfile: ProfileKey? {
+        guard !showsLibrary, !homeIsHidden, scenePhase == .active,
+              viewModel?.mobileHomeOptions.contains(where: { $0.section == .assistant && $0.isEnabled }) == true else { return nil }
+        return appState.profileKey
+    }
+    #endif
+
     @Environment(\.appState) private var appState
     @Environment(\.dependencies) private var dependencies
     @Environment(\.pageBackground) private var pageBackground
@@ -96,6 +99,9 @@ struct HomeView: View {
     @State private var selectedFilter: FilterDestination?
     /// Selection from a Seerr provider grid.
     @State private var selectedCatalogMedia: SeerrMedia?
+    #if os(macOS)
+    @State private var showsWatchlist = false
+    #endif
 
     private func makeViewModel(userID: String) -> HomeViewModel {
         #if os(iOS) || os(tvOS)
@@ -121,6 +127,7 @@ struct HomeView: View {
 
     /// Which content row holds focus; nil when focus leaves the rows (Up from the top row to the tab bar). Drives auto-scroll-to-top so the tab bar isn't clipped on arrival from below.
     @FocusState private var focusedRowIndex: Int?
+    @State private var watchlistDismissalCount = 0
 
     /// Debounce for the focus-left-rows → scroll-to-top, cancelled/respawned on focus change; without it transient nils between row transitions trigger spurious scroll-to-top snaps.
     @State private var scrollResetTask: Task<Void, Never>?
@@ -150,6 +157,9 @@ struct HomeView: View {
         #endif
         #if os(tvOS)
         if showsSeerrSettings { return true }
+        #endif
+        #if os(macOS)
+        if showsWatchlist { return true }
         #endif
         return selectedItem != nil || selectedFilter != nil || selectedCatalogMedia != nil
     }
@@ -231,7 +241,7 @@ struct HomeView: View {
             homePage
             .environment(\.cardMenuWillOpen, CardMenuWillOpenAction { focusLeavesForMenu = true })
             #if os(tvOS)
-            .detailCover(item: televisionDestination) { destination in
+            .detailCoverModal(item: televisionDestination, onDismiss: { watchlistDismissalCount += 1 }) { destination in
                 switch destination {
                 case .detail(let item):
                     DetailRouterView(item: item)
@@ -259,11 +269,7 @@ struct HomeView: View {
                 DetailRouterView(item: item)
             }
             .detailCover(item: $selectedCatalogMedia) { media in
-                #if os(iOS)
                 CatalogDetailView(media: media, opensLibraryDetail: true)
-                #else
-                CatalogDetailView(media: media)
-                #endif
             }
             .detailCover(item: $heroPlayItem) { item in
                 DetailRouterView(item: item, autoPlay: true, autoPlayFromBeginning: heroPlayFromBeginning)
@@ -279,6 +285,14 @@ struct HomeView: View {
                 if let viewModel {
                     mobileHomePage(section, vm: viewModel)
                         .detailCoverPush(hidesTabBar: false)
+                }
+            }
+            #elseif os(macOS)
+            .navigationDestination(isPresented: $showsWatchlist) {
+                if let profile = appState.profileKey {
+                    WatchlistView(profile: profile, customTitle: viewModel?.customTitle(forRow: HomeRowType.watchlist.rawValue))
+                        .themedNavigationDestination()
+                        .id(profile)
                 }
             }
             #endif
@@ -308,7 +322,7 @@ struct HomeView: View {
 
     var body: some View {
         let lifecycle = homeNavigation
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         .task(id: assistantPreparationProfile) {
             if let profile = assistantPreparationProfile { dependencies.prepareMovieAssistant(for: profile) }
         }
@@ -441,6 +455,14 @@ struct HomeView: View {
 
         let profileUpdates = mediaUpdates
         .onChange(of: appState.activeUser?.id) { _, newValue in
+            selectedItem = nil
+            selectedCatalogMedia = nil
+            heroPlayItem = nil
+            #if os(macOS)
+            showsWatchlist = false
+            #else
+            if selectedHomeSection == .row(.watchlist) { selectedHomeSection = nil }
+            #endif
             // Profile switch: tear down the old VM so .onAppear rebuilds it with the new userID (else it keeps loading the previous profile's permissions/watch state).
             guard let userID = newValue else {
                 viewModel = nil
@@ -861,6 +883,10 @@ struct HomeView: View {
                     mediaRow(row, vm: vm)
                         .focused($focusedRowIndex, equals: idx)
 
+                case .watchlist:
+                    watchlistShelf(vm, customTitle: vm.customTitle(forRow: section.id))
+                        .focused($focusedRowIndex, equals: idx)
+
                 case .tags(let tagRow):
                     TagRow(
                         title: tagRow.type.localizedTitle,
@@ -910,6 +936,33 @@ struct HomeView: View {
             }
         }
         .padding(.vertical, vm.surface == .mobileLibrary ? 16 : 40)
+    }
+
+    @ViewBuilder
+    private func watchlistShelf(_ vm: HomeViewModel, customTitle: String? = nil) -> some View {
+        let profile = ProfileKey(serverID: vm.serverID, userID: vm.userID)
+        #if os(tvOS)
+        let dismissalCount = watchlistDismissalCount
+        #else
+        let dismissalCount = 0
+        #endif
+        if appState.profileKey == profile {
+            WatchlistView(profile: profile, customTitle: customTitle, onOpenSection: {
+                #if os(macOS)
+                showsWatchlist = true
+                #else
+                selectedHomeSection = .row(.watchlist)
+                #endif
+            }, onSelect: openWatchlistDestination, shelfDismissalCount: dismissalCount)
+            .id(profile)
+        }
+    }
+
+    private func openWatchlistDestination(_ destination: WatchlistDestination) {
+        switch destination {
+        case .library(let item): selectedItem = item
+        case .catalog(let media): selectedCatalogMedia = media
+        }
     }
 
     private func mediaRow(
@@ -1029,6 +1082,8 @@ struct HomeView: View {
         let section = option.section
         let open = { selectedHomeSection = section }
         switch section {
+        case .row(.watchlist):
+            watchlistShelf(vm)
         case .requests:
             MobileHomeRequestsRow(
                 isShown: !homeIsHidden,
@@ -1037,19 +1092,24 @@ struct HomeView: View {
                 onConnectSeerr: connectSeerrAction
             )
         case .assistant:
-            #if os(iOS)
             let profileRef = ProfileRef(serverID: profile.serverID, userID: profile.userID)
+            let load: MobileAssistantSearch.Loader = { [dependencies] feedback, shown, request, execution, metrics, building in
+                try await dependencies.mobileMovieSuggestions(for: profile,
+                                                               jellyfinRecommendations: vm.recommendedMovies ?? [],
+                                                               feedback: feedback, alreadyShown: shown,
+                                                               viewingRequest: request, execution: execution, metrics: metrics,
+                                                               onBuildingIndex: building)
+            }
+            let select: (JellyfinItem) -> Void = { item in
+                guard appState.profileKey == profile, dependencies.isActiveProfile(profileRef) else { return }
+                selectedItem = item
+            }
+            #if os(iOS)
             MobileHomeAssistant(
                 isShown: !homeIsHidden,
                 profile: profile,
                 search: dependencies.mobileAssistantSearch,
-                loadSuggestions: { [dependencies] feedback, alreadyShown, execution, metrics, onBuildingIndex in
-                    try await dependencies.mobileMovieSuggestions(for: profile,
-                                                                 jellyfinRecommendations: vm.recommendedMovies ?? [],
-                                                                 feedback: feedback, alreadyShown: alreadyShown,
-                                                                 execution: execution, metrics: metrics,
-                                                                 onBuildingIndex: onBuildingIndex)
-                },
+                loadSuggestions: load,
                 imageURL: { item in
                     if UIDevice.current.userInterfaceIdiom == .pad,
                        let backdrop = vm.imageService.backdropURL(for: item, maxWidth: ImageWidth.fullBleed) {
@@ -1057,18 +1117,14 @@ struct HomeView: View {
                     }
                     return vm.imageURL(for: item, rowType: .recentlyAdded)
                 },
-                onSelect: { item in
-                    guard appState.profileKey == profile, dependencies.isActiveProfile(profileRef) else { return }
-                    selectedItem = item
-                }
+                onSelect: select
             )
             .id(profile)
             .padding(.horizontal, LayoutMetrics.current(hSizeClass).rowInset)
             #else
-            TVHomeAssistantSection(isShown: !homeIsHidden, viewModel: vm, onSelect: {
-                guard appState.profileKey == profile else { return }
-                selectedItem = $0
-            })
+            TVHomeAssistantSection(isShown: !homeIsHidden, profile: profile, search: dependencies.mobileAssistantSearch,
+                                   loadSuggestions: load, imageURL: { vm.imageService.backdropURL(for: $0) },
+                                   onSelect: select)
             .id(profile)
             #endif
         case .recommendedMovies:
@@ -1207,6 +1263,10 @@ struct HomeView: View {
     @ViewBuilder
     private func mobileHomePage(_ section: MobileHomeSection, vm: HomeViewModel) -> some View {
         switch section {
+        case .row(.watchlist):
+            if let profile = appState.profileKey {
+                WatchlistView(profile: profile).id(profile)
+            }
         case .row(.continueWatching):
             let image = dependencies.appearancePreferences.continueWatchingImage
             MobileHomeMediaPage(

@@ -65,6 +65,49 @@ struct SeerrCollectionTests {
         ]
         #expect(SeerrCollectionRequestPlan.missingParts(in: parts).map(\.id) == [1, 6, 7])
     }
+
+    @Test func theOrderOfReleasedPartsSurvivesTheCollectionCheck() async throws {
+        let parts = [
+            part(id: 1, status: 5), // already available
+            part(id: 2, status: nil), // theatrical
+            part(id: 3, status: 7), // digital in another region
+            part(id: 4, status: nil), // future disc
+            part(id: 5, status: nil), // no date
+            part(id: 6, status: nil), // disc
+            part(id: 7, status: nil), // lookup failed
+        ]
+        let now = try #require(ISODateParser.parse("2026-06-10T12:00:00Z"))
+        let plan = await SeerrCollectionRequestPlan.resolve(in: parts, loadReleases: { id in
+            let (kind, date): (Int, String)
+            switch id {
+            case 2: (kind, date) = (3, "2026-06-01T00:00:00.000Z")
+            case 3: (kind, date) = (4, "2026-06-10T10:00:00.000Z")
+            case 4: (kind, date) = (5, "2026-06-11T00:00:00.000Z")
+            case 5: return nil
+            case 6: (kind, date) = (5, "2026-06-01")
+            default: throw URLError(.badServerResponse)
+            }
+            return try await decodeSeerr(SeerrReleases.self, from: """
+            {"results":[{"iso_3166_1":"JP","release_dates":[{"type":\(kind),"release_date":"\(date)"}]}]}
+            """)
+        }, now: now)
+
+        #expect(plan.movies.map(\.id) == [3, 6])
+        #expect(plan.skippedCount == 4)
+    }
+
+    @Test func premiereAndMalformedDatesDoNotQualify() throws {
+        let releases = try decodeSeerr(SeerrReleases.self, from: """
+        {"results":[{"iso_3166_1":"US","release_dates":[
+          {"type":1,"release_date":"2025-01-01T00:00:00Z"},
+          {"type":2,"release_date":"2025-01-02T00:00:00Z"},
+          {"type":4,"release_date":"2025-02-31"},
+          {"type":5,"release_date":"invalid"},
+          {"type":6,"release_date":"2025-01-03T00:00:00Z"}
+        ]}]}
+        """)
+        #expect(releases.earliestDownloadRelease == nil)
+    }
 }
 
 // MARK: - Fixtures

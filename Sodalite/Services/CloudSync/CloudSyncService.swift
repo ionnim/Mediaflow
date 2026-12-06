@@ -402,6 +402,9 @@ final class CloudSyncService: CloudSyncServiceProtocol {
             for kind in ProfileRecordKind.allCases
             where !registry.isProvisional(key, kind)
                 && preferences.localStamp(for: CloudSyncRecordName.profile(kind, key)) == nil {
+                if kind == .watchlist, dependencies.collectProfilePayload(kind, key: key, stamp: .distantPast) == nil {
+                    continue
+                }
                 markProfileDirty(kind, key)
             }
         }
@@ -646,15 +649,15 @@ final class CloudSyncService: CloudSyncServiceProtocol {
         // device that migrated and was never edited since has nothing else. Other profiles' copies
         // were never seen here and stay local.
         if let active = registry.activeKey() {
-            for kind in ProfileRecordKind.allCases { registry.claim(active, kind) }
+            for kind in ProfileRecordKind.preferenceKinds { registry.claim(active, kind) }
         }
         var queued = 0
         var provisional = 0
         for key in registry.knownProfiles {
             for kind in ProfileRecordKind.allCases {
                 guard !registry.isProvisional(key, kind) else { provisional += 1; continue }
-                lastProfileSnapshot[CloudSyncRecordName.profile(kind, key)] =
-                    dependencies.collectProfilePayload(kind, key: key, stamp: .distantPast)
+                guard let payload = dependencies.collectProfilePayload(kind, key: key, stamp: .distantPast) else { continue }
+                lastProfileSnapshot[CloudSyncRecordName.profile(kind, key)] = payload
                 markProfileDirty(kind, key)
                 queued += 1
             }
@@ -1062,6 +1065,22 @@ final class CloudSyncService: CloudSyncServiceProtocol {
             preferences.clearSkippedRecord(name)
             preferences.noteRemoteStamp(cloud.updatedAt)
             let localStamp = preferences.localStamp(for: name) ?? .distantPast
+            if case .watchlist(let remote) = cloud {
+                guard let local = try? dependencies.watchlistStore.state(for: profile) else {
+                    noteSkipped(name, reason: "unreadable local watchlist")
+                    return
+                }
+                let merged = local.merging(remote.state)
+                let stamp = max(localStamp, remote.updatedAt)
+                guard dependencies.applyProfilePayload(.watchlist(.init(updatedAt: stamp, state: merged)), key: profile) else {
+                    noteSkipped(name, reason: "could not store merged watchlist")
+                    return
+                }
+                lastProfileSnapshot[name] = dependencies.collectProfilePayload(kind, key: profile, stamp: .distantPast)
+                preferences.setLocalStamp(stamp, for: name)
+                if merged != remote.state { addPendingSave(recordName: name) }
+                return
+            }
             // An unstamped local profile is a provisional copy or was never uploaded, and loses to
             // any record, which is exactly the rule a seeded copy needs.
             if cloudWins || CloudSyncMerge.remoteWins(localUpdatedAt: localStamp, remoteUpdatedAt: cloud.updatedAt) {

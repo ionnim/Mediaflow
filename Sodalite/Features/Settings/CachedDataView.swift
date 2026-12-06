@@ -62,12 +62,7 @@ struct CachedDataView: View {
                 Text("settings.cachedData.footnote")
             }
             Section("home.mobile.assistant") {
-                sizeRow(icon: "square.stack.3d.up", title: "settings.cachedData.assistant.index.title",
-                        subtitle: "settings.cachedData.assistant.index.subtitle", bytes: footprint?.assistantIndex)
-                    .accessibilityIdentifier("assistant.storage.index")
-                sizeRow(icon: "internaldrive", title: "settings.cachedData.assistant.other.title",
-                        subtitle: "settings.cachedData.assistant.other.subtitle", bytes: footprint?.assistantCaches)
-                    .accessibilityIdentifier("assistant.storage.caches")
+                assistantSizeRows
                 MobileSettingsAction(icon: "trash", title: "settings.cachedData.assistant.clear.title",
                                      subtitle: "settings.cachedData.assistant.clear.subtitle", role: .destructive) {
                     clearScope = .assistant
@@ -85,6 +80,20 @@ struct CachedDataView: View {
                 .disabled(isClearing || footprint?.isEmpty == true)
             }
         }
+        #elseif os(tvOS)
+        TVSettingsPage(title: Text("settings.mobile.storage")) {
+            TVSettingsGroup(separatorLeading: 104) { sizeRows }
+            Text("settings.cachedData.footnote")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 22)
+            TVSettingsGroup("home.mobile.assistant", separatorLeading: 104) {
+                assistantSizeRows
+                clearRow(scope: .assistant)
+                    .accessibilityIdentifier("assistant.storage.clear")
+            }
+            TVSettingsGroup { clearRow() }
+        }
         #else
         ScrollView {
             VStack(alignment: .leading, spacing: 4) {
@@ -92,7 +101,7 @@ struct CachedDataView: View {
 
                 sizeRows
 
-                clearRow
+                clearRow()
 
                 Text("settings.cachedData.footnote", bundle: .main)
                     .font(.caption)
@@ -103,6 +112,15 @@ struct CachedDataView: View {
             .screenContentInset()
         }
         #endif
+    }
+
+    @ViewBuilder private var assistantSizeRows: some View {
+        sizeRow(icon: "square.stack.3d.up", title: "settings.cachedData.assistant.index.title",
+                subtitle: "settings.cachedData.assistant.index.subtitle", bytes: footprint?.assistantIndex)
+            .accessibilityIdentifier("assistant.storage.index")
+        sizeRow(icon: "internaldrive", title: "settings.cachedData.assistant.other.title",
+                subtitle: "settings.cachedData.assistant.other.subtitle", bytes: footprint?.assistantCaches)
+            .accessibilityIdentifier("assistant.storage.caches")
     }
 
     @ViewBuilder
@@ -150,7 +168,7 @@ struct CachedDataView: View {
         guard !isClearing else { return }
         isClearing = true
         defer { isClearing = false }
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         do { try await dependencies.clearAssistantCachedData() }
         catch { showClearError = true }
         #endif
@@ -198,18 +216,22 @@ struct CachedDataView: View {
         #endif
     }
 
-    private var clearRow: some View {
-        Button { confirmClear = true } label: {
+    private func clearRow(scope: ClearScope = .all) -> some View {
+        let isEmpty = footprint.map { scope == .all ? $0.isEmpty : $0.assistantIndex + $0.assistantCaches == 0 } == true
+        return Button {
+            clearScope = scope
+            confirmClear = true
+        } label: {
             HStack(spacing: 28) {
                 Image(systemName: "trash")
                     .font(.title2)
                     .frame(width: 56, alignment: .center)
                     .foregroundStyle(.tint)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("settings.cachedData.clear.title", bundle: .main)
+                    Text(scope == .all ? "settings.cachedData.clear.title" : "settings.cachedData.assistant.clear.title")
                         .font(.body)
                         .fontWeight(.medium)
-                    Text("settings.cachedData.clear.subtitle", bundle: .main)
+                    Text(scope == .all ? "settings.cachedData.clear.subtitle" : "settings.cachedData.assistant.clear.subtitle")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -221,8 +243,8 @@ struct CachedDataView: View {
         // Only once the walk has answered and answered zero. While it is still counting the button
         // stays live, because on tvOS a screen that arrives with nothing focusable has nowhere to
         // put focus, and clearing a cache that is already empty costs nothing anyway.
-        .disabled(isClearing || footprint?.isEmpty == true)
-        .opacity(footprint?.isEmpty == true ? 0.4 : 1)
+        .disabled(isClearing || isEmpty)
+        .opacity(isEmpty ? 0.4 : 1)
     }
 
     /// A dash until the walk has answered, so an empty cache and an unread one do not both read as

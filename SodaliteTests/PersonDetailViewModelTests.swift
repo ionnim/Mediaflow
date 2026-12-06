@@ -24,12 +24,18 @@ struct PersonDetailViewModelTests {
         )
     }
 
-    private func item(_ id: String, name: String, type: String, overview: String? = nil, tmdbID: Int? = nil) throws -> JellyfinItem {
-        let extra = overview.map { #","Overview":"\#($0)""# } ?? ""
-        let providerIDs = tmdbID.map { #","ProviderIds":{"Tmdb":"\#($0)"}"# } ?? ""
+    private func item(_ id: String, name: String, type: String, overview: String? = nil, tmdbID: Int? = nil,
+                      imdbID: String? = nil, birthday: String? = nil) throws -> JellyfinItem {
+        var object: [String: Any] = ["Id": id, "Name": name, "Type": type]
+        if let overview { object["Overview"] = overview }
+        if let birthday { object["PremiereDate"] = birthday }
+        var providers: [String: String] = [:]
+        if let tmdbID { providers["Tmdb"] = String(tmdbID) }
+        if let imdbID { providers["Imdb"] = imdbID }
+        if !providers.isEmpty { object["ProviderIds"] = providers }
         return try JSONDecoder().decode(
             JellyfinItem.self,
-            from: Data(#"{"Id":"\#(id)","Name":"\#(name)","Type":"\#(type)"\#(extra)\#(providerIDs)}"#.utf8)
+            from: JSONSerialization.data(withJSONObject: object)
         )
     }
 
@@ -69,6 +75,126 @@ struct PersonDetailViewModelTests {
             #expect(vm.library.movies.map(\.id) == ["m-en"])
             #expect(vm.library.series.map(\.id) == ["s-ru"])
         }
+    }
+
+    @Test(arguments: [false, true])
+    func bothChrisEvansCreditsLoadTheSameLibraryAndVerifiedFilmography(coldDirectory: Bool) async throws {
+        let spy = PersonLibraryTests.ItemsSpy()
+        let english = try item("p-en", name: "Chris Evans", type: "Person", tmdbID: 1212362,
+                               imdbID: "nm0262635", birthday: "1981-06-12T21:00:00Z")
+        let russian = try item("p-ru", name: "Крис Эванс", type: "Person", tmdbID: 16828,
+                               imdbID: "nm0262635", birthday: "1981-06-12T21:00:00Z")
+        spy.details = [english.id: english, russian.id: russian]
+        let directory = PersonDirectory(.init(fetchedAt: .now, people: [english, russian].map(LibraryPerson.init)))
+        if coldDirectory { spy.directoryOnRefresh = directory } else { spy.directory = directory }
+        spy.itemsByPerson = [
+            english.id: [.movie: [try item("m-en", name: "Достать ножи", type: "Movie", tmdbID: 546554)]],
+            russian.id: [.movie: [try item("m-ru", name: "Сотовый", type: "Movie", tmdbID: 9759)]],
+        ]
+        let media = MediaSpy()
+        let decoder = JSONDecoder()
+        media.detailsByID = [
+            1212362: try decoder.decode(SeerrPersonDetail.self, from: Data(
+                #"{"id":1212362,"name":"Крис Эванс","imdbId":"nm0262632","biography":"Namesake"}"#.utf8)),
+            16828: try decoder.decode(SeerrPersonDetail.self, from: Data(
+                #"{"id":16828,"name":"Крис Эванс","imdbId":"nm0262635","birthday":"1981-06-13","biography":"Actor"}"#.utf8)),
+        ]
+        media.credits = try decoder.decode(SeerrPersonCredits.self, from: Data(
+            #"{"cast":[{"id":546554,"mediaType":"movie","title":"Knives Out"}]}"#.utf8))
+
+        for credit in [english, russian] {
+            let vm = PersonDetailViewModel(itemService: spy, mediaService: media, searchService: SearchSpy(),
+                                           isSeerrConnected: true, userID: "u", serverID: "s", russian: true)
+            await vm.load(tmdbID: nil, jellyfinPersonID: credit.id, name: credit.name)
+            #expect(vm.profile?.name == "Крис Эванс")
+            #expect(vm.profile?.biography == "Actor")
+            #expect(vm.profile?.jellyfinPersonID == russian.id)
+            #expect(Set(vm.library.movies.map(\.id)) == ["m-en", "m-ru"])
+            #expect(Set(vm.filmography) == Set(vm.library.movies.map(PersonFilmographyEntry.library)))
+            #expect(vm.filmographyState == .loaded)
+        }
+    }
+
+    @Test func mattRossProfileCollectsBothCreditsAndLeavesOutMatthewBrandon() async throws {
+        let spy = PersonLibraryTests.ItemsSpy()
+        let english = try item("p-en", name: "Matt Ross", type: "Person", tmdbID: 1540621,
+                               imdbID: "nm0743671", birthday: "1970-01-02")
+        let russian = try item("p-ru", name: "Мэтт Росс", type: "Person", tmdbID: 11154,
+                               imdbID: "nm0743671", birthday: "1970-01-02")
+        let brandon = try item("p-other", name: "Matthew Brandon", type: "Person", tmdbID: 1454290,
+                               imdbID: "nm0743671", birthday: "1970-01-02")
+        let people = [english, russian, brandon]
+        spy.details = Dictionary(uniqueKeysWithValues: people.map { ($0.id, $0) })
+        spy.directory = PersonDirectory(.init(fetchedAt: .now, people: people.map(LibraryPerson.init)))
+        spy.itemsByPerson = [
+            english.id: [.movie: [try item("m-psycho", name: "Американский психопат", type: "Movie")]],
+            russian.id: [.movie: [try item("m-aviator", name: "Авиатор", type: "Movie")]],
+            brandon.id: [.movie: [try item("m-eagle", name: "Эдди «Орёл»", type: "Movie")]],
+        ]
+        let decoder = JSONDecoder()
+        let media = MediaSpy()
+        media.detailsByID = [
+            1540621: try decoder.decode(SeerrPersonDetail.self, from: Data(
+                #"{"id":1540621,"name":"Matt Ross","imdbId":"nm5350406"}"#.utf8)),
+            11154: try decoder.decode(SeerrPersonDetail.self, from: Data(
+                #"{"id":11154,"name":"Мэтт Росс","imdbId":"nm0743671","biography":"Ross","alsoKnownAs":["Matthew Ross","Matthew Brandon Ross"]}"#.utf8)),
+            1454290: try decoder.decode(SeerrPersonDetail.self, from: Data(
+                #"{"id":1454290,"name":"Matthew Brandon","imdbId":"nm7141912","biography":"Brandon"}"#.utf8)),
+        ]
+
+        for credit in [english, russian] {
+            let vm = PersonDetailViewModel(itemService: spy, mediaService: media, searchService: SearchSpy(),
+                                           isSeerrConnected: true, userID: "u", serverID: "s", russian: true)
+            await vm.load(tmdbID: nil, jellyfinPersonID: credit.id, name: credit.name)
+            #expect(vm.profile?.name == "Мэтт Росс")
+            #expect(vm.profile?.biography == "Ross")
+            #expect(vm.profile?.jellyfinPersonID == russian.id)
+            #expect(Set(vm.library.movies.map(\.id)) == ["m-aviator", "m-psycho"])
+        }
+
+        let separate = makeViewModel(items: spy, media: media)
+        await separate.load(tmdbID: 1454290, jellyfinPersonID: brandon.id, name: brandon.name)
+        #expect(separate.profile?.biography == "Brandon")
+        #expect(separate.library.movies.map(\.id) == ["m-eagle"])
+    }
+
+    @Test(arguments: [false, true])
+    func copiedRyanReynoldsIMDbKeepsBothPeopleAndTheirFilmographiesSeparate(coldDirectory: Bool) async throws {
+        let spy = PersonLibraryTests.ItemsSpy()
+        let ryan = try item("ryan", name: "Ryan Reynolds", type: "Person", tmdbID: 10859,
+                            imdbID: "nm0005351", birthday: "1976-08-22")
+        let sydney = try item("sydney", name: "Sydney Ryan", type: "Person", tmdbID: 1869299,
+                              imdbID: "nm0005351", birthday: "1976-08-22")
+        spy.details = [ryan.id: ryan, sydney.id: sydney]
+        let directory = PersonDirectory(.init(fetchedAt: .now, people: [ryan, sydney].map(LibraryPerson.init)))
+        if coldDirectory { spy.directoryOnRefresh = directory } else { spy.directory = directory }
+        spy.itemsByPerson = [
+            ryan.id: [.movie: [try item("ryan-work", name: "Главный герой", type: "Movie")]],
+            sydney.id: [.episode: [try item("sydney-work", name: "Sydney's credit", type: "Episode")]],
+        ]
+        let decoder = JSONDecoder()
+        let media = MediaSpy()
+        media.detailsByID = [
+            10859: try decoder.decode(SeerrPersonDetail.self, from: Data(
+                #"{"id":10859,"name":"Райан Рейнольдс","imdbId":"nm0005351","biography":"Reynolds","alsoKnownAs":["Ryan Rodney Reynolds"]}"#.utf8)),
+            1869299: try decoder.decode(SeerrPersonDetail.self, from: Data(
+                #"{"id":1869299,"name":"Sydney Ryan","imdbId":"nm4012139","biography":"Ryan"}"#.utf8)),
+        ]
+
+        let reynolds = makeViewModel(items: spy, media: media)
+        await reynolds.load(tmdbID: nil, jellyfinPersonID: ryan.id, name: ryan.name)
+        #expect(reynolds.profile?.jellyfinPersonID == ryan.id)
+        #expect(reynolds.profile?.biography == "Reynolds")
+        #expect(reynolds.library.movies.map(\.id) == ["ryan-work"])
+        #expect(reynolds.library.episodes.isEmpty)
+
+        let separate = makeViewModel(items: spy, media: media)
+        await separate.load(tmdbID: 1869299, jellyfinPersonID: sydney.id, name: sydney.name)
+        #expect(separate.profile?.jellyfinPersonID == sydney.id)
+        #expect(separate.profile?.biography == "Ryan")
+        #expect(separate.library.movies.isEmpty)
+        #expect(separate.library.episodes.map(\.id) == ["sydney-work"])
+        #expect(separate.filmographyState == .loaded)
     }
 
     /// Nothing from either side is the only case that still deserves the error screen.
@@ -245,6 +371,7 @@ struct PersonDetailViewModelTests {
 
     final class MediaSpy: SeerrMediaServiceProtocol, @unchecked Sendable {
         var detail: SeerrPersonDetail?
+        var detailsByID: [Int: SeerrPersonDetail] = [:]
         var credits: SeerrPersonCredits?
         var throwOnPerson = false
         var throwOnCredits = false
@@ -258,7 +385,7 @@ struct PersonDetailViewModelTests {
         func ratings(mediaType: SeerrMediaType, tmdbID: Int) async throws -> SeerrRatings { throw Boom() }
         func personDetail(tmdbID: Int) async throws -> SeerrPersonDetail {
             if throwOnPerson { throw Boom() }
-            guard let detail else { throw Boom() }
+            guard let detail = detailsByID[tmdbID] ?? detail else { throw Boom() }
             return detail
         }
         func personCredits(tmdbID: Int) async throws -> SeerrPersonCredits {

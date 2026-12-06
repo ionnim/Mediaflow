@@ -542,7 +542,7 @@ struct RememberedProfileCard: View {
 
     @ViewBuilder
     private var card: some View {
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         if presentation == .settingsRow {
             settingsRow
         } else {
@@ -553,11 +553,16 @@ struct RememberedProfileCard: View {
         #endif
     }
 
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     private var settingsRow: some View {
         Button(action: onSelect) {
+            #if os(tvOS)
+            let size: CGFloat = 56
+            #else
+            let size: CGFloat = 44
+            #endif
             HStack(spacing: 12) {
-                ProfileAvatar(name: user.name, url: profileImageURL, diameter: 44, font: .headline,
+                ProfileAvatar(name: user.name, url: profileImageURL, diameter: size, font: .headline,
                               fill: AnyShapeStyle(.primary.opacity(0.10)))
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
@@ -575,10 +580,18 @@ struct RememberedProfileCard: View {
                     .accessibilityHidden(true)
             }
             .padding(.vertical, 7)
+            #if os(tvOS)
+            .padding(.horizontal, 22)
+            .frame(minHeight: 76)
+            #endif
             .foregroundStyle(.primary)
             .contentShape(Rectangle())
         }
+        #if os(tvOS)
+        .buttonStyle(SettingsTileButtonStyle())
+        #else
         .buttonStyle(.plain)
+        #endif
         .accessibilityAddTraits(isCurrent ? .isSelected : [])
         .accessibilityIdentifier("settings.profiles.\(user.id)")
     }

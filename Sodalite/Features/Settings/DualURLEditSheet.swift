@@ -1,4 +1,4 @@
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import SwiftUI
 
 /// Two-slot URL editor shared by Jellyfin server management and Seerr
@@ -29,6 +29,57 @@ struct DualURLEditSheet: View {
     @State private var pendingExternalURL: URL?
 
     var body: some View {
+        content
+        .confirmationDialog(
+            Text("multiServer.urls.unreachable.title", bundle: .main),
+            isPresented: $showUnreachableConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("multiServer.urls.saveAnyway") { commit() }
+            Button("common.cancel", role: .cancel) {}
+        } message: {
+            Text("multiServer.urls.unreachable.message \(unreachableHosts.joined(separator: ", "))", bundle: .main)
+        }
+        .onAppear {
+            internalText = initialInternalURL?.absoluteString ?? ""
+            externalText = initialExternalURL?.absoluteString ?? ""
+        }
+        .themedPresentationBackground()
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        #if os(tvOS)
+        TVSettingsPage(title: Text(title), onClose: close) {
+            TVSettingsGroup("multiServer.urls.internal") {
+                TextField(internalPlaceholder, text: $internalText)
+                    .verbatimTextEntry(.url)
+                    .disabled(isValidating)
+                    .padding(22)
+                    .accessibilityIdentifier("tv.settings.urls.internal")
+            }
+            TVSettingsGroup("multiServer.urls.external") {
+                TextField(externalPlaceholder, text: $externalText)
+                    .verbatimTextEntry(.url)
+                    .disabled(isValidating)
+                    .padding(22)
+                    .accessibilityIdentifier("tv.settings.urls.external")
+            }
+            Text("multiServer.urls.footer").font(.caption).foregroundStyle(.secondary).padding(.horizontal, 22)
+            if let validationError {
+                Text(validationError, bundle: .main).foregroundStyle(.red).padding(.horizontal, 22)
+            }
+            if isValidating {
+                ProgressView()
+            } else {
+                Button("common.save") { Task { await validateAndSave() } }
+                    .buttonStyle(.glassProminent)
+                    .tint(.primary)
+                    .accessibilityIdentifier("tv.settings.urls.save")
+            }
+        }
+        .onExitCommand(perform: close)
+        #else
         ThemeNavigationStack {
             MobileSettingsForm(title: title) {
                 Section {
@@ -70,23 +121,15 @@ struct DualURLEditSheet: View {
                 }
             }
             .interactiveDismissDisabled(isValidating)
-            .confirmationDialog(
-                Text("multiServer.urls.unreachable.title", bundle: .main),
-                isPresented: $showUnreachableConfirm,
-                titleVisibility: .visible
-            ) {
-                Button("multiServer.urls.saveAnyway") { commit() }
-                Button("common.cancel", role: .cancel) {}
-            } message: {
-                Text("multiServer.urls.unreachable.message \(unreachableHosts.joined(separator: ", "))", bundle: .main)
-            }
-            .onAppear {
-                internalText = initialInternalURL?.absoluteString ?? ""
-                externalText = initialExternalURL?.absoluteString ?? ""
-            }
         }
-        .themedPresentationBackground()
+        #endif
     }
+
+    #if os(tvOS)
+    private func close() {
+        if !isValidating { dismiss() }
+    }
+    #endif
 
     private func validateAndSave() async {
         validationError = nil

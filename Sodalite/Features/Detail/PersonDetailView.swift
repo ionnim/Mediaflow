@@ -716,23 +716,7 @@ private struct PersonBiographySheet: View {
     var body: some View {
         let inset = LayoutMetrics.current(hSizeClass).rowInset
         VStack(spacing: 0) {
-            Text("person.biography")
-                .font(.headline)
-                .accessibilityAddTraits(.isHeader)
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .padding(.horizontal, 52)
-                .overlay(alignment: .trailing) {
-                    Button { dismiss() } label: {
-                        Image(systemName: "xmark")
-                            .font(.headline)
-                            .frame(width: 44, height: 44)
-                            .glassEffect(.regular.interactive(), in: .circle)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(Text("common.close"))
-                }
-                .padding(.horizontal, inset)
-                .padding(.top, 16)
+            DetailSheetHeader(title: "person.biography", onClose: { dismiss() })
 
             ScrollView {
                 Text(verbatim: biography)
@@ -747,7 +731,7 @@ private struct PersonBiographySheet: View {
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
-        .presentationBackground(.ultraThinMaterial)
+        .presentationBackground(Material.detailSheet)
     }
 }
 #endif

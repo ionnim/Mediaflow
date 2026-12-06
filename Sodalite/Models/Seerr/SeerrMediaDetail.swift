@@ -196,6 +196,24 @@ struct SeerrReleases: Codable, Sendable, Equatable {
         let releases = results?.first { $0.iso31661 == region }?.releaseDates ?? []
         return releases.compactMap { $0.type == distribution.rawValue ? $0.releaseDate : nil }
     }
+
+    nonisolated var earliestDownloadRelease: Date? {
+        (results ?? []).lazy
+            .flatMap { $0.releaseDates ?? [] }
+            .compactMap { release -> Date? in
+                guard release.type == Distribution.digital.rawValue
+                        || release.type == Distribution.physical.rawValue,
+                      let raw = release.releaseDate
+                else { return nil }
+                if raw.count == 10 {
+                    let format = Date.ISO8601FormatStyle().year().month().day()
+                    guard let day = try? format.parse(raw), format.format(day) == raw else { return nil }
+                    return day
+                }
+                return ISODateParser.parse(raw)
+            }
+            .min()
+    }
 }
 
 /// Rotten Tomatoes rating from `/movie/{id}/ratings` (or `/tv/...`); `criticsScore` is the Tomatometer (0-100), fresh/rotten splits at 60 (matches Jellyfin badge). The endpoint also returns criticsRating/audienceScore/audienceRating/url, which are intentionally not decoded since only the Tomatometer is surfaced.

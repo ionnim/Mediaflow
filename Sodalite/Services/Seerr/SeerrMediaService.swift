@@ -19,6 +19,31 @@ protocol SeerrMediaServiceProtocol: Sendable {
     func removeSeriesFromSonarr(tmdbID: Int) async throws -> Bool
 }
 
+extension SeerrMediaServiceProtocol {
+    func details(forRequest media: SeerrMedia) async throws -> SeerrMedia {
+        switch media.mediaType {
+        case .movie:
+            let detail = try await movieDetail(tmdbID: media.id)
+            return SeerrMedia(
+                id: detail.id, mediaType: .movie, title: detail.title, name: nil,
+                originalTitle: detail.originalTitle, originalName: nil, overview: detail.overview,
+                posterPath: detail.posterPath, backdropPath: detail.backdropPath, releaseDate: detail.releaseDate,
+                firstAirDate: nil, voteAverage: detail.voteAverage, mediaInfo: detail.mediaInfo ?? media.mediaInfo
+            )
+        case .tv:
+            let detail = try await tvDetail(tmdbID: media.id)
+            return SeerrMedia(
+                id: detail.id, mediaType: .tv, title: nil, name: detail.name,
+                originalTitle: nil, originalName: detail.originalName, overview: detail.overview,
+                posterPath: detail.posterPath, backdropPath: detail.backdropPath, releaseDate: nil,
+                firstAirDate: detail.firstAirDate, voteAverage: detail.voteAverage, mediaInfo: detail.mediaInfo ?? media.mediaInfo
+            )
+        case .person, .unknown:
+            return media
+        }
+    }
+}
+
 @MainActor
 final class SeerrMediaService: SeerrMediaServiceProtocol {
     private let client: SeerrClient

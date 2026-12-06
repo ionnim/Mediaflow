@@ -28,7 +28,9 @@ struct SeerrRequestDraftTests {
         activeDirectory: String? = "/tv",
         languageProfileID: Int? = 9,
         profileIDs: [Int] = [7, 8],
-        rootFolders: [String] = ["/tv", "/tv-4k"]
+        rootFolders: [String] = ["/tv", "/tv-4k"],
+        tags: [SeerrTag] = [.init(id: 1, label: "kids"), .init(id: 2, label: "german")],
+        activeTags: [Int]? = nil
     ) -> SeerrServiceDetails {
         SeerrServiceDetails(
             server: SeerrServiceServer(
@@ -38,13 +40,20 @@ struct SeerrRequestDraftTests {
                 is4k: false,
                 activeProfileId: activeProfileID,
                 activeDirectory: activeDirectory,
-                activeLanguageProfileId: languageProfileID
+                activeLanguageProfileId: languageProfileID,
+                activeTags: activeTags
             ),
             profiles: profileIDs.map { SeerrQualityProfile(id: $0, name: "P\($0)") },
             rootFolders: rootFolders.enumerated().map { SeerrRootFolder(id: $0.offset, path: $0.element, freeSpace: nil) },
             languageProfiles: nil,
-            tags: [SeerrTag(id: 1, label: "kids"), SeerrTag(id: 2, label: "german")]
+            tags: tags
         )
+    }
+
+    private func user(permissions: Int) throws -> SeerrUser {
+        try JSONDecoder().decode(SeerrUser.self, from: Data(
+            #"{ "id": 17, "username": "viewer", "displayName": "Movie Viewer", "permissions": \#(permissions) }"#.utf8
+        ))
     }
 
     private final class CreateSpy: SeerrRequestServiceProtocol, @unchecked Sendable {
@@ -106,10 +115,25 @@ struct SeerrRequestDraftTests {
 
     // MARK: - What may be submitted
 
-    @Test func aMovieNeedsNoSelection() {
-        let draft = SeerrRequestDraft(mediaType: .movie, tmdbID: 42)
+    @Test func aReleasedMovieNeedsNoSelection() {
+        let draft = SeerrRequestDraft(mediaType: .movie, tmdbID: 42, movieReleaseDate: .distantPast)
         #expect(draft.canSubmit)
         #expect(draft.seasonsPayload == nil)
+    }
+
+    @Test(arguments: [nil, Date.distantFuture])
+    func aMovieWithoutAnArrivedReleaseNeverPosts(_ date: Date?) async {
+        let draft = SeerrRequestDraft(mediaType: .movie, tmdbID: 42, movieReleaseDate: date)
+        let spy = CreateSpy()
+
+        #expect(!draft.canSubmit)
+        #expect(draft.movieReleaseBlock == .movieNotReleased(date))
+        #expect(await draft.submit(service: spy) == false)
+        #expect(draft.error != nil)
+        await #expect(throws: SeerrRequestError.movieNotReleased(date)) {
+            try await draft.send(using: spy)
+        }
+        #expect(spy.calls.isEmpty)
     }
 
     @Test func aSeriesWithNoSeasonPickedCannotBeSubmitted() {
@@ -200,8 +224,9 @@ struct SeerrRequestDraftTests {
 
     // MARK: - Submitting
 
-    @Test func submitSendsTheResolvedServerAndOptions() async {
+    @Test func submitSendsTheResolvedServerAndOptionsForAnAdmin() async throws {
         let draft = SeerrRequestDraft(mediaType: .tv, tmdbID: 42)
+        draft.options.setRequester(try user(permissions: SeerrPermissions.admin.rawValue))
         draft.options.details = details()
         draft.options.profileID = 8
         draft.options.rootFolder = "/tv-4k"
@@ -225,6 +250,89 @@ struct SeerrRequestDraftTests {
         #expect(call.rootFolder == "/tv-4k")
         #expect(call.languageProfileID == nil)
         #expect(call.tags == [1, 2])
+    }
+
+    @Test(arguments: [false, true])
+    func nonAdminsSendTheirPreselectedTagAndNoFolder(_ managesRequests: Bool) async throws {
+        let config = taggedConfig([])
+        config.sonarrDetailsToReturn = details(tags: [
+            .init(id: 1, label: "quality"),
+            .init(id: 12, label: "viewer"),
+            .init(id: 13, label: "170-another-viewer"),
+            .init(id: 14, label: "17-viewer")
+        ], activeTags: [1])
+        let draft = SeerrRequestDraft(mediaType: .tv, tmdbID: 42)
+        let permissions: SeerrPermissions = managesRequests ? .manageRequests : .request
+        draft.options.setRequester(try user(permissions: permissions.rawValue))
+        await draft.options.load(service: config, mediaType: .tv)
+        draft.options.rootFolder = "/tv-4k"
+        draft.toggle(1)
+
+        #expect(!draft.options.canChooseRootFolder)
+        #expect(draft.options.tagIDs == [1, 14])
+        let spy = CreateSpy()
+        #expect(await draft.submit(service: spy))
+        let call = try #require(spy.calls.first)
+        #expect(call.rootFolder == nil)
+        #expect(call.tags == [1, 14])
+    }
+
+    @Test func anAdministratorSendsTheirPreselectedTagAndCanChooseAFolder() async throws {
+        let config = taggedConfig([1])
+        config.sonarrDetailsToReturn = details(tags: [
+            .init(id: 1, label: "quality"),
+            .init(id: 14, label: "media-viewer")
+        ])
+        var requester = try user(permissions: SeerrPermissions.admin.rawValue)
+        requester.jellyfinUsername = "Media-Viewer"
+        let draft = SeerrRequestDraft(mediaType: .tv, tmdbID: 42)
+        draft.options.setRequester(requester)
+        await draft.options.load(service: config, mediaType: .tv)
+        draft.options.rootFolder = "/tv-4k"
+        draft.toggle(1)
+
+        #expect(draft.options.canChooseRootFolder)
+        #expect(draft.options.tagIDs == [1, 14])
+        let spy = CreateSpy()
+        #expect(await draft.submit(service: spy))
+        let call = try #require(spy.calls.first)
+        #expect(call.rootFolder == "/tv-4k")
+        #expect(call.tags == [1, 14])
+    }
+
+    @Test func aRefreshedAccountFillsInItsTagAndKeepsManualSelection() async throws {
+        let config = taggedConfig([1])
+        config.sonarrDetailsToReturn = details(tags: [
+            .init(id: 1, label: "quality"),
+            .init(id: 14, label: "media-viewer")
+        ])
+        var requester = try user(permissions: SeerrPermissions.request.rawValue)
+        let options = await resolvedOptions(config)
+        options.setRequester(requester)
+        #expect(options.isRequesterTagMissing)
+        #expect(options.tagIDs == [1])
+
+        requester.jellyfinUsername = "media-viewer"
+        options.setRequester(requester)
+        #expect(!options.isRequesterTagMissing)
+        #expect(options.tagIDs == [1, 14])
+
+        options.tagIDs.remove(14)
+        requester = try user(permissions: SeerrPermissions.admin.rawValue)
+        requester.jellyfinUsername = "media-viewer"
+        options.setRequester(requester)
+        #expect(options.canChooseRootFolder)
+        #expect(options.tagIDs == [1])
+    }
+
+    @Test func theAccountTagMatchesLegacyLabelsAndAnExactManualName() throws {
+        let requester = try user(permissions: 32)
+        let legacy = SeerrTag(id: 2, label: "17 - previous display name")
+        let manual = SeerrTag(id: 3, label: "VIEWER")
+        let other = SeerrTag(id: 4, label: "170-viewer")
+        #expect(SeerrRequestDefaults.requesterTag(for: requester, in: [other, manual, legacy]) == legacy)
+        #expect(SeerrRequestDefaults.requesterTag(for: requester, in: [other, manual]) == manual)
+        #expect(SeerrRequestDefaults.requesterTag(for: requester, in: [other]) == nil)
     }
 
     // MARK: - Routing left to Seerr (audit 2026-09-25 CL-2)
@@ -344,7 +452,7 @@ struct SeerrRequestDraftTests {
 
     /// Older Jellyseerr has no tags field, so "no tags" has to be absent, not an empty array.
     @Test func noTagsMeansNoTagsField() async {
-        let draft = SeerrRequestDraft(mediaType: .movie, tmdbID: 7)
+        let draft = SeerrRequestDraft(mediaType: .movie, tmdbID: 7, movieReleaseDate: .distantPast)
         draft.options.details = details()
         let spy = CreateSpy()
         _ = await draft.submit(service: spy)

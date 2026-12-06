@@ -5,6 +5,10 @@ struct SettingsToggleRow: View {
     let title: LocalizedStringKey
     let subtitle: LocalizedStringKey
     @Binding var value: Bool
+    #if os(tvOS)
+    @Environment(\.usesGroupedTVSettingsTiles) private var usesGroupedTVSettingsTiles
+    @Environment(\.settingsValueScope) private var valueScope
+    #endif
     var labels: (Bool) -> String = { on in
         on ? String(localized: "settings.playback.on", defaultValue: "On")
            : String(localized: "settings.playback.off", defaultValue: "Off")
@@ -23,10 +27,32 @@ struct SettingsToggleRow: View {
             }
             .mobileSettingsSwitch()
         }
+        #elseif os(tvOS)
+        if usesGroupedTVSettingsTiles {
+            Toggle(isOn: $value) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(title).fixedSize(horizontal: false, vertical: true)
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if valueScope == .device { DeviceScopeMark() }
+                }
+            }
+            .toggleStyle(TVSettingsSwitchStyle())
+            .accessibilityLabel(Text(title))
+            .accessibilityHint(Text(subtitle))
+        } else {
+            stepper
+        }
         #else
+        stepper
+        #endif
+    }
+
+    private var stepper: some View {
         ValuePickerRow(icon: icon, title: title, subtitle: subtitle,
                        options: [false, true], selection: $value, label: labels)
-        #endif
     }
 }
 
@@ -85,6 +111,7 @@ struct ValuePickerRow<Value: Hashable>: View {
 
     #if os(tvOS)
     @State private var focusAcquiredAt: Date?
+    @Environment(\.usesGroupedTVSettingsTiles) private var usesGroupedTVSettingsTiles
     #elseif os(iOS)
     @Environment(\.usesGroupedSettingsControls) private var usesGroupedSettingsControls
     #endif
@@ -94,7 +121,13 @@ struct ValuePickerRow<Value: Hashable>: View {
         // A Button, not `stableTap`: the system routes Select to the focused button's action, while
         // SwiftUI's long-press gesture only saw about one press in five on this row (measured on
         // Wohnzimmer, 2026-10-21: 11 of 11 presses reached the window, a handful the gesture).
-        Button(action: selectPressed) { surface }
+        Button(action: selectPressed) {
+            if usesGroupedTVSettingsTiles {
+                groupedSurface
+            } else {
+                surface
+            }
+        }
             .buttonStyle(ValuePickerRowButtonStyle())
             .focused($focused)
             .onChange(of: focused) { _, isFocused in
@@ -159,6 +192,26 @@ struct ValuePickerRow<Value: Hashable>: View {
     }
 
     #if os(tvOS)
+    private var groupedSurface: some View {
+        HStack(spacing: 24) {
+            labelView.frame(maxWidth: .infinity, alignment: .leading)
+            Text(verbatim: label(selection))
+                .multilineTextAlignment(.trailing)
+                .foregroundStyle(.primary)
+                .contentTransition(.opacity)
+            Image(systemName: "chevron.up.chevron.down")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+        }
+        .padding(.horizontal, 22)
+        .padding(.vertical, 16)
+        .background(focused ? Color.primary.opacity(0.13) : Color.clear, in: .rect(cornerRadius: 16))
+        .focusStroke(cornerRadius: 16, isFocused: focused)
+        .focusResponse(.row, isFocused: focused)
+        .accessibilityElement(children: .combine)
+    }
+
     /// Select flips a two-option row and opens the list of a longer one. Dropped while focus is
     /// younger than `StableTapModifier.stableFocusWindow`, the same drift guard every other row has.
     private func selectPressed() {

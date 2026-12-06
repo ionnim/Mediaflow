@@ -227,7 +227,7 @@ struct CatalogDiscoverView: View {
                                   vertical: metrics.rowVerticalPadding) {
                         LazyHStack(spacing: metrics.itemSpacing) {
                             ForEach(items, id: \.stableKey) { media in
-                                TVCatalogSavedCard(media: media, viewModel: viewModel, onSelect: onSelect)
+                                SeerrSavedCard(media: media, viewModel: viewModel, onSelect: onSelect)
                             }
                         }
                     }
@@ -615,7 +615,10 @@ private struct TVCatalogCarousel: View {
     }
 }
 
-struct TVCatalogWatchlist: View {
+#endif
+
+#if os(tvOS) || os(macOS)
+struct CatalogWatchlistPage: View {
     let viewModel: CatalogViewModel
 
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -634,7 +637,7 @@ struct TVCatalogWatchlist: View {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: metrics.posterSize.width),
                                                   spacing: metrics.gridSpacing)], spacing: metrics.gridSpacing) {
                         ForEach(viewModel.watchlist, id: \.stableKey) { media in
-                            TVCatalogSavedCard(media: media, viewModel: viewModel, onSelect: { selectedMedia = $0 })
+                            SeerrSavedCard(media: media, viewModel: viewModel, onSelect: { selectedMedia = $0 })
                         }
                     }
                     .padding(.horizontal, metrics.gridInset)
@@ -657,14 +660,18 @@ struct TVCatalogWatchlist: View {
             }
         }
         .detailCover(item: $selectedMedia) { media in
+            #if os(tvOS)
             CatalogDetailView(media: media, opensLibraryDetail: true)
+            #else
+            CatalogDetailView(media: media)
+            #endif
         }
-        .televisionWatchlistAlert(viewModel, isActive: selectedMedia == nil)
+        .seerrWatchlistAlert(viewModel, isActive: selectedMedia == nil)
     }
 }
 
 extension View {
-    func televisionWatchlistAlert(_ viewModel: CatalogViewModel, isActive: Bool) -> some View {
+    func seerrWatchlistAlert(_ viewModel: CatalogViewModel, isActive: Bool) -> some View {
         alert("catalog.mobile.watchlist", isPresented: Binding(
             get: { isActive && viewModel.watchlistChangeError != nil },
             set: { if !$0 { viewModel.watchlistChangeError = nil } }
@@ -676,7 +683,7 @@ extension View {
     }
 }
 
-private struct TVCatalogSavedCard: View {
+private struct SeerrSavedCard: View {
     let media: SeerrMedia
     let viewModel: CatalogViewModel
     let onSelect: (SeerrMedia) -> Void

@@ -48,6 +48,9 @@ struct TabVisibilitySettingsView: View {
         .hidesShellTabBar()
         // Suppress the floating tvOS nav-title; the inline header below is the screen's own.
         .hidesNavigationBarChrome()
+        #if os(tvOS)
+        .onExitCommandIfEnabled(moving != nil) { moving = nil }
+        #endif
         .onAppear {
             if draftProfile != dependencies.activeProfileKey {
                 draftProfile = dependencies.activeProfileKey
@@ -93,14 +96,10 @@ struct TabVisibilitySettingsView: View {
                 }
             }
         }
-        #else
-        ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
-                header
-
-                #if os(tvOS)
-                sectionHeader("settings.tabs.section.navigation")
-
+        #elseif os(tvOS)
+        let lists = arrangedTabs
+        TVSettingsPage(title: Text("settings.tabs.title")) {
+            TVSettingsGroup("settings.tabs.section.navigation") {
                 ValuePickerRow(
                     icon: "sidebar.leading",
                     title: "settings.tabs.navigation.title",
@@ -109,8 +108,40 @@ struct TabVisibilitySettingsView: View {
                     selection: navigationStyleBinding,
                     label: \.title
                 )
-                .padding(.bottom, 8)
-                #endif
+                .accessibilityIdentifier("tv.settings.tabs.navigationStyle")
+            }
+            Button("home.customize.resetDefaults", systemImage: "arrow.counterclockwise", action: restoreDefaultOrder)
+                .buttonStyle(.glass)
+                .tint(.primary)
+                .foregroundStyle(.primary)
+                .accessibilityIdentifier("tv.settings.tabs.resetOrder")
+            TVSettingsGroup("settings.tabs.section.visibility", separatorLeading: 72) {
+                ForEach(lists.shown, id: \.self) { tvTabRow($0, isShown: true) }
+                if lists.shown.isEmpty {
+                    Text("settings.tv.tabs.allHidden")
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(22)
+                }
+            }
+            Text(moving == nil ? "settings.tabs.order.description" : "home.customize.moveTip")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 22)
+            if !lists.hidden.isEmpty {
+                TVSettingsGroup("home.customize.inactive", separatorLeading: 72) {
+                    ForEach(lists.hidden, id: \.self) { tvTabRow($0, isShown: false) }
+                }
+            }
+            Text("settings.tabs.footer")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 22)
+        }
+        #else
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                header
 
                 tabsHeader
 
@@ -286,6 +317,63 @@ struct TabVisibilitySettingsView: View {
             pins += appearance.pinnedLibraryTabs.filter { pinned.contains($0.originKey) && !listed.contains($0.originKey) }
         }
         appearance.setPinnedLibraryTabs(pins)
+    }
+    #endif
+
+    #if os(tvOS)
+    private func tvTabRow(_ tab: ShellTab, isShown: Bool) -> some View {
+        let key = TabOrder.key(for: tab) ?? tab.accessibilityIdentifier
+        let isMoving = moving == key
+        return HStack(spacing: 16) {
+            if isShown {
+                Button { handleTap(tab) } label: {
+                    tvTabLabel(tab, trailing: isMoving ? "arrow.up.arrow.down" : "line.3.horizontal")
+                        .background(.primary.opacity(isMoving ? 0.1 : 0), in: .rect(cornerRadius: 16))
+                }
+                .buttonStyle(SettingsTileButtonStyle())
+                .accessibilityIdentifier("tv.settings.tabs.move.\(key)")
+                .accessibilityValue(isMoving ? Text("home.customize.moving") : Text(""))
+            } else {
+                tvTabLabel(tab, trailing: nil)
+                    .accessibilityHidden(true)
+            }
+
+            Toggle(isOn: Binding(get: { isShown }, set: { shown in
+                if shown != isShown { toggle(tab) }
+            })) {
+                tab.title
+            }
+            .toggleStyle(TVSettingsSwitchStyle(showsLabel: false))
+            .accessibilityLabel(tab.title)
+            .accessibilityIdentifier("tv.settings.tabs.show.\(key)")
+            .padding(.trailing, 22)
+        }
+        .focusSection()
+    }
+
+    private func tvTabLabel(_ tab: ShellTab, trailing: String?) -> some View {
+        HStack(spacing: 16) {
+            Image(systemName: tab.systemImage)
+                .font(.body.weight(.medium))
+                .frame(width: 34)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                tab.title
+                Text(subtitleKey(for: tab))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            if let trailing {
+                Image(systemName: trailing)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+        }
+        .padding(.horizontal, 22)
+        .padding(.vertical, 16)
+        .contentShape(Rectangle())
     }
     #endif
 

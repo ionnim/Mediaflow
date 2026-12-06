@@ -199,8 +199,8 @@ struct VersionPickerSheet: View {
         .padding(isCompact ? 24 : 80)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         // tvOS gets its card from the menu cover; a second material here would stack two.
-        #if os(iOS)
-        .background(.thinMaterial)
+        #if !os(tvOS)
+        .presentationBackground(Material.detailSheet)
         #endif
         .onAppear { focusedID = selectedKey ?? groups.first?.rows.first?.id }
         #if os(iOS)

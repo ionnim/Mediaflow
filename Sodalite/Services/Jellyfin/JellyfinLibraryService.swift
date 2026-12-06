@@ -64,6 +64,76 @@ final class JellyfinLibraryService: JellyfinLibraryServiceProtocol {
         self.client = client
     }
 
+    #if os(iOS) || os(tvOS)
+    private struct AssistantVectorCache {
+        let profile: ProfileKey
+        let token: String
+        let base: URL?
+        let revision: String
+        let id: UUID
+        let covered: Set<String>
+        let vectors: [String: [Float]]
+    }
+    private var assistantVectors: AssistantVectorCache?
+
+    func assistantIndex(for profile: ProfileKey, vectors: Bool) async throws -> MobileAssistantServerIndex? {
+        guard let token = client.accessToken else { throw APIError.unauthorized(message: nil) }
+        let base = client.baseURL
+        let live = { self.client.accessToken == token && self.client.baseURL == base
+            && (self.client.sessionIsStillCurrent?() ?? true) }
+        guard try await client.mediaflowFeatures(viewerID: profile.userID, token: token, isCurrent: live)
+            .contains("index") else { return nil }
+        if let old = assistantVectors, old.profile != profile || old.token != token || old.base != base {
+            assistantVectors = nil
+        }
+        let cached = vectors ? assistantVectors : nil
+        for attempt in 0...1 {
+            var result = MobileAssistantServerIndex()
+            var after: String?
+            do {
+                repeat {
+                    try Task.checkCancellation()
+                    // Revalidate membership and profile state even when the previous generation is in memory.
+                    let tryReuse = cached != nil && (result.revision == nil || result.revision == cached?.revision)
+                    let path = MobileAssistantServerIndex.Endpoint(revision: result.revision, after: after, vectors: vectors && !tryReuse)
+                    var page = try await client.request(endpoint: path, responseType: MobileAssistantServerIndex.Page.self,
+                                                        sessionIsCurrent: live)
+                    guard live() else { throw CancellationError() }
+                    guard page.compatible else { return nil }
+                    var reusable: [String: [Float]] = [:]
+                    if tryReuse, let cached {
+                        if cached.revision == page.revision && page.rows.allSatisfy({ cached.covered.contains($0.item.id) }) {
+                            reusable = cached.vectors
+                        } else {
+                            // New permissions can expose titles within an otherwise unchanged generation.
+                            let full = MobileAssistantServerIndex.Endpoint(revision: page.revision, after: after, vectors: true)
+                            page = try await client.request(endpoint: full, responseType: MobileAssistantServerIndex.Page.self,
+                                                            sessionIsCurrent: live)
+                            guard live() else { throw CancellationError() }
+                        }
+                    }
+                    try result.append(page, profile: profile, after: after, reusable: reusable)
+                    after = page.next
+                } while after != nil
+                if vectors, let revision = result.revision {
+                    let covered = Set(result.items.map(\.id))
+                    if let cached, cached.revision == revision && cached.covered == covered { result.id = cached.id }
+                    assistantVectors = .init(profile: profile, token: token, base: base, revision: revision,
+                                             id: result.id, covered: covered, vectors: result.vectors)
+                }
+                return result
+            } catch APIError.httpError(statusCode: 409, data: _) where attempt == 0 {
+                continue
+            } catch APIError.httpError(statusCode: 503, data: _) {
+                return nil // The first complete generation is still being prepared.
+            } catch APIError.httpError(statusCode: 409, data: _) {
+                return nil // The library changed during both attempts.
+            }
+        }
+        return nil
+    }
+    #endif
+
     func getLibraries(userID: String) async throws -> [JellyfinLibrary] {
         let response: JellyfinItemsResponse = try await client.request(
             endpoint: JellyfinEndpoint.userViews(userID: userID),

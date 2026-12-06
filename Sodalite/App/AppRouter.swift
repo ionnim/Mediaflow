@@ -77,6 +77,10 @@ struct AppRouter: View {
     /// Set by the first foreground run, so the launch run after the restore does not repeat it.
     @State private var didRunForegroundWork = false
 
+    #if os(iOS) || os(tvOS)
+    @State private var watchlistRequestImport: Task<Void, Never>?
+    #endif
+
     /// False while something is presented above the router and hosts the PIN cover itself: the
     /// profile picker here, or a `parentalGateHost()` surface such as the iOS Settings sheet.
     private var routerOwnsTheGate: Bool {
@@ -192,10 +196,18 @@ struct AppRouter: View {
             }
         }
         .myRequestsPresentation(profileLocked: profileLocked)
+        #if os(iOS) || os(tvOS)
+        .onChange(of: dependencies.watchlistRequestAccount, initial: true) { _, account in
+            refreshWatchlistRequests(for: account)
+        }
+        #endif
         .onReceive(NotificationCenter.default.publisher(for: .seerrPendingRequestsShouldRefresh)) { _ in
             Task { await refreshPending() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .seerrRequestsDidChange)) { _ in
+            #if os(iOS) || os(tvOS)
+            refreshWatchlistRequests(for: dependencies.watchlistRequestAccount)
+            #endif
             Task { await refreshPending() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .cloudSyncDidApplyChanges)) { _ in
@@ -561,6 +573,11 @@ struct AppRouter: View {
     /// A `.task(id: scenePhase)` re-ran all of it on every player dismissal and stayed silent for a
     /// foreground with the player up (SHELL-204).
     private func runForegroundWork() {
+        #if os(iOS) || os(tvOS)
+        if didRunForegroundWork {
+            refreshWatchlistRequests(for: dependencies.watchlistRequestAccount)
+        }
+        #endif
         didRunForegroundWork = true
         Task { @MainActor in
             #if os(iOS)
@@ -574,6 +591,15 @@ struct AppRouter: View {
             #endif
         }
     }
+
+    #if os(iOS) || os(tvOS)
+    private func refreshWatchlistRequests(for account: WatchlistRequestAccount?) {
+        watchlistRequestImport?.cancel()
+        watchlistRequestImport = account.map { account in
+            Task { await dependencies.refreshWatchlistRequests(for: account) }
+        }
+    }
+    #endif
 
     private func restoreSession() async {
         appState.isLoading = true

@@ -18,7 +18,8 @@ struct PlayerThemeBoundaryTests {
     @Test func theHostingBoundaryReinjectsTheTheme() throws {
         let source = try sourceFile("Sodalite/Player/PlayerHostController.swift")
 
-        #expect(source.contains("UIHostingController(rootView: overlay)"))
+        #expect(source.contains("let themedOverlay = overlay"))
+        #expect(source.contains("UIHostingController(rootView: themedOverlay)"))
         #expect(source.contains(#".environment(\.appearanceTheme, theme)"#))
     }
 

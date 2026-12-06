@@ -55,13 +55,15 @@ struct LibraryChannelPlaybackTests {
     @Test func watermarkStaysInsideTheVisiblePictureAndSafeEdges() {
         #if os(tvOS)
         let platformScale: CGFloat = 2.5
+        let displayScale: CGFloat = 0.85
         #else
         let platformScale: CGFloat = 1
+        let displayScale: CGFloat = 1
         #endif
         let video = CGSize(width: 1920, height: 1080)
         let portrait = CGSize(width: 400, height: 800)
         let fit = LibraryChannelWatermark.logoFrame(videoSize: video, in: portrait, fillsSurface: false)
-        #expect(abs(fit.width - 15.2 * platformScale) < 0.001)
+        #expect(abs(fit.width - 15.2 * platformScale * displayScale) < 0.001)
         #expect(abs(fit.minY - ((portrait.height - 225) / 2 + 16)) < 0.001)
         #expect(fit.maxY < (portrait.height + 225) / 2)
         #expect(abs(fit.maxX - (portrait.width - 16)) < 0.001)
@@ -74,7 +76,7 @@ struct LibraryChannelPlaybackTests {
         let fourByThree = CGSize(width: 4, height: 3)
         let pillarboxed = LibraryChannelWatermark.logoFrame(videoSize: fourByThree,
                                                               in: video, fillsSurface: false)
-        #expect(abs(pillarboxed.width - 36.8 * platformScale) < 0.001)
+        #expect(abs(pillarboxed.width - 36.8 * platformScale * displayScale) < 0.001)
         #expect(abs(pillarboxed.maxX - (video.width - 240 - 32)) < 0.001)
 
         let nickelodeon = LibraryChannelWatermark.logoFrame(videoSize: fourByThree, in: video,
@@ -85,8 +87,8 @@ struct LibraryChannelPlaybackTests {
 
         let small = LibraryChannelWatermark.logoFrame(videoSize: video, in: CGSize(width: 110, height: 60),
                                                          fillsSurface: false, isNickelodeon: true)
-        #expect(abs(small.width - 28) < 0.001)
-        #expect(abs(small.maxY - 44) < 0.001)
+        #expect(abs(small.width - 28 * displayScale) < 0.001)
+        #expect(abs(small.minY - 16) < 0.001)
         #expect(LibraryChannelWatermark.logoFrame(videoSize: video, in: .zero, fillsSurface: false).isEmpty)
     }
 
@@ -97,14 +99,18 @@ struct LibraryChannelPlaybackTests {
         let anchor = Date().addingTimeInterval(-1.5)
         let vm = try makePlayer([video("A"), video("B")], anchor: anchor, service: service)
         defer { vm.stopPlayback() }
+        let requestedAt = Date()
         vm.beginPlayback()
         try await wait { vm.item.id == "A" && vm.hasStartedPlaying && vm.playbackTime > 1 }
-        #expect(abs(vm.playbackTime - Date().timeIntervalSince(anchor)) < 1.5)
         try await wait { service.startedReports.count == 1 }
         let openingReport = try #require(service.startedReports.first)
         #expect(openingReport.itemId == nil)
         #expect(openingReport.sessionItem?.id == "A")
-        #expect(openingReport.positionTicks >= 15_000_000)
+        // The channel selects its start before the player buffers, including on an AirPlay route.
+        let start = openingReport.positionTicks.ticksToSeconds
+        let requestedPosition = requestedAt.timeIntervalSince(anchor)
+        #expect((requestedPosition - 0.001...requestedPosition + 1.5).contains(start))
+        #expect(vm.playbackTime + 0.3 >= start)
         #expect(!openingReport.canSeek)
         let encoded = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(openingReport)) as? [String: Any])
         #expect(encoded["ItemId"] == nil)
@@ -168,17 +174,25 @@ struct LibraryChannelPlaybackTests {
         let clip = try fixture()
         service.streamURLs = ["A": clip, "B": clip]
         let anchor = Date()
-        let vm = try makePlayer([video("A", seconds: 3), video("B")], anchor: anchor, service: service)
+        let vm = try makePlayer([video("A"), video("B")], anchor: anchor, service: service)
         defer { vm.stopPlayback() }
         vm.beginPlayback()
-        try await wait { vm.hasStartedPlaying && vm.playbackTime > 0 }
+        try await wait { vm.item.id == "A" && vm.hasStartedPlaying && vm.playbackTime > 0 }
+        let nextStart = try #require(vm.libraryChannelProgram?.end)
         #expect(vm.clampedScrubProgress(1) < 0.9)
         vm.togglePlayPause()
         try await wait { vm.isLibraryChannelPaused }
-        try await wait { Date().timeIntervalSince(anchor) >= 4 }
+        try await wait { Date().timeIntervalSince(nextStart) >= 0.75 }
         #expect(vm.item.id == "A" && vm.player.state == .paused)
+        let resumedAt = Date()
         vm.togglePlayPause()
-        try await wait { vm.item.id == "B" && vm.hasStartedPlaying && vm.playbackTime >= 0.8 }
-        #expect(abs(vm.playbackTime - Date().timeIntervalSince(anchor.addingTimeInterval(3))) < 1)
+        try await wait { vm.item.id == "B" && vm.hasStartedPlaying && service.startedReports.last?.sessionItem?.id == "B" }
+        let report = try #require(service.startedReports.last)
+        let start = report.positionTicks.ticksToSeconds
+        let requestedPosition = resumedAt.timeIntervalSince(nextStart)
+        #expect(vm.libraryChannelProgram?.start == nextStart)
+        #expect((requestedPosition - 0.001...requestedPosition + 1.5).contains(start))
+        try await wait { vm.playbackTime + 0.3 >= start }
+        #expect(!vm.isLibraryChannelPaused)
     }
 }

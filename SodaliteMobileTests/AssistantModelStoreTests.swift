@@ -97,6 +97,51 @@ struct AssistantModelStoreTests {
         #expect(restarted.recentSpeed(at: start + .seconds(2)) == nil)
     }
 
+    @Test func liveActivityShowsBytesAndSpeedUntilChecksumValidationFinishes() throws {
+        let now = ContinuousClock.now
+        let progress = AssistantModelDownloadProgress(receivedBytes: 500, bytesPerSecond: 100, sampledAt: now)
+        let download = try #require(AssistantModelStore.activityDisplay(for: [.bonsai: .downloading(progress)],
+                                                                        expectedBytes: { _ in 1_000 }, now: now))
+        #expect(download.title.contains(AssistantModel.bonsai.asset.name))
+        #expect(download.subtitle.contains(assistantModelSize(100)))
+        #expect(download.completed == 500 && download.total == 1_000)
+        #expect(download.completion == nil)
+
+        let validating = try #require(AssistantModelStore.activityDisplay(for: [.bonsai: .verifying, .qwen: .installed],
+                                                                          expectedBytes: { _ in 1_000 }))
+        #expect(validating.completed == 1_980 && validating.total == 2_000)
+        #expect(validating.completion == nil)
+        let installed = try #require(AssistantModelStore.activityDisplay(for: [.bonsai: .installed], expectedBytes: { _ in 1_000 }))
+        #expect(installed.completed == installed.total && installed.completion == .success)
+        let failed = try #require(AssistantModelStore.activityDisplay(for: [.bonsai: .failed(.integrity)], expectedBytes: { _ in 1_000 }))
+        #expect(failed.completion == .failure)
+    }
+
+    @Test func mirrorLeaseBindsToCatalogAndAdmittedServerRoute() throws {
+        let asset = AssistantModel.harrier.asset
+        let key = String(repeating: "a", count: 64)
+        let url = URL(string: "https://assistant.fixture.test/jellyfin/")!
+        let model = AssistantModelLease.Asset(id: "harrier", format: asset.format, version: asset.revision,
+                                              bytes: asset.bytes, sha256: asset.sha256)
+        let lease = AssistantModelLease(schemaVersion: 1, model: model, key: key)
+        let request = try #require(lease.downloadRequest(for: .harrier, at: url))
+        #expect(request.url?.path == "/jellyfin/Mediaflow/v1/models/harrier/file")
+        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer " + key)
+        #expect(lease.downloadRequest(for: .qwen, at: url) == nil)
+        #expect(AssistantModelLease(schemaVersion: 2, model: model, key: key).downloadRequest(for: .harrier, at: url) == nil)
+    }
+
+    @Test func unavailableMirrorRetriesTheVerifiedCatalogDownload() async throws {
+        let fixture = try Fixture(models: [.harrier])
+        defer { fixture.cleanUp() }
+        let store = fixture.store()
+        var mirror = URLRequest(url: URL(string: "https://assistant.fixture.test/missing")!)
+        mirror.setValue("Bearer fixture", forHTTPHeaderField: "Authorization")
+        store.download(.harrier, mirror: mirror, scope: "fixture")
+        await wait(for: .installed, model: .harrier, store: store)
+        #expect(store.selectedIndex == nil)
+    }
+
     @Test func catalogIncludesExactRequestedVariants() {
         let models = AssistantModel.allCases
         #expect(models.count == 9)
@@ -184,7 +229,7 @@ private nonisolated final class AssistantFixtureProtocol: URLProtocol, @unchecke
 
     override func startLoading() {
         guard let url = request.url, url.lastPathComponent != "waiting",
-              let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+              let response = HTTPURLResponse(url: url, statusCode: url.lastPathComponent == "missing" ? 404 : 200, httpVersion: "HTTP/1.1",
                                             headerFields: ["Content-Length": String(Self.contents.count)]) else {
             return
         }

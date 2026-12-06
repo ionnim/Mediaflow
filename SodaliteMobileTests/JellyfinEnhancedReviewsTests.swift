@@ -375,6 +375,39 @@ struct JellyfinEnhancedReviewsTests {
         #expect(transport.requests.count == 1)
     }
 
+    @Test func unknownPluginProtocolUsesTheExistingServices() async throws {
+        let transport = StubHTTPClient([], repliesByPath: [
+            "/jellyfin/Mediaflow/v1/capabilities": #"{"apiVersion":2,"features":{"reviews":true}}"#
+        ])
+        let features = try await makeClient(transport).mediaflowFeatures(viewerID: viewer, token: "fixture-token", isCurrent: { true })
+        #expect(features.isEmpty)
+    }
+
+    @Test func nativeReviewsUseJellyfinIDsAndAtomicRevision() async throws {
+        let id = "00112233445566778899aabbccddeeff"
+        let base = "/jellyfin/Mediaflow/v1"
+        let row = #"{"userId":"00112233445566778899aabbccddeeff","userName":"Fixture","rating":3,"revision":"abc"}"#
+        let transport = StubHTTPClient([], repliesByPath: [
+            base + "/capabilities": #"{"apiVersion":1,"features":["reviews"]}"#,
+            base + "/reviews/items/" + id: "{\"reviews\":[\(row)],\"success\":true}",
+            base + "/reviews/ratings": "{\"ratings\":{\"\(id)\":{\"average\":3,\"count\":1}}}"
+        ])
+        let service = makeService(transport)
+        let item = try JSONDecoder().decode(JellyfinItem.self, from: Data(
+            "{\"Id\":\"\(id)\",\"Name\":\"Fixture\",\"Type\":\"Movie\"}".utf8))
+        let key = try #require(JellyfinEnhancedReviewKey(item))
+        let reviews = try #require(try await service.availableReviews(for: key))
+        let own = try #require(service.ownReview(in: reviews))
+        #expect(try await service.communityScore(for: key) == 6)
+        var draft = JellyfinEnhancedReviewDraft(review: own)
+        draft.score = 7
+        _ = try await service.write(draft, replacing: own, for: key)
+        let last = try #require(transport.requests.last)
+        #expect(last.httpMethod == "PUT")
+        #expect(try jsonBody(last)["expectedRevision"] as? String == "abc")
+        #expect(transport.discoveryCount == 1)
+    }
+
     private func key(_ type: String, id: String? = "603") throws -> JellyfinEnhancedReviewKey? {
         var item: [String: Any] = ["Id": "fixture-item", "Name": "Fixture", "Type": type]
         if let id { item["ProviderIds"] = ["Tmdb": id] }
@@ -409,6 +442,7 @@ struct JellyfinEnhancedReviewsTests {
         private let replies: [String]
         private let statusCodes: [Int]
         private let repliesByPath: [String: String]
+        private(set) var discoveryCount = 0
         private(set) var requests: [URLRequest] = []
         var willRespond: (() async -> Void)?
         var didRespond: ((Int) -> Void)?
@@ -435,6 +469,12 @@ struct JellyfinEnhancedReviewsTests {
         ) async throws -> (Data, HTTPURLResponse) {
             let index = requests.count
             let request = try HTTPClient().buildRequest(baseURL: baseURL, endpoint: endpoint, headers: headers)
+            if endpoint.path == "/Mediaflow/v1/capabilities" {
+                discoveryCount += 1
+                let url = try #require(request.url)
+                guard let response = repliesByPath[url.path] else { throw APIError.httpError(statusCode: 404, data: nil) }
+                return (Data(response.utf8), try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)))
+            }
             requests.append(request)
             await willRespond?()
             let url = try #require(request.url)

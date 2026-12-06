@@ -50,12 +50,7 @@ struct CloudSyncSettingsView: View {
         MobileSettingsForm(title: "settings.cloudSync.title") {
             Section {
                 enabledRow
-                LabeledContent {
-                    Text(verbatim: statusText)
-                } label: {
-                    Label("settings.cloudSync.status.title", systemImage: statusSymbol)
-                }
-                .mobileSettingsRow()
+                statusValue.mobileSettingsRow()
             } header: {
                 Text("settings.cloudSync.section.general").textCase(nil)
             }
@@ -64,6 +59,14 @@ struct CloudSyncSettingsView: View {
             } header: {
                 Text("settings.cloudSync.section.actions").textCase(nil)
             }
+        }
+        #elseif os(tvOS)
+        TVSettingsPage(title: Text("settings.cloudSync.title")) {
+            TVSettingsGroup("settings.cloudSync.section.general") {
+                enabledRow
+                statusValue.padding(22)
+            }
+            TVSettingsGroup("settings.cloudSync.section.actions") { syncActions }
         }
         #else
         ScrollView {
@@ -83,6 +86,14 @@ struct CloudSyncSettingsView: View {
             .screenContentInset()
         }
         #endif
+    }
+
+    private var statusValue: some View {
+        LabeledContent {
+            Text(verbatim: statusText).multilineTextAlignment(.trailing)
+        } label: {
+            Label("settings.cloudSync.status.title", systemImage: statusSymbol)
+        }
     }
 
     private var enabledRow: some View {

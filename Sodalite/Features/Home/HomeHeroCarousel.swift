@@ -85,6 +85,7 @@ struct HomeHeroCarousel: View {
     @State private var isHovering = false
     #if os(tvOS)
     private enum HeroFocus: Hashable { case play, info, page(Int) }
+    @Environment(\.focusShellTab) private var focusShellTab
     @FocusState private var focus: HeroFocus?
     @State private var claimedOpeningFocus = false
     /// The info button opened the cover on screen. It stays reachable until focus is back in the
@@ -938,6 +939,7 @@ struct HomeHeroCarousel: View {
             .focused($focus, equals: .info)
             .focusSuppressed(focus == nil && !infoOpenedCover)
         }
+        .onFocusMoveUp(focusShellTab)
     }
 
     /// Moving along the dots shows the page under focus. Where focus lands in the first place is

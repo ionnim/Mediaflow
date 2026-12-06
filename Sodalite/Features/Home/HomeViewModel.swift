@@ -415,6 +415,7 @@ final class HomeViewModel {
             .sorted { $0.sortOrder < $1.sortOrder }
             .compactMap { config in
                 if config.type.isDiscoverProviderRow { return nil }
+                if config.type == .watchlist { return nil }
                 if config.type == .myMedia { return nil }
                 if config.type == .libraryLatest, let id = config.libraryID,
                    libraryLayout.hidesLatestRow(libraryID: id) {
@@ -844,6 +845,7 @@ final class HomeViewModel {
     }
 
     private func section(for config: HomeRowConfig) -> HomeSection? {
+        if config.type == .watchlist { return .watchlist }
         if config.type.isDiscoverProviderRow {
             return .discoverProviders
         }

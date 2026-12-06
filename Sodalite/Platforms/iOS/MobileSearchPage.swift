@@ -3,6 +3,7 @@ import SwiftUI
 struct MobileSearchPage: View {
     @Bindable var viewModel: SearchViewModel
     @Binding var isEditing: Bool
+    let makeCastMember: (PersonSearchHit) -> CastMember
     let onSelectLibrary: (JellyfinItem) -> Void
     let onSelectCatalog: (SeerrMedia) -> Void
     let onSelectPerson: (PersonRoute) -> Void
@@ -389,37 +390,32 @@ struct MobileSearchPage: View {
                     }
                 }
                 .scrollIndicators(.hidden)
+                .padding(.horizontal, metrics.rowInset)
             }
-            LazyVGrid(columns: layout.columns, spacing: 15) {
-                ForEach(libraryHits, id: \.originKey) { item in
-                    resultCard(title: item.name, action: { select(item) }) {
-                        MediaCard(item: item, imageURL: poster(item), presentation: .artworkOnly,
-                                  artworkSize: CGSize(width: cardWidth, height: cardWidth * 1.5))
+            if !libraryHits.isEmpty || !catalogHits.isEmpty {
+                LazyVGrid(columns: layout.columns, spacing: 15) {
+                    ForEach(libraryHits, id: \.originKey) { item in
+                        resultCard(title: item.name, action: { select(item) }) {
+                            MediaCard(item: item, imageURL: poster(item), presentation: .artworkOnly,
+                                      artworkSize: CGSize(width: cardWidth, height: cardWidth * 1.5))
+                        }
+                        .mediaContextMenu(for: item, open: select)
                     }
-                    .mediaContextMenu(for: item, open: select)
-                }
-                ForEach(catalogHits, id: \.stableKey) { media in
-                    resultCard(title: media.displayTitle, action: { select(media) }) {
-                        SeerrMediaCard(media: media, presentation: .artworkOnly, artworkWidth: cardWidth)
+                    ForEach(catalogHits, id: \.stableKey) { media in
+                        resultCard(title: media.displayTitle, action: { select(media) }) {
+                            SeerrMediaCard(media: media, presentation: .artworkOnly, artworkWidth: cardWidth)
+                        }
                     }
                 }
+                .padding(.horizontal, metrics.rowInset)
             }
             if !viewModel.peopleResults.isEmpty {
-                Text("search.section.people").font(.headline)
-                ForEach(viewModel.peopleResults) { person in
-                    Button {
-                        isEditing = false
-                        onSelectPerson(PersonRoute(tmdbID: person.tmdbID, jellyfinPersonID: person.person?.id,
-                                                   name: person.name))
-                    } label: {
-                        Label(person.name, systemImage: "person.crop.circle")
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .buttonStyle(.plain)
+                MediaCastRow(title: "search.section.people", members: viewModel.peopleResults.map(makeCastMember)) { member in
+                    isEditing = false
+                    onSelectPerson(PersonRoute(member: member))
                 }
             }
         }
-        .padding(.horizontal, metrics.rowInset)
     }
 
     private func resultLayout(width: CGFloat) -> (columns: [GridItem], cardWidth: CGFloat) {

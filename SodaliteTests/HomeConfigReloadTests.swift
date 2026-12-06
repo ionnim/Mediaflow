@@ -71,7 +71,7 @@ struct HomeConfigReloadTests {
                                userID: "u1", serverID: serverID, surface: .mobileHome)
         HomeRowConfig.setMergeContinueWatchingNextUp(true, scope: vm.homeScope)
         #expect(vm.mergesNextUp)
-        #expect(vm.plannedRows(from: vm.rowConfigs).map(\.type) == [.continueWatching, .recentlyAdded])
+        #expect(vm.plannedRows(from: vm.rowConfigs).map(\.type) == [.continueWatching, .recentlyAdded, .topRatedShows])
 
         var layout = MobileHomeLayout()
         let options = layout.options(libraries: []).map { option in
@@ -87,7 +87,7 @@ struct HomeConfigReloadTests {
 
         #expect(!vm.mergesNextUp)
         let planned = vm.plannedRows(from: vm.rowConfigs)
-        #expect(planned.map(\.type) == [.continueWatching, .recentlyAdded, .nextUp, .favorites, .genres])
+        #expect(planned.map(\.type) == [.continueWatching, .recentlyAdded, .topRatedShows, .nextUp, .favorites, .genres])
         #expect(planned.first(where: { $0.type == .genres })?.isTag == true)
     }
 

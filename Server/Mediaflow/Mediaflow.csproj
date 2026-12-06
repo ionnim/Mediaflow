@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <JellyfinAbi Condition="'$(JellyfinAbi)' == ''">10.11.11.0</JellyfinAbi>
+    <TargetFramework Condition="'$(JellyfinAbi)' == '10.11.11.0'">net9.0</TargetFramework>
+    <TargetFramework Condition="'$(JellyfinAbi)' == '12.4.0.0'">net10.0</TargetFramework>
+    <AssemblyName>Mediaflow.Plugin</AssemblyName>
+    <RootNamespace>Mediaflow.Plugin</RootNamespace>
+    <Version>0.2.0.0</Version>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <!-- Compile against the exact self-contained Jellyfin distribution under test. -->
+  <Target Name="CheckHost" BeforeTargets="ResolveReferences">
+    <Error Condition="!Exists('$(JellyfinDir)/MediaBrowser.Controller.dll')" Text="Pass -p:JellyfinDir=/absolute/path/to/the/matching/jellyfin/server" />
+  </Target>
+  <!-- The package and unpackaged test DLL carry the same host ABI. -->
+  <Target Name="StampJellyfinAbi" AfterTargets="Build" Condition="'$(JellyfinAbi)' != '10.11.11.0'">
+    <PropertyGroup>
+      <HostMetadata>$([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)/meta.json').Replace('10.11.11.0', '$(JellyfinAbi)'))</HostMetadata>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(TargetDir)meta.json" Lines="$(HostMetadata)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+  </Target>
+  <ItemGroup>
+    <None Update="meta.json" CopyToOutputDirectory="PreserveNewest" />
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <Reference Include="$(JellyfinDir)/MediaBrowser.*.dll;$(JellyfinDir)/Jellyfin.*.dll;$(JellyfinDir)/Microsoft.Data.Sqlite.dll"><Private>false</Private></Reference>
+    <EmbeddedResource Include="Statistics/*.sql;Reviews/*.sql;Index/*.sql;Models/*.json;Models/*.txt" />
+  </ItemGroup>
+</Project>

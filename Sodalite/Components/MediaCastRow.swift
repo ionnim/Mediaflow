@@ -130,6 +130,16 @@ struct MediaCastCard: View {
     @FocusState private var isFocused: Bool
 
     var body: some View {
+        if let onSelect {
+            card
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { onSelect() }
+        } else {
+            card
+        }
+    }
+
+    private var card: some View {
         VStack(spacing: 8) {
             AsyncCachedImage(url: member.imageURL) { image in
                 image
@@ -156,6 +166,7 @@ struct MediaCastCard: View {
                     isFocused: isFocused
                 )
             )
+            .accessibilityHidden(true)
 
             VStack(spacing: 2) {
                 // Four of the 24 measured cast names still overrun the tvOS label at 25pt;
@@ -174,6 +185,7 @@ struct MediaCastCard: View {
             }
             .frame(width: labelWidth)
         }
+        .accessibilityElement(children: .combine)
         // Own shadow: a 180pt circular portrait does not carry a rectangular card's r20/y10 throw.
         .focusResponse(.card.withShadow(opacity: 0.3, radius: 10, y: 5), isFocused: isFocused)
         .focusableSurface()

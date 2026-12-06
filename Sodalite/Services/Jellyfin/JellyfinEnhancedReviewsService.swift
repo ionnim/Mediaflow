@@ -3,6 +3,7 @@ import Foundation
 nonisolated struct JellyfinEnhancedReviewKey: Codable, Hashable, Sendable {
     let mediaType: String
     let tmdbID: String
+    let itemID: String?
 
     init?(_ item: JellyfinItem) {
         switch item.type {
@@ -10,9 +11,11 @@ nonisolated struct JellyfinEnhancedReviewKey: Codable, Hashable, Sendable {
         case .series: mediaType = "tv"
         default: return nil
         }
-        guard let id = item.tmdbProviderID, !id.isEmpty,
-              id.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
-        tmdbID = id
+        let uuid = normalizedReviewID(item.id)
+        itemID = uuid.count == 32 && uuid.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) ? uuid : nil
+        let tmdb = item.tmdbProviderID ?? ""
+        tmdbID = tmdb.utf8.allSatisfy({ (48...57).contains($0) }) ? tmdb : ""
+        guard itemID != nil || !tmdbID.isEmpty else { return nil }
     }
 }
 
@@ -25,6 +28,7 @@ nonisolated struct JellyfinEnhancedReview: Decodable, Equatable, Identifiable, S
     var date: Date? { createdAt.flatMap(ISODateParser.parse) ?? updatedAt.flatMap(ISODateParser.parse) }
 
     private let rating: Double?
+    let revision: String?
     private let createdAt: String?
     private let updatedAt: String?
 
@@ -178,20 +182,48 @@ final class JellyfinEnhancedReviewsService {
 
     /// nil means the plugin is absent or its administrator has disabled the web review panel.
     func availableReviews(for key: JellyfinEnhancedReviewKey) async throws -> [JellyfinEnhancedReview]? {
+        if try await hasServerReviews() {
+            guard let id = key.itemID else { return nil }
+            return try await nativeReviews(for: id)
+        }
+        guard !key.tmdbID.isEmpty else { return nil }
         do {
             let config = try await request(Endpoint.publicConfig, as: PublicConfig.self)
             guard config.showUserReviews else { return nil }
-            return try await reviews(for: key)
+            return try await request(Endpoint.reviews(key), as: ReviewList.self).reviews
         } catch let error as APIError where error.isNotFound {
             return nil
         }
     }
 
     func reviews(for key: JellyfinEnhancedReviewKey) async throws -> [JellyfinEnhancedReview] {
-        try await request(Endpoint.reviews(key), as: ReviewList.self).reviews
+        if try await hasServerReviews() {
+            guard let id = key.itemID else { return [] }
+            return try await nativeReviews(for: id)
+        }
+        guard !key.tmdbID.isEmpty else { return [] }
+        return try await request(Endpoint.reviews(key), as: ReviewList.self).reviews
+    }
+
+    private func nativeReviews(for id: String) async throws -> [JellyfinEnhancedReview] {
+        var result: [JellyfinEnhancedReview] = []
+        var cursor: String?
+        repeat {
+            let page = try await request(Native.item(id, cursor), as: ReviewList.self)
+            result += page.reviews
+            if let next = page.nextCursor, next == cursor || page.reviews.isEmpty { throw APIError.invalidResponse }
+            cursor = page.nextCursor
+        } while cursor != nil
+        return result
     }
 
     func communityScore(for key: JellyfinEnhancedReviewKey) async throws -> Double? {
+        if try await hasServerReviews() {
+            guard let id = key.itemID else { return nil }
+            let result = try await request(Native.ratings([id]), as: RatingSummary.self)
+            return (result.ratings[id] ?? nil).flatMap { Self.scoreOutOfTen($0.average * 2) }
+        }
+        guard !key.tmdbID.isEmpty else { return nil }
         do {
             let result = try await request(Endpoint.ratings(key), as: RatingSummary.self)
             let summary = result.ratings["\(key.mediaType):\(key.tmdbID)"] ?? nil
@@ -210,7 +242,23 @@ final class JellyfinEnhancedReviewsService {
 
     /// The same recent activity feed that Jellyfin Enhanced shows on its web Activity page.
     func activityReviews() async throws -> [JellyfinEnhancedActivityReview]? {
-        try await activity()?.filter(\.isReview)
+        if try await hasServerReviews() {
+            return try await request(Native.activity, as: ActivityFeed.self).items
+        }
+        return try await activity()?.filter(\.isReview)
+    }
+
+    func serverPersonalRatings() async throws -> [JellyfinEnhancedPersonalRating]? {
+        guard try await hasServerReviews() else { return nil }
+        var result: [JellyfinEnhancedPersonalRating] = []
+        var cursor: String?
+        repeat {
+            let page = try await request(Native.personal(cursor), as: PersonalPage.self)
+            result += page.items
+            if let next = page.nextCursor, next == cursor || page.items.isEmpty { throw APIError.invalidResponse }
+            cursor = page.nextCursor
+        } while cursor != nil
+        return result
     }
 
     /// Activity identifies recent candidates. Use the actual top-level review for the score:
@@ -275,15 +323,95 @@ final class JellyfinEnhancedReviewsService {
         replacing original: JellyfinEnhancedReview?,
         for key: JellyfinEnhancedReviewKey
     ) async throws -> WriteResult {
+        if try await hasServerReviews() {
+            guard let id = key.itemID else { return .unavailable }
+            if let original, original.revision == nil {
+                return .changedOnServer(try await reviews(for: key))
+            }
+            let endpoint: Native
+            if let draft {
+                endpoint = .save(id, NativePayload(content: draft.content, rating: draft.score.map { $0 / 2 },
+                                                   expectedRevision: original?.revision))
+            } else if let revision = original?.revision {
+                endpoint = .delete(id, revision)
+            } else {
+                return .changedOnServer(try await reviews(for: key))
+            }
+            do {
+                guard try await request(endpoint, as: MutationResult.self).success else { throw APIError.invalidResponse }
+            } catch APIError.httpError(409, _) {
+                return .changedOnServer(try await reviews(for: key))
+            }
+            notifyChange(key)
+            return .saved
+        }
         guard let latest = try await availableReviews(for: key) else { return .unavailable }
         guard ownReview(in: latest) == original else { return .changedOnServer(latest) }
 
         let endpoint: Endpoint = draft.map { .save(key, ReviewPayload(draft: $0)) } ?? .delete(key)
         let result = try await request(endpoint, as: MutationResult.self)
         guard result.success else { throw APIError.invalidResponse }
+        notifyChange(key)
+        return .saved
+    }
+
+    private func notifyChange(_ key: JellyfinEnhancedReviewKey) {
         NotificationCenter.default.post(name: .jellyfinEnhancedReviewDidChange, object: client,
                                         userInfo: ["title": key])
-        return .saved
+    }
+
+    private func hasServerReviews() async throws -> Bool {
+        guard let token = sessionToken else { throw APIError.unauthorized(message: nil) }
+        return try await client.mediaflowFeatures(viewerID: viewerID, token: token, isCurrent: isCurrentProfile).contains("reviews")
+    }
+
+    private nonisolated struct PersonalPage: Decodable {
+        let items: [JellyfinEnhancedPersonalRating]
+        let nextCursor: String?
+    }
+
+    private nonisolated struct NativePayload: Encodable, Sendable {
+        let content: String
+        let rating: Double?
+        let expectedRevision: String?
+    }
+
+    private nonisolated enum Native: APIEndpoint {
+        case activity, personal(String?), item(String, String?), ratings([String])
+        case save(String, NativePayload), delete(String, String)
+
+        var path: String {
+            switch self {
+            case .activity: "/Mediaflow/v1/reviews/activity"
+            case .personal: "/Mediaflow/v1/reviews/personal"
+            case .ratings: "/Mediaflow/v1/reviews/ratings"
+            case .item(let id, _), .save(let id, _), .delete(let id, _): "/Mediaflow/v1/reviews/items/\(id)"
+            }
+        }
+
+        var method: HTTPMethod {
+            switch self {
+            case .save: .put
+            case .delete: .delete
+            default: .get
+            }
+        }
+
+        var queryItems: [URLQueryItem]? {
+            switch self {
+            case .personal(let cursor?), .item(_, let cursor?): [URLQueryItem(name: "cursor", value: cursor)]
+            case .ratings(let ids): [URLQueryItem(name: "ids", value: ids.joined(separator: ","))]
+            case .delete(_, let revision): [URLQueryItem(name: "expectedRevision", value: revision)]
+            default: nil
+            }
+        }
+
+        var body: (any Encodable & Sendable)? {
+            if case .save(_, let payload) = self { return payload }
+            return nil
+        }
+
+        var bypassesResponseCache: Bool { true }
     }
 
     private func request<T: Decodable>(_ endpoint: some APIEndpoint, as type: T.Type) async throws -> T {
@@ -313,6 +441,7 @@ final class JellyfinEnhancedReviewsService {
 
     private nonisolated struct ReviewList: Decodable {
         let reviews: [JellyfinEnhancedReview]
+        let nextCursor: String?
     }
 
     private nonisolated struct RatingSummary: Decodable {

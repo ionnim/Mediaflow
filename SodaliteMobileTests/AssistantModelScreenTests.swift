@@ -6,6 +6,41 @@ import XCTest
 
 nonisolated final class AssistantModelScreenTests: XCTestCase {
     @MainActor
+    func testModelDownloadLiveActivityOnDevice() async throws {
+        #if targetEnvironment(simulator)
+        throw XCTSkip("Requires a physical device for the system Live Activity.")
+        #else
+        let marker = URL.cachesDirectory.appendingPathComponent("AssistantDownloadActivity.request")
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: marker.path), "Requires an explicit device activity request.")
+        defer { try? FileManager.default.removeItem(at: marker) }
+        var state = AssistantModelStore.Status.downloading(.init())
+        var displays: [DownloadLiveActivity.Display] = []
+        var ended = false
+        let activity = DownloadLiveActivity(identifier: AssistantModelStore.downloadActivityIdentifier, display: {
+            let display = AssistantModelStore.activityDisplay(for: [.bonsai: state], expectedBytes: { _ in 1_000 })
+            if let display { displays.append(display) }
+            return display
+        }, didStop: { XCTFail("The system ended the activity before the test finished") }, didEnd: { ended = true })
+        func wait(until condition: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(8)
+            while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
+            XCTAssertTrue(condition())
+        }
+
+        activity.begin()
+        try await wait { displays.count > 1 }
+        state = .downloading(.init(receivedBytes: 420, bytesPerSecond: 80, sampledAt: .now))
+        try await wait { displays.last?.completed == 420 }
+        state = .verifying
+        try await wait { displays.last?.completed == 990 && displays.last?.completion == nil }
+        state = .installed
+        try await wait { ended }
+        XCTAssertEqual(displays.last?.completion, .success)
+        print("Model download system activity presented progress, validation and completion")
+        #endif
+    }
+
+    @MainActor
     func testBonsaiRestoresProfileOnDevice() async throws {
         #if targetEnvironment(simulator)
         throw XCTSkip("Requires a physical device.")
@@ -46,7 +81,7 @@ nonisolated final class AssistantModelScreenTests: XCTestCase {
         let input = AssistantRankingInput(evidence: evidence, candidates: movies, preferredGenres: ["Science Fiction"], profile: profile)
         let inference = AssistantInference()
         let start = ContinuousClock.now
-        try await inference.prepareBonsaiProfile(input, file: file)
+        try await inference.prepareRankingProfile(input, model: .bonsai, file: file)
         let files = try FileManager.default.subpathsOfDirectory(atPath: profileFiles.path)
         XCTAssertEqual(files.filter { $0.hasSuffix(".state") }.count, 1)
         print("Bonsai profile prepared before ranking in \(start.duration(to: .now))")
@@ -82,6 +117,59 @@ nonisolated final class AssistantModelScreenTests: XCTestCase {
     }
 
     @MainActor
+    func testInstalledRankersUseOnePassOnDevice() async throws {
+        #if targetEnvironment(simulator)
+        throw XCTSkip("Requires a physical device.")
+        #else
+        let caches = URL.cachesDirectory
+        let marker = caches.appendingPathComponent("AssistantComparison.request")
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: marker.path), "Requires an explicit device benchmark request.")
+        defer { try? FileManager.default.removeItem(at: marker) }
+        let idleTimerWasDisabled = UIApplication.shared.isIdleTimerDisabled
+        UIApplication.shared.isIdleTimerDisabled = true
+        defer { UIApplication.shared.isIdleTimerDisabled = idleTimerWasDisabled }
+
+        let scenario = BonsaiPromptFixtures.scenarios[0]
+        let models = AssistantModel.allCases.filter { $0 != .harrier && AssistantModelStore.shared.installedURL(for: $0) != nil }
+        try XCTSkipUnless(!models.isEmpty, "Requires downloaded ranking models.")
+        let inference = AssistantInference.shared
+        for model in models {
+            let installed = try XCTUnwrap(AssistantModelStore.shared.installedURL(for: model))
+            let file = caches.appendingPathComponent("AssistantComparison-\(UUID().uuidString).\(installed.pathExtension)")
+            try FileManager.default.createSymbolicLink(at: file, withDestinationURL: installed)
+            defer { try? FileManager.default.removeItem(at: file) }
+            let cache = AssistantInference.cacheDirectory.appendingPathComponent(file.lastPathComponent)
+            defer { try? FileManager.default.removeItem(at: cache) }
+            do {
+                if model.supportsProfileCache {
+                    try await inference.prepareRankingProfile(scenario.input, model: model, file: file)
+                }
+                let metrics = AssistantRunMetrics()
+                let sampler = sample(metrics)
+                defer { sampler.cancel() }
+                let selection = try await inference.rank(scenario.input, model: model, file: file, metrics: metrics, packing: .detailed)
+                metrics.finish()
+                let run = metrics.snapshot
+                let matched = selection.map { scenario.acceptable.contains($0) } ?? false
+                print(line("Shared prompt \(model.rawValue) choice=\(selection ?? 0) fixtureMatch=\(matched)", run))
+                XCTAssertEqual(run.passes, 1, model.rawValue)
+                XCTAssertGreaterThan(run.candidates, 1, model.rawValue)
+                XCTAssertLessThanOrEqual(run.candidates, AssistantRecommendationLimits.candidates, model.rawValue)
+                let choice = try XCTUnwrap(selection, model.rawValue)
+                XCTAssertTrue((1...scenario.input.candidates.count).prefix(run.candidates).contains(choice), model.rawValue)
+                if model.supportsProfileCache {
+                    XCTAssertGreaterThan(run.reusedProfileTokens, 0, model.rawValue)
+                    XCTAssertLessThanOrEqual(run.inputTokens - run.reusedProfileTokens, AssistantRecommendationLimits.newInputTokens,
+                                             model.rawValue)
+                }
+            } catch {
+                XCTFail("\(model.rawValue) failed shared ranking: \(error)")
+            }
+        }
+        #endif
+    }
+
+    @MainActor
     func testBonsaiCandidateLayoutsOnDevice() async throws {
         #if targetEnvironment(simulator)
         throw XCTSkip("Requires a physical device.")
@@ -102,7 +190,7 @@ nonisolated final class AssistantModelScreenTests: XCTestCase {
 
         let scenarios = BonsaiPromptFixtures.scenarios
         let inference = AssistantInference.shared
-        try await inference.prepareBonsaiProfile(scenarios[0].input, file: file)
+        try await inference.prepareRankingProfile(scenarios[0].input, model: .bonsai, file: file)
         var report = ["Bonsai layouts on iOS \(UIDevice.current.systemVersion). Low Power Mode: \(ProcessInfo.processInfo.isLowPowerModeEnabled)"]
         for (index, scenario) in scenarios.enumerated() {
             let layouts: [AssistantCandidatePacking] = index.isMultiple(of: 2)
@@ -336,25 +424,62 @@ nonisolated final class AssistantModelScreenTests: XCTestCase {
         let profile = ProfileKey(serverID: "fixture", userID: "viewer")
         let item = JellyfinItem(id: "1", name: "A film", type: .movie).stamped(serverID: profile.serverID)
         let next = JellyfinItem(id: "2", name: "A similar film", type: .movie).stamped(serverID: profile.serverID)
+        let defaultsName = "AssistantWatchlist-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
+        defer { defaults.removePersistentDomain(forName: defaultsName) }
+        let server = JellyfinServer(id: profile.serverID, name: "Fixture", url: URL(string: "https://jellyfin.invalid")!)
+        let appState = AppState()
+        appState.activeServer = server
+        appState.activeUser = JellyfinUser(id: profile.userID, name: "Viewer", serverID: profile.serverID,
+                                          hasPassword: nil, primaryImageTag: nil, policy: nil)
+        let dependencies = DependencyContainer(httpClient: RecommendationItemTransport(), defaults: defaults)
+        dependencies.appState = appState
+        dependencies.jellyfinClient.baseURL = server.url
+        dependencies.sessionRegistry.apply(active: (server, profile.userID), secondaries: [], baseURL: { $0.url })
+
         let search = MobileAssistantSearch()
-        let load: MobileAssistantSearch.Loader = { feedback, shown, _, _, _ in
+        let viewingRequest = AssistantViewingRequest(moods: [.funny, .exciting], text: "Про ограбление казино")
+        let load: MobileAssistantSearch.Loader = { feedback, shown, activeRequest, _, _, _ in
             try await Task.sleep(for: .milliseconds(50))
+            XCTAssertEqual(activeRequest, viewingRequest)
             if !feedback.isEmpty {
                 XCTAssertEqual(feedback.first?.reaction, .like)
                 XCTAssertEqual(shown.map(\.id), [item.id])
             }
             return .init(candidates: [feedback.isEmpty ? item : next], jellyfinIDs: [],
-                         model: .init(provider: .apple, outcome: .fallback(.appleUnavailable)), elapsed: .zero)
+                         model: .init(provider: .local(.bonsai), outcome: .selected(1)), elapsed: .zero)
         }
-        search.start(for: profile, load: load)
-        XCTAssertTrue(search.searching)
-        try await capture(Text("Another tab"), named: "While searching", style: .light)
-        XCTAssertEqual(search.suggestion?.id, item.id)
-        try await capture(ScrollView {
+        let assistant = ScrollView {
             MobileHomeAssistant(isShown: true, profile: profile, search: search, loadSuggestions: load,
                                 imageURL: { _ in nil }, onSelect: { _ in })
                 .padding()
-        }, named: "Home assistant reactions", style: .light)
+        }.defaultScrollAnchor(.bottom)
+            .environment(\.appState, appState)
+            .environment(\.dependencies, dependencies)
+
+        search.submit(viewingRequest, for: profile, load: load)
+        XCTAssertTrue(search.searching)
+        try await capture(Text("Another tab"), named: "While searching", style: .light)
+        XCTAssertEqual(search.suggestion?.id, item.id)
+        let title = try XCTUnwrap(WatchlistTitle(item: item, profile: profile))
+        try await capture(assistant, named: "Home assistant before saving", style: .dark)
+        XCTAssertFalse(try dependencies.watchlistStore.state(for: profile).isSaved(title))
+        try dependencies.setWatchlisted(true, title: title, for: profile)
+        XCTAssertFalse(search.searching)
+        XCTAssertEqual(search.suggestion?.id, item.id)
+        let reopened = WatchlistStore(defaults: defaults)
+        let saved = try XCTUnwrap(reopened.state(for: profile).changes.first?.title)
+        XCTAssertEqual(saved, title)
+        let otherProfile = ProfileKey(serverID: profile.serverID, userID: "another")
+        XCTAssertTrue(try reopened.state(for: otherProfile).changes.isEmpty)
+        if case .library(let opened) = await dependencies.watchlistDestination(for: saved, profile: profile) {
+            XCTAssertEqual(opened.id, item.id)
+            XCTAssertEqual(opened.serverID, profile.serverID)
+        } else {
+            XCTFail("The Watchlist entry did not resolve to the suggested Jellyfin item")
+        }
+        try await capture(assistant, named: "Home assistant saved movie", style: .dark)
+        try await capture(assistant, named: "Home assistant saved movie light", style: .light)
         search.react(.like, to: item, for: profile, load: load)
         search.willResignActive()
         XCTAssertTrue(search.searching)
@@ -363,9 +488,31 @@ nonisolated final class AssistantModelScreenTests: XCTestCase {
         XCTAssertFalse(search.paused)
         try await capture(Text("Another tab"), named: "While searching for similar", style: .light)
         XCTAssertEqual(search.suggestion?.id, next.id)
+        try await capture(assistant, named: "Home assistant next movie", style: .dark)
+        let nextTitle = try XCTUnwrap(WatchlistTitle(item: next, profile: profile))
+        let list = try dependencies.watchlistStore.state(for: profile)
+        XCTAssertTrue(list.isSaved(title))
+        XCTAssertFalse(list.isSaved(nextTitle))
+        try dependencies.setWatchlisted(false, title: title, for: profile)
+        XCTAssertFalse(try WatchlistStore(defaults: defaults).state(for: profile).isSaved(title))
         search.closeCard()
         XCTAssertNil(search.suggestion)
         XCTAssertEqual(search.result?.items.first?.id, next.id)
+        search.synchronize(profile: .init(serverID: "fixture", userID: "another"), modelRevision: UUID())
+        XCTAssertTrue(search.viewingRequest.isEmpty)
+    }
+
+    @MainActor
+    func testRecommendationHelpRendersInDeviceWindow() async throws {
+        try await capture(MobileAssistantHelp(), named: "Home assistant help", style: .dark)
+    }
+
+    @MainActor
+    func testViewingRequestRendersInDeviceWindow() async throws {
+        let request = AssistantViewingRequest(moods: [.funny, .exciting], text: "Без тяжёлой драмы")
+        let sheet = MobileAssistantViewingRequestSheet(current: request, submit: { _ in }).tint(.blue)
+        try await capture(sheet, named: "Home assistant viewing request dark", style: .dark)
+        try await capture(sheet, named: "Home assistant viewing request light", style: .light)
     }
 
     @MainActor
@@ -392,6 +539,23 @@ nonisolated final class AssistantModelScreenTests: XCTestCase {
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
+    }
+}
+
+private nonisolated struct RecommendationItemTransport: HTTPClientProtocol {
+    func request<T: Decodable>(baseURL: URL, endpoint: APIEndpoint, headers: [String: String],
+                               responseType: T.Type) async throws -> T {
+        guard endpoint.path == "/Users/viewer/Items/1" else { throw APIError.invalidURL }
+        let json = #"{"Id":"1","Name":"A film","Type":"Movie"}"#
+        return try JSONDecoder().decode(responseType, from: Data(json.utf8))
+    }
+
+    func request(baseURL: URL, endpoint: APIEndpoint, headers: [String: String]) async throws {
+        throw APIError.invalidURL
+    }
+
+    func requestData(baseURL: URL, endpoint: APIEndpoint, headers: [String: String]) async throws -> (Data, HTTPURLResponse) {
+        throw APIError.invalidURL
     }
 }
 

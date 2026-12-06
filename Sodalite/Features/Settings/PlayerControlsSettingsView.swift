@@ -41,6 +41,23 @@ struct PlayerControlsSettingsView: View {
                 .foregroundStyle(.secondary)
                 .listRowBackground(Color.clear)
         }
+        #elseif os(tvOS)
+        TVSettingsPage(title: Text("settings.playerControls.title")) {
+            Button("home.customize.resetDefaults", systemImage: "arrow.counterclockwise", action: restoreDefaults)
+                .buttonStyle(.glass)
+                .tint(.primary)
+                .foregroundStyle(.primary)
+            Text(moving != nil ? "home.customize.moveTip" : "playerControls.description")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            ForEach(Self.groups, id: \.self) { group in
+                groupSection(group)
+            }
+            Text("playerControls.prompts")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+        .onExitCommandIfEnabled(moving != nil) { moving = nil }
         #else
         ScrollView {
             VStack(spacing: 28) {
@@ -156,6 +173,19 @@ struct PlayerControlsSettingsView: View {
         } header: {
             Text(Self.title(for: group)).textCase(nil)
         }
+        #elseif os(tvOS)
+        TVSettingsGroup(Self.title(for: group), separatorLeading: 86) {
+            ForEach(visible, id: \.control) { entry in
+                controlRow(entry.control, in: group, isVisible: true)
+                diagnosticsRowIfNeeded(below: entry.control, in: group)
+            }
+            if !hidden.isEmpty {
+                inactiveDivider
+                ForEach(hidden, id: \.control) { entry in
+                    controlRow(entry.control, in: group, isVisible: false)
+                }
+            }
+        }
         #else
         VStack(spacing: 6) {
             Text(Self.title(for: group))
@@ -196,7 +226,7 @@ struct PlayerControlsSettingsView: View {
                 )
             )
             .settingsValueScope(.device)
-            #if !os(iOS)
+            #if os(macOS)
             .padding(.horizontal, hInset)
             #endif
         }
@@ -211,7 +241,7 @@ struct PlayerControlsSettingsView: View {
                 .fill(Color.Theme.restFillStrong)
                 .frame(height: 1)
         }
-        .padding(.horizontal, hInset)
+        .padding(.horizontal, 22)
         .padding(.top, 18)
         .padding(.bottom, 2)
     }
@@ -239,6 +269,9 @@ struct PlayerControlsSettingsView: View {
         }
         #if os(iOS)
         .mobileSettingsRow()
+        #elseif os(tvOS)
+        .padding(.trailing, 22)
+        .focusSection()
         #else
         .padding(.horizontal, hInset)
         #endif

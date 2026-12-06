@@ -229,6 +229,7 @@ struct SearchView: View {
                 #elseif os(iOS)
                 if let vm = viewModel {
                     MobileSearchPage(viewModel: vm, isEditing: $isSearchFieldEditing,
+                                     makeCastMember: { personMember($0) },
                                      onSelectLibrary: { destination = .library($0) },
                                      onSelectCatalog: { destination = .catalog($0) },
                                      onSelectPerson: { destination = .person($0) },
@@ -654,7 +655,7 @@ struct SearchView: View {
         let columns = [GridItem(.adaptive(minimum: width, maximum: width), spacing: metrics.itemSpacing, alignment: .top)]
         return LazyVStack(alignment: .leading, spacing: 20) {
             if !genres.isEmpty {
-                RowScrollView(leading: 0, trailing: 0, vertical: metrics.rowVerticalPadding) {
+                RowScrollView(leading: leadingInset, trailing: metrics.rowInset, vertical: metrics.rowVerticalPadding) {
                     HStack(spacing: 16) {
                         ForEach(genres) { genre in
                             Button { destination = .librarySection(.genre(genre)) } label: {
@@ -686,37 +687,26 @@ struct SearchView: View {
                         }
                     }
                 }
+                .padding(.leading, leadingInset)
+                .padding(.trailing, metrics.rowInset)
                 .focusSectionCompat()
             }
 
             if !people.isEmpty {
-                Text("search.section.people").font(.headline).accessibilityAddTraits(.isHeader)
-                ForEach(people) { person in
-                    Button {
-                        destination = .person(PersonRoute(tmdbID: person.tmdbID, jellyfinPersonID: person.person?.id,
-                                                          name: person.name))
-                    } label: {
-                        HStack(spacing: 16) {
-                            Label(person.name, systemImage: "person.crop.circle")
-                            Spacer(minLength: 12)
-                            Image(systemName: "chevron.forward").foregroundStyle(.secondary).accessibilityHidden(true)
-                        }
-                        .font(.headline)
-                        .foregroundStyle(.primary)
-                        .padding(.horizontal, 20)
-                        .padding(.vertical, 12)
-                        .contentShape(.rect)
-                    }
-                    .buttonStyle(GhostTileButtonStyle(cornerRadius: 16))
+                MediaCastRow(title: "search.section.people", members: people.map { personMember($0) },
+                             inset: leadingInset) { member in
+                    destination = .person(PersonRoute(member: member))
                 }
             }
 
             if isSearching {
-                ProgressView().frame(maxWidth: .infinity).padding(.vertical, 20)
+                ProgressView()
+                    .frame(maxWidth: .infinity)
+                    .padding(.leading, leadingInset)
+                    .padding(.trailing, metrics.rowInset)
+                    .padding(.vertical, 20)
             }
         }
-        .padding(.leading, leadingInset)
-        .padding(.trailing, metrics.rowInset)
         .padding(.vertical, 22)
     }
 
@@ -901,16 +891,7 @@ struct SearchView: View {
     /// Reuses the cast strip, so the portraits, focus ring and tier sizing are the ones the detail
     /// pages already ship; only the heading is drawn here to match the neighbouring sections.
     private func peopleSection(people: [PersonSearchHit]) -> some View {
-        let members = people.map { person in
-            CastMember(
-                id: person.id,
-                name: person.name,
-                role: person.catalog?.knownForSummary,
-                imageURL: personPortrait(person),
-                personID: person.tmdbID,
-                jellyfinPersonID: person.person?.id
-            )
-        }
+        let members = people.map { personMember($0, role: $0.catalog?.knownForSummary) }
 
         return VStack(alignment: .leading, spacing: 12) {
             sectionHeader(icon: "person.2.fill", title: "search.section.people", tint: .purple)
@@ -922,6 +903,11 @@ struct SearchView: View {
             }
         }
         .focusSectionCompat()
+    }
+
+    private func personMember(_ person: PersonSearchHit, role: String? = nil) -> CastMember {
+        CastMember(id: person.id, name: person.name, role: role, imageURL: personPortrait(person),
+                   personID: person.tmdbID, jellyfinPersonID: person.person?.id)
     }
 
     private func personPortrait(_ person: PersonSearchHit) -> URL? {

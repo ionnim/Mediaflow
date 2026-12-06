@@ -7,9 +7,15 @@ final class JellyfinClient {
     private(set) var deviceID: String
     private let appVersion: String
 
+    /// Discovery is scoped to the live Jellyfin session and expires when the host changes plugins.
+    private var mediaflowCapabilities: (url: URL?, viewer: String, token: String, expires: Date, features: Set<String>)?
+
     var baseURL: URL?
     var accessToken: String? {
-        didSet { if let accessToken { onAccessTokenSet?(accessToken) } }
+        didSet {
+            if oldValue != accessToken { mediaflowCapabilities = nil }
+            if let accessToken { onAccessTokenSet?(accessToken) }
+        }
     }
     /// Set by `DependencyContainer` on the live client only, so the token reaches the log redactors.
     var onAccessTokenSet: ((String) -> Void)?
@@ -143,5 +149,48 @@ final class JellyfinClient {
         let newID = UUID().uuidString
         UserDefaults.standard.set(newID, forKey: key)
         return newID
+    }
+}
+
+extension JellyfinClient {
+    /// A missing plugin or a different major version has no usable v1 features. Authentication
+    /// and transport errors propagate so a denied request cannot silently select another source.
+    func mediaflowFeatures(viewerID: String, token: String, isCurrent: @escaping () -> Bool) async throws -> Set<String> {
+        let url = baseURL
+        let live = { self.accessToken == token && self.baseURL == url && isCurrent() }
+        try Task.checkCancellation()
+        guard live() else { throw CancellationError() }
+        if let cached = mediaflowCapabilities, cached.url == url, cached.token == token,
+           cached.viewer == viewerID, cached.expires > Date.now { return cached.features }
+        let features: Set<String>
+        do {
+            let result = try await request(endpoint: CapabilitiesEndpoint(), responseType: Capabilities.self,
+                                           sessionIsCurrent: live)
+            features = result.features
+        } catch let error as APIError where error.isNotFound {
+            features = []
+        }
+        try Task.checkCancellation()
+        guard live() else { throw CancellationError() }
+        mediaflowCapabilities = (url, viewerID, token, Date.now.addingTimeInterval(60), features)
+        return features
+    }
+
+    private nonisolated struct Capabilities: Decodable {
+        let features: Set<String>
+
+        private enum CodingKeys: String, CodingKey { case apiVersion, features }
+
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            let version = try fields.decode(Int.self, forKey: .apiVersion)
+            features = version == 1 ? try fields.decode(Set<String>.self, forKey: .features) : []
+        }
+    }
+
+    private nonisolated struct CapabilitiesEndpoint: APIEndpoint {
+        let path = "/Mediaflow/v1/capabilities"
+        let method = HTTPMethod.get
+        let bypassesResponseCache = true
     }
 }

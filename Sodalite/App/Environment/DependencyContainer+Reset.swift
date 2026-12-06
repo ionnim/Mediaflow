@@ -52,6 +52,7 @@ extension DependencyContainer {
         // Per-profile stores are cached in memory like every other store here; without this the next
         // edit in a cached profile writes its pre-reset values back into the wiped domain.
         profileSettings.resetAll()
+        watchlistStore.invalidateCache()
         profileSettings.device.reloadFromStore()
 
         // And the objects already in memory are what this session reads. They parsed their values at
@@ -81,7 +82,7 @@ extension DependencyContainer {
     /// shelf's items and rendered artwork. Log Out and a reset both run this; the shelf's own log is
     /// diagnostics, not session data, and only a reset takes it.
     func clearSessionResidue() async {
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         do { try await clearAssistantCachedData() }
         catch { sessionNote("caches: assistant cleanup failed.") }
         #endif

@@ -87,13 +87,13 @@ final class CatalogViewModel {
 
     #if os(iOS) || os(tvOS)
     var mobileSections: [CatalogBrowseSection: [SeerrMedia]] = [:]
+    #endif
     var watchlist: [SeerrMedia] = []
     var isLoadingWatchlist = false
     var watchlistIsReady = false
     var watchlistLoadError: String?
     var watchlistChangeError: String?
     private(set) var changingWatchlistKeys = Set<String>()
-    #endif
 
     init(
         discoverService: SeerrDiscoverServiceProtocol,
@@ -189,6 +189,7 @@ final class CatalogViewModel {
         await loadProviderBackdrops(usesTVNetworks: true)
         #endif
     }
+    #endif
 
     func loadWatchlist() async {
         guard !isLoadingWatchlist, changingWatchlistKeys.isEmpty else { return }
@@ -236,7 +237,6 @@ final class CatalogViewModel {
             if !Task.isCancelled { watchlistChangeError = ErrorText.user(for: error) }
         }
     }
-    #endif
 
     #if os(iOS) || os(tvOS)
     func genrePosters(for filter: CatalogFilter) async -> [String] {

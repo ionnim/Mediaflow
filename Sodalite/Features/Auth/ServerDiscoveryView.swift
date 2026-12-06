@@ -12,6 +12,9 @@ struct ServerDiscoveryView: View {
     private enum Route: Hashable {
         case login(JellyfinServer)
         case manual
+        #if os(iOS)
+        case credentials(JellyfinServer, UserPickerView.Credentials)
+        #endif
     }
 
     private enum CloudLoadState: Equatable {
@@ -41,11 +44,30 @@ struct ServerDiscoveryView: View {
             .navigationDestination(for: Route.self) { route in
                 switch route {
                 case .login(let server):
+                    #if os(iOS)
+                    UserPickerView(server: server, addMode: addMode, onCompletion: onCompletion) { selection in
+                        path.append(Route.credentials(server, selection))
+                    }
+                    .themedNavigationDestination()
+                    #else
                     UserPickerView(server: server, addMode: addMode, onCompletion: onCompletion)
                         .themedNavigationDestination()
+                    #endif
                 case .manual:
+                    #if os(iOS)
+                    ServerAddressEntryView(addMode: addMode, onCompletion: onCompletion) { server in
+                        path.append(Route.login(server))
+                    }
+                    .themedNavigationDestination()
+                    #else
                     ServerAddressEntryView(addMode: addMode, onCompletion: onCompletion)
                         .themedNavigationDestination()
+                    #endif
+                #if os(iOS)
+                case .credentials(let server, let selection):
+                    LoginView(server: server, preSelectedUser: selection.user, addMode: addMode, onCompletion: onCompletion)
+                        .themedNavigationDestination()
+                #endif
                 }
             }
             .task {

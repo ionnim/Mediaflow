@@ -15,7 +15,7 @@ struct ServerManagementView: View {
     /// Combine servers for the active profile, and a tick that redraws the per-server rows (Sodalite#85).
     @State private var combining = false
     @State private var combineTick = 0
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     @State private var editingURLsFor: JellyfinServer?
     #endif
 
@@ -29,8 +29,8 @@ struct ServerManagementView: View {
             })
             .themedPresentationBackground()
         }
-        #if os(iOS)
-        .sheet(item: $editingURLsFor) { server in
+        #if os(iOS) || os(tvOS)
+        .menuPresentation(item: $editingURLsFor, panel: .plain) { server in
             DualURLEditSheet(
                 title: "multiServer.urls.title",
                 internalPlaceholder: "multiServer.urls.internal.placeholder",
@@ -101,6 +101,18 @@ struct ServerManagementView: View {
                     .mobileSettingsRow()
             }
         }
+        #elseif os(tvOS)
+        TVSettingsPage(title: Text("multiServer.settings.entry.title")) {
+            if !servers.isEmpty {
+                TVSettingsGroup { serverRows }
+                Text("multiServer.settings.longPressHint").font(.caption).foregroundStyle(.secondary).padding(.horizontal, 22)
+            }
+            if servers.count > 1 { combineSection }
+            Button("multiServer.settings.add", systemImage: "plus.circle") { showAddServerFlow = true }
+                .buttonStyle(.glass)
+                .tint(.primary)
+                .foregroundStyle(.primary)
+        }
         #else
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
@@ -141,7 +153,7 @@ struct ServerManagementView: View {
                 onRemove: { pendingRemoval = server },
                 onToggleDefault: { toggleDefault(server) },
                 onEditURLs: {
-                    #if os(iOS)
+                    #if os(iOS) || os(tvOS)
                     editingURLsFor = server
                     #endif
                 }
@@ -161,6 +173,11 @@ struct ServerManagementView: View {
             Text("settings.combineServers.section").textCase(nil)
         } footer: {
             if combining { Text("settings.combineServers.footer") }
+        }
+        #elseif os(tvOS)
+        TVSettingsGroup("settings.combineServers.section") { combineRows }
+        if combining {
+            Text("settings.combineServers.footer").font(.caption).foregroundStyle(.secondary).padding(.horizontal, 22)
         }
         #else
         Text("settings.combineServers.section", bundle: .main)
@@ -294,6 +311,9 @@ private struct ServerManagementRow: View {
     let onEditURLs: () -> Void
     @FocusState private var focused: Bool
     @Environment(\.dependencies) private var dependencies
+    #if os(tvOS)
+    @Environment(\.usesGroupedTVSettingsTiles) private var usesGroupedTVSettingsTiles
+    #endif
 
     var body: some View {
         HStack(spacing: 24) {
@@ -362,10 +382,14 @@ private struct ServerManagementRow: View {
         #else
         .padding(.horizontal, 24)
         .padding(.vertical, 20)
-        .background(focused ? Color.Theme.focusFill : Color.Theme.restFillFaint)
+        .background(rowFill)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .focusStroke(RoundedRectangle(cornerRadius: 14, style: .continuous), isFocused: focused)
         .focusResponse(.row, isFocused: focused)
+        #endif
+        #if os(tvOS)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("tv.settings.server.\(server.id)")
         #endif
         .focusableSurface(true)
         .focused($focused)
@@ -398,7 +422,7 @@ private struct ServerManagementRow: View {
                     }
                 }
             }
-            #if os(iOS)
+            #if os(iOS) || os(tvOS)
             Button {
                 onEditURLs()
             } label: {
@@ -419,6 +443,13 @@ private struct ServerManagementRow: View {
                 }
             }
         }
+    }
+
+    private var rowFill: Color {
+        #if os(tvOS)
+        if usesGroupedTVSettingsTiles { return focused ? .primary.opacity(0.13) : .clear }
+        #endif
+        return focused ? Color.Theme.focusFill : Color.Theme.restFillFaint
     }
 
     @ViewBuilder

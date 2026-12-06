@@ -156,24 +156,24 @@ final class ServerSession {
                 if self?.reviewRatingsRequest?.id == requestID { self?.reviewRatingsRequest = nil }
             }
             guard let self, self.reviewToken(for: profile) == token else { throw CancellationError() }
-            let activity: [JellyfinEnhancedActivityReview]? = if refresh {
-                try await self.refreshActivityReviews(for: profile)
-            } else if let cached = self.cachedActivityReviews(for: profile) {
-                cached
+            let ratings: [JellyfinEnhancedPersonalRating]?
+            if let personal = try await service.serverPersonalRatings() {
+                ratings = personal
             } else {
-                try await self.preloadActivityReviews(for: profile)
-            }
-            try Task.checkCancellation()
-            let fetchedAt = Date.now
-            let ratings: [JellyfinEnhancedPersonalRating]? = if let activity {
-                try await service.personalRatings(from: activity)
-            } else {
-                nil
+                let activity: [JellyfinEnhancedActivityReview]? = if refresh {
+                    try await self.refreshActivityReviews(for: profile)
+                } else if let cached = self.cachedActivityReviews(for: profile) {
+                    cached
+                } else {
+                    try await self.preloadActivityReviews(for: profile)
+                }
+                try Task.checkCancellation()
+                ratings = if let activity { try await service.personalRatings(from: activity) } else { nil }
             }
             try Task.checkCancellation()
             guard self.reviewToken(for: profile) == token,
                   let request = self.reviewRatingsRequest, request.id == requestID else { throw CancellationError() }
-            var entry = FilterCache.ReviewRatingsEntry(fetchedAt: fetchedAt, ratings: ratings)
+            var entry = FilterCache.ReviewRatingsEntry(fetchedAt: .now, ratings: ratings)
             for change in request.changes { change.apply(to: &entry) }
             self.storeReviewRatings(entry, for: profile, token: token)
             return entry
@@ -184,6 +184,8 @@ final class ServerSession {
 
     func updateCachedReviewRating(for profile: ProfileKey, item: JellyfinItem, score: Double?) {
         guard let token = reviewToken(for: profile), let key = JellyfinEnhancedReviewKey(item) else { return }
+        if activityReviewsRequest?.isComplete == true { activityReviewsRequest = nil }
+        FilterCache.shared.removeActivityReviews(identity: CacheIdentity(serverID: profile.serverID, userID: profile.userID))
         let rating = score.flatMap { value in
             (1...10).contains(value) ? JellyfinEnhancedPersonalRating(item: item, key: key, score: value) : nil
         }

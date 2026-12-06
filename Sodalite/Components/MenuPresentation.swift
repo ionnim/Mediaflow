@@ -1,5 +1,9 @@
 import SwiftUI
 
+extension Material {
+    static let detailSheet = Material.ultraThin
+}
+
 /// What the cover has to supply around a tvOS menu, which depends on what the panel already draws.
 enum MenuPanelStyle {
     /// The cover draws the card. For content that filled the system sheet's card and relied on it

@@ -25,6 +25,8 @@ struct HomeLatestShowsRowTests {
         private let lock = NSLock()
         private var calls: [LatestCall] = []
         var latestCalls: [LatestCall] { lock.withLock { calls } }
+        private var queries: [ItemQuery] = []
+        var itemQueries: [ItemQuery] { lock.withLock { queries } }
 
         /// Long enough that a row reading `myMediaLibraries` off the view model could not have seen
         /// it filled, which is the whole reported defect.
@@ -34,6 +36,7 @@ struct HomeLatestShowsRowTests {
         var showsLatest: [JellyfinItem] = []
         /// What the batched `Ids=` fold lookup can resolve.
         var itemsByID: [String: JellyfinItem] = [:]
+        var itemsByLibrary: [String: [JellyfinItem]] = [:]
 
         struct Unused: Error {}
 
@@ -51,8 +54,15 @@ struct HomeLatestShowsRowTests {
         }
 
         func getItems(userID: String, query: ItemQuery) async throws -> JellyfinItemsResponse {
-            guard let ids = query.ids else { throw Unused() }
-            let items = ids.compactMap { itemsByID[$0] }
+            lock.withLock { queries.append(query) }
+            let items: [JellyfinItem]
+            if let ids = query.ids {
+                items = ids.compactMap { itemsByID[$0] }
+            } else if let parentID = query.parentID, let libraryItems = itemsByLibrary[parentID] {
+                items = libraryItems.filter { query.includeItemTypes?.contains($0.type) ?? true }
+            } else {
+                throw Unused()
+            }
             return JellyfinItemsResponse(items: items, totalRecordCount: items.count)
         }
 
@@ -90,6 +100,50 @@ struct HomeLatestShowsRowTests {
         collectionType: "tvshows",
         imageTags: nil
     )
+
+    @Test(arguments: [" ТЕЛЕШОУ ", "TV Shows", nil] as [String?])
+    func ratedAndRecentlyReleasedShowsUseOnlyTheTelevisionLibrary(libraryName: String?) async throws {
+        let service = RecordingService()
+        let show = JellyfinItem(seriesStub: "show", name: "TV Show")
+        let episode = try Self.item(#"{"Id":"episode","Name":"Episode","Type":"Episode","SeriesId":"show"}"#)
+        service.libraries = [JellyfinLibrary(id: "anime", name: "Аниме", collectionType: "tvshows", imageTags: nil)]
+        service.itemsByLibrary["anime"] = [JellyfinItem(seriesStub: "anime-show", name: "Anime")]
+        if let libraryName {
+            service.libraries.append(JellyfinLibrary(id: "tv", name: libraryName, collectionType: "tvshows", imageTags: nil))
+            service.itemsByLibrary["tv"] = [show, episode]
+            service.itemsByID[show.id] = show
+        }
+
+        let serverID = "television-shelves-\(UUID().uuidString)"
+        let scope = ProfileKey(serverID: serverID, userID: "u1").storageScope
+        var layout = MobileHomeLayout()
+        var options = layout.options(libraries: [])
+        let releasedIndex = try #require(options.firstIndex { $0.section == .row(.recentlyReleasedShows) })
+        options[releasedIndex].isEnabled = true
+        layout.update(options)
+        layout.save(scope: scope)
+        defer { UserDefaults.standard.removeObject(forKey: "mobileHomeLayout.\(scope)") }
+
+        let vm = HomeViewModel(libraryService: service, imageService: JellyfinImageService(baseURLProvider: { nil }),
+                               userID: "u1", serverID: serverID, surface: .mobileHome)
+        defer { FilterCache.shared.evict(identity: vm.cacheIdentity) }
+        await vm.loadContent()
+
+        let types: [HomeRowType] = [.topRatedShows, .recentlyReleasedShows]
+        for type in types {
+            let config = HomeRowConfig(type: type, isEnabled: true, sortOrder: 0)
+            let expanded = await vm.fetchAcrossSources(config, limit: 60)
+            let expected = libraryName == nil ? [] : [show.id]
+            #expect((vm.rows.first { $0.type == type }?.items.map(\.id) ?? []) == expected)
+            #expect(expanded.flatMap(\.items).map(\.id) == expected)
+        }
+        let showQueries = service.itemQueries.filter {
+            $0.sortBy == "PremiereDate" && $0.includeItemTypes == [.episode]
+                || $0.sortBy == "CommunityRating" && $0.includeItemTypes == [.series]
+        }
+        #expect(showQueries.count == (libraryName == nil ? 0 : 4))
+        #expect(showQueries.allSatisfy { $0.parentID == "tv" })
+    }
 
     @Test("the shows row asks the library, not the aggregate, on the first load of a session")
     func showsRowWaitsForTheLibraryList() async throws {

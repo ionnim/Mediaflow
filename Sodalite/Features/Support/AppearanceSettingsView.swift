@@ -41,6 +41,14 @@ struct AppearanceSettingsView: View {
             spoilersSection
             systemSection
         }
+        #elseif os(tvOS)
+        TVSettingsPage(title: Text("settings.appearance.title")) {
+            TVSettingsGroup { personalizationRows }
+            cardsSection
+            detailPagesSection
+            spoilersSection
+            systemSection
+        }
         #else
         ScrollView {
             VStack(spacing: 32) {
@@ -127,6 +135,8 @@ struct AppearanceSettingsView: View {
                                       @ViewBuilder content: () -> Content) -> some View {
         #if os(iOS)
         Section { content() } header: { Text(title).textCase(nil) }
+        #elseif os(tvOS)
+        TVSettingsGroup(title, rows: content)
         #else
         VStack(alignment: .leading, spacing: 4) {
             SettingsSectionHeader(title, topPadding: 0)

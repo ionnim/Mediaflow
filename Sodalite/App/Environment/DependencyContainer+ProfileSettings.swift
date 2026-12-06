@@ -33,21 +33,33 @@ extension DependencyContainer {
 
     /// nil for a profile this device holds no values for, so a queued save of it is dropped.
     func collectProfilePayload(_ kind: ProfileRecordKind, key: ProfileKey, stamp: Date) -> ProfileSyncPayload? {
-        guard profileSettings.hasValues(key) else { return nil }
-        let settings = profileSettings.settings(for: key)
+        guard kind == .watchlist || profileSettings.hasValues(key) else { return nil }
         switch kind {
         case .playback:
-            return .playback(ProfilePlaybackPayload(collecting: settings.playback, stamp: stamp))
+            return .playback(ProfilePlaybackPayload(collecting: profileSettings.settings(for: key).playback, stamp: stamp))
         case .appearance:
-            return .appearance(ProfileAppearancePayload(collecting: settings.appearance, stamp: stamp))
+            return .appearance(ProfileAppearancePayload(collecting: profileSettings.settings(for: key).appearance, stamp: stamp))
         case .home:
             return .home(ProfileHomeStore.collect(scope: key.storageScope, stamp: stamp))
+        case .watchlist:
+            guard let state = try? watchlistStore.state(for: key), !state.changes.isEmpty else { return nil }
+            return .watchlist(ProfileWatchlistPayload(updatedAt: stamp, state: state))
         }
     }
 
     /// A profile this device has never seen is seeded first, so the kinds this record does not carry
     /// start from a copy rather than from factory values.
-    func applyProfilePayload(_ payload: ProfileSyncPayload, key: ProfileKey) {
+    @discardableResult
+    func applyProfilePayload(_ payload: ProfileSyncPayload, key: ProfileKey) -> Bool {
+        if case .watchlist(let list) = payload {
+            do {
+                try watchlistStore.replace(list.state, for: key)
+                return true
+            } catch {
+                sessionNote("cloud record for profile \(key.fingerprint) watchlist could not be stored.")
+                return false
+            }
+        }
         isApplyingCloudChanges = true
         defer { isApplyingCloudChanges = false }
         let settings = profileSettings.settings(for: key)
@@ -63,8 +75,11 @@ extension DependencyContainer {
                 refreshSessionRegistry()
                 NotificationCenter.default.post(name: .homeConfigDidChange, object: nil)
             }
+        case .watchlist:
+            break
         }
         profileSettings.noteCloudApplied(key, payload.kind)
         sessionNote("cloud record for profile \(key.fingerprint) \(payload.kind.rawValue) applied.")
+        return true
     }
 }
