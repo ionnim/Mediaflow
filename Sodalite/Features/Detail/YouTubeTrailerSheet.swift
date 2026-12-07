@@ -24,7 +24,9 @@ struct YouTubeTrailerSheet: View {
                     } description: {
                         Text("detail.trailer.unavailable.message")
                     } actions: {
-                        Button("detail.trailer.openInYouTube") { openURL(trailer.watchURL) }
+                        Button { openURL(trailer.watchURL) } label: {
+                            Text("detail.trailer.openInYouTube").foregroundOnAccent()
+                        }
                             .buttonStyle(.borderedProminent)
                     }
                 } else {

@@ -67,6 +67,19 @@ nonisolated enum SeerrImageURL: Equatable, Sendable {
         url(path: path, size: size.rawValue)
     }
 
+    /// Seerr can send a full TMDB URL for a season's still, including a double slash before the filename.
+    func episodeStill(path: String?) -> URL? {
+        guard let path else { return nil }
+        if let source = URLComponents(string: path), source.scheme != nil {
+            let segments = source.path.split(separator: "/")
+            guard source.scheme?.lowercased() == "https",
+                  source.host?.lowercased() == Self.directBase.host,
+                  segments.count == 4, segments[0] == "t", segments[1] == "p" else { return nil }
+            return url(path: String(segments[3]), size: "original")
+        }
+        return url(path: path, size: "original")
+    }
+
     /// TMDB duotone treatment: collapses a colour logo to white-on-grey so network/studio tiles stay consistent on dark, matching Jellyseerr's CompanyCard.
     func duotoneLogo(path: String?) -> URL? {
         url(path: path, size: "w780_filter(duotone,ffffff,bababa)")

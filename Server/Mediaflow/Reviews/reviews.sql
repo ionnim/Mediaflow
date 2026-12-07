@@ -14,3 +14,7 @@ CREATE TABLE IF NOT EXISTS mf_review_imports (
     server_id TEXT NOT NULL, source_key TEXT NOT NULL, digest TEXT NOT NULL,
     PRIMARY KEY(server_id, source_key)
 );
+CREATE TABLE IF NOT EXISTS mf_enhanced_review_sync (
+    source_key TEXT PRIMARY KEY, item_id TEXT NOT NULL, author_id TEXT NOT NULL,
+    revision TEXT, UNIQUE(item_id, author_id)
+);

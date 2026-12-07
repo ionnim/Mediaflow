@@ -12,9 +12,19 @@ public sealed record ReviewRow(long Ordinal, Guid ItemId, Guid AuthorId, string 
     double? Rating, string CreatedAt, string UpdatedAt, long UpdatedMs, string Revision,
     bool Shared, bool InFeed, string Source);
 
-public sealed class ReviewStore
+internal sealed record ReviewAuthorVisibility(bool HideHidden, bool HideDisabled)
+{
+    internal static ReviewAuthorVisibility Restricted { get; } = new(true, true);
+}
+
+public sealed partial class ReviewStore
 {
     private readonly PluginDatabase _database;
+    private ReviewAuthorVisibility _enhancedVisibility = ReviewAuthorVisibility.Restricted;
+
+    internal ReviewAuthorVisibility EnhancedVisibility => Volatile.Read(ref _enhancedVisibility);
+
+    internal void SetEnhancedVisibility(ReviewAuthorVisibility visibility) => Volatile.Write(ref _enhancedVisibility, visibility);
 
     public ReviewStore(PluginDatabase database)
     {
@@ -30,21 +40,21 @@ public sealed class ReviewStore
 
     private const string Columns = "ordinal,item_id,author_id,content,rating,created_at,updated_at,updated_ms,revision,shared,in_feed,source";
 
-    public IEnumerable<(Guid Item, Guid Author, bool Shared, double Rating)> Rated(IReadOnlyCollection<Guid> ids)
+    public IEnumerable<(Guid Item, Guid Author, bool Shared, double Rating, string Source)> Rated(IReadOnlyCollection<Guid> ids)
     {
         using var connection = _database.Open();
         using var command = connection.CreateCommand();
         // One indexed range per visible title. Do not fetch text when a poster asks for a score.
         string idsJson = System.Text.Json.JsonSerializer.Serialize(ids.Select(id => id.ToString("N")));
         command.CommandText = """
-            SELECT item_id,author_id,shared,rating FROM mf_reviews
+            SELECT item_id,author_id,shared,rating,source FROM mf_reviews
             WHERE item_id IN (SELECT value FROM json_each($ids)) AND rating IS NOT NULL
             """;
         command.Parameters.AddWithValue("$ids", idsJson);
         using var reader = command.ExecuteReader();
         while (reader.Read())
             yield return (Guid.Parse(reader.GetString(0)), Guid.Parse(reader.GetString(1)),
-                reader.GetBoolean(2), reader.GetDouble(3));
+                reader.GetBoolean(2), reader.GetDouble(3), reader.GetString(4));
     }
 
     public List<ReviewRow> Recent(Guid? item, Guid? author, long beforeMs, long beforeOrdinal, int take)

@@ -3,6 +3,10 @@
     {
       "filename" : "preview.jpg",
       "idiom" : "universal"
+    },
+    {
+      "filename" : "ipad-preview.jpg",
+      "idiom" : "ipad"
     }
   ],
   "info" : {

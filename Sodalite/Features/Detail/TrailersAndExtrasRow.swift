@@ -12,6 +12,7 @@ struct TrailersAndExtrasRow: View {
     let extras: [JellyfinItem]
     /// Overrides the heading; the season's own row names its season (Sodalite#243).
     var title: LocalizedStringKey?
+    var youTubeArtworkFallback: URL?
     let imageURLProvider: (JellyfinItem) -> URL?
     let fallbackURLProvider: (JellyfinItem) -> URL?
     let onItemSelected: (JellyfinItem) -> Void
@@ -57,7 +58,7 @@ struct TrailersAndExtrasRow: View {
                         FocusableCard(opensMenuOnHold: true) {
                             onYouTubeSelected(trailer)
                         } content: { isFocused in
-                            YouTubeTrailerCard(trailer: trailer, isFocused: isFocused)
+                            YouTubeTrailerCard(trailer: trailer, fallbackArtwork: youTubeArtworkFallback, isFocused: isFocused)
                         }
                         #if !os(tvOS)
                         .contextMenu {
@@ -125,26 +126,27 @@ struct TrailersAndExtrasRow: View {
         let label: String
         let image: URL?
         let fallback: URL?
+        let placeholderArtwork: URL?
         let action: () -> Void
         switch clip {
         case .local(let item):
             label = item.name
             image = imageURLProvider(item)
             fallback = fallbackURLProvider(item)
+            placeholderArtwork = nil
             action = { onItemSelected(item) }
         case .remote(let trailer):
             label = trailer.title ?? String(localized: "detail.trailer")
             image = trailer.thumbnailURL
             fallback = trailer.fallbackThumbnailURL
+            placeholderArtwork = youTubeArtworkFallback
             action = { onYouTubeSelected(trailer) }
         }
         return Button(action: action) {
             Color.Theme.surface
                 .frame(width: width, height: width * 9 / 16)
                 .overlay {
-                    AsyncCachedImage(url: image, fallbackURL: fallback) { artwork in
-                        artwork.resizable().scaledToFill()
-                    } placeholder: {
+                    TrailerCardArtwork(url: image, fallbackURL: fallback, placeholderArtwork: placeholderArtwork) {
                         Image(systemName: "play.rectangle").font(.title2).foregroundStyle(.secondary)
                     }
                 }
@@ -189,6 +191,7 @@ struct TrailersAndExtrasRow: View {
 /// caption, with YouTube's own still and "YouTube" where a server item shows its year.
 private struct YouTubeTrailerCard: View {
     let trailer: YouTubeTrailer
+    let fallbackArtwork: URL?
     let isFocused: Bool
 
     @Environment(\.dependencies) private var dependencies
@@ -202,11 +205,8 @@ private struct YouTubeTrailerCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            AsyncCachedImage(url: trailer.thumbnailURL, fallbackURL: trailer.fallbackThumbnailURL) { image in
-                image
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-            } placeholder: {
+            TrailerCardArtwork(url: trailer.thumbnailURL, fallbackURL: trailer.fallbackThumbnailURL,
+                               placeholderArtwork: fallbackArtwork) {
                 ZStack {
                     Rectangle()
                         .fill(Color.Theme.surface)
@@ -237,5 +237,29 @@ private struct YouTubeTrailerCard: View {
         }
         .frame(width: cardSize.width)
         .accessibilityElement(children: .combine)
+    }
+}
+
+private struct TrailerCardArtwork<Placeholder: View>: View {
+    let url: URL?
+    let fallbackURL: URL?
+    /// Keep title artwork visible while YouTube loads and if neither of its thumbnails is available.
+    let placeholderArtwork: URL?
+    @ViewBuilder let placeholder: () -> Placeholder
+
+    var body: some View {
+        AsyncCachedImage(url: url, fallbackURL: fallbackURL) { image in
+            image.resizable().scaledToFill()
+        } placeholder: {
+            if let placeholderArtwork {
+                AsyncCachedImage(url: placeholderArtwork) { image in
+                    image.resizable().scaledToFill()
+                } placeholder: {
+                    placeholder()
+                }
+            } else {
+                placeholder()
+            }
+        }
     }
 }

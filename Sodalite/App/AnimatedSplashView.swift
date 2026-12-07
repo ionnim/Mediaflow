@@ -6,15 +6,16 @@ import UIKit
 import CoreHaptics
 #endif
 
-/// The approved 2.4-second intro, above the existing session-restoration flow.
-/// Playback is local, silent, and does not configure the media player's audio session.
+/// Plays the local launch video, or shows a still when Reduce Motion is enabled.
 struct AnimatedSplashView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hasVideoFrame = false
 
+    var onPlaybackFinished: (@MainActor () -> Void)?
+
     private func variant(for size: CGSize) -> String {
         #if os(tvOS)
-        "iPadLandscape"
+        "TV"
         #else
         guard UIDevice.current.userInterfaceIdiom == .pad else { return "iPhone" }
         return size.width > size.height ? "iPadLandscape" : "iPadPortrait"
@@ -24,40 +25,66 @@ struct AnimatedSplashView: View {
     var body: some View {
         GeometryReader { geometry in
             let asset = "MediaflowSplash\(variant(for: geometry.size))"
-            let movieURL = reduceMotion ? nil : Bundle.main.url(forResource: asset, withExtension: "mp4")
+            let movieURL = Bundle.main.url(forResource: asset, withExtension: "mp4")
             ZStack {
                 Color(.mediaflowLaunchBackground)
-                Image(asset + (movieURL == nil ? "Still" : "First"))
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: geometry.size.width, height: geometry.size.height)
-                    .clipped()
+                #if os(tvOS)
+                if reduceMotion || movieURL == nil {
+                    splashImage(asset + "Still", size: geometry.size)
+                }
+                #else
+                splashImage(asset + (reduceMotion ? "Still" : "First"), size: geometry.size)
+                #endif
 
-                if let movieURL {
-                    SplashMovie(url: movieURL) { hasVideoFrame = true }
+                if !reduceMotion, let movieURL {
+                    SplashMovie(url: movieURL, onReady: { hasVideoFrame = true }, onEnd: onPlaybackFinished)
                         .frame(width: geometry.size.width, height: geometry.size.height)
-
-                    // Match the system launch screen while the local decoder prepares the video.
-                    Color(.mediaflowLaunchBackground)
-                        .opacity(hasVideoFrame ? 0 : 1)
+                        .opacity(hasVideoFrame ? 1 : 0)
+                        #if !os(tvOS)
                         .animation(.easeInOut(duration: 0.35), value: hasVideoFrame)
+                        #endif
                 }
             }
+            #if os(tvOS)
+            .task(id: reduceMotion) {
+                if !reduceMotion, movieURL != nil {
+                    // Bound the wait if AVPlayer cannot finish the bundled clip.
+                    do {
+                        try await Task.sleep(for: .seconds(5))
+                    } catch {
+                        return
+                    }
+                }
+                onPlaybackFinished?()
+            }
+            #endif
         }
         .ignoresSafeArea()
         .accessibilityHidden(true)
+        .onChange(of: reduceMotion) { _, _ in
+            hasVideoFrame = false
+        }
+    }
+
+    private func splashImage(_ name: String, size: CGSize) -> some View {
+        Image(name)
+            .resizable()
+            .scaledToFill()
+            .frame(width: size.width, height: size.height)
+            .clipped()
     }
 }
 
 private struct SplashMovie: UIViewRepresentable {
     let url: URL
     let onReady: @MainActor () -> Void
+    let onEnd: (@MainActor () -> Void)?
     #if os(iOS)
     @Environment(\.scenePhase) private var scenePhase
     #endif
 
     func makeUIView(context: Context) -> SplashMovieView {
-        SplashMovieView(onReady: onReady)
+        SplashMovieView(onReady: onReady, onEnd: onEnd)
     }
 
     func updateUIView(_ view: SplashMovieView, context: Context) {
@@ -77,14 +104,17 @@ private final class SplashMovieView: UIView {
 
     private let player = AVPlayer()
     private var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+    private let onEnd: (@MainActor () -> Void)?
     private var loadedURL: URL?
     private var readinessObservation: NSKeyValueObservation?
+    private var playbackEndObserver: (any NSObjectProtocol)?
     #if os(iOS)
     private var splashHaptics: SplashHaptics?
     private var didPrepareHaptics = false
     #endif
 
-    init(onReady: @escaping @MainActor () -> Void) {
+    init(onReady: @escaping @MainActor () -> Void, onEnd: (@MainActor () -> Void)?) {
+        self.onEnd = onEnd
         super.init(frame: .zero)
         isUserInteractionEnabled = false
         backgroundColor = .clear
@@ -113,7 +143,16 @@ private final class SplashMovieView: UIView {
         // An iPad rotation changes the composition without restarting the intro.
         let time = loadedURL == nil ? CMTime.zero : player.currentTime()
         loadedURL = url
-        player.replaceCurrentItem(with: AVPlayerItem(url: url))
+        let item = AVPlayerItem(url: url)
+        if let onEnd {
+            clearPlaybackEndObserver()
+            playbackEndObserver = NotificationCenter.default.addObserver(
+                forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main
+            ) { _ in
+                MainActor.assumeIsolated { onEnd() }
+            }
+        }
+        player.replaceCurrentItem(with: item)
         if time > .zero {
             player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
         }
@@ -138,8 +177,16 @@ private final class SplashMovieView: UIView {
         setHapticsActive(false)
         #endif
         readinessObservation = nil
+        clearPlaybackEndObserver()
         player.pause()
         player.replaceCurrentItem(with: nil)
+    }
+
+    private func clearPlaybackEndObserver() {
+        if let playbackEndObserver {
+            NotificationCenter.default.removeObserver(playbackEndObserver)
+            self.playbackEndObserver = nil
+        }
     }
 }
 

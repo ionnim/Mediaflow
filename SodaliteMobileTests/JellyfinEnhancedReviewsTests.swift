@@ -244,6 +244,91 @@ struct JellyfinEnhancedReviewsTests {
         #expect(transport.requests.count == 3)
     }
 
+    @Test func homeReviewRefreshRunsOncePerProfileEachLaunch() async throws {
+        let emptyActivity = #"{"items":[]}"#
+        let transport = StubHTTPClient([emptyActivity, emptyActivity])
+        let client = makeClient(transport)
+        let server = JellyfinServer(id: UUID().uuidString, name: "Fixture", url: try #require(client.baseURL))
+        let profile = ProfileKey(serverID: server.id, userID: viewer)
+        let identity = CacheIdentity(serverID: server.id, userID: viewer)
+        let cache = FilterCache.shared
+        defer { cache.evict(identity: identity) }
+        let cachedAt = Date.now.addingTimeInterval(-60)
+        cache.setActivityReviews(.init(reviews: [], fetchedAt: cachedAt), identity: identity)
+
+        let session = ServerSessionRegistry(activeClient: client, httpClient: transport).active
+        session.updateActive(server: server, userID: viewer)
+        await session.refreshReviewsAfterShowingHome(for: profile)
+        #expect(transport.requestLanes == [.background])
+        let fetchedAt = try #require(cache.activityReviews(identity: identity)?.fetchedAt)
+        #expect(fetchedAt > cachedAt)
+
+        cache.setActivityReviews(.init(reviews: [], fetchedAt: nil), identity: identity)
+        await session.refreshReviewsAfterShowingHome(for: profile)
+        session.updateActive(server: server, userID: "another-viewer")
+        session.updateActive(server: server, userID: viewer)
+        await session.refreshReviewsAfterShowingHome(for: profile)
+        #expect(transport.requestLanes == [.background])
+
+        cache.setActivityReviews(.init(reviews: [], fetchedAt: .now), identity: identity)
+        let relaunched = ServerSessionRegistry(activeClient: client, httpClient: transport).active
+        relaunched.updateActive(server: server, userID: viewer)
+        await relaunched.refreshReviewsAfterShowingHome(for: profile)
+        #expect(transport.requestLanes == [.background, .background])
+    }
+
+    @Test func failedHomeReviewRefreshPreservesCacheAndAllowsManualRetry() async throws {
+        let activity = """
+        {"Items":[{"ActivityType":"Reviewed","UserId":"review-user","UserName":"Another author",
+          "Timestamp":1764504000123,"Item":{"Id":"rated-film","Name":"Fixture","Type":"Movie"},
+          "Rating":4.5,"Content":"Shared review"}]}
+        """
+        let transport = StubHTTPClient([activity, "{}", #"{"items":[]}"#, activity], statusCodes: [200, 503])
+        let client = makeClient(transport)
+        let server = JellyfinServer(id: UUID().uuidString, name: "Fixture", url: try #require(client.baseURL))
+        let profile = ProfileKey(serverID: server.id, userID: viewer)
+        let identity = CacheIdentity(serverID: server.id, userID: viewer)
+        defer { FilterCache.shared.evict(identity: identity) }
+        let session = ServerSessionRegistry(activeClient: client, httpClient: transport).active
+        session.updateActive(server: server, userID: viewer)
+        let cached = try #require(try await session.refreshActivityReviews(for: profile))
+        #expect(cached.map(\.score) == [9])
+
+        let relaunched = ServerSessionRegistry(activeClient: client, httpClient: transport).active
+        relaunched.updateActive(server: server, userID: viewer)
+        await relaunched.refreshReviewsAfterShowingHome(for: profile)
+        await relaunched.refreshReviewsAfterShowingHome(for: profile)
+        #expect(relaunched.cachedActivityReviews(for: profile)?.map(\.score) == [9])
+        #expect(transport.requestLanes == [.interactive, .background])
+
+        let fresh = try await relaunched.refreshActivityReviews(for: profile)
+        #expect(fresh?.isEmpty == true)
+        let reopened = try await relaunched.refreshActivityReviews(for: profile)
+        #expect(reopened?.map(\.score) == [9])
+        #expect(transport.requestLanes == [.interactive, .background, .interactive, .interactive])
+    }
+
+    @Test func recommendationRatingsDoNotStartAnActivityRequest() async throws {
+        let transport = StubHTTPClient([#"{"items":[]}"#])
+        let client = makeClient(transport)
+        let server = JellyfinServer(id: UUID().uuidString, name: "Fixture", url: try #require(client.baseURL))
+        let profile = ProfileKey(serverID: server.id, userID: viewer)
+        let identity = CacheIdentity(serverID: server.id, userID: viewer)
+        defer { FilterCache.shared.evict(identity: identity) }
+        let session = ServerSessionRegistry(activeClient: client, httpClient: transport).active
+        session.updateActive(server: server, userID: viewer)
+
+        let preparation = try await session.loadReviewRatings(for: profile, canRequestActivity: false)
+        #expect(preparation.ratings == nil)
+        #expect(session.cachedReviewRatings(for: profile) == nil)
+        #expect(transport.requests.isEmpty)
+
+        _ = try await session.refreshActivityReviews(for: profile)
+        let ratings = try await session.loadReviewRatings(for: profile, canRequestActivity: false)
+        #expect(ratings.ratings?.isEmpty == true)
+        #expect(transport.requestLanes == [.interactive])
+    }
+
     @Test func personalRatingsVerifyTheTitleScoreAndExcludeOtherAuthors() async throws {
         let activity = """
         {"items":[
@@ -444,6 +529,7 @@ struct JellyfinEnhancedReviewsTests {
         private let repliesByPath: [String: String]
         private(set) var discoveryCount = 0
         private(set) var requests: [URLRequest] = []
+        private(set) var requestLanes: [AsyncSemaphore.Lane] = []
         var willRespond: (() async -> Void)?
         var didRespond: ((Int) -> Void)?
 
@@ -476,6 +562,7 @@ struct JellyfinEnhancedReviewsTests {
                 return (Data(response.utf8), try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)))
             }
             requests.append(request)
+            requestLanes.append(AsyncSemaphore.Lane.current)
             await willRespond?()
             let url = try #require(request.url)
             let nextReply = replies.indices.contains(index) ? replies[index] : nil

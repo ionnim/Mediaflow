@@ -138,6 +138,7 @@ struct CountdownRingIcon: View {
     /// 1…0, or nil where there is no countdown to draw (autoplay off, countdown off, PiP advance).
     let progress: Double?
     let diameter: CGFloat
+    var color: Color = .white
 
     private var hasRing: Bool { progress != nil }
     private var lineWidth: CGFloat { max(2, (diameter * 0.09).rounded()) }
@@ -169,7 +170,7 @@ struct CountdownRingIcon: View {
             // viewer sits and watches.
             Circle()
                 .trim(from: 0, to: progress ?? 1)
-                .stroke(.white, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                .stroke(color, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
                 .rotationEffect(.degrees(-90))
                 // It settles INWARD onto the glyph rather than sweeping the arc on from zero: the
                 // trim IS the countdown, and drawing it on would show a number that is not the
@@ -185,6 +186,7 @@ struct CountdownRingIcon: View {
 
             Image(systemName: "play.fill")
                 .font(.system(size: restingGlyphSize))
+                .foregroundStyle(color)
                 .scaleEffect(glyphScale)
                 // After the scale, so the nudge stays a fraction of the RING, not of the glyph.
                 .offset(x: glyphNudge)

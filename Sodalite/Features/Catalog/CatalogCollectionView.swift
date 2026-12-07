@@ -41,17 +41,6 @@ struct CatalogCollectionView: View {
         #endif
     }
 
-    /// Adaptive on every tier, the same definition the filmography and the catalog grid use: five
-    /// fixed 220pt columns left a third of a 4K row empty and needed a width cap to stay left-bound,
-    /// adaptive fills the row on its own and still wraps to what an iPad in portrait fits (Sodalite#57).
-    private var columns: [GridItem] {
-        [GridItem(
-            .adaptive(minimum: metrics.gridColumnMinimum(
-                cardScale: dependencies.appearancePreferences.cardScale)),
-            spacing: metrics.gridSpacing
-        )]
-    }
-
     init(
         collection: SeerrCollectionRef,
         serviceDetails: SeerrServiceDetails? = nil,
@@ -69,23 +58,13 @@ struct CatalogCollectionView: View {
     }
 
     var body: some View {
-        ZStack {
-            DetailBackdrop(
-                imageURL: dependencies.seerrImageURLs.backdrop(path: detail?.backdropPath ?? collection.backdropPath),
-                posterFallbackURL: dependencies.seerrImageURLs.poster(path: detail?.posterPath ?? collection.posterPath, size: .w780)
-            )
-            .ignoresSafeArea()
-
-            content
-                #if os(iOS)
-                .mobileLoadingTransition(isLoading)
-                #endif
-        }
-        .ignoresSafeArea(when: !isPhonePortrait)
+        content
+        .themedRootBackground()
+        .titleDetailChrome()
         .hidesToolbarBackground()
         .hidesShellTabBar()
         .navigationDestination(item: $selectedMedia) { media in
-            CatalogDetailView(media: media)
+            CatalogDetailView(media: media, opensLibraryDetail: true)
                 .detailCoverPush()
         }
         .menuPresentation(item: $requestPlan, panel: .plain) { plan in
@@ -110,62 +89,35 @@ struct CatalogCollectionView: View {
 
     @ViewBuilder
     private var content: some View {
-        if isLoading {
-            #if os(iOS)
-            MobileLoadingGrid()
-                .padding(.horizontal, metrics.rowInset)
-                .padding(.top, 40)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            #else
-            ProgressView()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            #endif
-        } else if let errorMessage {
+        if let errorMessage {
             errorState(message: errorMessage)
         } else {
-            DetailContentOverlay(
-                heroImageURL: dependencies.seerrImageURLs.backdrop(path: detail?.backdropPath ?? collection.backdropPath),
-                heroPosterURL: dependencies.seerrImageURLs.poster(path: detail?.posterPath ?? collection.posterPath, size: .w780),
-                heroTallImageURL: dependencies.seerrImageURLs.backdrop(path: detail?.backdropPath ?? collection.backdropPath, size: .original),
-                portraitHero: true,
-                primary: {
-                VStack(alignment: .leading, spacing: 24) {
-                    glassPanel
-                    actionBlock
+            let poster = dependencies.seerrImageURLs.poster(path: detail?.posterPath ?? collection.posterPath, size: .w780)
+            TitleDetailPage(
+                backdrop: dependencies.seerrImageURLs.backdrop(path: detail?.backdropPath ?? collection.backdropPath),
+                portraitBackdrop: poster,
+                poster: poster,
+                fitsWidePortraitArtwork: true,
+                genres: [],
+                certification: nil,
+                synopsis: nil
+            ) {
+                Text(detail?.name ?? collection.name).font(.largeTitle.bold())
+            } actions: {
+                if !isLoading { actionBlock }
+            } metadata: {
+                if !parts.isEmpty {
+                    Text("detail.collection.itemCount \(parts.count)").font(.subheadline)
+                        .foregroundStyle(.secondary)
                 }
-                .padding(.horizontal, metrics.rowInset)
-            }) {
+            } sections: {
                 if let overview = detail?.overview, !overview.isEmpty {
-                    // No correction needed here, unlike the other detail pages: the action block holds
-                    // exactly one focusable button, so an up-move has nowhere else to land (Sodalite#53).
                     ExpandableTextBox(text: overview)
                         .padding(.horizontal, metrics.rowInset)
                 }
-
-                partsGrid
+                if !isLoading { partsList }
             }
         }
-    }
-
-    private var glassPanel: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(detail?.name ?? collection.name)
-                .font(.largeTitle)
-                .fontWeight(.bold)
-                .fixedSize(horizontal: false, vertical: true)
-
-            if !parts.isEmpty {
-                Text("detail.collection.itemCount \(parts.count)")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(isPhonePortrait ? 16 : 30)
-        .background(
-            RoundedRectangle(cornerRadius: 20)
-                .fill(.ultraThinMaterial)
-        )
     }
 
     /// One focusable button in every state, so a Menu press on the first screen pops back instead of exiting the app
@@ -180,6 +132,8 @@ struct CatalogCollectionView: View {
                 isProminent: hasMissingParts,
                 isLoading: isCheckingReleases || isSubmitting,
                 disablesWhileLoading: false,
+                alwaysShowsLabel: true,
+                artworkGlass: .labeled,
                 action: {
                     guard !isCheckingReleases, !isSubmitting else { return }
                     if hasMissingParts {
@@ -206,27 +160,47 @@ struct CatalogCollectionView: View {
         }
     }
 
-    @ViewBuilder
-    private var partsGrid: some View {
-        if parts.isEmpty {
-            Text("catalog.collection.empty")
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, metrics.rowInset)
-        } else {
-            // .leading so a short last row keeps the left edge of the rows above it.
-            LazyVGrid(columns: columns, alignment: .leading, spacing: metrics.gridSpacing) {
-                // stableKey, not Identifiable's id: the grid shape is shared with mixed movie/tv grids where TMDB ids collide.
-                ForEach(parts, id: \.stableKey) { part in
-                    FocusableCard {
-                        selectedMedia = part
-                    } content: { focused in
-                        SeerrMediaCard(media: part, isFocused: focused)
+    private var partsList: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            MediaRowHeading(title: Text("detail.collection.items"))
+            if parts.isEmpty {
+                Text("catalog.collection.empty").foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 100)
+            } else {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    ForEach(parts, id: \.stableKey) { part in
+                        Button { selectedMedia = part } label: {
+                            HStack(alignment: .top, spacing: 16) {
+                                SeerrMediaCard(media: part, presentation: .artworkOnly,
+                                               artworkWidth: metrics.listPosterSize.width)
+                                    .accessibilityHidden(true)
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text(part.displayTitle).font(metrics.listTitleFont.weight(.semibold))
+                                    if let year = part.displayYear {
+                                        Text(year).font(.subheadline).foregroundStyle(.secondary)
+                                    }
+                                    if let overview = part.overview, !overview.isEmpty {
+                                        Text(overview).font(metrics.listOverviewFont).foregroundStyle(.secondary)
+                                            .lineLimit(3)
+                                    }
+                                    if let status = part.mediaInfo?.displayStatus, status != .unknown {
+                                        SeerrStatusBadge(status: status, compact: true)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                Image(systemName: "chevron.forward").font(.caption.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                                    .accessibilityHidden(true)
+                            }
+                            .padding(12)
+                        }
+                        .buttonStyle(CollectionRowButtonStyle())
                     }
                 }
+                .focusSectionCompat()
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, metrics.rowInset)
         }
+        .padding(.horizontal, metrics.rowInset)
     }
 
     // MARK: - Request options sheet

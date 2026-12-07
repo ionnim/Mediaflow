@@ -4,6 +4,24 @@ enum ArtworkGlassStyle: Equatable {
     case labeled, play, icon
 }
 
+extension Glass {
+    static var titleDetailDark: Glass { .regular.tint(.black.opacity(0.58)) }
+}
+
+extension View {
+    func foregroundOnAccent() -> some View {
+        modifier(AccentForeground())
+    }
+}
+
+private struct AccentForeground: ViewModifier {
+    @Environment(\.appearanceTheme) private var appearanceTheme
+
+    func body(content: Content) -> some View {
+        content.foregroundStyle(appearanceTheme.palette.foreground.color)
+    }
+}
+
 #if !os(tvOS)
 extension View {
     func catalogArtworkGlass(_ shape: ButtonBorderShape = .capsule, size: ControlSize = .regular) -> some View {
@@ -35,6 +53,7 @@ struct CapsuleGlassButtonStyle: ButtonStyle {
 struct GlassActionButton: View {
     @Environment(\.appearanceTheme) private var appearanceTheme
     @Environment(\.titleDetailActionSelection) private var finishDetailAction
+    @Environment(\.titleDetailActionGlass) private var detailActionGlass
 
     let title: LocalizedStringKey
     let systemImage: String
@@ -60,12 +79,12 @@ struct GlassActionButton: View {
     /// When set via `.collapsesActionButtonLabel(true)`, secondary buttons collapse to an icon-only pill revealing the title on focus, so a crowded row (Bluey: 8 actions) fits.
     @Environment(\.collapsesActionButtonLabel) private var collapsesLabel
 
-    /// Everything drawn on the accent fill takes the accent's own foreground (Sodalite#111): white
-    /// is only legible on a dark accent, and ten of the twenty-three presets are not dark. The
-    /// destructive fill is red and the secondary fill is a dim white, so both stay white-labelled.
+    /// Prominent actions pair their foreground with the actual fill. Destructive and secondary
+    /// actions have their own surfaces.
     private var contentColor: Color {
+        guard isProminent, !isDestructive else { return .white }
         if usesNeutralFill { return .black }
-        return isProminent && !isDestructive ? appearanceTheme.palette.foreground.color : .white
+        return appearanceTheme.palette.foreground.color
     }
 
     var body: some View {
@@ -206,7 +225,8 @@ struct GlassActionButton: View {
     #endif
 
     private var glassPill: some View {
-        Button(role: isDestructive ? .destructive : nil) {
+        let glass = artworkGlass ?? detailActionGlass
+        return Button(role: isDestructive ? .destructive : nil) {
             action()
         } label: {
             GlassActionButtonLabel(
@@ -215,7 +235,7 @@ struct GlassActionButton: View {
                 subtitle: subtitle,
                 isProminent: isProminent,
                 isLoading: isLoading,
-                collapsesLabel: (collapsesLabel || artworkGlass == .icon) && !alwaysShowsLabel,
+                collapsesLabel: (collapsesLabel || glass == .icon) && !alwaysShowsLabel,
                 contentColor: contentColor,
                 symbolColor: symbolColor
             )
@@ -225,7 +245,8 @@ struct GlassActionButton: View {
             isDestructive: isDestructive,
             progressFraction: progressFraction,
             contentColor: contentColor,
-            fillColor: usesNeutralFill ? .white : nil
+            fillColor: usesNeutralFill ? .white : nil,
+            artworkGlass: glass
         ))
         .disabled(isLoading && disablesWhileLoading)
         // Keep the title for VoiceOver even when the visible label collapses to an icon-only pill.
@@ -423,7 +444,19 @@ struct GlassButtonStyle: ButtonStyle {
     /// the accent, so this style never has to know which accent is in play.
     var contentColor: Color = .white
     var fillColor: Color? = nil
+    var artworkGlass: ArtworkGlassStyle? = nil
     @Environment(\.isFocused) private var isFocused
+    @Environment(\.appearanceTheme) private var appearanceTheme
+
+    private var usesScaleOnlyForFocus: Bool {
+        #if os(tvOS)
+        artworkGlass != nil
+        #else
+        false
+        #endif
+    }
+
+    private var usesDarkArtworkGlass: Bool { usesScaleOnlyForFocus && !isProminent }
 
     /// The fill the label's contrast was measured against (Sodalite#113). Named so the test can
     /// composite the same values instead of copying two literals that would drift.
@@ -436,16 +469,20 @@ struct GlassButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .foregroundStyle(contentColor)
-            .background(
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(backgroundFill)
+            .background {
+                if usesDarkArtworkGlass {
+                    Color.clear.glassEffect(.titleDetailDark, in: .capsule)
+                } else {
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(backgroundFill)
 
-                    if let fraction = progressFraction, fraction > 0 {
-                        watchedPortion(fraction)
+                        if let fraction = progressFraction, fraction > 0 {
+                            watchedPortion(fraction)
+                        }
                     }
                 }
-            )
+            }
             // A resting edge on the secondary pills, which have no fill strong enough to draw one
             // for them. They float over a detail page's artwork, where an unfocused row of flat
             // 0.1 white reads as smudges rather than as controls (Sodalite#146 round 3, reported on
@@ -455,11 +492,11 @@ struct GlassButtonStyle: ButtonStyle {
             // a panel whose ground the app draws; these sit on whatever the scraper found, so the
             // failure case is a dark pill on a dark frame, which is the case hairline is bright for.
             .overlay {
-                if !isProminent {
+                if !isProminent && !usesDarkArtworkGlass {
                     Capsule().strokeBorder(Color.Theme.hairline, lineWidth: 1)
                 }
             }
-            .focusStroke(Capsule(), isFocused: isFocused)
+            .focusStroke(Capsule(), isFocused: isFocused && !usesScaleOnlyForFocus)
             // The role's curve matches the label-reveal spring here, so scale, border and
             // icon->label expansion move together. Capped, and therefore measured: see liftCeiling.
             .modifier(CappedPillLift(isFocused: isFocused, isPressed: configuration.isPressed))
@@ -515,7 +552,8 @@ struct GlassButtonStyle: ButtonStyle {
             // A pill carrying progress keeps the resting level on its unwatched part whatever focus
             // does, so the step stays the same size on the state the page actually rests in.
             let carriesProgress = (progressFraction ?? 0) > 0
-            let alpha = (isFocused && !carriesProgress) ? Self.focusedFillOpacity : Self.restingFillOpacity
+            let alpha = (isFocused && !carriesProgress && !usesScaleOnlyForFocus)
+                ? Self.focusedFillOpacity : Self.restingFillOpacity
             if isDestructive {
                 return AnyShapeStyle(Color.Theme.destructive.opacity(alpha))
             }
@@ -529,7 +567,6 @@ struct GlassButtonStyle: ButtonStyle {
     }
 
     private func accentFill(opacity: Double) -> AnyShapeStyle {
-        if let fillColor { return AnyShapeStyle(fillColor.opacity(opacity)) }
-        return AnyShapeStyle(TintShapeStyle.tint.opacity(opacity))
+        AnyShapeStyle((fillColor ?? appearanceTheme.palette.control.color).opacity(opacity))
     }
 }

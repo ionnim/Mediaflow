@@ -96,6 +96,7 @@ final class AppearancePreferences {
 
     // MARK: - State
 
+    // Kept in profile settings so older Mediaflow versions can still synchronize their choice.
     var accentChoice: AccentPreset {
         didSet { store.set(accentChoice.rawValue, forKey: Keys.accentChoice) }
     }
@@ -374,15 +375,14 @@ final class AppearancePreferences {
         )
     }
 
-    var resolvedTheme: ResolvedAppearanceTheme {
+    func resolvedTheme(for colorScheme: ColorScheme) -> ResolvedAppearanceTheme {
         #if os(iOS)
-        ResolvedAppearanceTheme(accent: accentChoice, background: .graphiteGlass)
+        ResolvedAppearanceTheme(background: .graphiteGlass,
+                                colorScheme: interfaceAppearance.colorScheme ?? colorScheme)
         #else
-        ResolvedAppearanceTheme(accent: accentChoice, background: backgroundStyle)
+        ResolvedAppearanceTheme(background: backgroundStyle, colorScheme: .dark)
         #endif
     }
 
-    var effectiveTint: Color {
-        accentChoice.palette.control.color
-    }
+    var effectiveTint: Color { .primary }
 }

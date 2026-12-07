@@ -27,6 +27,8 @@ def run(call, admin, viewer, movies, request=None):
                 "PlayMethod": "DirectPlay", "CanSeek": True, "PositionTicks": 0}
         call("POST", "/Sessions/Playing", token, body, expected=204)
         live = wait_row(admin, "admin/live", lambda r: r["userId"] == actor and r["itemId"] == item)
+        if "title" in live:
+            assert live["title"] and live["userName"] and "transport" not in live
         for pos, paused in [(0.2, True), (7.0, False)]:
             time.sleep(0.15)
             body.update(PositionTicks=int(pos * 10000000), IsPaused=paused)

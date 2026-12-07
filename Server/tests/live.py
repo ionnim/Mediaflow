@@ -11,15 +11,23 @@ import secrets
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import tempfile
 import time
+import zipfile
 from urllib.parse import urlencode
 
 import index_live
+import library_analytics_live
+import playback_analytics_live
+import statistics_dashboard_live
 import statistics_live
+import statistics_delivery_live
 import statistics_v1_live
+import statistics_features_live
 import reviews_live
+import reviews_sync_live
 
 
 def wait(check, timeout=100):
@@ -34,7 +42,7 @@ def wait(check, timeout=100):
 def fixtures(root, ffmpeg):
     video = root / "pattern.mp4"
     subprocess.run([ffmpeg, "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "color=s=128x72:r=5",
-                    "-t", "12", "-c:v", "libx264", str(video)], check=True)
+                    "-t", "60", "-c:v", "libx264", "-threads", "1", str(video)], check=True)
     for i in range(17):
         folder = root / ("movies" if i < 16 else "private") / f"Fixture {i:02} (2020)"
         folder.mkdir(parents=True)
@@ -55,12 +63,15 @@ class Client:
     def __init__(self, port):
         self.port = port
         self.devices = {}
+        self.forwarded_for = None
 
     def request(self, method, path, token=None, body=None, headers=None):
         auth = f'MediaBrowser Client="Fixture", Device="Fixture", DeviceId="{self.devices.get(token, "setup")}", Version="1"'
         if token:
             auth += f', Token="{token}"'
         fields = {"Authorization": auth, **(headers or {})}
+        if self.forwarded_for is not None:
+            fields["X-Forwarded-For"] = self.forwarded_for
         if isinstance(body, (dict, list)):
             body = json.dumps(body).encode()
             fields["Content-Type"] = "application/json"
@@ -167,27 +178,60 @@ def exercise(root, args, port):
     config.mkdir()
     manifest = Path(args.plugin).with_name("meta.json")
     plugin_info = json.loads(manifest.read_text())
-    plugin = data / "plugins" / ("Mediaflow_" + plugin_info["version"])
-    plugin.mkdir(parents=True)
-    shutil.copyfile(args.plugin, plugin / "Mediaflow.Plugin.dll")
-    shutil.copyfile(manifest, plugin / "meta.json")
+    plugin_path = data / "plugins" / ("Mediaflow_" + plugin_info["version"])
+    def install_current():
+        plugin_path.mkdir(parents=True)
+        shutil.copyfile(args.plugin, plugin_path / "Mediaflow.Plugin.dll")
+        shutil.copyfile(manifest, plugin_path / "meta.json")
+        installed_hash = hashlib.sha256((plugin_path / "Mediaflow.Plugin.dll").read_bytes()).hexdigest()
+        print(f"Installed fixture plugin {plugin_info['version']}, DLL SHA-256 {installed_hash}.", flush=True)
+    previous_path = None
+    if getattr(args, "previous_package", None):
+        if args.area not in ("all", "statistics-v3", "statistics-dashboard", "reviews-sync"):
+            raise ValueError("Upgrade verification requires statistics-v3, statistics-dashboard, reviews-sync or all")
+        with zipfile.ZipFile(args.previous_package) as archive:
+            previous = json.loads(archive.read("meta.json"))
+            assert previous["version"] in ("0.2.0.0", "0.3.0.0", "0.4.0.0", "0.4.1.0", "0.4.2.0") and previous["guid"] == plugin_info["guid"]
+            assert previous["targetAbi"] == plugin_info["targetAbi"] and plugin_info["version"] != previous["version"]
+            previous_path = data / "plugins" / ("Mediaflow_" + previous["version"])
+            previous_path.mkdir(parents=True)
+            for name in ("Mediaflow.Plugin.dll", "meta.json"):
+                (previous_path / name).write_bytes(archive.read(name))
+    else:
+        install_current()
     if args.enhanced:
         je = data / "plugins" / "Jellyfin Enhanced_12.18.0.0"
         je.mkdir()
         shutil.copyfile(args.enhanced, je / "Jellyfin.Plugin.JellyfinEnhanced.dll")
     pc = data / "plugins" / "configurations"
     pc.mkdir()
-    (pc / "Mediaflow.Plugin.xml").write_text('<Configuration><EnableModelMirror>true</EnableModelMirror><ModelQuotaBytes>400000000</ModelQuotaBytes></Configuration>')
+    (pc / "Mediaflow.Plugin.xml").write_text('<Configuration><EnableModelMirror>true</EnableModelMirror>'
+        '<ModelQuotaBytes>400000000</ModelQuotaBytes><EnableEnhancedReviewSync>'
+        + ('true' if args.area == 'reviews-sync' else 'false') + '</EnableEnhancedReviewSync></Configuration>')
+    verify_map = args.area == "statistics-map"
+    remote = ('<KnownProxies><string>127.0.0.1</string></KnownProxies><EnableRemoteAccess>true</EnableRemoteAccess>'
+              if verify_map else '<EnableRemoteAccess>false</EnableRemoteAccess>')
     (config / "network.xml").write_text('<NetworkConfiguration><InternalHttpPort>' + str(port) +
         '</InternalHttpPort><LocalNetworkAddresses><string>127.0.0.1</string></LocalNetworkAddresses>'
         '<EnableIPv6>false</EnableIPv6><AutoDiscovery>false</AutoDiscovery>'
-        '<EnableRemoteAccess>false</EnableRemoteAccess></NetworkConfiguration>')
+        + remote + '</NetworkConfiguration>')
     fixtures(root, args.ffmpeg)
     client = Client(port)
     call = client.call
     # Keep synthetic titles local even when a host plugin tries to look them up.
     env = {**os.environ, "XDG_DATA_HOME": str(root), "XDG_CONFIG_HOME": str(config),
            "HTTP_PROXY": "http://127.0.0.1:1", "HTTPS_PROXY": "http://127.0.0.1:1", "NO_PROXY": "localhost,127.0.0.1"}
+    env.setdefault("DOTNET_PROCESSOR_COUNT", "2")
+    if verify_map:
+        client.forwarded_for = "127.0.0.1"
+        env["MEDIAFLOW_GEOIP_FILE"] = str(statistics_delivery_live.fixture_areas(root))
+    verify_analytics = args.area == "statistics-v3" or (
+        args.area == "all" and tuple(map(int, plugin_info["version"].split("."))) >= (0, 3, 0, 0)
+    )
+    if verify_analytics or args.area == "statistics-dashboard":
+        env["MEDIAFLOW_DELIVERY_METER"] = "1" if verify_analytics or os.getenv("MEDIAFLOW_TEST_CADDY") else "0"
+    if args.area == "reviews-sync":
+        env["MEDIAFLOW_DELIVERY_METER"] = "0"
     def start():
         return subprocess.Popen([args.jellyfin, "--datadir", str(data), "--configdir", str(config),
             "--cachedir", str(root / "cache"), "--logdir", str(root / "logs"), "--nowebclient",
@@ -209,6 +253,18 @@ def exercise(root, args, port):
         except (OSError, AssertionError, http.client.HTTPException):
             return False
     process = start()
+    def restart(offline=None):
+        nonlocal process, previous_path
+        stop(process)
+        if offline:
+            offline()
+        if previous_path is not None:
+            install_current()
+            shutil.rmtree(previous_path)
+            previous_path = None
+        process = start()
+        wait(ready)
+
     try:
         server = wait(ready)
         version = server["Version"]
@@ -222,7 +278,7 @@ def exercise(root, args, port):
         password = secrets.token_urlsafe(24)
         call("POST", "/Users/New", admin, {"Name": "Fixture-viewer", "Password": password})
         viewer, uid = client.login("Fixture-viewer", password)
-        verify_history = args.area == "statistics-v1" or (
+        verify_history = args.area in ("statistics-v1", "statistics-v3") or (
             args.area == "all" and tuple(map(int, plugin_info["version"].split("."))) >= (0, 2, 0, 0)
         )
         if verify_history:
@@ -262,14 +318,34 @@ def exercise(root, args, port):
             reviews_live.seed_enhanced(data, movies, series, aid, uid)
         profile_count = 3 if verify_history else 2
         print(f"Jellyfin {version}: {profile_count} fixture profiles, 17 synthetic movies, one series.", flush=True)
+        if args.area == "reviews-sync":
+            reviews_sync_live.run(client, admin, viewer, movies, series[0], data, server["Id"], allow,
+                                  restart, previous_path is not None, args.enhanced is not None, wait)
+            return
+        if args.area == "statistics-dashboard":
+            previous_imports = 0
+            if previous_path is not None:
+                statistics_dashboard_live.seed_previous_import(call, admin, uid, movies[0], data, server["Id"])
+                restart()
+                previous_imports = 1
+            statistics_dashboard_live.run(client, admin, viewer, movies[0], data, server["Id"], allow, previous_imports)
+            return
+        if verify_map:
+            statistics_delivery_live.run_map(client, admin, viewer, movies[0])
+            return
         if verify_history:
-            def restart():
-                nonlocal process
-                stop(process)
-                process = start()
-                wait(ready)
-
-            statistics_v1_live.run(client, admin, viewer, viewer_second, other_viewer, movies, server["Id"], restart)
+            try:
+                statistics_v1_live.run(client, admin, viewer, viewer_second, other_viewer, movies, server["Id"], restart, data)
+            except AssertionError:
+                # Expose only time deltas and states from this synthetic fixture. This helps
+                # distinguish a lost observation from a slow client or a host clock jump.
+                for database in data.glob("**/mediaflow/*/mediaflow.db"):
+                    with sqlite3.connect(database) as db:
+                        print("Fixture observations (session, relative ms, kind, paused, position ms, runtime ms):",
+                              db.execute("""SELECT e.session,e.stamp-s.started,e.kind,e.paused,e.position_ms,e.runtime_ms
+                                  FROM mf_events e JOIN mf_sessions s ON s.id=e.session ORDER BY e.id DESC LIMIT 16""").fetchall(),
+                              flush=True)
+                raise
             if args.area == "statistics-v1":
                 return
         if args.area == "models":
@@ -283,6 +359,15 @@ def exercise(root, args, port):
             return
         statistics_live.run(call, admin, viewer, movies, request=client.request)
         if args.area == "statistics": return
+        if verify_analytics:
+            statistics_features_live.run(call, admin, viewer, allow)
+            statistics_features_live.verify_legacy_interval(call, viewer, data)
+            playback_analytics_live.run(call, admin, viewer, allow)
+            library_analytics_live.run(call, admin, viewer, allow, data)
+            statistics_delivery_live.run(client, admin, viewer, movies, data, allow)
+            if args.area == "statistics-v3":
+                playback_analytics_live.run_marathon(client, admin, viewer, allow, root, args.ffmpeg)
+                return
         print("Statistics playback, history, aggregate and authorization checks passed.", flush=True)
         reviews_live.run(call, admin, viewer, movies, series, enhanced=bool(args.enhanced))
         index_live.run(call, admin, viewer, movies)
@@ -319,6 +404,8 @@ def exercise(root, args, port):
         if args.model: assert call("GET", "/Mediaflow/v1/models", viewer)["models"]
         index_live.recover_and_remove(root, call, admin, viewer, movies)
         print("ACL changes, item removal and Jellyfin restart passed.", flush=True)
+        if verify_analytics:
+            playback_analytics_live.run_marathon(client, admin, viewer, allow, root, args.ffmpeg)
     finally:
         stop(process)
 
@@ -329,7 +416,9 @@ def main():
         parser.add_argument("--"+name, required=True, type=lambda s: str(Path(s).resolve(strict=True)))
     parser.add_argument("--enhanced", type=Path)
     parser.add_argument("--model", type=Path)
-    parser.add_argument("--area", choices=["all", "models", "reviews", "index", "statistics", "statistics-v1"], default="all")
+    parser.add_argument("--previous-package", type=Path, help="Start with an earlier ZIP, then upgrade the disposable server on restart")
+    parser.add_argument("--area", choices=["all", "models", "reviews", "index", "statistics", "statistics-v1",
+                                         "statistics-v3", "statistics-map", "statistics-dashboard", "reviews-sync"], default="all")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="mediaflow-live-") as directory:
         with contextlib.closing(socket.socket()) as sock:

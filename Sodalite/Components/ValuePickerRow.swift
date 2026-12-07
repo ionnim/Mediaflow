@@ -206,9 +206,7 @@ struct ValuePickerRow<Value: Hashable>: View {
         }
         .padding(.horizontal, 22)
         .padding(.vertical, 16)
-        .background(focused ? Color.primary.opacity(0.13) : Color.clear, in: .rect(cornerRadius: 16))
-        .focusStroke(cornerRadius: 16, isFocused: focused)
-        .focusResponse(.row, isFocused: focused)
+        .tvSettingsRowFocus(.row, isFocused: focused)
         .accessibilityElement(children: .combine)
     }
 

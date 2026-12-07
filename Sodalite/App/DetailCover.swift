@@ -183,6 +183,16 @@ private struct DetailCoverHost<Content: View>: View {
     /// the first's pushed pages.
     @State private var stack = DetailCoverStack()
 
+    #if !os(tvOS)
+    private var closesFromLeadingEdge: Bool {
+        #if os(iOS)
+        true
+        #else
+        false
+        #endif
+    }
+    #endif
+
     var body: some View {
         NavigationStack {
             content()
@@ -197,17 +207,17 @@ private struct DetailCoverHost<Content: View>: View {
         #if !os(tvOS)
         // tvOS dismisses via the Menu button; everywhere else needs a close control (a cover
         // has no swipe-to-dismiss), else detail / program-info covers are a dead end.
-        // Top-trailing glass circle (matching the settings gear) so it never sits on the
-        // leading page title.
-        .overlay(alignment: .topTrailing) {
+        // The iOS cover is the deep-link route. Its title toolbar holds Share on the trailing edge.
+        .overlay(alignment: closesFromLeadingEdge ? .topLeading : .topTrailing) {
             GlassCloseButton(action: dismiss)
-            .padding(.trailing, 16)
-            .padding(.top, 8)
-            // Hidden, not removed: the stack's own back arrow is the way out of a pushed page,
-            // and two buttons that mean different amounts of "back" is the confusion this ends.
-            .opacity(stack.isPushed ? 0 : 1)
-            .allowsHitTesting(!stack.isPushed)
-            .animation(.easeInOut(duration: 0.2), value: stack.isPushed)
+                .accessibilityLabel(Text("common.close"))
+                .padding(closesFromLeadingEdge ? .leading : .trailing, 16)
+                .padding(.top, 8)
+                // The stack's back arrow is the way out of a pushed page.
+                .opacity(stack.isPushed ? 0 : 1)
+                .allowsHitTesting(!stack.isPushed)
+                .accessibilityHidden(stack.isPushed)
+                .animation(.easeInOut(duration: 0.2), value: stack.isPushed)
         }
         #endif
     }

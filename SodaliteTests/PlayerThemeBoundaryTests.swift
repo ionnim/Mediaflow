@@ -2,16 +2,12 @@ import Testing
 import Foundation
 @testable import Mediaflow
 
-/// The player is a UIKit modal with a UIHostingController inside it, and a hosting controller starts
-/// from a BLANK SwiftUI environment. Nothing warns about that: an unset environment key answers with
-/// its default, and `ResolvedAppearanceTheme.default` is system blue, so the transport bar's focused
-/// chip drew blue on a pink accent while the scrubber next to it was correct.
+/// A UIKit player hosting controller starts with a fresh SwiftUI environment. The dark player
+/// theme needs to be injected at that boundary, just like the tint.
 struct PlayerThemeBoundaryTests {
 
-    /// What made the defect silent instead of loud. Pinned so the trap stays legible: the fallback is
-    /// a real, plausible theme, not an empty value anyone would notice in a diff.
-    @Test func theUnsetEnvironmentAnswersWithSystemBlue() {
-        #expect(ResolvedAppearanceTheme.default.accent == .systemBlue)
+    @Test func theUnsetEnvironmentUsesTheDarkAccent() {
+        #expect(ResolvedAppearanceTheme.default.palette.control == .white)
     }
 
     /// The single place that has to put the environment back.
@@ -33,10 +29,8 @@ struct PlayerThemeBoundaryTests {
         }
     }
 
-    /// `Color.accentColor` is the static asset, a hard-coded blue that ignores the session accent, so
-    /// a `tint ?? .accentColor` fallback is the same defect written a second way. The player tint is
-    /// non-optional now, so no consumer in the tree has a branch that needs one.
-    @Test func thePlayerTreeHasNoSystemBlueFallback() throws {
+    /// The player draws on a dark surface even when the browsing window follows a light appearance.
+    @Test func thePlayerTreeAvoidsTheWindowAccentAsset() throws {
         let offenders = try swiftFiles(under: "Sodalite/Player")
             .filter { try sourceFile($0).contains("accentColor") }
 

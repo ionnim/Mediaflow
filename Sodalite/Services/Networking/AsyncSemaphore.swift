@@ -3,39 +3,42 @@ import Foundation
 /// Counting semaphore for async/await. Caps HTTP requests and gives interactive waiters priority,
 /// with arrival order within each lane. Cancelled waiters release their place in the queue.
 nonisolated final class AsyncSemaphore: @unchecked Sendable {
+    enum Lane: Equatable, Sendable {
+        case interactive, background
+
+        /// Explicit request intent survives priority escalation when another task awaits shared work.
+        @TaskLocal static var requestContext: Lane?
+
+        static var current: Lane {
+            requestContext ?? (Task.currentPriority <= .utility ? .background : .interactive)
+        }
+    }
+
     private struct Waiter {
         let id: UInt64
-        let isBackground: Bool
+        let lane: Lane
         let continuation: CheckedContinuation<Void, Error>
     }
 
-    /// Sodalite#72: the lane a waiter joins, read from the task that is waiting.
-    ///
-    /// The issue's own objection was that task priority "applies to the Swift task, not to the
-    /// position in the semaphore queue". It does now: this is the one place that turns the priority
-    /// the caller already carries into a position. Home's precompute passes all run at `.utility`
-    /// (`HomeViewModel.swift:448/456/464`, `+Precompute.swift:45/118`) and a tap does not, so no
-    /// call site has to be told anything.
-    private static func currentIsBackground() -> Bool {
-        Task.currentPriority <= .utility
-    }
-
-    private let limit: Int
+    private let backgroundLimit: Int
     private var available: Int
+    private var backgroundInFlight = 0
     private var waiters: [Waiter] = []
     private var nextID: UInt64 = 0
     private let lock = NSLock()
 
     var pendingCount: Int { lock.withLock { waiters.count } }
 
-    init(limit: Int) {
+    init(limit: Int, backgroundLimit: Int? = nil) {
         precondition(limit > 0, "AsyncSemaphore needs at least one permit")
-        self.limit = limit
+        let backgroundLimit = backgroundLimit ?? limit
+        precondition((1...limit).contains(backgroundLimit), "Invalid background permit limit")
+        self.backgroundLimit = backgroundLimit
         self.available = limit
     }
 
-    /// Acquire a permit (suspends until free; throws CancellationError if cancelled first). Caller must balance with exactly one `signal()`.
-    func wait() async throws {
+    /// Acquire a permit, suspending until this lane has room. Release the returned lane exactly once.
+    func wait(lane: Lane = .current) async throws -> Lane {
         let id = nextWaiterID()
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
@@ -45,14 +48,13 @@ nonisolated final class AsyncSemaphore: @unchecked Sendable {
                     continuation.resume(throwing: CancellationError())
                     return
                 }
-                if available > 0 {
-                    available -= 1
+                if available > 0, lane == .interactive || backgroundInFlight < backgroundLimit {
+                    acquire(lane)
                     lock.unlock()
                     continuation.resume()
                     return
                 }
-                waiters.append(Waiter(id: id, isBackground: Self.currentIsBackground(),
-                                      continuation: continuation))
+                waiters.append(Waiter(id: id, lane: lane, continuation: continuation))
                 lock.unlock()
             }
         } onCancel: {
@@ -65,26 +67,27 @@ nonisolated final class AsyncSemaphore: @unchecked Sendable {
                 lock.unlock()
             }
         }
+        return lane
     }
 
-    /// Release a permit, waking the longest-waiting task of the highest lane present.
-    ///
-    /// Sodalite#72: interactive before background, arrival order within each. Measured on the
-    /// documented Home load (14 background requests against 6 permits), a tap used to wait almost
-    /// exactly one background request: 64 ms behind a 60 ms hold, 3136 ms behind a 3000 ms one, so
-    /// the cost tracked the HOLD rather than the queue depth. The longest hold in the app is a
-    /// single `limit: 10000` library scan whose own comment calls its runtime multi-second.
-    func signal() {
-        lock.lock()
-        if waiters.isEmpty {
+    /// Release a permit and admit the oldest eligible waiter, with interactive requests first.
+    func signal(_ lane: Lane) {
+        let next = lock.withLock { () -> Waiter? in
             available += 1
-            lock.unlock()
-        } else {
-            let index = waiters.firstIndex { !$0.isBackground } ?? 0
+            if lane == .background { backgroundInFlight -= 1 }
+            let interactive = waiters.firstIndex { $0.lane == .interactive }
+            let background = backgroundInFlight < backgroundLimit ? waiters.indices.first : nil
+            guard let index = interactive ?? background else { return nil }
             let waiter = waiters.remove(at: index)
-            lock.unlock()
-            waiter.continuation.resume()
+            acquire(waiter.lane)
+            return waiter
         }
+        next?.continuation.resume()
+    }
+
+    private func acquire(_ lane: Lane) {
+        available -= 1
+        if lane == .background { backgroundInFlight += 1 }
     }
 
     private func nextWaiterID() -> UInt64 {

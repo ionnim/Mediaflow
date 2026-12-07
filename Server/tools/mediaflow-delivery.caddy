@@ -1,0 +1,26 @@
+(mediaflow_delivery_log) {
+	log mediaflow_delivery {
+		output file "{args[0]}" {
+			mode 0600
+			roll_uncompressed
+		}
+		format filter {
+			wrap json
+			fields {
+				request delete
+				resp_headers delete
+				user_id delete
+			}
+		}
+	}
+}
+
+(mediaflow_delivery_receipts) {
+	header_up -X-Mediaflow-Receipt
+	@mediaflow_receipt header X-Mediaflow-Receipt *
+	handle_response @mediaflow_receipt {
+		log_append <mediaflow_receipt {rp.header.X-Mediaflow-Receipt}
+		header -X-Mediaflow-Receipt
+		copy_response
+	}
+}

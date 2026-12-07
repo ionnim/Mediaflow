@@ -156,12 +156,13 @@ enum InterfaceAppearance: String, Sendable {
 }
 
 struct ResolvedAppearanceTheme: Equatable, Sendable {
-    let accent: AccentPreset
     let background: BackgroundStyle
-    var palette: AccentPalette { accent.palette }
+    let colorScheme: ColorScheme
 
-    static let `default` = ResolvedAppearanceTheme(
-        accent: .systemBlue,
-        background: .graphiteGlass
-    )
+    var palette: AccentPalette {
+        let accent: RGBColor = colorScheme == .dark ? .white : .black
+        return AccentPalette(control: accent, navigation: accent, focus: accent)
+    }
+
+    static let `default` = ResolvedAppearanceTheme(background: .graphiteGlass, colorScheme: .dark)
 }

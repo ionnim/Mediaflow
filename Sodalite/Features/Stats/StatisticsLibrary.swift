@@ -1,11 +1,10 @@
 import Foundation
 
-struct StatisticsLibraryFolder: Decodable, Identifiable {
+struct StatisticsLibraryFolder: Identifiable {
     let name: String
     let itemID: String
     let collectionType: String?
     var id: String { itemID }
-    enum CodingKeys: String, CodingKey { case name = "Name", itemID = "ItemId", collectionType = "CollectionType" }
 }
 
 struct StatisticsLibraryRow: Identifiable {

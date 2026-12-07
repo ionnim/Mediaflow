@@ -418,13 +418,11 @@ private struct ChannelScheduleSheet: View {
                 }
             }
             .task(id: model.requestEpoch) { await model.ensurePrograms(for: [channel.id]) }
-            .sheet(item: $selection) { selected in
+            .detailCoverModal(item: $selection) { selected in
                 ProgramInfoPopover(
-                    program: selected.program, channel: selected.channel, tint: tint,
+                    program: selected.program, channel: selected.channel,
                     onWatchLive: { context in
-                        // Two sheets deep: the popover dismisses itself, this dismisses the
-                        // schedule sheet, and ChannelListView clears the item binding. All three
-                        // are needed before the player can present.
+                        // The program page and the schedule both close before the player opens.
                         dismiss()
                         onWatchLive?(context)
                     },
@@ -434,6 +432,14 @@ private struct ChannelScheduleSheet: View {
                     hasSeriesTimer: model.timers.effectiveTimerState(for: selected.program).seriesTimerId != nil,
                     onToggleRecord: { model.timers.toggleRecord(program: selected.program) },
                     onToggleSeriesRecord: { model.timers.toggleSeriesRecord(program: selected.program) })
+                .alert("livetv.recording.error.title", isPresented: Binding(
+                    get: { model.timers.recordingError != nil },
+                    set: { if !$0 { model.timers.recordingError = nil } }
+                )) {
+                    Button("common.ok", role: .cancel) {}
+                } message: {
+                    Text(model.timers.recordingError ?? "")
+                }
             }
         }
     }

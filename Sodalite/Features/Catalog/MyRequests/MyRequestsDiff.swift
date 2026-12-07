@@ -15,7 +15,7 @@ enum MyRequestsDiff {
         let own = observations.filter { $0.requesterID == selfID }
         var next = MyRequestsSnapshot(baselineDate: snapshot?.baselineDate ?? now, entries: [:])
         for observation in own {
-            next.entries[observation.requestID] = entry(for: observation)
+            next.entries[observation.requestID] = entry(for: observation, prior: snapshot?.entries[observation.requestID])
         }
         let carried = (snapshot?.entries ?? [:])
             .filter { next.entries[$0.key] == nil }
@@ -44,11 +44,15 @@ enum MyRequestsDiff {
         return (events, next)
     }
 
-    private static func entry(for observation: MyRequestObservation) -> MyRequestsSnapshot.Entry {
-        .init(
+    private static func entry(for observation: MyRequestObservation, prior: MyRequestsSnapshot.Entry?) -> MyRequestsSnapshot.Entry {
+        let libraryMovieID = observation.mediaType == .movie && observation.mediaStatus != .available
+            ? observation.libraryMovieID ?? prior?.libraryMovieID
+            : nil
+        return .init(
             requestStatus: observation.requestStatus.rawValue,
             mediaStatus: observation.mediaStatus?.rawValue,
-            availableSeasons: observation.availableSeasons.intersection(observation.requestedSeasons)
+            availableSeasons: observation.availableSeasons.intersection(observation.requestedSeasons),
+            libraryMovieID: libraryMovieID
         )
     }
 
@@ -64,7 +68,7 @@ enum MyRequestsDiff {
                 mediaType: observation.mediaType,
                 tmdbID: observation.tmdbID,
                 seasons: seasons,
-                jellyfinItemID: observation.jellyfinItemID,
+                jellyfinItemID: observation.libraryMovieID ?? observation.jellyfinItemID,
                 title: nil,
                 posterPath: nil,
                 date: now
@@ -78,8 +82,9 @@ enum MyRequestsDiff {
                 .subtracting(prior.availableSeasons)
             if !newly.isEmpty { return make(.available, seasons: newly.sorted()) }
         } else {
-            let available = SeerrMediaStatus.available.rawValue
-            if observation.mediaStatus?.rawValue == available, prior.mediaStatus != available {
+            let isAvailable = observation.mediaStatus == .available || observation.libraryMovieID != nil
+            let wasAvailable = prior.mediaStatus == SeerrMediaStatus.available.rawValue || prior.libraryMovieID != nil
+            if isAvailable, !wasAvailable {
                 return make(.available)
             }
         }

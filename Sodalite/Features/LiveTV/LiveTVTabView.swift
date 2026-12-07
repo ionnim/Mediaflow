@@ -431,7 +431,6 @@ struct LiveTVTabView: View {
                     timers: timers,
                     guideChannels: guideModel.channels,
                     library: library,
-                    tint: tint,
                     isPlayerPresented: isWatching,
                     isTabSelected: isTabSelected,
                     onWatchLive: watch)
@@ -443,7 +442,7 @@ struct LiveTVTabView: View {
             #endif
 
             if section == .recordings, let recordingsModel {
-                RecordingsView(model: recordingsModel, tint: tint)
+                RecordingsView(model: recordingsModel)
                     .environment(\.serverSession, builtForServerID.flatMap {
                         dependencies.sessionRegistry.session(forServerID: $0)
                     })

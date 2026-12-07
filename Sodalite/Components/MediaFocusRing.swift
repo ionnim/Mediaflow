@@ -79,15 +79,23 @@ extension View {
 
     /// Draws the app's focus stroke on this view's own edge.
     func focusStroke<S: InsettableShape>(_ shape: S, isFocused: Bool) -> some View {
-        overlay(
-            shape
-                .strokeBorder(FocusStroke.style, lineWidth: FocusStroke.width)
-                .opacity(isFocused ? 1 : 0)
-        )
+        overlay(FocusStrokeOverlay(shape: shape, isFocused: isFocused))
     }
 
     /// Convenience for the common rounded-rectangular panel.
     func focusStroke(cornerRadius: CGFloat, isFocused: Bool) -> some View {
         focusStroke(RoundedRectangle(cornerRadius: cornerRadius), isFocused: isFocused)
+    }
+}
+
+private struct FocusStrokeOverlay<Shape: InsettableShape>: View {
+    let shape: Shape
+    let isFocused: Bool
+    @Environment(\.usesFlatControlFocus) private var usesFlatControlFocus
+
+    var body: some View {
+        shape
+            .strokeBorder(FocusStroke.style, lineWidth: FocusStroke.width)
+            .opacity(isFocused && !usesFlatControlFocus ? 1 : 0)
     }
 }

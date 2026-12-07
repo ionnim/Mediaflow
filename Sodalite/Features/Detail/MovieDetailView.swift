@@ -17,6 +17,9 @@ struct MovieDetailView: View {
     @State private var viewModel: DetailViewModel?
     @State private var navigateToSeries: JellyfinItem?
     @State private var navigateToItem: JellyfinItem?
+    #if os(iOS) || os(tvOS)
+    @State private var showsContainingCollections = false
+    #endif
     @State private var navigateToPerson: PersonRoute?
     @State private var castDirectory: PersonDirectory?
     /// Catalog similar row target; the series page has carried the same destination since the Seerr request button.
@@ -62,7 +65,7 @@ struct MovieDetailView: View {
     /// One-shot, so only the row's FIRST entry is aimed; after that it remembers where the viewer
     /// left it, the way every other row on tvOS does.
     @State private var castEntryAimed = false
-    /// Gates the isLoading crossfade so it stays inert during the cover's present transition. The viewModel is built lazily in onAppear, so isLoading flips several times (nil->false->true->false) WHILE the fullScreenCover is dissolving in; animating those flips interpolates the content's not-yet-laid-out frame (origin top-left) and reads as an ugly fly-in. Enabled ~0.35s after appear so the later, deliberate slow-server spinner->content fade still animates.
+    /// Delay the content fade until after the cover presentation has settled.
     @State private var didSettleIn = false
 
     let item: JellyfinItem
@@ -117,15 +120,11 @@ struct MovieDetailView: View {
                 contentView(vm: vm)
                     .transition(.opacity)
             } else {
-                // Centred spinner; gating on isLoading lands one finished frame instead of a field-fill repaint (SeriesDetailView rationale).
-                ZStack {
-                    ProgressView()
-                    // Invisible focus anchor so a Menu press during load pops back instead of quitting the app.
-                    Button("") { dismiss() }
-                        .opacity(0)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .transition(.opacity)
+                #if os(tvOS)
+                // Keep Menu available while waiting for the first detail render.
+                Button("") { dismiss() }
+                    .opacity(0)
+                #endif
             }
         }
         .animation(didSettleIn ? .easeInOut(duration: 0.25) : nil, value: viewModel?.isLoading)
@@ -210,6 +209,9 @@ struct MovieDetailView: View {
         .task(id: twinLookupKey) {
             guard let item = viewModel?.item, viewModel?.hasFullDetail == true else { return }
             twins = await ServerTwins.find(for: item, pageServerID: session.server?.id, on: twinSources)
+        }
+        .task(id: viewModel?.item.id) {
+            await viewModel?.loadContainingCollections(serverID: session.server?.id)
         }
         .menuPresentation(item: $trackChoice) { choice in
             TrackPickerSheet(
@@ -306,6 +308,12 @@ struct MovieDetailView: View {
             DetailRouterView(item: item)
                 .detailCoverPush()
         }
+        #if os(iOS) || os(tvOS)
+        .navigationDestination(isPresented: $showsContainingCollections) {
+            containingCollectionsPage
+                .detailCoverPush()
+        }
+        #endif
         .navigationDestination(item: $navigateToSeries) { series in
             SeriesDetailView(item: series)
                 .hidesShellTabBar()
@@ -422,6 +430,7 @@ struct MovieDetailView: View {
             backdrop: vm.backdropURL(for: vm.item),
             portraitBackdrop: vm.item.type == .movie ? vm.backdropURL(for: vm.item, maxWidth: ImageWidth.tallHero) : nil,
             poster: vm.heroPosterURL(for: vm.item),
+            expandsMobileArtwork: vm.item.type == .movie,
             genres: vm.item.displayGenres,
             certification: vm.item.officialRating,
             synopsis: vm.item.overview,
@@ -469,6 +478,19 @@ struct MovieDetailView: View {
                     .onFocusMoveUp(active: true) { playButtonFocused = true }
             }
 
+            if !vm.containingCollections.isEmpty {
+                HorizontalMediaRow(
+                    title: "home.collections",
+                    items: vm.containingCollections,
+                    imageURLProvider: { vm.posterURL(for: $0) },
+                    onItemSelected: { navigateToItem = $0 },
+                    cardStyle: .poster,
+                    onOpenSection: containingCollectionsAction(count: vm.containingCollections.count)
+                )
+                .accessibilityIdentifier("movie.containingCollections")
+                .onFocusMoveUp(active: !showsExtras) { playButtonFocused = true }
+            }
+
             if !vm.similarItems.isEmpty {
                 HorizontalMediaRow(
                     title: "detail.similar",
@@ -479,14 +501,14 @@ struct MovieDetailView: View {
                     presentation: .artworkOnly,
                     subtitle: "detail.title.similar.subtitle"
                 )
-                .onFocusMoveUp(active: !showsExtras) { playButtonFocused = true }
+                .onFocusMoveUp(active: !showsExtras && vm.containingCollections.isEmpty) { playButtonFocused = true }
             }
 
             if !vm.catalogSimilar.isEmpty {
                 SeerrHorizontalMediaRow(title: "search.section.catalog", items: vm.catalogSimilar,
                                         onItemSelected: { navigateToSeerrRequest = $0 }, presentation: .artworkOnly,
                                         subtitle: "detail.title.catalogSimilar.subtitle")
-                    .onFocusMoveUp(active: !showsExtras && vm.similarItems.isEmpty) {
+                    .onFocusMoveUp(active: !showsExtras && vm.containingCollections.isEmpty && vm.similarItems.isEmpty) {
                         playButtonFocused = true
                     }
             }
@@ -497,7 +519,7 @@ struct MovieDetailView: View {
                                                directory: castDirectory)
                 MediaCastRow(members: cast, focusedID: $focusedCastID, subtitle: "detail.title.cast.subtitle",
                              onSelect: { handlePersonTap($0) })
-                    .onFocusMoveUp(active: !showsExtras && vm.similarItems.isEmpty && vm.catalogSimilar.isEmpty) {
+                    .onFocusMoveUp(active: !showsExtras && vm.containingCollections.isEmpty && vm.similarItems.isEmpty && vm.catalogSimilar.isEmpty) {
                         playButtonFocused = true
                     }
                     .onChange(of: focusedCastID) { _, newID in aimFirstCastEntry(at: newID, in: cast) }
@@ -520,6 +542,30 @@ struct MovieDetailView: View {
         .modifier(TitleDetailReviews(item: vm.hasFullDetail ? vm.item : nil, session: session))
         #endif
     }
+
+    private func containingCollectionsAction(count: Int) -> (() -> Void)? {
+        #if os(iOS) || os(tvOS)
+        guard count > MobileBrowse.posterPreviewLimit else { return nil }
+        return { showsContainingCollections = true }
+        #else
+        return nil
+        #endif
+    }
+
+    #if os(iOS) || os(tvOS)
+    private var containingCollectionsPage: some View {
+        MobileHomeArtworkGrid(title: Text("home.collections"), style: .poster) { artworkSize in
+            if let vm = viewModel {
+                ForEach(vm.containingCollections, id: \.originKey) { collection in
+                    FocusableCard { navigateToItem = collection } content: { focused in
+                        MediaCard(item: collection, imageURL: vm.posterURL(for: collection),
+                                  isFocused: focused, artworkSize: artworkSize)
+                    }
+                }
+            }
+        }
+    }
+    #endif
 
     /// The file the probe would open. Keyed on the resolved source rather than on `hasFullDetail`,
     /// because a page can render from a slim item that carries no media sources at all: the id only

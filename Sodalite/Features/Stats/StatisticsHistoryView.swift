@@ -21,9 +21,9 @@ struct StatisticsReportSummary: View {
         if let total = report.total {
             StatisticsMetricGrid(metrics: [
                 .init(title: String(localized: "stats.history.sessions", defaultValue: "Recorded sessions"), value: String(total.sessions), symbol: "play.rectangle"),
-                .init(title: String(localized: "stats.history.sourceHours", defaultValue: "Hours reported by source"), value: StatisticsFormatting.hours(total.seconds), symbol: "clock"),
-                .init(title: String(localized: "stats.history.viewers", defaultValue: "Viewers in recorded sessions"), value: String(total.viewers), symbol: "person.2"),
-                .init(title: String(localized: "stats.history.directShare", defaultValue: "Direct Play / all sessions"), value: StatisticsFormatting.percent(total.directRate), symbol: "checkmark.circle")
+                .init(title: String(localized: "stats.history.sourceHours", defaultValue: "Hours reported by source"), value: StatisticsFormatting.hours(total.seconds), symbol: "clock", tint: .blue),
+                .init(title: String(localized: "stats.history.viewers", defaultValue: "Viewers in recorded sessions"), value: String(total.viewers), symbol: "person.2", tint: .pink),
+                .init(title: String(localized: "stats.history.directShare", defaultValue: "Direct Play / all sessions"), value: StatisticsFormatting.percent(total.directRate), symbol: "checkmark.circle", tint: .mint)
             ])
         }
     }
@@ -54,7 +54,10 @@ struct StatisticsHistoryView: View {
                         StatisticsUnavailable(title: String(localized: "stats.history.empty", defaultValue: "No matching sessions"),
                             message: String(localized: "stats.history.emptyNote", defaultValue: "Try another period or filter, or load older records."))
                     } else {
-                        rows
+                        let matches = filtered
+                        StatisticsSessionPosters(model: model, itemIDs: matches.map(\.itemID)) { posters in
+                            rows(matches, posters: posters)
+                        }
                     }
                     StatisticsNotice(text: String(localized: "stats.history.durationNote", defaultValue:
                         "A row is one source session, not a completed view. Duration is Playback Reporting's active-time calculation. Position, watched percentage and completion are not recorded; they are not inferred from duration. Concurrent sessions are summed."))
@@ -109,48 +112,42 @@ struct StatisticsHistoryView: View {
         }
     }
 
-    @ViewBuilder private var rows: some View {
+    @ViewBuilder private func rows(_ rows: [StatisticsHistoryRow], posters: [String: URL]) -> some View {
         #if os(tvOS)
-        cards
+        cards(rows, posters: posters)
         #else
         if sizeClass == .compact {
-            cards
+            cards(rows, posters: posters)
         } else {
-            Table(filtered) {
-                TableColumn("stats.history.date") { Text($0.serverDate).font(.caption).monospacedDigit() }.width(min: 95, ideal: 130)
+            Table(rows) {
                 TableColumn("stats.history.content") { row in
-                    VStack(alignment: .leading) { Text(row.title); Text(row.itemType).font(.caption).foregroundStyle(.secondary) }
-                }.width(min: 130, ideal: 230)
-                TableColumn("stats.history.user") { Text(model.userName($0.userID)) }.width(min: 70, ideal: 100)
+                    StatisticsHistoryTableTitle(title: row.title, note: row.itemType, url: posters[posterKey(row.itemID)])
+                }.width(min: 154, ideal: 250)
+                TableColumn("stats.history.date") { Text($0.serverDate).font(.caption).monospacedDigit().lineLimit(2) }.width(min: 95, ideal: 130)
+                TableColumn("stats.history.tableViewer") { Text(model.userName($0.userID)).lineLimit(2) }.width(min: 70, ideal: 100)
                 TableColumn("stats.live.client") { row in
                     VStack(alignment: .leading) { Text(row.client); Text(row.device).font(.caption).foregroundStyle(.secondary) }
                 }.width(min: 90, ideal: 140)
-                TableColumn("stats.history.duration") { Text(StatisticsFormatting.duration($0.duration)).monospacedDigit() }.width(min: 65, ideal: 85)
-                TableColumn("stats.history.method") { Text($0.method.title).font(.caption) }.width(min: 85, ideal: 110)
+                TableColumn("stats.history.tableDuration") { Text(StatisticsFormatting.duration($0.duration)).monospacedDigit() }.width(min: 65, ideal: 85)
+                TableColumn("stats.history.method") { StatisticsMethodBadge(method: $0.method, showsIcon: false) }.width(min: 100, ideal: 120)
                 TableColumn("stats.history.progress") { _ in Text("—").foregroundStyle(.secondary) }.width(min: 55, ideal: 65)
             }
-            .frame(height: min(660, CGFloat(filtered.count) * 62 + 46))
+            .frame(height: min(660, CGFloat(rows.count) * 66 + 46))
         }
         #endif
     }
 
-    private var cards: some View {
-        LazyVStack(spacing: 18) {
-            ForEach(filtered) { row in
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(row.title).font(.headline)
-                    HStack { Text(model.userName(row.userID)); Spacer(); Text(row.serverDate).monospacedDigit() }
+    private func cards(_ rows: [StatisticsHistoryRow], posters: [String: URL]) -> some View {
+        LazyVStack(spacing: 12) {
+            ForEach(rows) { row in
+                StatisticsHistoryCard(title: row.title, url: posters[posterKey(row.itemID)]) {
+                    Text(row.serverDate).monospacedDigit().foregroundStyle(.secondary)
+                    Text(model.userName(row.userID))
                     Text(row.client + " · " + row.device).foregroundStyle(.secondary)
-                    HStack { Text(row.method.title); Spacer(); Text(StatisticsFormatting.duration(row.duration)).monospacedDigit() }
+                    StatisticsMethodBadge(method: row.method)
+                    LabeledContent("stats.history.duration", value: StatisticsFormatting.duration(row.duration))
                     LabeledContent("stats.history.progress", value: "—")
                 }
-                .font(.subheadline)
-                .padding(18)
-                .background(.primary.opacity(0.04), in: .rect(cornerRadius: 16))
-                .accessibilityElement(children: .combine)
-                #if os(tvOS)
-                .focusable()
-                #endif
             }
         }
     }
@@ -182,8 +179,8 @@ struct StatisticsObservedHistoryView: View {
                 if model.observedAvailable == true {
                     if personal { StatisticsPeriodPicker(range: $model.personalRange) }
                     filterControls
-                    if let page = model.displayedObservedHistory {
-                        results(page)
+                    if model.displayedObservedHistory != nil {
+                        results
                     }
                 } else if model.observedAvailable == false, model.failure == nil {
                     StatisticsNotice(text: String(localized: "stats.observed.missing", defaultValue:
@@ -192,7 +189,7 @@ struct StatisticsObservedHistoryView: View {
                 if personal, let failure = model.failure {
                     StatisticsNotice(text: failure.message, symbol: "exclamationmark.triangle")
                     if failure != .futurePeriod {
-                        Button("common.retry") { Task { await model.loadSelection() } }.foregroundStyle(.primary)
+                        Button("stats.error.retry") { Task { await model.loadSelection() } }.foregroundStyle(.primary)
                     }
                 }
                 if personal, model.isLoading {
@@ -211,10 +208,10 @@ struct StatisticsObservedHistoryView: View {
 
     private func summary(_ page: StatisticsObservedHistoryPage) -> some View {
         StatisticsMetricGrid(metrics: [
-            .init(title: String(localized: "stats.history.sessions", defaultValue: "Recorded sessions"),
+            .init(title: String(localized: "stats.observed.sessionCount", defaultValue: "Sessions recorded by the plugin"),
                   value: String(page.totalSessions), symbol: "play.rectangle"),
             .init(title: String(localized: "stats.observed.activeTime", defaultValue: "Observed active time"),
-                  value: StatisticsFormatting.duration(page.activeSeconds), symbol: "clock")
+                  value: StatisticsFormatting.duration(page.activeSeconds), symbol: "clock", tint: .blue)
         ])
     }
 
@@ -260,66 +257,94 @@ struct StatisticsObservedHistoryView: View {
         filters.wrappedValue = update
     }
 
-    @ViewBuilder private func results(_ page: StatisticsObservedHistoryPage) -> some View {
-        Text("stats.history.loaded \(page.rows.count) \(page.totalSessions)")
-            .font(.footnote).foregroundStyle(.secondary)
-        if page.rows.isEmpty {
+    @ViewBuilder private var results: some View {
+        let sessions = model.sessionHistoryRows
+        if sessions.isEmpty {
             StatisticsUnavailable(title: String(localized: "stats.history.empty", defaultValue: "No matching sessions"),
                 message: String(localized: "stats.observed.emptyNote", defaultValue: "Try another period or filter and check when collection began."))
         } else {
-            rows(page.rows)
+            Text("stats.history.shown \(sessions.count)").font(.footnote).foregroundStyle(.secondary)
+            StatisticsSessionPosters(model: model, itemIDs: sessions.filter { $0.importedSource == nil }.map(\.itemID)) { posters in
+                rows(sessions, posters: posters.merging(model.displayedArchive?.posters ?? [:]) { recorded, _ in recorded })
+            }
         }
-        if page.nextCursor != nil {
-            Button("stats.history.loadMore") { Task { await model.loadMoreObservedHistory() } }
+        if model.sessionHistoryHasMore {
+            Button(model.nextHistoryPageIsEarlier ? LocalizedStringKey("stats.history.loadEarlier") : "stats.history.loadMore") {
+                Task { await model.loadMoreSessionHistory() }
+            }
                 .foregroundStyle(.primary).disabled(model.isLoading)
+                .accessibilityIdentifier("statistics.history.loadMore")
+        }
+        if model.archiveLoadFailed {
+            StatisticsNotice(text: String(localized: "stats.history.importedLoadFailed", defaultValue:
+                "Some imported sessions could not be loaded."), symbol: "exclamationmark.triangle")
+            if model.displayedArchive == nil {
+                Button("stats.error.retry") { Task { await model.loadSelection() } }
+                    .foregroundStyle(.primary).disabled(model.isLoading)
+            }
         }
         StatisticsNotice(text: String(localized: "stats.observed.durationNote", defaultValue:
             "Totals apply to the selected period and filters. Overlapping intervals for the same viewer count once. Progress shows the last reported position. Incomplete sessions may only contain part of the active time."))
     }
 
-    @ViewBuilder private func rows(_ rows: [StatisticsObservedHistoryRow]) -> some View {
+    @ViewBuilder private func rows(_ rows: [StatisticsSessionHistoryRow], posters: [String: URL]) -> some View {
         #if os(tvOS)
-        cards(rows)
+        cards(rows, posters: posters)
         #else
         if sizeClass == .compact || personal {
-            cards(rows)
+            cards(rows, posters: posters)
         } else {
             Table(rows) {
-                TableColumn("stats.history.date") { row in
-                    Text(StatisticsFormatting.dateTime(row.startedAt)).font(.caption).monospacedDigit()
-                }.width(min: 95, ideal: 130)
                 TableColumn("stats.history.content") { row in
-                    VStack(alignment: .leading) {
-                        Text(row.title)
-                        if row.isIncomplete { Text("stats.observed.incomplete").font(.caption).foregroundStyle(.secondary) }
+                    StatisticsHistoryTableTitle(title: title(for: row), note: row.sourceLabel ?? (row.isIncomplete
+                        ? String(localized: "stats.observed.incomplete", defaultValue: "Incomplete session") : nil),
+                        url: posters[posterKey(row.itemID)])
+                }.width(min: 154, ideal: 250)
+                TableColumn("stats.history.date") { row in
+                    VStack(alignment: .leading, spacing: 2) {
+                        if let started = row.started {
+                            Text(started.formatted(date: .abbreviated, time: .omitted))
+                            Text(started.formatted(date: .omitted, time: .shortened))
+                        } else {
+                            Text(row.startedLabel).lineLimit(2)
+                        }
                     }
-                }.width(min: 130, ideal: 220)
-                TableColumn("stats.history.user") { Text($0.userName ?? "—") }.width(min: 70, ideal: 100)
+                    .font(.caption).monospacedDigit()
+                    .accessibilityElement(children: .combine)
+                }.width(min: 95, ideal: 130)
+                TableColumn("stats.history.tableViewer") { Text($0.viewer ?? "—").lineLimit(2) }.width(min: 70, ideal: 100)
                 TableColumn("stats.live.client") { row in
                     VStack(alignment: .leading) {
                         Text(row.client ?? "—")
                         if let device = row.device { Text(device).font(.caption).foregroundStyle(.secondary) }
                     }
                 }.width(min: 90, ideal: 140)
-                TableColumn("stats.history.duration") { Text(StatisticsFormatting.duration($0.activeSeconds)).monospacedDigit() }
-                    .width(min: 65, ideal: 85)
-                TableColumn("stats.history.method") { Text($0.method.title).font(.caption) }.width(min: 85, ideal: 110)
-                TableColumn("stats.history.progress") { Text(StatisticsFormatting.percent($0.progress)) }.width(min: 55, ideal: 70)
+                TableColumn("stats.history.tableDuration") { row in
+                    VStack(alignment: .leading) {
+                        Text(StatisticsFormatting.duration(row.duration)).monospacedDigit()
+                        Text(row.importedSource == nil ? "stats.history.tableActive" : "stats.history.tableReported")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                }.width(min: 65, ideal: 85)
+                TableColumn("stats.history.method") { StatisticsMethodBadge(method: $0.method, showsIcon: false) }.width(min: 100, ideal: 120)
+                TableColumn("stats.history.progress") { StatisticSessionProgress(progress: $0.progress) }.width(min: 55, ideal: 70)
             }
-            .frame(height: min(660, CGFloat(rows.count) * 62 + 46))
+            .frame(height: min(660, CGFloat(rows.count) * 66 + 46))
         }
         #endif
     }
 
-    private func cards(_ rows: [StatisticsObservedHistoryRow]) -> some View {
-        LazyVStack(spacing: 18) {
+    private func title(for row: StatisticsSessionHistoryRow) -> String {
+        row.title ?? String(localized: "stats.history.unknownTitle", defaultValue: "Title unavailable")
+    }
+
+    private func cards(_ rows: [StatisticsSessionHistoryRow], posters: [String: URL]) -> some View {
+        LazyVStack(spacing: 12) {
             ForEach(rows) { row in
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(row.title).font(.headline)
-                    HStack {
-                        if !personal, let name = row.userName { Text(name); Spacer() }
-                        Text(StatisticsFormatting.dateTime(row.startedAt)).monospacedDigit()
-                    }
+                StatisticsHistoryCard(title: title(for: row), url: posters[posterKey(row.itemID)]) {
+                    Text(row.startedLabel).monospacedDigit().foregroundStyle(.secondary)
+                    if !personal, let name = row.viewer { Text(name) }
+                    if let source = row.sourceLabel { Text(source).font(.caption).foregroundStyle(.secondary) }
                     if let endedAt = row.endedAt {
                         LabeledContent("stats.observed.endedAt", value: StatisticsFormatting.dateTime(endedAt))
                     }
@@ -327,18 +352,87 @@ struct StatisticsObservedHistoryView: View {
                     if !client.isEmpty {
                         Text(client).foregroundStyle(.secondary)
                     }
-                    HStack { Text(row.method.title); Spacer(); Text(StatisticsFormatting.duration(row.activeSeconds)).monospacedDigit() }
-                    LabeledContent("stats.history.progress", value: StatisticsFormatting.percent(row.progress))
+                    StatisticsMethodBadge(method: row.method)
+                    LabeledContent {
+                        Text(StatisticsFormatting.duration(row.duration)).monospacedDigit()
+                    } label: {
+                        Text(row.durationLabel)
+                    }
+                    if row.importedSource == nil {
+                        LabeledContent("stats.history.progress") { StatisticSessionProgress(progress: row.progress) }
+                    }
                     if row.isIncomplete { Text("stats.observed.incomplete").font(.caption).foregroundStyle(.secondary) }
                 }
-                .font(.subheadline)
-                .padding(18)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.primary.opacity(0.04), in: .rect(cornerRadius: 16))
-                .accessibilityElement(children: .combine)
-                #if os(tvOS)
-                .focusable()
-                #endif
+                .accessibilityIdentifier("statistics.history.session.\(row.id)")
+            }
+        }
+    }
+}
+
+private func posterKey(_ id: String) -> String {
+    JellyfinStatisticsService.posterItemKey(id) ?? ""
+}
+
+private struct StatisticsHistoryTableTitle: View {
+    let title: String
+    let note: String?
+    let url: URL?
+
+    var body: some View {
+        HStack(spacing: 10) {
+            StatisticsPoster(url: url, width: 35)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.body.weight(.medium)).lineLimit(2)
+                if let note, !note.isEmpty { Text(note).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+            }
+        }
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct StatisticsHistoryCard<Details: View>: View {
+    let title: String
+    let url: URL?
+    @ViewBuilder let details: () -> Details
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 14) {
+            StatisticsPoster(url: url, width: posterWidth)
+            VStack(alignment: .leading, spacing: 8) {
+                Text(title).font(.headline).fixedSize(horizontal: false, vertical: true)
+                details()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .font(.subheadline)
+        .padding(14)
+        .background(.primary.opacity(0.05), in: .rect(cornerRadius: 16))
+        .accessibilityElement(children: .combine)
+        #if os(tvOS)
+        .focusable()
+        #endif
+    }
+
+    private var posterWidth: CGFloat {
+        #if os(tvOS)
+        96
+        #else
+        68
+        #endif
+    }
+}
+
+private struct StatisticSessionProgress: View {
+    let progress: Double?
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 5) {
+            Text(StatisticsFormatting.percent(progress)).monospacedDigit()
+            if let progress {
+                StatisticsMeter(fraction: progress, color: StatisticsTint.blue.color(in: colorScheme))
+                    .frame(width: 44)
             }
         }
     }
@@ -397,27 +491,34 @@ private struct StatisticsObservedCoverageView: View {
 
 struct StatisticsActivityView: View {
     let report: StatisticsPlaybackReport?
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
         if let report {
             VStack(alignment: .leading, spacing: 24) {
                 StatisticsReportSummary(report: report)
                 StatisticsPanel(title: String(localized: "stats.activity.days", defaultValue: "Sessions by start date")) {
-                    StatisticsCountChart(values: report.rows("day").sorted { $0.key < $1.key }.map { .init(name: $0.key, count: $0.sessions) })
+                    StatisticsCountChart(values: report.rows("day").sorted { $0.key < $1.key }
+                        .map { .init(name: $0.key, count: $0.sessions) }, dates: .day)
                 }
                 LazyVGrid(columns: [.init(.adaptive(minimum: chartWidth), alignment: .top)], spacing: 24) {
-                    StatisticsPanel(title: String(localized: "stats.activity.weekdays", defaultValue: "Starts by weekday")) {
-                        StatisticsCountChart(values: weekdayCounts(report))
+                    StatisticsPanel(title: String(localized: "stats.activity.weekdays", defaultValue: "Starts by weekday"),
+                                    symbol: "calendar", tint: .blue) {
+                        StatisticsCountChart(values: weekdayCounts(report), tint: .blue)
                     }
-                    StatisticsPanel(title: String(localized: "stats.activity.hours", defaultValue: "Starts by hour")) {
+                    StatisticsPanel(title: String(localized: "stats.activity.hours", defaultValue: "Starts by hour"),
+                                    symbol: "clock", tint: .mint) {
                         StatisticsCountChart(values: (0..<24).map { hour in
                             GenreCount(name: String(format: "%02d", hour), count: report.rows("hour").first { Int($0.key) == hour }?.sessions ?? 0)
-                        })
+                        }, tint: .mint)
                     }
                     StatisticsPanel(title: String(localized: "stats.activity.clients", defaultValue: "Clients and Direct Play"), symbol: "desktopcomputer") {
                         ForEach(report.rows("client").sorted { $0.sessions > $1.sessions }) { row in
                             VStack(alignment: .leading, spacing: 7) {
                                 HStack { Text(row.label); Spacer(); Text(StatisticsFormatting.percent(row.directRate)).monospacedDigit() }
-                                ProgressView(value: row.directRate ?? 0).tint(.green)
+                                if let direct = row.directRate {
+                                    StatisticsMeter(fraction: direct, color: StatisticsTint.mint.color(in: colorScheme))
+                                }
                                 Text("stats.activity.clientSessions \(row.sessions) \(row.transcoded)")
                                     .font(.caption).foregroundStyle(.secondary)
                             }
@@ -426,7 +527,8 @@ struct StatisticsActivityView: View {
                             "Direct Play divided by all recorded sessions for this client, including unknown methods. Direct Stream is shown separately from Direct Play."))
                     }
                     StatisticsPanel(title: String(localized: "stats.activity.methods", defaultValue: "Reported playback methods"), symbol: "arrow.triangle.2.circlepath") {
-                        StatisticsDistribution(values: counts(report, "method"), denominator: report.total?.sessions, limit: 30)
+                        let rows = report.rows("method")
+                        StatisticsRatioChart(slices: methodSlices(rows.map { ($0.key, $0.sessions) }))
                     }
                 }
                 StatisticsPanel(title: String(localized: "stats.activity.completion", defaultValue: "Views, completions and concurrent streams"), symbol: "checkmark.seal") {
@@ -457,13 +559,213 @@ struct StatisticsActivityView: View {
         310
         #endif
     }
-    private func counts(_ report: StatisticsPlaybackReport, _ kind: String) -> [GenreCount] {
-        report.rows(kind).sorted { $0.sessions > $1.sessions }.map { GenreCount(name: $0.label, count: $0.sessions) }
-    }
     private func weekdayCounts(_ report: StatisticsPlaybackReport) -> [GenreCount] {
         let names = Calendar.current.shortStandaloneWeekdaySymbols
         return [1, 2, 3, 4, 5, 6, 0].map { day in
             GenreCount(name: names[day], count: report.rows("weekday").first { Int($0.key) == day }?.sessions ?? 0)
         }
+    }
+}
+
+struct StatisticsDashboardActivityView: View {
+    let page: StatisticsDashboardPage<StatisticsDashboardActivity>
+    private var activity: StatisticsDashboardActivity { page.data }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 24) {
+            StatisticsDashboardSessionMetrics(totals: activity.sessionTotals)
+            StatisticsNotice(text: String(localized: "stats.dashboard.provenance", defaultValue:
+                "Activity uses UTC. Each source contributes its recorded sessions. Imported durations follow their session's start date."))
+            if activity.sessionTotals.undatedImportedSessions > 0 {
+                Text("stats.dashboard.undated \(activity.sessionTotals.undatedImportedSessions)")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            if activity.sessionTotals.importedWithDuration < activity.sessionTotals.importedSessions {
+                Text("stats.dashboard.missingDuration \(activity.sessionTotals.importedSessions - activity.sessionTotals.importedWithDuration)")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            if activity.starts.isEmpty {
+                StatisticsNotice(text: String(localized: "stats.dashboard.noStarts", defaultValue: "No dated session starts in this period."))
+            } else {
+                StatisticsPanel(title: timelineTitle) {
+                    StatisticsDashboardCountChart(values: activity.starts, dates: page.bucket == .month ? .month : .day)
+                }
+                if !activity.patterns.isEmpty {
+                    StatisticsPanel(title: String(localized: "stats.activity.heatmap", defaultValue: "Session starts by weekday and hour"),
+                                    symbol: "calendar", tint: .violet) {
+                        StatisticsActivityHeatmap(patterns: activity.patterns)
+                    }
+                }
+                LazyVGrid(columns: [.init(.adaptive(minimum: 310), alignment: .top)], spacing: 24) {
+                    StatisticsPanel(title: String(localized: "stats.activity.weekdays", defaultValue: "Starts by weekday"), symbol: "calendar", tint: .blue) {
+                        let labels = Calendar.current.shortStandaloneWeekdaySymbols
+                        let days = groupedPatterns(by: \.weekday)
+                        StatisticsDashboardCountChart(values: ((1...6).map { $0 } + [0]).map { day in
+                            counts(labels[day], patterns: days[day] ?? [])
+                        })
+                    }
+                    StatisticsPanel(title: String(localized: "stats.activity.hours", defaultValue: "Starts by hour"), symbol: "clock", tint: .blue) {
+                        let hours = groupedPatterns(by: \.hour)
+                        StatisticsDashboardCountChart(values: (0..<24).map { hour in
+                            counts(String(format: "%02d", hour), patterns: hours[hour] ?? [])
+                        })
+                    }
+                }
+            }
+            if !activity.clients.isEmpty || !activity.methods.isEmpty {
+                LazyVGrid(columns: [.init(.adaptive(minimum: 310), alignment: .top)], spacing: 24) {
+                    if !activity.clients.isEmpty {
+                        StatisticsPanel(title: String(localized: "stats.dashboard.clients", defaultValue: "Sessions by client"),
+                                        symbol: "desktopcomputer", tint: .blue) {
+                            let counts = activity.clients.map { GenreCount(name: $0.key ?? unavailable, count: $0.observed + $0.imported) }
+                            StatisticsDistribution(values: counts, limit: 30, tint: .blue)
+                        }
+                    }
+                    StatisticsPanel(title: String(localized: "stats.activity.methods", defaultValue: "Reported playback methods"),
+                                    symbol: "arrow.triangle.2.circlepath", tint: .mint) {
+                        StatisticsRatioChart(slices: methodSlices(activity.methods.map { ($0.key, $0.observed + $0.imported) }))
+                        if !activity.videoDecisions.isEmpty {
+                            Text("stats.dashboard.videoDecisions").font(.subheadline.bold()).padding(.top, 6)
+                            StatisticsDistribution(values: activity.videoDecisions.map { .init(name: $0.key, count: $0.imported) },
+                                                   limit: 20, tint: .amber)
+                        }
+                    }
+                }
+            }
+            StatisticsPanel(title: String(localized: "stats.dashboard.observedPlayback", defaultValue: "Observed playback"),
+                            symbol: "chart.xyaxis.line") {
+                if (page.collectionCoveredMs ?? 0) > 0 || activity.sessionTotals.observedSessions > 0 {
+                    let playback = activity.playback
+                    StatisticsMetricGrid(metrics: [
+                        .init(title: String(localized: "stats.dashboard.streamTime", defaultValue: "Active stream time"),
+                              value: StatisticsFormatting.duration(playback.activeStreamMs / 1000), symbol: "clock", tint: .blue),
+                        .init(title: String(localized: "stats.dashboard.concurrent", defaultValue: "Peak concurrent streams"),
+                              value: playback.peakConcurrentStreams.formatted(), symbol: "person.2", tint: .pink),
+                        .init(title: String(localized: "stats.dashboard.views", defaultValue: "Observed views"),
+                              value: playback.observedViews.formatted(), symbol: "play.rectangle", tint: .violet)
+                    ])
+                    StatisticsRatioChart(slices: [
+                        .init(name: String(localized: "stats.dashboard.completed", defaultValue: "Observed completed views"),
+                              count: playback.completedViews, tint: .mint),
+                        .init(name: String(localized: "stats.dashboard.partial", defaultValue: "Observed partial views"),
+                              count: playback.partialViews, tint: .amber),
+                        .init(name: String(localized: "stats.activity.otherOutcomes", defaultValue: "Outcome not confirmed"),
+                              count: max(0, playback.observedViews - playback.completedViews - playback.partialViews), tint: .neutral)
+                    ])
+                } else {
+                    StatisticsNotice(text: String(localized: "stats.dashboard.noCoverage", defaultValue:
+                        "The Mediaflow collector has no coverage in this period."))
+                }
+                StatisticsNotice(text: String(localized: "stats.dashboard.observedNote", defaultValue:
+                    "Stream time includes simultaneous streams. Concurrency and completion use verified Mediaflow playback intervals."))
+            }
+            if !activity.titles.isEmpty {
+                StatisticsPanel(title: String(localized: "stats.activity.content", defaultValue: "Content by recorded sessions"), symbol: "film.stack") {
+                    ForEach(activity.titles) { title in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(title.name ?? unavailable).font(.headline)
+                            Text("stats.dashboard.titleTotals \(title.observed + title.imported) \(title.viewers)")
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    private var timelineTitle: String {
+        page.bucket == .month
+            ? String(localized: "stats.dashboard.months", defaultValue: "Starts by month")
+            : String(localized: "stats.activity.days", defaultValue: "Sessions by start date")
+    }
+
+    private var unavailable: String { String(localized: "stats.value.unavailable", defaultValue: "Not reported") }
+
+    private func groupedPatterns(by path: KeyPath<StatisticsDashboardActivity.Pattern, Int>) -> [Int: [StatisticsDashboardActivity.Pattern]] {
+        Dictionary(grouping: activity.patterns) { $0[keyPath: path] }
+    }
+
+    private func counts(_ key: String, patterns: [StatisticsDashboardActivity.Pattern]) -> StatisticsDashboardActivity.Count {
+        .init(key: key, observed: patterns.reduce(0) { $0 + $1.observed }, imported: patterns.reduce(0) { $0 + $1.imported })
+    }
+}
+
+private func methodSlices(_ rows: [(String?, Int)]) -> [StatisticsRatioChart.Slice] {
+    let counts = rows.reduce(into: [StatisticsPlaybackMethod: Int]()) { counts, row in
+        counts[StatisticsPlaybackMethod(row.0), default: 0] += row.1
+    }
+    return StatisticsPlaybackMethod.allCases.compactMap { method in
+        guard let count = counts[method], count > 0 else { return nil }
+        return .init(name: method.title, count: count, tint: method.tint)
+    }
+}
+
+private struct StatisticsActivityHeatmap: View {
+    let patterns: [StatisticsDashboardActivity.Pattern]
+    @Environment(\.colorScheme) private var colorScheme
+    @ScaledMetric(relativeTo: .caption2) private var labelWidth: CGFloat = 34
+
+    var body: some View {
+        let names = Calendar.current.shortStandaloneWeekdaySymbols
+        let weekdays = [1, 2, 3, 4, 5, 6, 0]
+        let hours = (0..<24).map { String(format: "%02d", $0) }
+        let validPatterns = patterns.filter { (0..<7).contains($0.weekday) && (0..<24).contains($0.hour) }
+        let counts = validPatterns.reduce(into: [Int: Int]()) { counts, point in
+            counts[point.weekday * 24 + point.hour, default: 0] += point.observed + point.imported
+        }
+        let peak = max(1, counts.values.max() ?? 1)
+        let tint = StatisticsTint.violet.color(in: colorScheme)
+        VStack(alignment: .leading, spacing: 8) {
+            VStack(spacing: 4) {
+                ForEach(weekdays, id: \.self) { weekday in
+                    HStack(spacing: 3) {
+                        Text(names[weekday])
+                            .frame(width: labelWidth, alignment: .leading)
+                            .accessibilityHidden(true)
+                        ForEach(hours.indices, id: \.self) { hour in
+                            let count = counts[weekday * 24 + hour, default: 0]
+                            let color = count > 0 ? tint.opacity(0.24 + 0.76 * Double(count) / Double(peak))
+                                : Color.primary.opacity(0.07)
+                            RoundedRectangle(cornerRadius: 2)
+                                .fill(color)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: cellHeight)
+                                .accessibilityElement()
+                                .accessibilityLabel(names[weekday] + " · " + hours[hour] + ":00 UTC")
+                                .accessibilityValue(count.formatted())
+                        }
+                    }
+                    .accessibilityElement(children: .contain)
+                }
+                HStack(spacing: 3) {
+                    Color.clear.frame(width: labelWidth, height: 1)
+                    ForEach(Array(stride(from: 0, to: hours.count, by: 4)), id: \.self) { hour in
+                        Text(hours[hour]).monospacedDigit().frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .accessibilityHidden(true)
+            }
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+            HStack(spacing: 5) {
+                Text("0")
+                RoundedRectangle(cornerRadius: 2).fill(.primary.opacity(0.07)).frame(width: 14, height: 9)
+                ForEach([0.36, 0.57, 0.78, 1.0], id: \.self) { opacity in
+                    RoundedRectangle(cornerRadius: 2).fill(tint.opacity(opacity)).frame(width: 14, height: 9)
+                }
+                Text(peak, format: .number)
+                Spacer()
+                Text("stats.chart.hourUTC")
+            }
+            .font(.caption).foregroundStyle(.secondary)
+            .accessibilityHidden(true)
+        }
+    }
+
+    private var cellHeight: CGFloat {
+        #if os(tvOS)
+        19
+        #else
+        15
+        #endif
     }
 }

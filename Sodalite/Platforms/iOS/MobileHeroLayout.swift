@@ -12,6 +12,7 @@ struct MobileHeroLayout: DynamicProperty {
     var pagerLeadingInset: CGFloat { isPortrait ? 0 : rowInset + Self.widePagerInset }
     static let detailsBottomInset: CGFloat = 52
     static let widePagerInset: CGFloat = 8
+    static let wideArtworkAspectRatio: CGFloat = 16.0 / 9.0
 
     static var artworkShade: some View {
         LinearGradient(stops: [.init(color: .clear, location: 0.3), .init(color: .black.opacity(0.8), location: 1)],
@@ -19,19 +20,17 @@ struct MobileHeroLayout: DynamicProperty {
             .allowsHitTesting(false)
     }
 
-    @ViewBuilder
-    var bannerBox: some View {
-        if isPortrait {
-            Color.clear
-                .aspectRatio(2.0 / 3.0, contentMode: .fit)
-                .frame(maxWidth: .infinity)
-        } else {
-            Color.clear
-                .containerRelativeFrame(.vertical) { height, _ in
-                    verticalSizeClass == .compact ? max(230, height * 0.83) : max(340, height * 0.56)
-                }
-                .frame(maxWidth: .infinity)
-        }
+    func bannerBox(in viewport: CGSize) -> some View {
+        let height = isPortrait ? viewport.width * 1.62
+            : Self.wideArtworkHeight(in: viewport, compactHeight: verticalSizeClass == .compact)
+        return Color.clear
+            .frame(maxWidth: .infinity)
+            .frame(height: max(1, height))
+    }
+
+    static func wideArtworkHeight(in viewport: CGSize, compactHeight: Bool) -> CGFloat {
+        let heightFraction: CGFloat = compactHeight ? 0.94 : 0.70
+        return min(viewport.width / wideArtworkAspectRatio, viewport.height * heightFraction)
     }
 }
 

@@ -1,4 +1,5 @@
 import Foundation
+import enum SwiftUI.ColorScheme
 import Testing
 @testable import Mediaflow
 
@@ -87,7 +88,7 @@ struct ProfileSyncPayloadsTests {
         decoded.apply(to: target)
 
         let reloaded = AppearancePreferences(store: defaults, scope: "s:b")
-        #expect(reloaded.resolvedTheme == .default)
+        #expect(reloaded.resolvedTheme(for: .dark) == .default)
         #expect(reloaded.largeCards)
         #expect(source.accentChoice == .silver)
     }

@@ -112,6 +112,7 @@ struct MultiviewView: View {
             AetherPlayerSurface(engine: vm.player)
             // The player's own spinner rule, so a tile says it is loading instead of sitting black.
             ProgressView()
+                .tint(.white)
                 .controlSize(.large)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .opacity(showSpinner ? 1 : 0)

@@ -30,7 +30,7 @@ struct CatalogMyRequestsView: View {
             #endif
         }
         // Full-screen cover (over the tab bar) instead of a push: the bar is never hidden/removed, so it is never re-templated gray on return (tvOS 26). See detailCover.
-        .detailCover(item: $selectedMedia) { media in
+        .catalogCover(item: $selectedMedia) { media in
             CatalogDetailView(media: media, opensLibraryDetail: opensLibraryDetail)
         }
         #if os(iOS) || os(tvOS)

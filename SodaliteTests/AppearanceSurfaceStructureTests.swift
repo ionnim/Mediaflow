@@ -98,7 +98,7 @@ struct AppearanceSurfaceStructureTests {
         ) != nil)
 
         let expectedCounts = [
-            "Sodalite/Features/Support/AppearanceSettingsView.swift": 2,
+            "Sodalite/Features/Support/AppearanceSettingsView.swift": 1,
             "Sodalite/Features/Settings/ProfileSettingsView.swift": 1,
             "Sodalite/Features/Settings/Licenses/LicensesView.swift": 1
         ]

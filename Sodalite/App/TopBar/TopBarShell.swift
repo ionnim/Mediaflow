@@ -1,6 +1,7 @@
 import SwiftUI
 
 #if os(tvOS)
+import UIKit
 
 /// The tvOS navigation shell when the viewer keeps the top bar: the bar Sodalite draws itself, over
 /// the selected tab's content. It does what the system `TabView` did, measured against it in the
@@ -14,6 +15,7 @@ import SwiftUI
 struct TopBarShell<Content: View>: View {
     let tabs: [ShellTab]
     @Binding var selectedTab: ShellTab
+    let isProfileOverlayPresented: Bool
     @ViewBuilder let content: (ShellTab) -> Content
 
     @FocusState private var focus: TopBarFocus?
@@ -28,6 +30,7 @@ struct TopBarShell<Content: View>: View {
     /// Per tab, because each page asks for itself: a detail left open in one tab must not hide the
     /// bar over another.
     @State private var chromeHidden: [ShellTab: Bool] = [:]
+    @State private var pendingBarFocus: ShellTab?
     /// Not `@State` values: a scroll writes here every frame, and only the bar may redraw for it.
     @State private var ride = ShellBarRide()
     /// Bumped per tab when Menu brings the viewer up to the bar, which the page answers by
@@ -44,8 +47,16 @@ struct TopBarShell<Content: View>: View {
 
     private var selectedHidesChrome: Bool { chromeHidden[selectedTab] ?? false }
     private var focusIsInBar: Bool { barFocus != nil }
-    private var showsProfileButton: Bool {
-        (selectedTab == .home || selectedTab == .catalog) && appState.activeUser != nil
+    private var showsProfileButton: Bool { headingToProfile != nil }
+
+    private var headingToProfile: UIFocusHeading? {
+        guard appState.activeUser != nil else { return nil }
+        switch selectedTab {
+        case .home: return .left
+        case .catalog: return .up
+        case .settings: return .right
+        default: return nil
+        }
     }
 
     private var exitOutcome: SidebarExitPolicy.Outcome {
@@ -77,6 +88,7 @@ struct TopBarShell<Content: View>: View {
             shownTab = selectedTab
         }
         .onChange(of: selectedTab) { old, tab in
+            pendingBarFocus = nil
             switchDirection = ShellPageSwitch.direction(from: old, to: tab, in: tabs)
             withAnimation(ShellPageSwitch.fadeIn) {
                 builtTabs.insert(tab)
@@ -86,11 +98,35 @@ struct TopBarShell<Content: View>: View {
         .onChange(of: tabs) { _, now in
             builtTabs.formIntersection(now)
         }
-        .onChange(of: focus) { _, newValue in
+        .onChange(of: selectedHidesChrome) { _, hidesChrome in
+            if !hidesChrome, let tab = pendingBarFocus {
+                focusBar(for: tab)
+            }
+        }
+        .onChange(of: focus) { previousFocus, newValue in
+            // The picker tab can sit between Settings and the avatar when several profiles are saved.
+            // Keep Settings selected while a right move from there lands on the avatar.
+            if previousFocus == .item(.settings), newValue == .item(.profiles), selectedTab == .settings,
+               !selectedHidesChrome, showsProfileButton {
+                focus = .profile
+                return
+            }
             barFocus = newValue
             // Focus selects, as it did in the system bar.
             if case .item(let tab) = newValue, tab != selectedTab {
                 selectedTab = tab
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIFocusSystem.movementDidFailNotification)) { notification in
+            guard !selectedHidesChrome, !isProfileOverlayPresented, let focusedControl = focus,
+                  focusedControl == barFocus,
+                  let context = notification.userInfo?[UIFocusSystem.focusUpdateContextUserInfoKey] as? UIFocusUpdateContext
+            else { return }
+            if focusedControl == .profile && context.focusHeading.contains(.right) {
+                focus = .item(.home)
+            } else if focusedControl == .item(selectedTab), let headingToProfile,
+                      context.focusHeading.contains(headingToProfile) {
+                focus = .profile
             }
         }
         // Menu is ours only while the bar is on screen and there is a step left in the chain; on the
@@ -142,7 +178,12 @@ struct TopBarShell<Content: View>: View {
     }
 
     private func focusBar(for tab: ShellTab) {
-        guard tab == selectedTab, !selectedHidesChrome else { return }
+        guard tab == selectedTab else { return }
+        if selectedHidesChrome {
+            pendingBarFocus = tab
+            return
+        }
+        pendingBarFocus = nil
         scrollToTopRequests[tab, default: 0] += 1
         focus = .item(tab)
     }
@@ -155,11 +196,6 @@ struct TopBarShell<Content: View>: View {
         ZStack(alignment: .trailing) {
             tabStrip
                 .accessibilityElement(children: .contain)
-                .onMoveCommand { direction in
-                    if direction == .up, focus == .item(selectedTab), showsProfileButton {
-                        focus = .profile
-                    }
-                }
                 .frame(maxWidth: .infinity)
 
             if showsProfileButton {

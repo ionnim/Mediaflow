@@ -21,6 +21,22 @@ struct SeerrImageURLTests {
         #expect(SeerrImageURL.direct.profile(path: "") == nil)
     }
 
+    @Test(arguments: ["/still.jpg", "https://image.tmdb.org/t/p/original//still.jpg"])
+    func episodeStillUsesConfiguredImageRoute(_ path: String) throws {
+        let direct = SeerrImageURL.direct.episodeStill(path: path)
+        #expect(direct?.absoluteString == "https://image.tmdb.org/t/p/original/still.jpg")
+        let base = try #require(URL(string: "https://example.test/seerr"))
+        let proxy = try #require(SeerrImageURL.proxy(base).episodeStill(path: path))
+        #expect(proxy.absoluteString == "https://example.test/seerr/imageproxy/tmdb/t/p/original/still.jpg")
+        #expect(SeerrImageURL.isProxyURL(proxy))
+        #expect(SeerrImageURL.unavailable.episodeStill(path: path) == nil)
+    }
+
+    @Test func episodeStillRejectsUnrelatedURLs() {
+        #expect(SeerrImageURL.direct.episodeStill(path: "https://example.test/t/p/original/still.jpg") == nil)
+        #expect(SeerrImageURL.direct.episodeStill(path: "https://image.tmdb.org/elsewhere/still.jpg") == nil)
+    }
+
     @Test(arguments: [#"{"cacheImages":true}"#, #"{"cacheImages":false}"#, "{}"])
     func publicSettingsDecodeImageCaching(_ json: String) throws {
         let settings = try JSONDecoder().decode(SeerrPublicSettings.self, from: Data(json.utf8))

@@ -5,6 +5,7 @@ import SwiftUI
 /// Not on tvOS, which downloads nothing.
 struct DownloadsView: View {
     @Environment(\.dependencies) private var dependencies
+    @Environment(\.horizontalSizeClass) private var sizeClass
     /// Set when opened as a sheet.
     var onClose: (() -> Void)? = nil
     #if os(iOS)
@@ -15,11 +16,12 @@ struct DownloadsView: View {
     @State private var usageText = ""
 
     private var store: DownloadStore { dependencies.downloadStore }
+    private var inset: CGFloat { LayoutMetrics.current(sizeClass).rowInset }
 
     var body: some View {
         #if os(iOS)
         if librarySelector != nil {
-            downloadsList
+            downloadsPage
         } else {
             standalone
         }
@@ -30,78 +32,103 @@ struct DownloadsView: View {
 
     private var standalone: some View {
         ThemeNavigationStack {
-            downloadsList.navigationTitle("tab.downloads")
+            downloadsPage
+                .inlineNavigationTitle()
+                .toolbar {
+                    if let onClose {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button(role: .close, action: onClose)
+                        }
+                    }
+                }
         }
     }
 
-    private var downloadsList: some View {
+    private var downloadsPage: some View {
         let groups = DownloadsGrouping.group(Array(store.items.values))
-        return List {
-            #if os(iOS)
-            if let librarySelector {
-                librarySelector.titleMenu(String(localized: "library.mobile.downloads"))
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-            }
-            #endif
-            if !groups.active.isEmpty {
-                Section("downloads.section.active") {
-                    ForEach(groups.active) { item in
-                        DownloadRow(item: item, showsControls: true)
-                    }
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: 24) {
+                pageHeading
+                if store.items.isEmpty {
+                    Label("downloads.empty", systemImage: "arrow.down.circle")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 140)
                 }
-            }
-            if !groups.movies.isEmpty {
-                Section("downloads.section.movies") {
-                    ForEach(groups.movies) { item in
-                        NavigationLink {
-                            OfflineDetailView(item: item).themedNavigationDestination()
-                                .detailCoverPush(hidesTabBar: false)
-                        } label: {
-                            DownloadRow(item: item)
+
+                if !groups.active.isEmpty {
+                    DownloadShelf(title: Text("downloads.section.active")) {
+                        ForEach(groups.active) { item in
+                            DownloadRow(item: item, showsControls: true)
+                                .modifier(DownloadShelfTile())
                         }
-                        .swipeActions { deleteButton(ids: [item.id]) }
                     }
                 }
-            }
-            if !groups.series.isEmpty {
-                Section("downloads.section.series") {
-                    ForEach(groups.series) { series in
-                        NavigationLink {
-                            DownloadedSeriesView(seriesID: series.id).themedNavigationDestination()
-                                .detailCoverPush(hidesTabBar: false)
-                        } label: {
-                            SeriesRow(series: series)
+
+                if !groups.movies.isEmpty {
+                    DownloadShelf(title: Text("downloads.section.movies")) {
+                        ForEach(groups.movies) { DownloadedTitleLink(item: $0) }
+                    }
+                }
+
+                if !groups.series.isEmpty {
+                    DownloadShelf(title: Text("downloads.section.series")) {
+                        ForEach(groups.series) { series in
+                            DownloadShelfLink(ids: series.seasons.flatMap(\.episodes).map(\.id)) {
+                                DownloadedSeriesView(seriesID: series.id)
+                            } label: {
+                                SeriesRow(series: series)
+                            }
                         }
-                        .swipeActions { deleteButton(ids: series.seasons.flatMap(\.episodes).map(\.id)) }
                     }
                 }
             }
-            if store.items.isEmpty {
-                Text("downloads.empty")
-                    .foregroundStyle(.secondary)
-            } else {
-                Section {
-                    Button("downloads.deleteAll", role: .destructive) { confirmsDeleteAll = true }
-                } footer: {
-                    Text("downloads.footer.usage \(usageText)")
-                }
-            }
+            .padding(.horizontal, inset)
+            .padding(.vertical, 16)
         }
-        .scrollContentBackground(.hidden)
+        .themedRootBackground()
+        .drivesShellBar()
         .task(id: usageKey) { measureUsage() }
-        .toolbar {
-            if let onClose {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(role: .close, action: onClose)
-                }
-            }
-        }
         .alert("downloads.deleteAll.confirm.title", isPresented: $confirmsDeleteAll) {
             Button("downloads.deleteAll", role: .destructive) { Task { await deleteAll() } }
             Button("common.cancel", role: .cancel) {}
         } message: {
             Text("downloads.deleteAll.confirm.body \(store.items.count) \(usageText)")
+        }
+    }
+
+    private var pageHeading: some View {
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 5) {
+                #if os(iOS)
+                if let librarySelector {
+                    librarySelector.titleMenu(String(localized: "library.mobile.downloads"))
+                } else {
+                    Text("tab.downloads").font(.largeTitle.bold())
+                }
+                #else
+                Text("tab.downloads").font(.largeTitle.bold())
+                #endif
+
+                if !store.items.isEmpty, !usageText.isEmpty {
+                    Text("downloads.footer.usage \(usageText)")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+            .accessibilityAddTraits(.isHeader)
+
+            Spacer(minLength: 0)
+            if !store.items.isEmpty {
+                Menu {
+                    Button("downloads.deleteAll", role: .destructive) { confirmsDeleteAll = true }
+                } label: {
+                    Image(systemName: "ellipsis").frame(width: 44, height: 44)
+                }
+                .buttonStyle(.borderless)
+                .menuIndicator(.hidden)
+                .glassEffect(.regular.interactive(), in: .circle)
+                .accessibilityLabel(Text("player.moreOptions"))
+            }
         }
     }
 
@@ -115,18 +142,75 @@ struct DownloadsView: View {
         usageText = store.usage(serverID: profile.serverID, userID: profile.userID).bytes.formatted(.byteCount(style: .file))
     }
 
-    private func deleteButton(ids: [String]) -> some View {
-        Button(role: .destructive) {
-            Task { for id in ids { await dependencies.downloadManager?.cancel(itemID: id) } }
-        } label: {
-            Label("downloads.action.remove", systemImage: "trash")
-        }
-    }
-
     private func deleteAll() async {
         guard let profile = store.activeProfile else { return }
         await DownloadCleanup.perform(.profile(serverID: profile.serverID, userID: profile.userID),
                                       store: store, manager: dependencies.downloadManager)
+    }
+}
+
+struct DownloadShelf<Content: View>: View {
+    let title: Text
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            MediaRowHeading(title: title)
+            LazyVStack(spacing: 8, content: content)
+        }
+    }
+}
+
+struct DownloadShelfTile: ViewModifier {
+    func body(content: Content) -> some View {
+        content.padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.Theme.restFillFaint, in: .rect(cornerRadius: 16))
+    }
+}
+
+struct DownloadedTitleLink: View {
+    let item: DownloadedItem
+
+    var body: some View {
+        DownloadShelfLink(ids: [item.id]) {
+            OfflineDetailView(item: item)
+        } label: {
+            DownloadRow(item: item)
+        }
+    }
+}
+
+private struct DownloadShelfLink<Destination: View, Label: View>: View {
+    let ids: [String]
+    @ViewBuilder let destination: () -> Destination
+    @ViewBuilder let label: () -> Label
+    @Environment(\.dependencies) private var dependencies
+
+    var body: some View {
+        HStack(spacing: 8) {
+            NavigationLink {
+                destination().themedNavigationDestination().detailCoverPush(hidesTabBar: false)
+            } label: {
+                label().frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Menu {
+                Button("downloads.action.remove", systemImage: "trash", role: .destructive) {
+                    Task {
+                        for id in ids { await dependencies.downloadManager?.cancel(itemID: id) }
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis").frame(width: 36, height: 36)
+            }
+            .buttonStyle(.borderless)
+            .menuIndicator(.hidden)
+            .foregroundStyle(.secondary)
+            .accessibilityLabel(Text("player.moreOptions"))
+        }
+        .modifier(DownloadShelfTile())
     }
 }
 
@@ -138,27 +222,35 @@ struct DownloadRow: View {
     var showsControls = false
     @Environment(\.dependencies) private var dependencies
     @Environment(\.appState) private var appState
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
         let state = DownloadButtonState.from(item, liveProgress: dependencies.downloadManager?.liveProgress[item.id])
         if showsControls, let manager = dependencies.downloadManager {
             let primary = DownloadPrimaryAction(itemID: item.id, state: state, manager: manager, dependencies: dependencies)
-            Button { primary?.perform() } label: {
-                content(state: state, controls: controls(primary: primary, manager: manager))
+            HStack(spacing: 8) {
+                if let primary {
+                    Button(action: primary.perform) { content(state: state) }
+                        .buttonStyle(.plain)
+                } else {
+                    content(state: state)
+                }
+                controls(primary: primary, manager: manager)
             }
-            .buttonStyle(.plain)
+            .contextMenu { DownloadMenuActions(itemID: item.id, state: state, manager: manager) }
         } else {
-            content(state: state, controls: EmptyView())
+            content(state: state)
         }
     }
 
-    private func content(state: DownloadButtonState, controls: some View) -> some View {
-        HStack(spacing: 12) {
-            LocalArtwork(url: item.artworkURL(.thumb) ?? item.artworkURL(.poster))
-                .frame(width: 96, height: 54)
-                .clipShape(RoundedRectangle(cornerRadius: 6))
+    private func content(state: DownloadButtonState) -> some View {
+        let width: CGFloat = sizeClass == .compact ? 92 : 128
+        return HStack(spacing: 12) {
+            LocalArtwork(url: item.artworkURL(.thumb) ?? item.artworkURL(.backdrop) ?? item.artworkURL(.poster))
+                .frame(width: width, height: width * 9 / 16)
+                .clipShape(RoundedRectangle(cornerRadius: ArtworkCorner.radius))
             VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.body).lineLimit(2)
+                Text(title).font(.headline).lineLimit(2)
                 Text(caption(state: state)).font(.caption).foregroundStyle(.secondary)
                 if case .downloading(let fraction) = state {
                     ProgressView(value: fraction ?? 0)
@@ -171,14 +263,8 @@ struct DownloadRow: View {
             if item.manifest.progress.played {
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(.tint)
             }
-            controls
         }
         .contentShape(Rectangle())
-        .contextMenu {
-            if let manager = dependencies.downloadManager {
-                DownloadMenuActions(itemID: item.id, state: state, manager: manager)
-            }
-        }
     }
 
     private func controls(primary: DownloadPrimaryAction?, manager: DownloadManager) -> some View {
@@ -199,7 +285,9 @@ struct DownloadRow: View {
             }
             .accessibilityLabel(Text("downloads.action.cancel"))
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(.glass)
+        .buttonBorderShape(.circle)
+        .tint(.primary)
     }
 
     private var title: String {
@@ -233,7 +321,7 @@ private struct SeriesRow: View {
                 .frame(width: 54, height: 80)
                 .clipShape(RoundedRectangle(cornerRadius: 6))
             VStack(alignment: .leading, spacing: 4) {
-                Text(series.name).font(.body)
+                Text(series.name).font(.headline)
                 Text(episodes.map(\.manifest.receivedBytes).reduce(0, +).formatted(.byteCount(style: .file)))
                     .font(.caption).foregroundStyle(.secondary)
             }

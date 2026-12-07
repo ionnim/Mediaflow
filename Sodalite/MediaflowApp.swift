@@ -80,6 +80,24 @@ final class TVAssistantDownloadDelegate: NSObject, UIApplicationDelegate {
 }
 #endif
 
+private struct MediaflowWindowTheme: ViewModifier {
+    let appearance: AppearancePreferences
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        let theme = appearance.resolvedTheme(for: colorScheme)
+        content
+            .environment(\.appearanceTheme, theme)
+            .tint(theme.palette.control.color)
+            #if os(tvOS)
+            .task(id: theme.palette.control.hex) {
+                TopShelfAccent.write(theme.palette.control.hex)
+                TopShelfRefresher.invalidate()
+            }
+            #endif
+    }
+}
+
 @main
 struct MediaflowApp: App {
     #if os(iOS)
@@ -218,7 +236,6 @@ struct MediaflowApp: App {
 
     var body: some Scene {
         let appearance = dependencies.appearancePreferences
-        let theme = appearance.resolvedTheme
         #if os(iOS)
         let interfaceAppearance = appearance.interfaceAppearance
         #endif
@@ -227,7 +244,7 @@ struct MediaflowApp: App {
                 .phoneLandscapeKeepsPhoneLayout()
                 .environment(\.appState, appState)
                 .environment(\.dependencies, dependencies)
-                .environment(\.appearanceTheme, theme)
+                .modifier(MediaflowWindowTheme(appearance: appearance))
                 #if os(iOS)
                 .background {
                     WindowAppearance(appearance: interfaceAppearance)
@@ -237,14 +254,6 @@ struct MediaflowApp: App {
                 #else
                 .preferredColorScheme(.dark)
                 #endif
-                .tint(theme.palette.control.color)
-                // The extension draws the Top Shelf resume bar in the active profile's color.
-                .task(id: theme.palette.control.hex) {
-                    TopShelfAccent.write(theme.palette.control.hex)
-                    // The accent is part of every rendered cell's file name, so a change leaves the
-                    // shelf holding artwork nothing will ask for again.
-                    TopShelfRefresher.invalidate()
-                }
                 // Same bridge, same reason: the extension cannot read the app's preferences.
                 .task(id: dependencies.appearancePreferences.showTopShelfRow) {
                     TopShelfEnabled.write(dependencies.appearancePreferences.showTopShelfRow)
@@ -320,9 +329,8 @@ struct MediaflowApp: App {
             MacSettingsWindowContent()
                 .environment(\.appState, appState)
                 .environment(\.dependencies, dependencies)
-                .environment(\.appearanceTheme, theme)
+                .modifier(MediaflowWindowTheme(appearance: appearance))
                 .preferredColorScheme(.dark)
-                .tint(theme.palette.control.color)
         }
         #endif
     }

@@ -7,6 +7,7 @@ import UIKit
 struct SplashView: View {
 
     @Environment(\.appState) private var appState
+    var onPlaybackFinished: (@MainActor () -> Void)?
 
     private let appearDuration: Double = 0.6
 
@@ -14,7 +15,7 @@ struct SplashView: View {
 
     var body: some View {
         #if os(iOS) || os(tvOS)
-        AnimatedSplashView()
+        AnimatedSplashView(onPlaybackFinished: onPlaybackFinished)
             #if os(tvOS)
             .overlay(alignment: .bottom) {
                 if appState.isCloudSyncProbing {
@@ -63,12 +64,46 @@ struct SplashView: View {
         }
     }
 
-    static var minimumDisplayDuration: Double {
+    static var minimumDisplayDuration: Duration {
         #if os(iOS) || os(tvOS)
-        // The movie is 2.4s; allow a short decoding lead-in before the router's cross-fade.
-        UIAccessibility.isReduceMotionEnabled ? 1.2 : 2.8
+        UIAccessibility.isReduceMotionEnabled ? .milliseconds(1_200) : .milliseconds(2_800)
         #else
-        1.2
+        .milliseconds(1_200)
+        #endif
+    }
+
+    static var launchTransition: AnyTransition {
+        #if os(tvOS)
+        .asymmetric(insertion: .identity,
+                    removal: .modifier(active: TelevisionSplashExit(progress: 1),
+                                       identity: TelevisionSplashExit(progress: 0)))
+        #else
+        .opacity
         #endif
     }
 }
+
+#if os(tvOS)
+private struct TelevisionSplashExit: ViewModifier, Animatable {
+    var progress: Double
+
+    var animatableData: Double {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        let dimming = min(1, progress * 2)
+        let coverOpacity = min(1, (1 - progress) * 2)
+        // Fade the logo into the launch background, then reveal the page from that background.
+        content
+            .opacity(progress < 0.5 ? 1 : 0)
+            .overlay {
+                Color(.mediaflowLaunchBackground)
+                    .ignoresSafeArea()
+                    .opacity(dimming)
+            }
+            .opacity(coverOpacity)
+    }
+}
+#endif

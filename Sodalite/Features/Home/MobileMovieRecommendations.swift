@@ -385,7 +385,7 @@ struct MobileMovieRecommendations {
     private static func reviewRatings(for profile: ProfileKey, session: ServerSession) async -> [JellyfinEnhancedPersonalRating] {
         let cached = session.cachedReviewRatings(for: profile)
         if let cached, cached.isFresh, let ratings = cached.ratings { return ratings }
-        return (try? await session.loadReviewRatings(for: profile).ratings) ?? cached?.ratings ?? []
+        return (try? await session.loadReviewRatings(for: profile, canRequestActivity: false).ratings) ?? cached?.ratings ?? []
     }
 
     // Keep genre weights consistent when Jellyfin metadata mixes languages.

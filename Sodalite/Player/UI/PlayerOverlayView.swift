@@ -92,7 +92,7 @@ struct PlayerOverlayView: View {
                 FoldRegion(rect: fold.videoArea) {
                     ZStack {
                         viewModel.spinnerKeepsPicture ? Color.Theme.scrim : Color.black
-                        ProgressView().tint(tintColor)
+                        ProgressView().tint(.white)
                     }
                 }
                 .transition(.opacity)
@@ -102,9 +102,7 @@ struct PlayerOverlayView: View {
                 // Inner ZStack + whole-stack ignoresSafeArea so the spinner shares the backdrop's coord space; centering on Color.black's layout bounds (which respect safe-area) drifted the spinner top-half when an outgoing next-episode card shifted the parent's insets.
                 ZStack {
                     viewModel.spinnerKeepsPicture ? Color.Theme.scrim : Color.black
-                    ProgressView()
-                        // ProgressView doesn't reliably inherit the overlay's `.tint(...)` on tvOS (falls back to white); set it explicitly.
-                        .tint(tintColor)
+                    ProgressView().tint(.white)
                 }
                 .ignoresSafeArea()
                 .transition(.opacity)
@@ -1131,9 +1129,11 @@ private struct AirPlayPictureBanner: View {
             Text("player.airplay.pictureStaysLocal")
                 .fixedSize(horizontal: false, vertical: true)
             if canMove {
-                Button("player.airplay.showOnTV", action: onShowOnTV)
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
+                Button(action: onShowOnTV) {
+                    Text("player.airplay.showOnTV").foregroundOnAccent()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
             }
         }
         .font(.callout)

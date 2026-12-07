@@ -44,8 +44,7 @@ struct CollectionDetailView: View {
                 contentView(vm: vm)
                 #endif
             } else {
-                ProgressView()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                Color.clear
             }
         }
         #if os(iOS)
@@ -177,7 +176,7 @@ struct CollectionDetailView: View {
                     if membersHaveLoaded {
                         Text("library.empty.message").foregroundStyle(.secondary)
                     } else {
-                        ProgressView()
+                        Color.clear
                     }
                 }
                 .frame(maxWidth: .infinity, minHeight: 100)

@@ -16,6 +16,7 @@ namespace Mediaflow.Plugin;
 public sealed class Configuration : BasePluginConfiguration
 {
     public bool EnableModelMirror { get; set; }
+    public bool EnableEnhancedReviewSync { get; set; }
     public long ModelQuotaBytes { get; set; } = 3_000_000_000;
 }
 
@@ -36,6 +37,7 @@ public sealed class Registration : IPluginServiceRegistrator
         services.AddSingleton<ViewerAccess>();
         services.AddSingleton<Models.ModelMirror>();
         Statistics.StatisticsServices.AddStatistics(services);
+        Statistics.DeliveryServices.Register(services);
         Reviews.ReviewServices.AddReviews(services);
         Index.IndexServices.AddIndex(services);
         services.Configure<MvcOptions>(options => options.Filters.Add(new MediaflowResults()));

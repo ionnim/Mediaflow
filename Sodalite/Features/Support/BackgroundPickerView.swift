@@ -94,13 +94,22 @@ private struct BackgroundStyleTile: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            AppBackgroundView(style: style)
+            Group {
+                #if os(tvOS)
+                // Both backgrounds use black on Apple TV and share the same Search preview.
+                Image("AppearancePreviewTelevision")
+                    .resizable()
+                #else
+                AppBackgroundView(style: style)
+                #endif
+            }
             .aspectRatio(
                 BackgroundPickerLayout.previewAspectRatio,
                 contentMode: .fit
             )
             .frame(maxWidth: .infinity)
             .clipShape(RoundedRectangle(cornerRadius: 14))
+            .accessibilityHidden(true)
 
             HStack(spacing: 10) {
                 Text(style.title)

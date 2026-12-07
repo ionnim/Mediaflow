@@ -5,15 +5,17 @@ struct StatTile: View {
     let icon: String
     let value: String
     let label: LocalizedStringKey
+    let tint: StatisticsTint
 
     @Environment(\.horizontalSizeClass) private var hSizeClass
+    @Environment(\.colorScheme) private var colorScheme
     @FocusState private var focused: Bool
 
     var body: some View {
         VStack(spacing: 10) {
             Image(systemName: icon)
                 .font(.title)
-                .foregroundStyle(.tint)
+                .foregroundStyle(tint.color(in: colorScheme))
             Text(value)
                 .font(.system(size: hSizeClass == .compact ? 26 : 40, weight: .bold, design: .rounded))
                 .monospacedDigit()
@@ -34,36 +36,5 @@ struct StatTile: View {
         .focusableSurface(true)
         .focused($focused)
         #endif
-    }
-}
-
-/// One genre row; `fraction` is the genre's share of the top genre (0...1) so the longest bar is full-width.
-struct GenreBar: View {
-    let name: String
-    let count: Int
-    let fraction: Double
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(name)
-                    .font(.body)
-                    .fontWeight(.medium)
-                Spacer()
-                Text(verbatim: "\(count)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-            }
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.Theme.restFill)
-                    Capsule()
-                        .fill(.tint)
-                        .frame(width: max(8, geo.size.width * fraction))
-                }
-            }
-            .frame(height: 10)
-        }
     }
 }

@@ -113,6 +113,7 @@ struct MacPlayerScreen: View {
         ) {
             Button(String(localized: "common.ok", defaultValue: "OK")) { viewModel.subtitleDeletePromptDismiss() }
         }
+        .environment(\.appearanceTheme, theme)
         .tint(theme.palette.control.color)
         .onChange(of: viewModel.isLoading) { _, loading in
             if !loading { fitWindow(to: viewModel.videoSize) }

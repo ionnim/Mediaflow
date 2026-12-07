@@ -41,7 +41,7 @@ struct ProgramInfoPopoverTests {
             episodeTitle: episodeTitle, seriesName: seriesName,
             parentIndexNumber: parentIndexNumber, indexNumber: indexNumber)
         return ProgramInfoPopover(
-            program: prog, channel: channel, tint: .blue).episodeLabel
+            program: prog, channel: channel).episodeLabel
     }
 
     // MARK: - Full metadata

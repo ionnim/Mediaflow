@@ -4,6 +4,7 @@ import Foundation
 /// movie needs those two and nothing else, and a narrow face keeps it testable.
 protocol JellyfinItemServiceProtocol: MovieCatalogQuerying {
     func getItemDetail(userID: String, itemID: String) async throws -> JellyfinItem
+    func collectionsContainingMovie(userID: String, itemID: String) async throws -> [JellyfinItem]
     /// Local trailers; bare array response (not the {Items:[...]} envelope), possibly empty.
     func getLocalTrailers(userID: String, itemID: String) async throws -> [JellyfinItem]
     /// Extras (clips, featurettes, deleted scenes, ...); bare array response, possibly empty.
@@ -29,6 +30,7 @@ protocol JellyfinItemServiceProtocol: MovieCatalogQuerying {
 
 extension JellyfinItemServiceProtocol {
     func peopleDirectory(userID: String, serverID: String, refresh: Bool) async -> PersonDirectory? { nil }
+    func collectionsContainingMovie(userID: String, itemID: String) async throws -> [JellyfinItem] { [] }
 }
 
 final class JellyfinItemService: JellyfinItemServiceProtocol {
@@ -39,6 +41,31 @@ final class JellyfinItemService: JellyfinItemServiceProtocol {
     private var peopleRefresh: Task<PersonDirectory?, Never>?
     private var retryPeopleAfter = Date.distantPast
 
+    private struct CollectionScope: Equatable, Sendable {
+        let userID: String
+        let token: String
+        let baseURL: URL?
+    }
+
+    private struct CollectionIndex: Sendable {
+        let collections: [JellyfinItem]
+        let memberships: [String: Set<String>]
+
+        func collections(containing itemID: String) -> [JellyfinItem] {
+            guard let ids = memberships[itemID] else { return [] }
+            return collections.filter { ids.contains($0.id) }
+        }
+    }
+
+    private struct CollectionIndexLoad {
+        let scope: CollectionScope
+        let id = UUID()
+        let createdAt = Date.now
+        let task: Task<CollectionIndex, Error>
+    }
+
+    private var legacyCollectionIndex: CollectionIndexLoad?
+
     init(client: JellyfinClient) {
         self.client = client
     }
@@ -48,6 +75,101 @@ final class JellyfinItemService: JellyfinItemServiceProtocol {
             endpoint: JellyfinEndpoint.itemDetail(userID: userID, itemID: itemID),
             responseType: JellyfinItem.self
         )
+    }
+
+    func collectionsContainingMovie(userID: String, itemID: String) async throws -> [JellyfinItem] {
+        guard let token = client.accessToken else { throw APIError.unauthorized(message: nil) }
+        let scope = CollectionScope(userID: userID, token: token, baseURL: client.baseURL)
+        do {
+            let response = try await client.request(
+                endpoint: JellyfinEndpoint.itemCollections(userID: userID, itemID: itemID),
+                responseType: JellyfinItemsResponse.self,
+                sessionIsCurrent: { self.isCurrent(scope) }
+            )
+            try checkCurrent(scope)
+            return response.items.filter { $0.type == .boxSet }
+        } catch APIError.httpError(let status, _) where status == 404 || status == 405 {
+            // Jellyfin 10.x has no reverse lookup. Share one brief, per-session index across movie pages.
+            let index = try await collectionIndex(scope: scope)
+            return index.collections(containing: itemID)
+        }
+    }
+
+    private func isCurrent(_ scope: CollectionScope) -> Bool {
+        client.accessToken == scope.token && client.baseURL == scope.baseURL
+    }
+
+    private func checkCurrent(_ scope: CollectionScope) throws {
+        try Task.checkCancellation()
+        guard isCurrent(scope) else { throw CancellationError() }
+    }
+
+    private func collectionIndex(scope: CollectionScope) async throws -> CollectionIndex {
+        try checkCurrent(scope)
+
+        let load: CollectionIndexLoad
+        if let cached = legacyCollectionIndex, cached.scope == scope,
+           Date.now.timeIntervalSince(cached.createdAt) < 300 {
+            load = cached
+        } else {
+            legacyCollectionIndex?.task.cancel()
+            load = CollectionIndexLoad(scope: scope, task: Task(priority: .utility) {
+                try await buildCollectionIndex(scope: scope)
+            })
+            legacyCollectionIndex = load
+        }
+
+        let result = await load.task.result
+        if case .failure = result, legacyCollectionIndex?.id == load.id {
+            legacyCollectionIndex = nil
+        }
+        try checkCurrent(scope)
+        return try result.get()
+    }
+
+    private func buildCollectionIndex(scope: CollectionScope) async throws -> CollectionIndex {
+        let query = ItemQuery(includeItemTypes: [.boxSet], sortBy: "SortName", sortOrder: "Ascending",
+                              fields: JellyfinEndpoint.homeRowFields)
+        let response = try await client.request(
+            endpoint: JellyfinEndpoint.items(userID: scope.userID, query: query),
+            responseType: JellyfinItemsResponse.self,
+            sessionIsCurrent: { self.isCurrent(scope) }
+        )
+        let collections = response.items.filter { $0.type == .boxSet }
+        let ids = collections.map(\.id)
+        var memberships: [String: Set<String>] = [:]
+
+        for start in stride(from: 0, to: ids.count, by: 6) {
+            try checkCurrent(scope)
+            try await withThrowingTaskGroup(of: (String, [String]).self) { group in
+                for id in ids[start..<min(start + 6, ids.count)] {
+                    group.addTask { [self] in
+                        (id, try await collectionMovieIDs(scope: scope, collectionID: id))
+                    }
+                }
+                for try await (id, movieIDs) in group {
+                    for movieID in movieIDs {
+                        memberships[movieID, default: []].insert(id)
+                    }
+                }
+            }
+        }
+        return CollectionIndex(collections: collections, memberships: memberships)
+    }
+
+    private func collectionMovieIDs(scope: CollectionScope, collectionID: String) async throws -> [String] {
+        let query = ItemQuery(parentID: collectionID, includeItemTypes: [.movie], enableUserData: false, fields: "")
+        do {
+            let response = try await client.request(
+                endpoint: JellyfinEndpoint.items(userID: scope.userID, query: query),
+                responseType: JellyfinItemsResponse.self,
+                sessionIsCurrent: { self.isCurrent(scope) }
+            )
+            return response.items.filter { $0.type == .movie }.map(\.id)
+        } catch APIError.httpError(let status, _) where status == 403 || status == 404 {
+            // A collection can become unavailable between fetching the collection and its movies.
+            return []
+        }
     }
 
     func getLocalTrailers(userID: String, itemID: String) async throws -> [JellyfinItem] {

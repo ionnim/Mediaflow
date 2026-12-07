@@ -3,7 +3,6 @@ import SwiftUI
 struct ProgramInfoPopover: View {
     let program: JellyfinProgram
     let channel: JellyfinChannel
-    let tint: Color
     /// Launch live playback when the user taps Watch Live.
     var onWatchLive: ((LivePlaybackContext) -> Void)?
     var channelIsFavorite: Bool = false
@@ -16,6 +15,7 @@ struct ProgramInfoPopover: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.appState) private var appState
+    @Environment(\.dependencies) private var dependencies
     @Environment(\.liveTVPolicy) private var liveTVPolicy
     @Environment(\.horizontalSizeClass) private var hSizeClass
     /// Local mirror for snappy feedback; the view model is source of truth and persists.
@@ -23,9 +23,10 @@ struct ProgramInfoPopover: View {
     @State private var isRecording: Bool = false
     @State private var isSeriesRecording: Bool = false
 
-
     var body: some View {
         layout
+            .titleDetailChrome()
+            .accessibilityAction(.escape) { dismiss() }
             .onAppear {
                 isFavorite = channelIsFavorite
                 isRecording = hasTimer
@@ -39,62 +40,71 @@ struct ProgramInfoPopover: View {
             .onChange(of: hasSeriesTimer) { _, newValue in
                 isSeriesRecording = newValue
             }
+            .onChange(of: channelIsFavorite) { _, newValue in
+                isFavorite = newValue
+            }
     }
 
-    @ViewBuilder
     private var layout: some View {
-        if hSizeClass == .compact {
-            // Phone: scroll so a long overview + stacked buttons never clip, and the wide action row
-            // (up to four pills) wraps to a vertical column that always fits ~393pt.
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    infoBlock
-                    // The buttons are statements about now: "Watch live" for a programme that has
-                    // ended is an offer the channel cannot honour, and a record timer past the end
-                    // is refused by the server (#96). Only this row carries the clock, so the info
-                    // above it is not re-laid out every minute under the user's focus.
-                    TimelineView(.periodic(from: .now, by: 60)) { context in
-                        VStack(alignment: .leading, spacing: 12) { actionButtons(at: context.date) }
-                    }
-                    .padding(.top, 4)
+        let images = dependencies.jellyfinImageService
+        let serverID = program.serverID ?? channel.serverID
+        let poster = images.imageURL(itemID: program.libraryItemID ?? program.id, serverID: serverID,
+                                    tag: program.primaryImageTag, maxWidth: ImageWidth.tallHero)
+        let backdrop = program.libraryItemID.flatMap {
+            images.imageURL(itemID: $0, serverID: serverID, imageType: .backdrop, maxWidth: ImageWidth.fullBleed)
+        }
+        let channelArtwork = channel.primaryImageTag.flatMap {
+            images.imageURL(itemID: channel.id, serverID: serverID, tag: $0, maxWidth: ImageWidth.card)
+        }
+
+        return TitleDetailPage(
+            backdrop: backdrop ?? poster ?? channelArtwork,
+            portraitBackdrop: poster ?? channelArtwork,
+            poster: poster ?? channelArtwork,
+            fitsWidePortraitArtwork: true,
+            genres: program.genres ?? [],
+            certification: nil,
+            synopsis: nil
+        ) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(program.name).font(.largeTitle.bold())
+                    .accessibilityAddTraits(.isHeader)
+                if let episodeLabel {
+                    Text(episodeLabel).font(.headline).foregroundStyle(.secondary)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(24)
             }
-        } else {
-            VStack(alignment: .leading, spacing: 24) {
-                infoBlock
-                TimelineView(.periodic(from: .now, by: 60)) { context in
-                    HStack(spacing: 20) { actionButtons(at: context.date) }
+        } actions: {
+            TimelineView(.periodic(from: .now, by: 30)) { context in
+                if hSizeClass == .compact {
+                    VStack(alignment: .leading, spacing: 8) { actionButtons(at: context.date) }
+                } else {
+                    DetailActionRow { actionButtons(at: context.date) }
                 }
-                Spacer()
             }
-            .padding(60)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        } metadata: {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(channel.name).font(.headline)
+                if let schedule {
+                    Text(verbatim: schedule).font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+        } sections: {
+            if let overview = program.overview, !overview.isEmpty {
+                Text(overview).font(.body)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, LayoutMetrics.current(hSizeClass).rowInset)
+            }
         }
     }
 
-    @ViewBuilder
-    private var infoBlock: some View {
-        Text(program.name).font(hSizeClass == .compact ? .title2 : .title)
-        // Episode identity: prefers episode title as the primary label, falls back to series name.
-        if let label = episodeLabel {
-            Text(label)
-                .font(.headline)
-                .foregroundStyle(.secondary)
-        }
-        if let start = program.startDate, let end = program.endDate {
-            let source = channel.isLibraryChannel ? " · \(String(localized: "Медиатека"))" : ""
-            Text("\(channel.name)\(source) · \(start.formatted(date: .omitted, time: .shortened)) - \(end.formatted(date: .omitted, time: .shortened))")
-                .font(.headline).foregroundStyle(.secondary)
-        }
-        if let genres = program.genres, !genres.isEmpty {
-            Text(genres.joined(separator: " · "))
-                .font(.subheadline).foregroundStyle(.secondary)
-        }
-        if let overview = program.overview {
-            Text(overview).font(.body).lineLimit(8)
-        }
+    private var schedule: String? {
+        guard let start = program.startDate else { return nil }
+        let startText = start.formatted(date: .abbreviated, time: .shortened)
+        guard let end = program.endDate else { return startText }
+        let endText = end.formatted(date: Calendar.current.isDate(start, inSameDayAs: end) ? .omitted : .abbreviated,
+                                    time: .shortened)
+        return "\(startText) – \(endText)"
     }
 
     /// Episode title > series name > S/E numbers alone, and a movie's year where none apply.
@@ -102,17 +112,18 @@ struct ProgramInfoPopover: View {
 
     @ViewBuilder
     private func actionButtons(at now: Date) -> some View {
-        if program.isAiring(at: now) {
-            PopoverActionButton(title: "livetv.watchLive", systemImage: "play.fill", accent: tint) {
+        if program.isAiring(at: now), let onWatchLive {
+            GlassActionButton(title: "livetv.watchLive", systemImage: "play.fill", isProminent: true,
+                              alwaysShowsLabel: true, artworkGlass: .play) {
                 dismiss()
-                onWatchLive?(LivePlaybackContext(channel: channel, program: program))
+                onWatchLive(LivePlaybackContext(channel: channel, program: program))
             }
         }
         if canToggleFavorite, let onToggleFavorite {
-            PopoverActionButton(
+            GlassActionButton(
                 title: isFavorite ? "livetv.unfavorite" : "livetv.favorite",
                 systemImage: isFavorite ? "star.fill" : "star",
-                accent: isFavorite ? .yellow : tint
+                alwaysShowsLabel: true, artworkGlass: .labeled, symbolColor: isFavorite ? .yellow : nil
             ) {
                 isFavorite.toggle()
                 onToggleFavorite()
@@ -121,23 +132,26 @@ struct ProgramInfoPopover: View {
         // Record affordances only for future / currently airing programs, and only for a profile the
         // server lets manage recordings (it refuses the rest, after the button already flipped).
         if let end = program.endDate, end > now, !program.isSynthesized, !channel.isLibraryChannel,
+           let onToggleRecord,
            (liveTVPolicy?.canManageLiveTv ?? (appState.activeUser?.canManageLiveTv == true)) {
-            PopoverActionButton(
+            GlassActionButton(
                 title: isRecording ? "livetv.cancelRecording" : "livetv.record",
                 systemImage: isRecording ? "stop.circle" : "record.circle",
-                accent: isRecording ? .red : tint
+                alwaysShowsLabel: true, artworkGlass: .labeled,
+                symbolColor: isRecording ? Color.Theme.recording : nil
             ) {
                 isRecording.toggle()
-                onToggleRecord?()
+                onToggleRecord()
             }
-            if program.isSeries == true {
-                PopoverActionButton(
+            if program.isSeries == true, let onToggleSeriesRecord {
+                GlassActionButton(
                     title: isSeriesRecording ? "livetv.cancelSeriesRecording" : "livetv.recordSeries",
                     systemImage: isSeriesRecording ? "stop.circle.fill" : "record.circle.fill",
-                    accent: isSeriesRecording ? .red : tint
+                    alwaysShowsLabel: true, artworkGlass: .labeled,
+                    symbolColor: isSeriesRecording ? Color.Theme.recording : nil
                 ) {
                     isSeriesRecording.toggle()
-                    onToggleSeriesRecord?()
+                    onToggleSeriesRecord()
                 }
             }
         }
@@ -149,36 +163,5 @@ struct ProgramInfoPopover: View {
         #else
         !channel.isLibraryChannel
         #endif
-    }
-}
-
-/// Raw `.focusable` surface, not a `Button`: tvOS's default Button over a sheet renders only the
-/// focused button's label, leaving the unfocused one a blank tinted pill. Always shows the label,
-/// fills tinted when focused (app convention), mirroring the Return-to-Live pill + BoolPillRow.
-private struct PopoverActionButton: View {
-    let title: LocalizedStringKey
-    let systemImage: String
-    let accent: Color
-    let action: () -> Void
-
-    @FocusState private var focused: Bool
-
-    var body: some View {
-        Label(title, systemImage: systemImage)
-            .font(.headline)
-            .fontWeight(.semibold)
-            .foregroundStyle(focused ? Color.black : .white)
-            .padding(.horizontal, 28)
-            .padding(.vertical, 16)
-            .background(
-                Capsule().fill(focused ? AnyShapeStyle(accent) : AnyShapeStyle(Color.Theme.restFillStrong))
-            )
-            .overlay(
-                Capsule().strokeBorder(accent, lineWidth: focused ? 0 : 2)
-            )
-            .focusResponse(.chip, isFocused: focused)
-            .focusableSurface()
-            .focused($focused)
-            .stableTap(isFocused: focused) { action() }
     }
 }

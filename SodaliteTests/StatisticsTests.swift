@@ -20,6 +20,100 @@ struct StatisticsTests {
         #expect(vm.observedAvailable == false && vm.displayedObservedHistory == nil && vm.failure == nil)
     }
 
+    @Test func activityUsesThePluginAndKeepsImportedTimeSeparate() async throws {
+        let payload = """
+        {"sessionTotals":\(dashboardSessionTotals),"starts":[{"key":"2026-12","observed":1,"imported":2}],
+         "patterns":[],"clients":[],"methods":[],"videoDecisions":[],"titles":[],
+         "playback":{"activeStreamMs":3000,"peakConcurrentStreams":2,"observedViews":2,"partialViews":1,"completedViews":0}}
+        """
+        let http = StatisticsHTTPStub([admin, dashboardCapabilities, admin, try dashboardPage(payload)])
+        let model = StatisticsViewModel(service: service(http))
+        model.section = .activity
+        model.range.period = .all
+        await model.loadSelection()
+        let report = try #require(model.activityDashboard?.data)
+        #expect(report.sessionTotals.observedSessions == 1 && report.sessionTotals.importedSessions == 2)
+        #expect(report.sessionTotals.importedDurationMs == 120_000 && report.playback.activeStreamMs == 3000)
+        #expect(http.paths.last == "/Mediaflow/v1/statistics/admin/dashboard/activity")
+        #expect(!http.paths.contains("/user_usage_stats/submit_custom_query"))
+        #expect(http.queries.last?.contains { $0.name == "includeUndated" && $0.value == "true" } == true)
+    }
+
+    @Test func usersPagingKeepsTheOriginalWindowAndSourceTotals() async throws {
+        func payload(_ id: String, next: String?) -> String {
+            let rows = """
+            [{"userId":"\(id)","observedSessions":1,"importedSessions":2,"importedWithDuration":1,
+              "importedDurationMs":120000,"activeProfileMs":1250,"observedDirectPlay":1,"observedTranscode":0,
+              "tracearrEstimatedBytes":120000000}]
+            """
+            return """
+            {"sessionTotals":\(dashboardSessionTotals),"rows":\(rows),"nextUser":\(next.map { "\"\($0)\"" } ?? "null")}
+            """
+        }
+        let http = StatisticsHTTPStub([admin, dashboardCapabilities, admin, try dashboardPage(payload("first", next: "first")),
+                                       admin, "[\(admin)]", admin, try dashboardPage(payload("second", next: nil))])
+        let model = StatisticsViewModel(service: service(http))
+        model.section = .users
+        model.range.period = .all
+        await model.loadSelection()
+        #expect(model.usersDashboard?.data.rows.first?.activeProfileMs == 1250)
+        #expect(model.usersDashboard?.data.rows.first?.tracearrEstimatedBytes == 120_000_000)
+        await model.loadMoreDashboardUsers()
+        #expect(model.usersDashboard?.data.rows.map(\.userId) == ["first", "second"])
+        #expect(model.usersDashboard?.data.sessionTotals.importedSessions == 2)
+        #expect(http.paths.last == "/Mediaflow/v1/statistics/admin/dashboard/users")
+        let first = try #require(http.queries.indices.contains(3) ? http.queries[3] : nil)
+        let second = try #require(http.queries.last)
+        #expect(second.filter { $0.name != "afterUser" } == first)
+        #expect(second.contains { $0.name == "afterUser" && $0.value == "first" })
+    }
+
+    @Test func viewerTrafficKeepsARecordedZeroSeparateFromAnUnavailableEstimate() async throws {
+        let payload = #"{"meterEnabled":true,"totals":{"measuredBytes":0,"eligibleRequests":1,"measuredRequests":1},"days":[]}"#
+        let http = StatisticsHTTPStub([viewer, dashboardCapabilities, observedPage(), #"{"rows":[]}"#, try dashboardPage(payload)])
+        let model = StatisticsViewModel(service: service(http))
+        model.personalRange.period = .all
+        await model.loadSelection()
+        #expect(model.role == .viewer && model.failure == nil && model.personalTrafficFailed == false)
+        #expect(model.personalTraffic?.data.totals.measuredBytes == 0)
+        #expect(model.personalTraffic?.data.totals.estimatedBytes == nil)
+        #expect(model.personalTraffic?.data.totals.tracearrEstimatedBytes == nil)
+        #expect(http.paths.last == "/Mediaflow/v1/statistics/self/dashboard/traffic")
+        #expect(!http.paths.contains { $0.contains("/admin/") })
+        #expect(http.queries.last?.contains { $0.name == "includeUndated" } == false)
+    }
+
+    @Test func viewerTrafficReadsBothEstimateSourcesWithTheMeterOff() async throws {
+        let payload = """
+        {"meterEnabled":false,"totals":{"estimatedBytes":64000,"tracearrEstimatedBytes":120000000,
+         "tracearrSessionsWithEstimate":1,"tracearrSessions":2},
+         "days":[{"key":"2026-12-01","tracearrEstimatedBytes":120000000},{"key":"2026-12-02","estimatedBytes":64000}]}
+        """
+        let http = StatisticsHTTPStub([viewer, dashboardCapabilities, observedPage(), #"{"rows":[]}"#, try dashboardPage(payload)])
+        let model = StatisticsViewModel(service: service(http))
+        model.personalRange.period = .all
+        await model.loadSelection()
+        let traffic = try #require(model.personalTraffic?.data)
+        #expect(!traffic.meterEnabled && traffic.totals.measuredBytes == nil)
+        #expect(traffic.totals.estimatedBytes == 64_000 && traffic.totals.tracearrEstimatedBytes == 120_000_000)
+        #expect(traffic.totals.tracearrSessionsWithEstimate == 1 && traffic.totals.tracearrSessions == 2)
+        #expect(traffic.days.map(\.tracearrEstimatedBytes) == [120_000_000, nil])
+        #expect(traffic.days.map(\.estimatedBytes) == [nil, 64_000])
+    }
+
+    @Test func v3TrafficUsesItsExistingSummaryAndDeliverySources() async throws {
+        let asOf = try #require(ISODateParser.parse("2026-12-06T15:00:00.1234567+00:00"))
+        let window = StatisticsDashboardWindow(range: .init(period: .all), asOf: asOf, legacy: true)
+        let bounds = "\"fromUtcMs\":\(window.from),\"untilUtcMs\":\(window.until)"
+        let summary = "{\(bounds),\"stream\":{\"estimatedBytes\":64000,\"activeStreamMs\":4000,\"bitrateCoveredMs\":1000}}"
+        let delivery = "{\(bounds),\"enabled\":false,\"totals\":{\"eligibleRequests\":0,\"measuredRequests\":0},\"days\":[]}"
+        let http = StatisticsHTTPStub([summary, delivery])
+        let page = try await service(http).dashboardTraffic(window, scope: .personal, legacy: true, after: nil)
+        #expect(page.data.totals.estimatedBytes == 64_000 && page.data.totals.measuredBytes == nil)
+        #expect(page.data.meterEnabled == false && window.until - window.from == 366 * 86_400_000)
+        #expect(http.paths == ["/Mediaflow/v1/statistics/self/summary", "/Mediaflow/v1/statistics/self/delivery"])
+    }
+
     @Test func pluginPersonalPagingKeepsTheOriginalWindowAndOmitsOtherViewerFilters() async throws {
         let http = StatisticsHTTPStub([viewer, capabilities, observedPage(cursor: "page-2"), observedPage(id: "second")])
         let vm = StatisticsViewModel(service: service(http))
@@ -49,6 +143,84 @@ struct StatisticsTests {
         #expect(query["sort"] == "duration" && query["cursor"] == nil && second["cursor"] == "page-2")
         #expect(query["to"] != nil && query["to"] == second["to"])
         #expect(http.freshRequests.allSatisfy { $0 })
+    }
+
+    @Test func importedSessionsAppearInTheSameHistoryAndDoNotChangeActiveTime() async throws {
+        let archiveCaps = capabilities.replacingOccurrences(of: "\"apiVersion\":1", with: "\"apiVersion\":1,\"statisticsVersion\":3")
+        let item = "00000000000000000000000000000001"
+        let datedRow: (Int) -> String = { cursor in
+            """
+            {"cursor":\(cursor),"userId":"fixture-viewer","itemId":"\(item)","source":"tracearr",
+             "startedUtcMs":1796300000000,"reportedDurationMs":120000,"client":"Web"}
+            """
+        }
+        let items = #"{"Items":[{"Id":"00000000000000000000000000000001","Name":"Archived film","Type":"Movie","ImageTags":{"Primary":"archive"}}],"TotalRecordCount":1}"#
+        let first = (2...101).reversed().map(datedRow).joined(separator: ",")
+        let http = StatisticsHTTPStub([viewer, archiveCaps, observedPage(), "{\"rows\":[\(first)]}", items,
+                                       "{\"rows\":[\(datedRow(1))]}", items, "{\"rows\":[]}"])
+        let vm = StatisticsViewModel(service: service(http))
+        vm.personalRange.period = .all
+        await vm.loadSelection()
+        #expect(vm.displayedObservedHistory?.activeSeconds == 65)
+        #expect(vm.displayedArchive?.rows.count == 100)
+        #expect(vm.displayedArchive?.rows.first?.reportedDurationMs == 120_000)
+        #expect(vm.displayedArchive?.titles[item] == "Archived film")
+        #expect(vm.displayedArchive?.posters[item]?.path == "/Items/\(item)/Images/Primary")
+        #expect(vm.sessionHistoryRows.count == 101)
+        #expect(vm.sessionHistoryRows.first?.id == "recorded:first")
+        #expect(vm.sessionHistoryRows.first?.duration == 65)
+        let imported = try #require(vm.sessionHistoryRows.first { $0.id == "imported:101" })
+        #expect(imported.sourceLabel == "Tracearr" && imported.title == "Archived film")
+        #expect(imported.duration == 120 && imported.progress == nil && imported.viewer == nil)
+        try #require(http.paths.count == 5)
+        #expect(http.paths[3] == "/Mediaflow/v1/statistics/self/imported")
+        #expect(http.queries[3].first { $0.name == "includeUndated" }?.value == "true")
+        let until = try #require(http.queries[3].first { $0.name == "until" }?.value)
+        let from = try #require(http.queries[3].first { $0.name == "from" }?.value)
+
+        await vm.loadMoreSessionHistory()
+        #expect(vm.displayedArchive?.rows.count == 101)
+        #expect(vm.sessionHistoryRows.count == 102 && vm.nextHistoryPageIsEarlier)
+        try #require(http.paths.count == 7)
+        #expect(http.queries[5].first { $0.name == "before" }?.value == "2")
+        #expect(http.queries[5].first { $0.name == "until" }?.value == until)
+        await vm.loadMoreSessionHistory()
+        try #require(http.paths.count == 8)
+        #expect(http.queries[7].first { $0.name == "until" }?.value == from)
+        #expect(!http.queries[7].contains { $0.name == "before" || $0.name == "includeUndated" })
+        #expect(vm.displayedObservedHistory?.activeSeconds == 65)
+    }
+
+    @Test func visibleImportedSessionsUseTheHistoryFilters() async {
+        let importCapabilities = capabilities.replacingOccurrences(of: "\"apiVersion\":1", with: "\"apiVersion\":1,\"statisticsVersion\":3")
+        let rows = """
+        {"rows":[
+        {"cursor":2,"userId":"fixture-viewer","itemId":"00000000000000000000000000000001","source":"tracearr","client":"Web","method":"Transcode"},
+        {"cursor":1,"userId":"fixture-viewer","itemId":"00000000000000000000000000000001","source":"tracearr","client":"Web","method":"DirectPlay"}
+        ]}
+        """
+        let items = #"{"Items":[{"Id":"00000000000000000000000000000001","Name":"History fixture","Type":"Movie"}]}"#
+        let emptyHistory = #"{"rows":[],"totalSessions":0,"activeSeconds":0,"coverage":"#
+            + observedCoverage + "}"
+        let http = StatisticsHTTPStub([viewer, importCapabilities, emptyHistory, rows, items])
+        let vm = StatisticsViewModel(service: service(http))
+        vm.personalRange.period = .all
+        vm.personalFilters.search = "history"
+        vm.personalFilters.client = "web"
+        vm.personalFilters.method = "directPlay"
+        await vm.loadSelection()
+        #expect(vm.sessionHistoryRows.map(\.id) == ["imported:1"])
+    }
+
+    @Test func personalArchiveRejectsForeignRowsWithoutHidingObservedHistory() async {
+        let archiveCaps = capabilities.replacingOccurrences(of: "\"apiVersion\":1", with: "\"apiVersion\":1,\"statisticsVersion\":3")
+        let foreign = #"{"rows":[{"cursor":9,"userId":"another-viewer","itemId":"00000000000000000000000000000001"}]}"#
+        let http = StatisticsHTTPStub([viewer, archiveCaps, observedPage(), foreign])
+        let vm = StatisticsViewModel(service: service(http))
+        await vm.loadSelection()
+        #expect(vm.archiveLoadFailed && vm.displayedArchive == nil && vm.failure == nil)
+        #expect(vm.displayedObservedHistory?.activeSeconds == 65)
+        #expect(http.paths.last == "/Mediaflow/v1/statistics/self/imported")
     }
 
     @Test func pluginAdminHistoryChecksRoleAgainAndFiltersOnServer() async throws {
@@ -170,6 +342,45 @@ struct StatisticsTests {
         #expect(http.paths == ["/Users/Me"])
     }
 
+    @Test func sessionPostersUseOnlyRequestedItemsVisibleToTheCurrentProfile() async throws {
+        let movie = "00000000000000000000000000000001"
+        let episode = "00000000000000000000000000000002"
+        let unavailable = "00000000000000000000000000000003"
+        let series = "00000000000000000000000000000004"
+        let unsolicited = "00000000000000000000000000000005"
+        let items = """
+        {"Items":[{"Id":"\(movie)","Name":"Film","Type":"Movie","ImageTags":{"Primary":"movie"}},
+                  {"Id":"\(episode)","Name":"Episode","Type":"Episode","SeriesId":"\(series)",
+                   "SeriesPrimaryImageTag":"series","ImageTags":{"Primary":"still"}},
+                  {"Id":"\(unsolicited)","Name":"Unexpected","Type":"Movie","ImageTags":{"Primary":"other"}}],
+         "TotalRecordCount":3}
+        """
+        let http = StatisticsHTTPStub([items])
+        let posters = try await service(http).sessionPosters(itemIDs: [
+            "00000000-0000-0000-0000-000000000001", movie, episode, unavailable, "unexpected/id"
+        ])
+
+        #expect(http.paths == ["/Users/fixture-viewer/Items"])
+        #expect(http.queries[0].contains(.init(name: "Ids", value: [movie, episode, unavailable].joined(separator: ","))))
+        #expect(http.queries[0].contains(.init(name: "EnableUserData", value: "false")))
+        #expect(Set(posters.keys) == [movie, episode])
+        #expect(posters[movie]?.path == "/Items/\(movie)/Images/Primary")
+        #expect(posters[episode]?.path == "/Items/\(series)/Images/Primary")
+        #expect(posters[episode]?.query()?.contains("tag=series") == true)
+    }
+
+    @Test func profileSwitchDiscardsThePosterReply() async {
+        let http = StatisticsHTTPStub([#"{"Items":[],"TotalRecordCount":0}"#])
+        let client = client(http)
+        let statistics = JellyfinStatisticsService(client: client, profile: profile) { true }
+        http.didRespond = { _ in client.accessToken = "replacement-fixture-token" }
+
+        await #expect(throws: CancellationError.self) {
+            try await statistics.sessionPosters(itemIDs: ["00000000000000000000000000000001"])
+        }
+        #expect(http.paths == ["/Users/fixture-viewer/Items"])
+    }
+
     @Test func serverSwitchDuringAReplyCannotPublishOldStreams() async {
         let http = StatisticsHTTPStub([admin, admin, sessionJSON])
         var current = true
@@ -288,6 +499,47 @@ struct StatisticsTests {
         #expect(!snapshot.complete && snapshot.resolutions.first?.name == "4K+")
     }
 
+    @Test func libraryScanUsesOnlyCollectionRootsVisibleToTheActiveProfile() async throws {
+        let http = StatisticsHTTPStub([admin, libraryRoot, libraryPage, admin])
+        let snapshot = try await service(http).librarySnapshot()
+
+        #expect(snapshot.libraries.map(\.id) == ["allowed-library"])
+        #expect(snapshot.movies == 1 && snapshot.knownBytes == 512 && snapshot.complete)
+        #expect(http.paths == ["/Users/Me", "/Users/fixture-viewer/Items", "/Items", "/Users/Me"])
+        #expect(http.queries[1].contains(URLQueryItem(name: "Recursive", value: "false")))
+        #expect(http.queries[2].contains(URLQueryItem(name: "ParentId", value: "allowed-library")))
+        #expect(http.queries[2].contains(URLQueryItem(name: "UserId", value: profile.userID)))
+        #expect(http.queries[2].contains(URLQueryItem(name: "Filters", value: "IsNotFolder")))
+        #expect(http.freshRequests.allSatisfy { $0 })
+    }
+
+    @Test(arguments: [401, 403])
+    func libraryRejectionDoesNotBlockOtherSectionsForAnAuthenticatedAdministrator(status: Int) async {
+        let http = StatisticsHTTPStub([admin, admin, libraryRoot, "", admin, admin, admin, sessionJSON],
+                                     statusCodes: [200, 200, 200, status, 200, 200, 200, 200])
+        let vm = StatisticsViewModel(service: service(http))
+        vm.section = .library
+        await vm.loadSelection()
+        #expect(vm.role == .administrator && vm.failure == .libraryAccess && vm.library == nil)
+        #expect(http.paths.last == "/Users/Me")
+
+        vm.section = .live
+        await vm.loadSelection()
+        #expect(vm.role == .administrator && vm.failure == nil && vm.streams?.count == 1)
+    }
+
+    @Test func libraryScanDoesNotPublishAfterAdministratorRoleIsRevoked() async {
+        let http = StatisticsHTTPStub([admin, admin, libraryRoot, libraryPage, viewer])
+        let vm = StatisticsViewModel(service: service(http))
+        vm.section = .library
+        await vm.loadSelection()
+        #expect(vm.role == .denied && vm.failure == .access && vm.library == nil)
+
+        let ordinary = StatisticsHTTPStub([viewer])
+        await #expect(throws: StatisticsServiceError.self) { try await service(ordinary).librarySnapshot() }
+        #expect(ordinary.paths == ["/Users/Me"])
+    }
+
     @Test func personalCoverageUsesAvailableEpisodesAndNeverCompletesATruncatedSeries() throws {
         let json = #"[{"Id":"m1","Name":"Complete","Type":"Movie","UserData":{"Played":true}}, {"Id":"m2","Name":"Progress","Type":"Movie","UserData":{"Played":false,"PlaybackPositionTicks":10}}, {"Id":"m3","Name":"New","Type":"Movie","UserData":{"Played":false,"PlaybackPositionTicks":0}}, {"Id":"e1","Name":"One","Type":"Episode","SeriesId":"s1","UserData":{"Played":true}}, {"Id":"e2","Name":"Two","Type":"Episode","SeriesId":"s1","UserData":{"Played":true}}, {"Id":"e3","Name":"One","Type":"Episode","SeriesId":"s2","UserData":{"Played":true}}, {"Id":"e4","Name":"Two","Type":"Episode","SeriesId":"s2","UserData":{"Played":false,"PlaybackPositionTicks":0}}, {"Id":"virtual","Name":"Unaired","Type":"Episode","SeriesId":"s1","LocationType":"Virtual","UserData":{"Played":false,"PlaybackPositionTicks":0}}]"#
         let items = try JSONDecoder().decode([JellyfinItem].self, from: Data(json.utf8))
@@ -333,12 +585,35 @@ struct StatisticsTests {
         #"[{"Id":"session","UserName":"Fixture","NowPlayingItem":{"Id":"movie","Name":"Fixture movie"},"PlayState":{"IsPaused":false,"PlayMethod":"DirectPlay"}}]"#
     }
 
+    private let libraryRoot = #"{"Items":[{"Id":"allowed-library","Name":"Allowed library","Type":"CollectionFolder","CollectionType":"movies"},{"Id":"not-a-library","Name":"Collection","Type":"BoxSet"}],"TotalRecordCount":2}"#
+    private let libraryPage = #"{"Items":[{"Id":"movie","Name":"Fixture movie","Type":"Movie","MediaSources":[{"Id":"version","Size":512}]}],"TotalRecordCount":1}"#
+
     private var observedCoverage: String {
         #"{"collectionStartedAt":"2026-12-05T23:30:00Z","earliestRecordedAt":"2026-12-06T05:30:00Z","latestRecordedAt":"2026-12-06T05:30:00Z","retainedSince":"2026-12-06T00:00:00Z","gaps":[{"start":"2026-12-06T12:15:00Z","end":null}],"asOf":"2026-12-06T15:00:00.1234567+00:00"}"#
     }
 
     private var capabilities: String {
         "{\"apiVersion\":1,\"serverId\":\"fixture-server\",\"coverage\":\(observedCoverage)}"
+    }
+
+    private var dashboardCapabilities: String {
+        """
+        {"apiVersion":1,"statisticsVersion":4,"serverId":"fixture-server","coverage":\(observedCoverage),
+         "features":["dashboardHistory","dashboardTraffic"]}
+        """
+    }
+
+    private var dashboardSessionTotals: String {
+        #"{"observedSessions":1,"importedSessions":2,"importedWithDuration":1,"importedDurationMs":120000,"undatedImportedSessions":0}"#
+    }
+
+    private func dashboardPage(_ payload: String) throws -> String {
+        let asOf = try #require(ISODateParser.parse("2026-12-06T15:00:00.1234567+00:00"))
+        let window = StatisticsDashboardWindow(range: .init(period: .all), asOf: asOf)
+        return """
+        {"fromUtcMs":\(window.from),"untilUtcMs":\(window.until),"timeZone":"UTC","bucket":"month",
+         "collectionCoveredMs":1000,"data":\(payload)}
+        """
     }
 
     private func observedPage(id: String = "first", cursor: String? = nil, administrative: Bool = false) -> String {

@@ -42,6 +42,7 @@ struct TransportTrackLabel: View {
     let icon: String
     let showsLabel: Bool
     let isFocused: Bool
+    var isActive = false
     /// Replaces the leading glyph with the autoplay countdown ring (Sodalite#103). Sized to the
     /// glyph it stands in for, so the chip keeps the height of every other chip in the row.
     var countdownProgress: Double? = nil
@@ -54,13 +55,12 @@ struct TransportTrackLabel: View {
         return labelWidth > 0 ? labelWidth : nil
     }
 
-    private var foreground: AnyShapeStyle {
+    private var isFilled: Bool { isFocused || isActive }
+    private var foreground: Color {
         #if os(tvOS)
-        isFocused ? AnyShapeStyle(.black) : AnyShapeStyle(.primary)
+        isFilled ? appearanceTheme.palette.foreground.color : .white
         #else
-        isFocused
-            ? AnyShapeStyle(appearanceTheme.palette.foreground.color)
-            : AnyShapeStyle(.white.opacity(0.6))
+        isFilled ? appearanceTheme.palette.foreground.color : .white.opacity(0.6)
         #endif
     }
 
@@ -68,7 +68,7 @@ struct TransportTrackLabel: View {
     private var labelInner: some View {
         Text(label)
             .font(.callout)
-            .modifier(SnappedFocusForeground(style: foreground, isFocused: isFocused))
+            .modifier(SnappedFocusForeground(style: foreground, isFilled: isFilled))
             // Single-line guarantee so an open dropdown's layout pressure can't break labels mid-word.
             .lineLimit(1)
             .padding(.leading, 8)
@@ -80,11 +80,13 @@ struct TransportTrackLabel: View {
             if let countdownProgress {
                 CountdownRingIcon(
                     progress: countdownProgress,
-                    diameter: UIFont.preferredFont(forTextStyle: .callout).lineHeight)
+                    diameter: UIFont.preferredFont(forTextStyle: .callout).lineHeight,
+                    color: foreground)
+                    .transaction(value: isFilled) { $0.animation = nil }
             } else {
                 Image(systemName: icon)
                     .font(.callout)
-                    .modifier(SnappedFocusForeground(style: foreground, isFocused: isFocused))
+                    .modifier(SnappedFocusForeground(style: foreground, isFilled: isFilled))
             }
 
             labelInner
@@ -92,7 +94,6 @@ struct TransportTrackLabel: View {
                 .opacity(showsLabel ? 1 : 0)
                 .clipped()
         }
-        .foregroundStyle(foreground)
         // Tighter padding for icon-only pills so they read as compact squares, not empty capsules.
         .padding(.horizontal, showsLabel ? 16 : 12)
         .padding(.vertical, 8)
@@ -111,13 +112,15 @@ struct TransportTrackLabel: View {
         .onPreferenceChange(TransportLabelWidthKey.self) { labelWidth = $0 }
         #if os(tvOS)
         .background {
-            if isFocused { Capsule().fill(.white) }
+            if isFilled {
+                Capsule().fill(appearanceTheme.palette.control.color).transition(.identity)
+            }
         }
-        .glassEffect(isFocused ? .identity : .regular, in: .capsule)
+        .glassEffect(isFilled ? .identity : .regular, in: .capsule)
         .environment(\.colorScheme, .dark)
         .accessibilityLabel(label)
         .accessibilityAddTraits(.isButton)
-        .accessibilityAddTraits(isFocused ? .isSelected : [])
+        .accessibilityAddTraits(isFilled ? .isSelected : [])
         #else
         .background(
             RoundedRectangle(cornerRadius: 8)
@@ -129,7 +132,7 @@ struct TransportTrackLabel: View {
                 // The fill moves with the focus at once while width and reflow keep the row's curve:
                 // crossfaded over 0.32 s, the pill being left stayed lit long enough that a click
                 // looked like it would land there.
-                .animation(nil) { $0.opacity(isFocused ? 1 : 0) }
+                .animation(nil) { $0.opacity(isFilled ? 1 : 0) }
         )
         #endif
         // Depth cue so the focused pill reads as raised, not just tinted. The role's curve is also
@@ -142,13 +145,13 @@ struct TransportTrackLabel: View {
 /// The glyph and label colour switch with the fill, outside the row's 0.32 s curve. It has to sit on the
 /// leaf: a scoped nil animation around the chip's `foregroundStyle` still let the colour crossfade.
 private struct SnappedFocusForeground: ViewModifier {
-    let style: AnyShapeStyle
-    let isFocused: Bool
+    let style: Color
+    let isFilled: Bool
 
     func body(content: Content) -> some View {
         content
             .foregroundStyle(style)
-            .transaction(value: isFocused) { $0.animation = nil }
+            .transaction(value: isFilled) { $0.animation = nil }
     }
 }
 

@@ -145,10 +145,6 @@ struct PersonDetailView: View {
                             }
                             .padding(.top, 16)
                         }
-                    } else {
-                        ProgressView()
-                            .frame(maxWidth: .infinity)
-                            .padding(.top, 24)
                     }
                 }
                 .padding(.bottom, 28)
@@ -314,15 +310,10 @@ struct PersonDetailView: View {
         } else {
             // The name is all this view knows before the fetches land, and showing it makes the
             // push read as "this person is opening" rather than as a blank screen.
-            VStack(spacing: 20) {
-                ProgressView()
-                if !personName.isEmpty {
-                    Text(personName)
-                        .font(.title3)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Text(personName)
+                .font(.title3)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 

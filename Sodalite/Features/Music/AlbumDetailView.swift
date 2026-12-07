@@ -140,10 +140,7 @@ struct AlbumDetailView: View {
 
     @ViewBuilder
     private var headerActions: some View {
-        if viewModel.isLoading {
-            ProgressView()
-                .padding(.top, 8)
-        } else if viewModel.canPlay {
+        if !viewModel.isLoading, viewModel.canPlay {
             actionButtons
         } else if viewModel.isConfirmedEmpty {
             // In the header, not below it, so the centered column stays the whole page. A line under

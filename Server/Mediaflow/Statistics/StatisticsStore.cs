@@ -45,11 +45,16 @@ internal static class StatsSql
 internal sealed record Observation(string Kind, long At, string Transport, string? PlayKey, Guid Viewer, Guid Item,
     string? Client, string? DeviceType, bool Paused, long? Position, long? Runtime, string? SourceId,
     string? Method, int? Bitrate, string? BitrateSource, string? Video, string? Audio, int? AudioIndex,
-    string? TranscodeReasons, bool? ReportedComplete);
+    string? TranscodeReasons, bool? ReportedComplete, PlaybackDetails Details,
+    Guid? Series, int? Season, int? Episode, int? EpisodeEnd);
+
+internal sealed record PlaybackDetails(string? ClientVersion, int? SourceWidth, int? SourceHeight, int? SourceChannels,
+    string? OutputVideo, string? OutputAudio, int? OutputWidth, int? OutputHeight, int? OutputChannels);
 
 public sealed class StatisticsStore
 {
     private static readonly string AppendInterval = StatsSql.Read("AppendInterval");
+    private static readonly string FindResumedView = StatsSql.Read("FindResumedView");
     private readonly PluginDatabase _db;
     private long _collectionWindow;
 
@@ -58,6 +63,8 @@ public sealed class StatisticsStore
         _db = db;
         using var connection = db.Open();
         connection.Execute(StatsSql.Read("StatisticsSchema"));
+        connection.Execute(StatsSql.Read("TracearrBitrateSchema"));
+        connection.Execute(StatsSql.Read("PlaybackSchema"));
         connection.Execute("UPDATE mf_sessions SET state='restart' WHERE state IN ('playing','paused','observed')");
     }
 
@@ -110,6 +117,17 @@ public sealed class StatisticsStore
                 ("item", e.Item.ToString("N")), ("client", e.Client), ("device", e.DeviceType), ("at", e.At),
                 ("state", "observed"), ("source", "jellyfin." + e.Kind));
             id = (long)insert.ExecuteScalar()!;
+            var viewId = id.Value;
+            if (e.Kind == "start" && e.Position > 1000 && e.Runtime > e.Position && !string.IsNullOrEmpty(e.SourceId))
+            {
+                using var previous = transaction.Command(FindResumedView, ("id", id), ("at", e.At), ("transport", e.Transport),
+                    ("viewer", e.Viewer.ToString("N")), ("item", e.Item.ToString("N")), ("source", e.SourceId),
+                    ("runtime", e.Runtime), ("position", e.Position));
+                if (previous.ExecuteScalar() is long resumed) viewId = resumed;
+            }
+            transaction.Execute("INSERT INTO mf_playback_views VALUES($id,$view,$series,$season,$episode,$episodeEnd)",
+                ("id", id), ("view", viewId), ("series", e.Series?.ToString("N")), ("season", e.Season),
+                ("episode", e.Episode), ("episodeEnd", e.EpisodeEnd));
         }
         if (e.Kind == "stop") e = RestoreStopMetadata(transaction, e, id.Value);
         transaction.Execute(AppendInterval, ("id", id), ("at", e.At), ("position", e.Position), ("source", e.SourceId));
@@ -121,6 +139,14 @@ public sealed class StatisticsStore
             ("run", e.Runtime), ("src", e.SourceId), ("method", e.Method), ("bps", e.Bitrate),
             ("bpsSource", e.BitrateSource), ("video", e.Video), ("audio", e.Audio),
             ("track", e.AudioIndex), ("reasons", e.TranscodeReasons));
+        if (e.Kind is "start" or "progress")
+            transaction.Execute("""
+                INSERT INTO mf_playback_details(event,client_version,source_width,source_height,source_channels,
+                    output_video,output_audio,output_width,output_height,output_channels)
+                VALUES(last_insert_rowid(),$version,$width,$height,$channels,$video,$audio,$outWidth,$outHeight,$outChannels)
+                """, ("version", e.Details.ClientVersion), ("width", e.Details.SourceWidth), ("height", e.Details.SourceHeight),
+                ("channels", e.Details.SourceChannels), ("video", e.Details.OutputVideo), ("audio", e.Details.OutputAudio),
+                ("outWidth", e.Details.OutputWidth), ("outHeight", e.Details.OutputHeight), ("outChannels", e.Details.OutputChannels));
         var state = e.Kind switch { "stop" => "stopped", "poll" => "observed", _ => e.Paused ? "paused" : "playing" };
         transaction.Execute("""
             UPDATE mf_sessions SET last_seen=$at,state=$state,reported_complete=$completed,play_key=coalesce(play_key,$play) WHERE id=$id
@@ -141,7 +167,12 @@ public sealed class StatisticsStore
         using var r = select.ExecuteReader();
         if (!r.Read()) return e;
         var source = r.IsDBNull(0) ? null : r.GetString(0);
-        if (e.SourceId != null && !string.Equals(e.SourceId, source, StringComparison.OrdinalIgnoreCase)) return e;
+        // Jellyfin fills an omitted stop MediaSourceId with the main item's ID. If this
+        // contradicts the preceding report, the ending edition cannot be identified.
+        if (e.SourceId != null && source != null && !string.Equals(e.SourceId, source, StringComparison.OrdinalIgnoreCase))
+            return e with { SourceId = null, Runtime = null, Method = null, Video = null, Audio = null,
+                AudioIndex = null, Bitrate = null, BitrateSource = null };
+        if (e.SourceId != null && source == null) return e;
         return e with
         {
             SourceId = e.SourceId ?? source,

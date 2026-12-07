@@ -98,4 +98,37 @@ struct CombinedSearchTests {
         #expect(vm.jellyfinResults.map(\.id) == ["a1"])
         #expect(vm.sources.count == 1)
     }
+
+    @Test func requestsExcludeLibraryMatchesAndTitlesAlreadyOnTheirWay() throws {
+        let owned = try item("owned", server: "a", sort: "Heat", tmdb: "949")
+        let fulfilled = SeerrMedia.stub(tmdbID: 2, mediaType: .tv, mediaInfo: info(.available))
+        let partial = SeerrMedia.stub(tmdbID: 3, mediaType: .tv, mediaInfo: info(.partiallyAvailable))
+        let pending = SeerrMedia.stub(tmdbID: 4, mediaType: .movie, mediaInfo: info(.pending))
+        let processing = SeerrMedia.stub(tmdbID: 5, mediaType: .movie, mediaInfo: info(.processing))
+        let availableMovie = SeerrMedia.stub(tmdbID: 6, mediaType: .movie)
+        let availableShow = SeerrMedia.stub(tmdbID: 949, mediaType: .tv, mediaInfo: info(.deleted))
+        let catalog = [SeerrMedia.stub(tmdbID: 949, mediaType: .movie), fulfilled, partial,
+                       pending, processing, availableMovie, availableShow]
+
+        let requests = SearchViewModel.requestableResults(catalog, matching: [owned])
+        #expect(requests.map(\.stableKey) == [availableMovie.stableKey, availableShow.stableKey])
+    }
+
+    @Test func resultsPreferTheLibraryAndRespectTheSelectedTab() {
+        let vm = SearchViewModel(itemService: FakeItems(), seerrSearchService: nil, userID: "u-a")
+        #expect(vm.resultsTab(hasLibrary: true, hasRequests: true, offersRequests: true) == .library)
+        #expect(vm.resultsTab(hasLibrary: false, hasRequests: true, offersRequests: true) == .requests)
+
+        vm.selectedResultsTab = .requests
+        #expect(vm.resultsTab(hasLibrary: true, hasRequests: false, offersRequests: true) == .requests)
+        #expect(vm.resultsTab(hasLibrary: false, hasRequests: true, offersRequests: false) == .library)
+
+        vm.query = " "
+        vm.scheduleSearch()
+        #expect(vm.selectedResultsTab == nil)
+    }
+
+    private func info(_ status: SeerrMediaStatus) -> SeerrMediaInfo {
+        SeerrMediaInfo(id: nil, tmdbId: nil, status: status, requests: nil, seasons: nil, jellyfinMediaId: nil)
+    }
 }

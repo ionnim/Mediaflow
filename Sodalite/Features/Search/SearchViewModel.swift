@@ -1,10 +1,15 @@
 import Foundation
 import Observation
 
+enum SearchResultsTab: String, CaseIterable {
+    case library, requests
+}
+
 @MainActor
 @Observable
 final class SearchViewModel {
     var query: String = ""
+    var selectedResultsTab: SearchResultsTab?
     var jellyfinResults: [JellyfinItem] = []
     var seerrResults: [SeerrMedia] = []
     var peopleResults: [PersonSearchHit] = []
@@ -40,13 +45,14 @@ final class SearchViewModel {
     func scheduleSearch() {
         searchTask?.cancel()
 
-        let trimmed = query.trimmingCharacters(in: .whitespaces)
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count >= 2 else {
             // Bump the ID so in-flight tasks can't write; the cleared state owns the newest "search".
             currentSearchID &+= 1
             jellyfinResults = []
             seerrResults = []
             peopleResults = []
+            selectedResultsTab = nil
             isSearching = false
             errorMessage = nil
             return
@@ -79,7 +85,7 @@ final class SearchViewModel {
 
         let jfItems = jfResult.items
         jellyfinResults = jfItems
-        seerrResults = deduplicate(seerr: seerrResult.media, against: jfItems)
+        seerrResults = Self.requestableResults(seerrResult.media, matching: jfItems)
         // A server can be slow to search people. Ready title results can render while that request runs.
         if !jellyfinResults.isEmpty || !seerrResults.isEmpty {
             peopleResults = []
@@ -202,8 +208,13 @@ final class SearchViewModel {
         }
     }
 
-    /// Remove Seerr results the library already answers for. Shared with the detail pages' catalog row, see SeerrLibraryDedupe.
-    private func deduplicate(seerr: [SeerrMedia], against jellyfin: [JellyfinItem]) -> [SeerrMedia] {
-        SeerrLibraryDedupe.removing(seerr, matching: jellyfin)
+    func resultsTab(hasLibrary: Bool, hasRequests: Bool, offersRequests: Bool) -> SearchResultsTab {
+        guard offersRequests else { return .library }
+        return selectedResultsTab ?? (!hasLibrary && hasRequests ? .requests : .library)
+    }
+
+    static func requestableResults(_ catalog: [SeerrMedia], matching library: [JellyfinItem]) -> [SeerrMedia] {
+        let requestable = catalog.filter { SeerrRequestDraft.isWorthRequesting($0.mediaInfo?.status) }
+        return SeerrLibraryDedupe.removing(requestable, matching: library)
     }
 }

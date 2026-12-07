@@ -10,13 +10,18 @@ struct MobileReviewsFeedSheet: View {
     #if os(iOS)
     @Environment(\.pageBackground) private var pageBackground
     #endif
-    @State private var phase = Phase.loading
+    @State private var phase: Phase
     @State private var isLoading = false
     @State private var loadRevision = 0
     @State private var refreshFailed = false
     @State private var selectedTitle: JellyfinEnhancedActivityReview.Title?
 
     let profile: ProfileRef
+
+    init(profile: ProfileRef, cachedReviews: [JellyfinEnhancedActivityReview]?) {
+        self.profile = profile
+        _phase = State(initialValue: cachedReviews.map { .loaded(ReviewRow.make(for: $0)) } ?? .loading)
+    }
 
     private enum Phase {
         case loading, waitingForServer, unavailable, loaded([ReviewRow]), failed(String)
@@ -142,8 +147,10 @@ struct MobileReviewsFeedSheet: View {
         }
     }
 
-    private var isRefreshing: Bool {
-        if case .loaded = phase { return isLoading }
+    private var isRefreshing: Bool { isLoading && hasLoadedReviews }
+
+    private var hasLoadedReviews: Bool {
+        if case .loaded = phase { return true }
         return false
     }
 
@@ -204,11 +211,7 @@ struct MobileReviewsFeedSheet: View {
         let key = ProfileKey(serverID: profile.serverID, userID: profile.userID)
         let session = dependencies.sessionRegistry.active
         refreshFailed = false
-        if let cached = session.cachedActivityReviews(for: key) {
-            phase = .loaded(ReviewRow.make(for: cached))
-        } else {
-            phase = .loading
-        }
+        if !hasLoadedReviews { phase = .loading }
 
         isLoading = true
         defer { if revision == loadRevision { isLoading = false } }

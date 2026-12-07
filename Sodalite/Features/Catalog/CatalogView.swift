@@ -12,15 +12,15 @@ struct CatalogView: View {
     @Environment(\.dependencies) private var dependencies
     @Environment(\.horizontalSizeClass) private var hSizeClass
     @Environment(\.shellPaysLeadingInset) private var shellPaysLeading
-    #if os(tvOS)
-    @Environment(\.shellBarInset) private var shellBarInset
-    #endif
     private var metrics: LayoutMetrics { LayoutMetrics.current(hSizeClass) }
     private var leadingInset: CGFloat { metrics.rowLeading(shellPaysLeading: shellPaysLeading) }
     @State private var viewModel: CatalogViewModel?
     @State private var selectedMedia: SeerrMedia?
     @State private var selectedFilter: CatalogFilter?
     @State private var selectedSection: Section = .discover
+    #if os(tvOS)
+    @Environment(\.focusShellTab) private var focusShellTab
+    #endif
 
     private enum Section: Hashable {
         case discover, myRequests, allRequests, watchlist
@@ -106,16 +106,24 @@ struct CatalogView: View {
             }
             #endif
             // Present details as a full-screen cover (over the tab bar) instead of a push, so the bar is never hidden/removed and thus never re-templated gray on return (the tvOS 26 system bug). See detailCover.
-            .detailCover(item: $selectedMedia) { media in
+            .catalogCover(item: $selectedMedia) { media in
                 #if os(tvOS)
                 CatalogDetailView(media: media, opensLibraryDetail: true)
                 #else
                 CatalogDetailView(media: media)
                 #endif
             }
-            .detailCover(item: $selectedFilter) { filter in
+            .catalogCover(item: $selectedFilter) { filter in
                 CatalogFilteredGridView(filter: filter, cacheIdentity: appState.cacheIdentity)
             }
+            #if os(tvOS)
+            .environment(\.returnToCatalogTab, focusShellTab.map { focusTab in
+                {
+                    selectedSection = .discover
+                    focusTab()
+                }
+            })
+            #endif
         }
         .onAppear(perform: bootstrap)
         .onReceive(NotificationCenter.default.publisher(for: .seerrWatchlistDidChange)) { _ in
@@ -213,8 +221,7 @@ struct CatalogView: View {
             isCovered: selectedMedia != nil || selectedFilter != nil || selectedSection != .discover,
             onOpenWatchlist: { selectedSection = .watchlist },
             onOpenRequests: { selectedSection = .myRequests },
-            onOpenDirectory: { selectedSection = .directory($0) },
-            heroTopInset: shellBarInset > 0 ? shellBarInset + 60 : 0
+            onOpenDirectory: { selectedSection = .directory($0) }
         )
         .navigationDestination(item: Binding(
             get: { selectedSection == .discover ? nil : selectedSection },
@@ -315,3 +322,47 @@ struct CatalogView: View {
         .padding(40)
     }
 }
+
+extension View {
+    func catalogCover<Item: Identifiable, Destination: View>(
+        item: Binding<Item?>,
+        @ViewBuilder destination: @escaping (Item) -> Destination
+    ) -> some View {
+        #if os(tvOS)
+        modifier(CatalogCoverPresenter(item: item, destination: destination))
+        #else
+        detailCover(item: item, content: destination)
+        #endif
+    }
+}
+
+#if os(tvOS)
+extension EnvironmentValues {
+    @Entry var returnToCatalogTab: (() -> Void)?
+}
+
+private struct CatalogCoverPresenter<Item: Identifiable, Destination: View>: ViewModifier {
+    @Environment(\.returnToCatalogTab) private var returnToCatalogTab
+    @State private var returnsToTab = false
+    @Binding var item: Item?
+    let destination: (Item) -> Destination
+
+    func body(content: Content) -> some View {
+        content.detailCoverModal(item: $item, onDismiss: {
+            guard returnsToTab else { return }
+            returnsToTab = false
+            // tvOS restores the presenting card's focus as the cover leaves.
+            deferOnMain(by: 0.15) { returnToCatalogTab?() }
+        }) { value in
+            destination(value)
+                .environment(\.returnToCatalogTab, returnToCatalogTab.map { _ in
+                    {
+                        // The shell cannot receive focus while the cover owns the window.
+                        returnsToTab = true
+                        item = nil
+                    }
+                })
+        }
+    }
+}
+#endif

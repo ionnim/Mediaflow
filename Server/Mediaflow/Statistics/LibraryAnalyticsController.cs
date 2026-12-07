@@ -1,0 +1,276 @@
+using Jellyfin.Data;
+using Jellyfin.Data.Enums;
+using MediaBrowser.Model.Entities;
+using Jellyfin.Database.Implementations.Enums;
+using Jellyfin.Database.Implementations.Entities;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Library;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Data.Sqlite;
+using static Mediaflow.Plugin.Statistics.StatisticsController;
+
+namespace Mediaflow.Plugin.Statistics;
+
+[ApiController, Authorize, Route("Mediaflow/v1/statistics")]
+[ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+public sealed class LibraryAnalyticsController(PluginDatabase db, ViewerAccess access, StatisticsStore store,
+    ILibraryManager library, IUserManager users) : ControllerBase
+{
+    internal const long Day = 86_400_000;
+    private static readonly string Stage = StatsSql.Read("LibraryScope");
+    private static readonly string Trend = StatsSql.Read("LibraryTrend");
+    private static readonly string Coverage = StatsSql.Read("LibraryCoverage");
+    private static readonly string Genres = StatsSql.Read("LibraryGenres");
+    private static readonly string Duplicates = StatsSql.Read("LibraryDuplicates");
+
+    [HttpGet("admin/library/analytics"), Authorize(Policy = "RequiresElevation")]
+    public IActionResult Report(long? from = null, long? until = null, int staleDays = 30)
+        => Read(admin: true, from, until, staleDays);
+
+    [HttpGet("admin/library/coverage"), Authorize(Policy = "RequiresElevation")]
+    public IActionResult ServerCoverage() => Read(true, null, null, 30, allProfileCoverage: true);
+
+    [HttpGet("self/library/coverage")]
+    public IActionResult Personal(long? from = null) => Read(admin: false, from, null, 30);
+
+    private IActionResult Read(bool admin, long? from, long? until, int staleDays, bool allProfileCoverage = false)
+    {
+        _ = store;
+        var user = access.Current(User);
+        if (user == null || (admin && !ViewerAccess.IsAdmin(user))) return Forbid();
+        var policy = users.GetUserDto(user).Policy;
+        var expectedPolicy = System.Text.Json.JsonSerializer.Serialize(policy);
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        long end = until ?? now, start = from ?? end - 90 * Day;
+        if (start < 0 || end > now + 60_000 || end <= start || end - start > 366 * Day || staleDays is < 1 or > 90)
+            return BadRequest();
+        using var c = db.Open();
+        // Existing 0.1/0.2 databases have base snapshots without these dimensions.
+        using (var exists = c.Command("SELECT 1 FROM sqlite_master WHERE type='table' AND name='mf_catalog_runs'"))
+            if (exists.ExecuteScalar() == null) c.Execute(InventoryTask.Schema);
+        using var t = c.BeginTransaction(deferred: true);
+        using var last = t.Command("""
+            SELECT s.id,s.capped FROM mf_snapshots s JOIN mf_catalog_runs r ON r.snapshot=s.id
+            WHERE s.finished IS NOT NULL AND s.id<$until ORDER BY s.id DESC LIMIT 1
+            """, ("until", end));
+        long snapshot;
+        bool capped;
+        using (var reader = last.ExecuteReader())
+        {
+            if (!reader.Read()) return Ok(new { status = "noDetailedSnapshot" });
+            snapshot = reader.GetInt64(0);
+            capped = reader.GetBoolean(1);
+        }
+        var roots = library.GetUserRootFolder().GetChildren(user, true).OfType<CollectionFolder>().Cast<BaseItem>().ToList();
+        StageVisible(t, user, roots, admin && !allProfileCoverage ? Math.Min(start, snapshot) : snapshot, snapshot);
+        t.Execute(Stage, ("snapshot", snapshot));
+        var genreRows = allProfileCoverage ? [] : Rows(t, Genres, ("snapshot", snapshot), ("from", start),
+            ("until", end), ("viewer", admin ? null : user.Id.ToString("N")));
+        bool moreGenres = genreRows.Count > 100;
+        if (moreGenres) genreRows.RemoveAt(100);
+        var genres = genreRows;
+        object reply;
+        if (allProfileCoverage)
+        {
+            reply = new { status = "available", capturedUtcMs = snapshot, capped, userDataAsOfUtcMs = now,
+                progressSource = "jellyfinEnabledProfiles", coverage = CoverageAcrossProfiles(t, capped) };
+        }
+        else if (!admin)
+        {
+            StageProgress(t, user, roots);
+            reply = new { status = "available", capturedUtcMs = snapshot, capped, userDataAsOfUtcMs = now,
+                progressSource = "jellyfinCurrentUserData", genres, moreGenres,
+                coverage = Rows(t, Coverage, ("capped", capped)),
+                episodesWithoutSeries = Scalar(t, "SELECT count(*) FROM mf_cat_current WHERE kind='Episode' AND series_id IS NULL") };
+        }
+        else
+        {
+            var days = Rows(t, Trend, ("snapshot", snapshot), ("from", start));
+            if (!policy.EnableAllFolders)
+                foreach (var day in days) day["volume"] = day["capacityBytes"] = day["availableBytes"] = null;
+            var forecast = StorageProjection.From(days);
+            // Mount identities are opaque internal change detectors and have no place in the response.
+            foreach (var day in days) day.Remove("volume");
+            var duplicates = Rows(t, Duplicates, ("snapshot", snapshot));
+            bool moreDuplicates = duplicates.Count > 50;
+            if (moreDuplicates) duplicates.RemoveAt(50);
+            foreach (var group in duplicates)
+                group["itemIds"] = ((string?)group["itemIds"])?.Split(',') ?? [];
+            var totals = Rows(t, """
+                SELECT (SELECT count(*) FROM mf_cat_current) items,count(*) fileVersions,count(bytes) knownSizes,
+                  CASE WHEN NOT EXISTS(SELECT 1 FROM mf_cat_current) THEN 0 ELSE sum(bytes) END knownBytes,
+                  (SELECT count(*) FROM mf_cat_current i WHERE NOT EXISTS(
+                    SELECT 1 FROM mf_files f WHERE f.snapshot=$s AND f.item=i.item)) itemsWithoutSources
+                FROM mf_cat_files
+                """, ("s", snapshot)).Single();
+            var libraries = Rows(t, """
+                WITH counts AS (SELECT library,count(*) items FROM mf_cat_current GROUP BY library),
+                  sizes AS (SELECT library,count(*) versions,count(bytes) known,sum(bytes) total FROM mf_cat_files GROUP BY library),
+                  denominator AS (SELECT sum(bytes) n FROM mf_cat_files)
+                SELECT r.library libraryId,r.name,r.type,coalesce(c.items,0) items,coalesce(z.versions,0) fileVersions,
+                  coalesce(z.known,0) knownSizes,CASE WHEN coalesce(c.items,0)=0 THEN 0 ELSE z.total END knownBytes,
+                  1.0*CASE WHEN coalesce(c.items,0)=0 THEN 0 ELSE z.total END/nullif(d.n,0) knownStorageShare
+                FROM mf_catalog_roots r JOIN mf_cat_roots a USING(library) CROSS JOIN denominator d
+                LEFT JOIN counts c USING(library) LEFT JOIN sizes z USING(library)
+                WHERE r.snapshot=$s ORDER BY r.name,r.library
+                """, ("s", snapshot));
+            var quality = Rows(t, """
+                SELECT width,height,video sourceVideoCodec,audio defaultAudioCodec,channels defaultAudioChannels,
+                       count(*) fileVersions FROM mf_cat_files
+                GROUP BY width,height,video,audio,channels ORDER BY fileVersions DESC,width,height,video,audio,channels LIMIT 101
+                """);
+            bool moreQuality = quality.Count > 100;
+            if (moreQuality) quality.RemoveAt(100);
+            var recent = Rows(t, """
+                SELECT item itemId,title,kind,added addedUtcMs,library libraryId FROM mf_cat_current
+                WHERE added IS NOT NULL AND added<$until AND added>=$from ORDER BY added DESC,item LIMIT 51
+                """, ("from", start), ("until", end));
+            bool moreRecent = recent.Count > 50;
+            if (moreRecent) recent.RemoveAt(50);
+            StageProgress(t, user, roots);
+            reply = new { status = "available", capturedUtcMs = snapshot, capped, fromUtcMs = start, untilUtcMs = end,
+                totals, libraries, genres, moreGenres, quality, moreQuality, recent, moreRecent, duplicates, moreDuplicates, days, forecast,
+                scope = "currentlyVisibleItemsAndLibraries", coverageProfile = "requestingViewer", userDataAsOfUtcMs = now,
+                coverage = Rows(t, Coverage, ("capped", capped)), stale = Stale(t, snapshot, staleDays, capped) };
+        }
+        var fresh = access.Current(User);
+        if (fresh == null || (admin && !ViewerAccess.IsAdmin(fresh))) return Forbid();
+        if (System.Text.Json.JsonSerializer.Serialize(users.GetUserDto(fresh).Policy) != expectedPolicy) return Conflict();
+        return Ok(reply);
+    }
+
+    private void StageVisible(SqliteTransaction t, User user, List<BaseItem> roots, long from, long snapshot)
+    {
+        t.Execute("""
+            DROP TABLE IF EXISTS temp.mf_cat_visible;
+            CREATE TEMP TABLE mf_cat_visible(item TEXT PRIMARY KEY);
+            DROP TABLE IF EXISTS temp.mf_cat_roots;
+            CREATE TEMP TABLE mf_cat_roots(library TEXT PRIMARY KEY);
+            """);
+        foreach (var root in roots) t.Execute("INSERT OR IGNORE INTO mf_cat_roots VALUES($r)", ("r", root.Id.ToString("N")));
+        using var select = t.Command("""
+            SELECT DISTINCT m.item FROM mf_catalog_membership m JOIN mf_cat_roots r USING(library)
+            JOIN mf_snapshots s ON s.id=m.snapshot WHERE s.finished IS NOT NULL AND s.id BETWEEN $from AND $until
+            """, ("from", from), ("until", snapshot));
+        using var reader = select.ExecuteReader();
+        var batch = new List<Guid>(256);
+        do
+        {
+            batch.Clear();
+            while (batch.Count < 256 && reader.Read()) batch.Add(Guid.Parse(reader.GetString(0)));
+            HttpContext.RequestAborted.ThrowIfCancellationRequested();
+            foreach (var id in access.VisibleIds(user, batch))
+                t.Execute("INSERT INTO mf_cat_visible VALUES($id)", ("id", id.ToString("N")));
+        } while (batch.Count == 256);
+    }
+
+    private void StageProgress(SqliteTransaction t, User user, List<BaseItem> roots)
+    {
+        t.Execute("""
+            DROP TABLE IF EXISTS temp.mf_cat_progress;
+            CREATE TEMP TABLE mf_cat_progress(item TEXT PRIMARY KEY,state TEXT NOT NULL);
+            INSERT INTO mf_cat_progress SELECT item,'new' FROM mf_cat_current WHERE kind IN ('Movie','Episode');
+            """);
+        if (roots.Count == 0) return;
+        // Only rows with a played mark or a resume point need a write to the snapshot's visible IDs.
+        // Querying Jellyfin by UserData avoids a lookup per unplayed title for every profile.
+        foreach (var played in new[] { false, true })
+        {
+            int offset = 0;
+            while (true)
+            {
+                HttpContext.RequestAborted.ThrowIfCancellationRequested();
+                var query = new InternalItemsQuery(user) { Recursive = true, GroupByPresentationUniqueKey = false,
+                    IncludeItemTypes = [BaseItemKind.Movie, BaseItemKind.Episode],
+                    EnableTotalRecordCount = false, IsVirtualItem = false, StartIndex = offset, Limit = 256,
+                    OrderBy = [(ItemSortBy.SortName, SortOrder.Ascending)],
+                    IsPlayed = played ? true : null, IsResumable = played ? null : true };
+                var matches = library.GetItemList(query, roots);
+                foreach (var item in matches.Where(i => i.IsVisible(user) && i.GetParents().All(p => p.IsVisible(user, true))))
+                    t.Execute("UPDATE mf_cat_progress SET state=$state WHERE item=$id", ("state", played ? "played" : "started"),
+                        ("id", item.Id.ToString("N")));
+                if (matches.Count < 256) break;
+                offset += matches.Count;
+            }
+        }
+    }
+
+    private List<Dictionary<string, object?>> CoverageAcrossProfiles(SqliteTransaction t, bool capped)
+    {
+        t.Execute("""
+            DROP TABLE IF EXISTS temp.mf_cat_profile_status;
+            CREATE TEMP TABLE mf_cat_profile_status(kind TEXT,id TEXT,state INTEGER NOT NULL,PRIMARY KEY(kind,id));
+            INSERT INTO mf_cat_profile_status SELECT 'Movie',item,0 FROM mf_cat_current WHERE kind='Movie';
+            INSERT INTO mf_cat_profile_status SELECT DISTINCT 'Series',series_id,0 FROM mf_cat_current
+              WHERE kind='Episode' AND series_id IS NOT NULL;
+            """);
+        foreach (var profile in users.GetUsers().Where(u => !u.HasPermission(PermissionKind.IsDisabled)))
+        {
+            HttpContext.RequestAborted.ThrowIfCancellationRequested();
+            var roots = library.GetUserRootFolder().GetChildren(profile, true).OfType<CollectionFolder>().Cast<BaseItem>().ToList();
+            StageProgress(t, profile, roots);
+            t.Execute("""
+                WITH individual(kind,id,state) AS (
+                  SELECT 'Movie',i.item,CASE p.state WHEN 'played' THEN 2 WHEN 'started' THEN 1 ELSE 0 END
+                  FROM mf_cat_current i JOIN mf_cat_progress p USING(item) WHERE i.kind='Movie'
+                  UNION ALL
+                  SELECT 'Series',i.series_id,CASE WHEN min(p.state='played') THEN 2 WHEN max(p.state!='new') THEN 1 ELSE 0 END
+                  FROM mf_cat_current i JOIN mf_cat_progress p USING(item)
+                  WHERE i.kind='Episode' AND i.series_id IS NOT NULL GROUP BY i.series_id
+                )
+                INSERT INTO mf_cat_profile_status(kind,id,state) SELECT kind,id,state FROM individual WHERE state>0
+                ON CONFLICT(kind,id) DO UPDATE SET state=max(state,excluded.state);
+                """);
+        }
+        return Rows(t, """
+            WITH kinds(kind) AS (VALUES ('Movie'),('Series'))
+            SELECT k.kind,count(p.id) denominator,
+               count(*) FILTER(WHERE p.state=2 AND ($capped=0 OR k.kind='Movie')) completed,
+               count(*) FILTER(WHERE p.state=1 AND ($capped=0 OR k.kind='Movie')) inProgress,
+               count(*) FILTER(WHERE p.state=0 AND ($capped=0 OR k.kind='Movie')) notStarted,
+               count(*) FILTER(WHERE p.id IS NOT NULL AND k.kind='Series' AND $capped=1) unknown
+            FROM kinds k LEFT JOIN mf_cat_profile_status p USING(kind) GROUP BY k.kind ORDER BY k.kind
+            """, ("capped", capped));
+    }
+
+    private static object Stale(SqliteTransaction t, long until, int days, bool capped)
+    {
+        long requestedUntil = until;
+        using var windows = t.Command("""
+            SELECT started,observed_until FROM mf_collection_windows
+            WHERE started <= $end AND observed_until >= $minimum ORDER BY started
+            """, ("end", until), ("minimum", until - days * Day - 30_000));
+        long first = -1, last = -1;
+        using (var spans = windows.ExecuteReader())
+        {
+            while (spans.Read())
+            {
+                long start = spans.GetInt64(0), stop = spans.GetInt64(1);
+                if (start > last) first = start;
+                last = Math.Max(last, stop);
+            }
+        }
+        if (last >= 0 && last < until && until - last <= 30_000) until = last;
+        long from = until - days * Day;
+        using var retained = t.Command("SELECT coalesce(max(deleted_before),0) FROM mf_retention");
+        bool reliable = !capped && first >= 0 && first <= from && last >= until
+            && Convert.ToInt64(retained.ExecuteScalar()) <= from;
+        var rows = reliable ? Rows(t, """
+            SELECT i.item itemId,i.title,i.kind,i.added addedUtcMs,max(s.last_seen) lastObservationUtcMs
+            FROM mf_cat_current i LEFT JOIN mf_sessions s ON s.item=i.item AND s.started<$until
+            WHERE i.kind IN ('Movie','Episode') AND i.added IS NOT NULL AND i.added<=$from
+            GROUP BY i.item HAVING max(s.last_seen) IS NULL OR max(s.last_seen)<$from
+            ORDER BY lastObservationUtcMs,i.item LIMIT 51
+            """, ("from", from), ("until", until)) : [];
+        bool hasMore = rows.Count > 50;
+        if (hasMore) rows.RemoveAt(50);
+        return new { status = reliable ? "available" : "insufficientCoverage", fromUtcMs = from, untilUtcMs = until, unconfirmedTailMs = requestedUntil - until, rows, hasMore };
+    }
+
+    private static long Scalar(SqliteTransaction t, string sql)
+    {
+        using var q = t.Command(sql);
+        return Convert.ToInt64(q.ExecuteScalar());
+    }
+}

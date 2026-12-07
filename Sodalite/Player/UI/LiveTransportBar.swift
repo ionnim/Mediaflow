@@ -215,7 +215,8 @@ struct LiveTransportBar: View {
                 label: viewModel.upscaleChipLabel,
                 icon: viewModel.upscaleChipIcon,
                 showsLabel: viewModel.upscaleToggleState == .off || viewModel.controlsFocus == .upscaleButton,
-                isFocused: viewModel.controlsFocus == .upscaleButton
+                isFocused: viewModel.controlsFocus == .upscaleButton,
+                isActive: viewModel.upscaleToggleState == .on
             )
         case .pipButton:
             TransportTrackLabel(
@@ -241,7 +242,8 @@ struct LiveTransportBar: View {
                 label: String(localized: "player.stats", defaultValue: "Stats"),
                 icon: "info.circle",
                 showsLabel: false,
-                isFocused: infoFocused || viewModel.showStatsOverlay
+                isFocused: infoFocused,
+                isActive: viewModel.showStatsOverlay
             )
         default:
             EmptyView()

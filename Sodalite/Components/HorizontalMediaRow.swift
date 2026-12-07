@@ -23,6 +23,7 @@ struct HorizontalMediaRow: View {
     var subtitle: LocalizedStringKey? = nil
     var onOpenSection: (() -> Void)? = nil
     var showsResumeControls = false
+    var showsContentLogos = false
 
     @Environment(\.horizontalSizeClass) private var hSizeClass
     @Environment(\.shellPaysLeadingInset) private var shellPaysLeading
@@ -135,7 +136,8 @@ struct HorizontalMediaRow: View {
                 isFocused: isFocused,
                 showsSeriesArtwork: showsSeriesArtwork,
                 serverLabel: itemLabel?(item),
-                presentation: presentation
+                presentation: presentation,
+                showsContentLogo: showsContentLogos
             )
         }
         .mediaContextMenu(for: item) { onItemSelected?($0) }

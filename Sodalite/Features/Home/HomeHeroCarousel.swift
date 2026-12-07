@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(iOS) || os(tvOS)
+import AVFoundation
+#endif
 
 /// The top of Home: the profile's HomeHeroMode titles as a full-width banner that pages by itself,
 /// the way the TV app opens. The art runs to the window's top edge under the toolbar; the title, a
@@ -24,6 +27,8 @@ struct HomeHeroCarousel: View {
     let isCovered: Bool
     let awaitsInitialTitles: Bool
     let canTakeOpeningFocus: Bool
+    private let mobileViewport: CGSize
+    private let televisionViewportHeight: CGFloat?
 
     @Environment(\.dependencies) private var dependencies
     @Environment(\.horizontalSizeClass) private var hSizeClass
@@ -50,11 +55,15 @@ struct HomeHeroCarousel: View {
         onPlay: @escaping (JellyfinItem) -> Void,
         isCovered: Bool = false,
         awaitsInitialTitles: Bool = false,
-        canTakeOpeningFocus: Bool = false
+        canTakeOpeningFocus: Bool = false,
+        mobileViewport: CGSize = .zero,
+        televisionViewportHeight: CGFloat? = nil
     ) {
         self.isCovered = isCovered
         self.awaitsInitialTitles = awaitsInitialTitles
         self.canTakeOpeningFocus = canTakeOpeningFocus
+        self.mobileViewport = mobileViewport
+        self.televisionViewportHeight = televisionViewportHeight
         self.items = items
         self.backdropURL = backdropURL
         self.tallBackdropURL = tallBackdropURL
@@ -81,10 +90,12 @@ struct HomeHeroCarousel: View {
         return page
     }
 
-    /// The pointer is over the banner, or on tvOS focus is on its page indicator.
+    #if !os(tvOS)
+    /// The pointer is over the page indicator.
     @State private var isHovering = false
+    #endif
     #if os(tvOS)
-    private enum HeroFocus: Hashable { case play, info, page(Int) }
+    private enum HeroFocus: Hashable { case play, info, next }
     @Environment(\.focusShellTab) private var focusShellTab
     @FocusState private var focus: HeroFocus?
     @State private var claimedOpeningFocus = false
@@ -124,7 +135,9 @@ struct HomeHeroCarousel: View {
     }
     #endif
     /// The sidebar shell's rail slot, which the art reaches back under so it fills the screen.
+    #if os(macOS)
     @Environment(\.shellLeadingSlot) private var leadingSlot
+    #endif
     @Environment(\.shellPageIsShown) private var pageIsShown
     /// Off while the banner is out of the hierarchy (scrolled away, under the UIKit player).
     @State private var isOnScreen = false
@@ -137,14 +150,15 @@ struct HomeHeroCarousel: View {
         #elseif os(tvOS)
         if scenePhase != .active || reduceMotion { return true }
         #endif
-        return isHovering || isCovered || !pageIsShown || !isOnScreen
+        #if !os(tvOS)
+        if isHovering { return true }
+        #endif
+        return isCovered || !pageIsShown || !isOnScreen
     }
-    /// How far below the window's top edge the banner starts: the toolbar's inset plus the stack
-    /// spacing above it, and more while the page is pulled past its top. The art grows upward by
-    /// exactly that. Measured in window space because every scroll-relative reading falls short:
-    /// the top safe area is zero inside the scroll view, the content inset misses the spacing, and
-    /// the `.scrollView` space starts below the inset, so it saw only the 8pt of spacing.
+    #if os(macOS)
+    /// The toolbar and scroll inset that the artwork covers above the banner.
     @State private var topExtension: CGFloat = 0
+    #endif
 
     /// Long enough to read an overview, short enough that the banner visibly moves.
     private static let dwell: TimeInterval = 8
@@ -241,7 +255,7 @@ struct HomeHeroCarousel: View {
 
     private var titleSize: CGFloat {
         #if os(tvOS)
-        64
+        TVHeroBannerBox.titleSize
         #elseif os(iOS)
         mobileLayout.titleSize
         #else
@@ -295,88 +309,7 @@ struct HomeHeroCarousel: View {
     @ViewBuilder
     private var banner: some View {
         if let current {
-            // The box is a placeholder sized off the window, and everything else is laid onto it, so
-            // the art, the text and the pager all agree on one height. Built the other way round, the
-            // filled backdrop picked the size and the clip cut the buttons and the dots off the bottom.
-            bannerBox
-                // Up under the transparent toolbar, the way the TV app's banner reaches the window's
-                // top edge. Pinned to the bottom: `ignoresSafeArea` inside a scroll view let the art
-                // hang below the banner as well.
-                .background(alignment: .bottom) {
-                    #if os(iOS)
-                    heroLayers(current: current)
-                        .clipped()
-                    #else
-                    ZStack {
-                        ForEach(layers.isEmpty ? [HeroLayer(id: baseLayerID, item: current)] : layers) { layer in
-                            // The top layer always draws the page on screen, the one whose text and
-                            // buttons sit over it; only the layers beneath it draw what they were
-                            // made with. Stored for the top as well, a reshuffled title list could
-                            // leave one title's art under another's name.
-                            artworkLayer(for: layer.id == layers.last?.id ? current : layer.item)
-                                // One picture per page before it fades: without it the opacity lands on
-                                // the artwork, the colour strip and both dissolves separately, and half
-                                // a dissolve over half a poster let the art show through both seams.
-                                .compositingGroup()
-                                .transition(.asymmetric(insertion: .opacity, removal: .identity))
-                        }
-                    }
-                    #if os(tvOS)
-                    .overlay { televisionTrailerArtwork }
-                    .padding(.top, -topExtension)
-                    .padding(.leading, -leadingSlot)
-                    .ignoresSafeArea(edges: .horizontal)
-                    #else
-                    .padding(.top, -(topExtension + artShift))
-                    .overlay(alignment: .bottom) {
-                        tail(near: palette(for: current).near)
-                    }
-                    // The wide banner's whole composition, art, dissolve and tail unchanged, sits this
-                    // much lower, toward the first row, so more of the picture shows above the
-                    // dissolve. Drawn taller at the top by the same amount, so it still meets the
-                    // screen's edge. Moved as one, because stretching only the art pulled the dissolve
-                    // and the tail apart and cut both.
-                    .offset(y: artShift)
-                    // Edge to edge: the rows keep the overscan margin on tvOS, the art does not, and
-                    // with the sidebar it runs on under the rail.
-                    .padding(.leading, -leadingSlot)
-                    .ignoresSafeArea(edges: .horizontal)
-                    #endif
-                    #endif
-                }
-                #if !os(iOS)
-                .onGeometryChange(for: CGFloat.self) { max(0, $0.frame(in: .global).minY) } action: {
-                    topExtension = $0
-                }
-                #endif
-                .overlay(alignment: isPortrait ? .bottom : .bottomLeading) {
-                    #if os(iOS)
-                    let bottomInset = MobileHeroLayout.detailsBottomInset
-                    #elseif os(tvOS)
-                    let bottomInset: CGFloat = 38
-                    #else
-                    let bottomInset: CGFloat = 52
-                    #endif
-                    Group {
-                        if isPortrait {
-                            portraitDetails(for: current)
-                                .padding(.horizontal, LayoutMetrics.current(hSizeClass).rowInset)
-                                .padding(.bottom, bottomInset)
-                        } else {
-                            details(for: current)
-                                // Lined up with the rows' titles below it.
-                                .padding(.leading, LayoutMetrics.current(hSizeClass).rowInset)
-                                .padding(.trailing, isCompact ? LayoutMetrics.current(hSizeClass).rowInset : 160)
-                                // Lower by part of the art's shift, so the text keeps its place
-                                // on the picture rather than floating up into it.
-                                .padding(.bottom, bottomInset - artShift * 0.375)
-                        }
-                    }
-                    #if !os(tvOS)
-                    .id(current.originKey)
-                    .transition(.opacity)
-                    #endif
-                }
+            bannerFrame(for: current)
                 #if os(iOS)
                 .overlay(alignment: .bottom) {
                     if isPortrait { pager.padding(.bottom, mobileLayout.pagerBottomInset) }
@@ -388,9 +321,9 @@ struct HomeHeroCarousel: View {
                 }
                 #endif
                 #if os(tvOS)
-                // Focus stands in for the pointer: a page change rebuilds the buttons, which would
-                // throw focus off the one the viewer is on.
-                .onChange(of: focus) { old, new in handleFocusChange(from: old, to: new) }
+                .onChange(of: focus) { _, new in
+                    if new != nil { infoOpenedCover = false }
+                }
                 .onScrollVisibilityChange(threshold: 0.5) { isOnScreen = $0 }
                 .task(id: televisionTrailerRequest) {
                     if let request = televisionTrailerRequest {
@@ -421,7 +354,7 @@ struct HomeHeroCarousel: View {
                 // nothing above a card to their right and Up did nothing until the row was scrolled
                 // back to its start.
                 .focusSection()
-                // Play starts the featured title from its buttons or its page indicator.
+                // Play starts the featured title while the viewer is on its actions.
                 .onPlayPauseCommandCompat { onPlay(current) }
                 #else
                 .contentShape(Rectangle())
@@ -444,10 +377,8 @@ struct HomeHeroCarousel: View {
                 )
                 #endif
                 .animation(.easeInOut(duration: 0.6), value: index)
-                // Restarted by every page change, so a click on a dot gets a full dwell before the
-                // banner moves on by itself. Paused while the pointer is over it, so nothing slides
-                // away from under someone reading it, and while Home is out of sight (`isHeld`),
-                // and resumed with what was left.
+                // Manual paging starts a fresh dwell. Home pauses its timer while out of sight
+                // and resumes with the time that was left.
                 .task(id: pageAdvanceID) {
                     guard !isHeld, items.count > 1 else {
                         dwellRunningSince = nil
@@ -463,12 +394,13 @@ struct HomeHeroCarousel: View {
                     #else
                     let delay = max(0, posterDwell - dwellSpent)
                     #endif
+                    let generation = changeGeneration
                     dwellRunningSince = .now
                     try? await Task.sleep(for: .seconds(delay))
                     guard !Task.isCancelled else { return }
                     // A page whose art is still on its way would fade in as a dark slab first.
                     await prepare(items[(index + 1) % items.count])
-                    guard !Task.isCancelled else { return }
+                    guard !Task.isCancelled, generation == changeGeneration else { return }
                     step(1)
                 }
                 .onChange(of: isHeld) { _, paused in
@@ -536,14 +468,80 @@ struct HomeHeroCarousel: View {
         }
     }
 
+    private func bannerFrame(for current: JellyfinItem) -> some View {
+        #if os(tvOS)
+        TVHeroBanner(viewportHeight: televisionViewportHeight) {
+            desktopHeroLayers(current: current).overlay { televisionTrailerArtwork }
+        } details: {
+            details(for: current)
+        } pager: {
+            pager
+        }
+        #else
+        bannerBox
+            .background(alignment: .bottom) {
+                #if os(iOS)
+                heroLayers(current: current).clipped()
+                #else
+                desktopHeroLayers(current: current)
+                    .padding(.top, -(topExtension + artShift))
+                    .overlay(alignment: .bottom) { tail(near: palette(for: current).near) }
+                    .offset(y: artShift)
+                    .padding(.leading, -leadingSlot)
+                    .ignoresSafeArea(edges: .horizontal)
+                #endif
+            }
+            #if os(macOS)
+            .onGeometryChange(for: CGFloat.self) { max(0, $0.frame(in: .global).minY) } action: {
+                topExtension = $0
+            }
+            #endif
+            .overlay(alignment: isPortrait ? .bottom : .bottomLeading) {
+                let inset = LayoutMetrics.current(hSizeClass).rowInset
+                #if os(iOS)
+                let bottomInset = MobileHeroLayout.detailsBottomInset
+                #else
+                let bottomInset: CGFloat = 52
+                #endif
+                Group {
+                    if isPortrait {
+                        portraitDetails(for: current)
+                            .padding(.horizontal, inset)
+                            .padding(.bottom, bottomInset)
+                    } else {
+                        details(for: current)
+                            .padding(.leading, inset)
+                            .padding(.trailing, isCompact ? inset : 160)
+                            .padding(.bottom, bottomInset - artShift * 0.375)
+                    }
+                }
+                .id(current.originKey)
+                .transition(.opacity)
+            }
+        #endif
+    }
+
     // MARK: - Layers
+
+    #if !os(iOS)
+    private func desktopHeroLayers(current: JellyfinItem) -> some View {
+        ZStack {
+            ForEach(layers.isEmpty ? [HeroLayer(id: baseLayerID, item: current)] : layers) { layer in
+                // The front layer keeps the same title as the text after a refresh. Older layers
+                // keep their artwork until the new one has faded in as a single composition.
+                artworkLayer(for: layer.id == layers.last?.id ? current : layer.item)
+                    .compositingGroup()
+                    .transition(.asymmetric(insertion: .opacity, removal: .identity))
+            }
+        }
+    }
+    #endif
 
     #if os(tvOS)
     @ViewBuilder
     private var televisionTrailerArtwork: some View {
         if let trailer = currentTelevisionTrailer {
             TVHeroTrailerSurface(handoff: trailer.handoff, placement: .carousel)
-                .overlay { Self.tabletArtworkShade }
                 .opacity(showsTelevisionTrailer ? 1 : 0)
                 .animation(.easeInOut(duration: 0.5), value: showsTelevisionTrailer)
                 .allowsHitTesting(false)
@@ -620,7 +618,7 @@ struct HomeHeroCarousel: View {
     }
     #endif
 
-    #if os(iOS) || os(tvOS)
+    #if os(iOS)
     private static var tabletArtworkShade: some View {
         LinearGradient(
             stops: [
@@ -641,11 +639,9 @@ struct HomeHeroCarousel: View {
     @ViewBuilder
     private var bannerBox: some View {
         #if os(iOS)
-        mobileLayout.bannerBox
+        mobileLayout.bannerBox(in: mobileViewport)
         #elseif os(tvOS)
-        Color.clear
-            .containerRelativeFrame(.vertical) { height, _ in max(430, height * 0.56) }
-            .frame(maxWidth: .infinity)
+        TVHeroBannerBox()
         #else
         Color.clear
             .containerRelativeFrame(.vertical) { height, _ in
@@ -749,7 +745,6 @@ struct HomeHeroCarousel: View {
     private func wideArtwork(for item: JellyfinItem) -> some View {
         #if os(tvOS)
         backdrop(for: item)
-            .overlay { Self.tabletArtworkShade }
             .allowsHitTesting(false)
         #else
         let near = palette(for: item).near
@@ -837,18 +832,14 @@ struct HomeHeroCarousel: View {
             detailsText(for: item)
                 #if os(tvOS)
                 // Only the text changes with the page: the buttons stay the same views, so focus
-                // stays on the one the viewer is on while Left and Right page through the banner.
+                // stays on the Next button while the viewer advances through the banner.
                 .id(item.originKey)
                 .transition(.opacity)
                 #endif
             #if os(tvOS)
-            ZStack(alignment: .leading) {
-                pager
-                    .frame(maxWidth: .infinity)
-                    .focusSection()
-                tvButtons(for: item)
-            }
-            .focusSection()
+            tvButtons(for: item)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .focusSection()
             #else
             pager
                 #if os(iOS)
@@ -865,11 +856,17 @@ struct HomeHeroCarousel: View {
     }
 
     private func detailsText(for item: JellyfinItem) -> some View {
+        #if os(tvOS)
+        TVHeroText(overview: item.overview) {
+            ContentLogoTitle(itemID: item.id,
+                             logo: .from(imageTags: item.imageTags, hasFullDetail: true)) {
+                Text(item.name).lineLimit(2)
+            }
+        } facts: {
+            if let facts = facts(for: item) { Text(verbatim: facts) }
+        }
+        #else
         VStack(alignment: .leading, spacing: 14) {
-            // The component sizes the mark off this column (42% of it on tvOS) and lends it the detail
-            // page's glow and drop shadow. On tvOS the column is wider than elsewhere: at 420 pt the
-            // marks came out some 176 pt wide, small from a sofa, while the detail page's full column
-            // would make the banner's mark as big as the page's own.
             ContentLogoTitle(
                 itemID: item.id,
                 logo: .from(imageTags: item.imageTags, hasFullDetail: true),
@@ -892,11 +889,7 @@ struct HomeHeroCarousel: View {
                         .font(.body)
                         .foregroundStyle(.white.opacity(0.8))
                         .lineLimit(2)
-                        #if os(tvOS)
-                        .frame(maxWidth: 840, alignment: .leading)
-                        #else
                         .frame(maxWidth: 520, alignment: .leading)
-                        #endif
                 }
             }
             .padding(showsTextPanel ? (isCompact ? 16 : 30) : 0)
@@ -905,18 +898,19 @@ struct HomeHeroCarousel: View {
             }
             .shadow(color: showsTextPanel ? .clear : .black.opacity(0.7), radius: 4, y: 2)
         }
+        #endif
     }
 
     #if os(tvOS)
     private func tvButtons(for item: JellyfinItem) -> some View {
-        HStack(spacing: 14) {
+        HStack(spacing: TVHeroActionButton.spacing) {
             GlassActionButton(title: "detail.play", systemImage: "play.fill",
-                              isProminent: true, usesNeutralFill: true) {
+                              isProminent: true, usesNeutralFill: true, artworkGlass: .play) {
                 onPlay(item)
             }
             .accessibilityIdentifier("home.hero.play")
             .focused($focus, equals: .play)
-            Button {
+            TVHeroActionButton(symbol: "info", title: "detail.episode.showDetails") {
                 infoOpenedCover = true
                 if let trailer = currentTelevisionTrailer, showsTelevisionTrailer,
                    trailer.handoff.beginDetailTransition() {
@@ -924,40 +918,21 @@ struct HomeHeroCarousel: View {
                 } else {
                     onOpen(item, nil)
                 }
-            } label: {
-                Image(systemName: "info")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .frame(width: 62, height: 62)
-                    .background(.black.opacity(0.38), in: .circle)
-                    .glassEffect(.regular, in: .circle)
             }
-            .environment(\.colorScheme, .dark)
-            .buttonStyle(GhostTileButtonStyle(cornerRadius: 31))
-            .accessibilityLabel(Text("detail.episode.showDetails"))
             .accessibilityIdentifier("home.hero.info")
             .focused($focus, equals: .info)
             .focusSuppressed(focus == nil && !infoOpenedCover)
+
+            if items.count > 1 {
+                TVHeroActionButton(symbol: "chevron.forward", title: "home.hero.next") { step(1) }
+                    .accessibilityIdentifier("home.hero.next")
+                    .focused($focus, equals: .next)
+                    .focusSuppressed(focus == nil)
+            }
         }
         .onFocusMoveUp(focusShellTab)
     }
-
-    /// Moving along the dots shows the page under focus. Where focus lands in the first place is
-    /// decided by what is reachable (see the focusSuppressed calls), not corrected here.
-    private func handleFocusChange(from old: HeroFocus?, to new: HeroFocus?) {
-        // Only the dots hold the banner: the viewer is choosing there. On Play it keeps moving, as
-        // the TV app's does, and since Home opens with focus on Play it never moved at all otherwise.
-        isHovering = isOnDots
-        if new != nil { infoOpenedCover = false }
-        if case .page(let page)? = new, page != index { show(page) }
-    }
-
-    private var isOnDots: Bool {
-        if case .page? = focus { return true }
-        return false
-    }
     #endif
-
 
     @ViewBuilder
     private var pager: some View {
@@ -965,72 +940,28 @@ struct HomeHeroCarousel: View {
         MobileHeroPager(count: items.count, index: index, isTiming: timingIsRunning, progress: dwellProgress(at:),
                         pageTitle: { items[$0].name }, onSelect: { show($0) }, onHover: { isHovering = $0 })
             .accessibilityIdentifier("home.hero.pages")
+        #elseif os(tvOS)
+        TVHeroPager(count: items.count, index: index, isTiming: timingIsRunning, progress: dwellProgress(at:))
         #else
         if items.count > 1 {
             HStack(spacing: Self.dot * 8 / 7) {
                 ForEach(items.indices, id: \.self) { page in
-                    #if os(tvOS)
-                    pagerMark(isCurrent: page == index)
-                        .focusable()
-                        .focused($focus, equals: .page(page))
-                        .accessibilityLabel(Text(items[page].name))
-                        .accessibilityAddTraits(page == index ? .isSelected : [])
-                        // From outside the dots only the page on screen is reachable, so Up from the
-                        // rows and Down from the buttons land on it; once there, every dot is.
-                        .focusSuppressed(!isOnDots && page != index)
-                    #else
                     pagerMark(isCurrent: page == index)
                         .contentShape(Rectangle().inset(by: -4))
                         .onTapGesture { show(page) }
-                    #endif
                 }
             }
-            // The glass the text panel carries, so the dots read on bright art too. With the remote on
-            // the dots the whole pill lifts, brighter and a little larger: the dot under focus is
-            // always the page on screen, so a ring around that one dot only collided with its
-            // neighbours.
             .padding(.horizontal, Self.dot * 1.4)
             .padding(.vertical, Self.dot)
-            #if os(tvOS)
-            .background(.black.opacity(pagerFocused ? 0.38 : 0), in: .capsule)
-            .accessibilityIdentifier("home.hero.pages")
-            #else
-            .background(
-                Capsule()
-                    .fill(.ultraThinMaterial)
-                    .overlay(Capsule().fill(Color.Theme.focusFill).opacity(pagerFocused ? 1 : 0))
-            )
-            .focusStroke(Capsule(), isFocused: pagerFocused)
-            #endif
-            .scaleEffect(pagerFocused ? 1.15 : 1)
-            #if !os(tvOS)
-            // Only the dots hold the banner for the pointer, as they do for the remote. Held for the
-            // pointer anywhere over it, a banner filling most of a Mac window never moved, and even
-            // the text and buttons were too much of it.
+            .background(.ultraThinMaterial, in: .capsule)
             .onHover { isHovering = $0 }
-            #endif
-            .animation(.easeInOut(duration: 0.2), value: pagerFocused)
         }
         #endif
     }
 
-    #if !os(iOS)
-    private var pagerFocused: Bool {
-        #if os(tvOS)
-        isOnDots
-        #else
-        false
-        #endif
-    }
-
-    /// A dot's size; the line and the gaps scale with it. Larger on tvOS, read from across the room.
-    private static var dot: CGFloat {
-        #if os(tvOS)
-        12
-        #else
-        7
-        #endif
-    }
+    #if os(macOS)
+    /// A dot's size; the line and the gaps scale with it.
+    private static let dot: CGFloat = 7
 
     /// A dot, or for the page on screen a short track that fills until the banner moves on.
     private func pagerMark(isCurrent: Bool) -> some View {
@@ -1122,13 +1053,7 @@ struct HomeHeroCarousel: View {
         .allowsHitTesting(false)
     }
 
-    private static var logoColumn: CGSize {
-        #if os(tvOS)
-        CGSize(width: 680, height: 170)
-        #else
-        CGSize(width: 420, height: 130)
-        #endif
-    }
+    private static let logoColumn = CGSize(width: 420, height: 130)
 
     private static var tailHeight: CGFloat {
         #if os(tvOS)
@@ -1236,6 +1161,145 @@ struct HomeHeroCarousel: View {
     }
 }
 
+#if os(tvOS)
+struct TVHeroBannerBox: View {
+    static let titleSize: CGFloat = 64
+
+    var body: some View {
+        // The text box ends before the full-height artwork, leaving room for the first shelf.
+        Color.clear
+            .containerRelativeFrame(.vertical) { height, _ in max(430, height * 0.74) }
+            .frame(maxWidth: .infinity)
+    }
+}
+
+struct TVHeroBanner<Artwork: View, Details: View, Pager: View>: View {
+    let viewportHeight: CGFloat?
+    @ViewBuilder let artwork: () -> Artwork
+    @ViewBuilder let details: () -> Details
+    @ViewBuilder let pager: () -> Pager
+
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.shellLeadingSlot) private var leadingSlot
+    @Environment(\.shellPaysLeadingInset) private var shellPaysLeading
+    @State private var topExtension: CGFloat = 0
+
+    var body: some View {
+        let metrics = LayoutMetrics.current(sizeClass)
+        TVHeroBannerBox()
+            .background(alignment: .top) {
+                artwork()
+                    .frame(height: viewportHeight)
+                    .overlay { TVHeroArtworkShade() }
+                    .offset(y: -topExtension)
+                    .padding(.leading, -leadingSlot)
+                    .ignoresSafeArea(edges: .horizontal)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            // Read the window frame so the artwork covers the safe area and the shell's top bar.
+            .onGeometryChange(for: CGFloat.self) { max(0, $0.frame(in: .global).minY) } action: {
+                topExtension = $0
+            }
+            .overlay(alignment: .bottomLeading) {
+                details()
+                    .padding(.leading, metrics.rowLeading(shellPaysLeading: shellPaysLeading))
+                    .padding(.trailing, sizeClass == .compact ? metrics.rowInset : 160)
+                    .padding(.bottom, 38)
+            }
+            .overlay(alignment: .bottom) { pager().offset(y: 38) }
+            .environment(\.colorScheme, .dark)
+    }
+}
+
+struct TVHeroText<Title: View, Facts: View>: View {
+    let overview: String?
+    @ViewBuilder let title: () -> Title
+    @ViewBuilder let facts: () -> Facts
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            title()
+                .font(.system(size: TVHeroBannerBox.titleSize, weight: .bold))
+                .lineLimit(2)
+                .frame(maxWidth: 680, maxHeight: 170, alignment: .bottomLeading)
+            VStack(alignment: .leading, spacing: 10) {
+                facts()
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.85))
+                if let overview, !overview.isEmpty {
+                    Text(verbatim: overview)
+                        .font(.body)
+                        .foregroundStyle(.white.opacity(0.8))
+                        .lineLimit(2)
+                        .frame(maxWidth: 840, alignment: .leading)
+                }
+            }
+            .shadow(color: .black.opacity(0.7), radius: 4, y: 2)
+        }
+        .foregroundStyle(.white)
+    }
+}
+
+struct TVHeroActionButton: View {
+    static let spacing: CGFloat = 14
+
+    let symbol: String
+    let title: LocalizedStringKey
+    var symbolColor: Color? = nil
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            TitleDetailCircle(symbol: symbol, symbolColor: symbolColor, televisionDiameter: 62)
+        }
+        .buttonStyle(BareButtonStyle())
+        .accessibilityLabel(Text(title))
+    }
+}
+
+struct TVHeroPager: View {
+    let count: Int
+    let index: Int
+    let isTiming: Bool
+    let progress: (Date) -> CGFloat
+
+    private static let dot: CGFloat = 12
+    private static let trackWidth = dot * 26 / 7
+
+    var body: some View {
+        if count > 1 {
+            HStack(spacing: Self.dot * 8 / 7) {
+                ForEach(0..<count, id: \.self) { page in
+                    mark(isCurrent: page == index)
+                }
+            }
+            .padding(.horizontal, Self.dot * 1.4)
+            .padding(.vertical, Self.dot)
+            .background(.black.opacity(0.38), in: .capsule)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+
+    private func mark(isCurrent: Bool) -> some View {
+        Capsule()
+            .fill(.white.opacity(0.4))
+            .frame(width: isCurrent ? Self.trackWidth : Self.dot, height: Self.dot)
+            .overlay(alignment: .leading) {
+                if isCurrent {
+                    TimelineView(.animation(paused: !isTiming)) { context in
+                        Capsule()
+                            .fill(.white)
+                            .frame(width: max(Self.dot, Self.trackWidth * progress(context.date)))
+                    }
+                }
+            }
+            .animation(.easeInOut(duration: 0.3), value: isCurrent)
+    }
+}
+#endif
+
 #if os(iOS) || os(tvOS)
 /// Negotiates a library trailer for the native preview player on iPad and Apple TV.
 @MainActor
@@ -1246,6 +1310,15 @@ struct HomeHeroTrailerStream {
     let url: URL
     let isCurrent: () -> Bool
     var finish: (() -> Void)?
+
+    static func previewItem(url: URL) -> AVPlayerItem {
+        let item = AVPlayerItem(url: url)
+        let captions = AVPlayerItemLegibleOutput()
+        // The system can select forced captions even when the preview asks Jellyfin for no subtitles.
+        captions.suppressesPlayerRendering = true
+        item.add(captions)
+        return item
+    }
 
     static func resolve(for item: JellyfinItem, dependencies: DependencyContainer) async -> Self? {
         let registry = dependencies.sessionRegistry

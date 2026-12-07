@@ -435,6 +435,7 @@
 		2924BF4964AAA999E888A687 /* DownloadActivitySummary.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1621B8A5F545C222F4E5EA5 /* DownloadActivitySummary.swift */; };
 		292898CD57DC48B106F89935 /* EpisodeMetadataFormatterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E38EB91F54A7376830E04796 /* EpisodeMetadataFormatterTests.swift */; };
 		29542FA297F419C21A5A320A /* LibraryRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1298861AAB1A29D5160166F /* LibraryRow.swift */; };
+		295873104BFAB006176D4180 /* MediaflowSplashTV.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = 3E303132AC8B7A0B76EC6282 /* MediaflowSplashTV.mp4 */; };
 		295CEA375C0F93CF3EE0BBC1 /* SeerrUser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1CE583FFAF7721392BCC76F1 /* SeerrUser.swift */; };
 		2977003BA3F35A2FF2DE3100 /* AppearanceSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18610FCB4C593D3FD1B0A117 /* AppearanceSettingsView.swift */; };
 		29AFAD1ED8D75AD6C868894C /* MergedGridState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A5F4919FAC268B151090716 /* MergedGridState.swift */; };
@@ -797,7 +798,6 @@
 		4C9199E922A32E653C1BDA51 /* LiveLineupTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E2C3CFDC27131271DAFEFDC /* LiveLineupTests.swift */; };
 		4C937D87F4DB2A33531C9CE5 /* ServerTrustStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 697F8A76C0304CE8991DBFEA /* ServerTrustStoreTests.swift */; };
 		4C9DFEC9FC1A31D2DD97351E /* CatalogDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D5CFD9D84B0859A833109B2 /* CatalogDetailView.swift */; };
-		4CA80792C93EDFA9098C74A0 /* MediaflowSplashiPadLandscape.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = CE406A62C62A9CC3D71D7834 /* MediaflowSplashiPadLandscape.mp4 */; };
 		4CB6105BC2E237DAF5BEBE6A /* SeerrMetadataRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 68E2D0A11AA8A1187A1288F4 /* SeerrMetadataRow.swift */; };
 		4CC083AE7621B87F165972B8 /* MultiviewHostController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54A42AC30E332412F4689618 /* MultiviewHostController.swift */; };
 		4CD1B9DD43A91B6361F60C36 /* AlphabetIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20AB62921E01513DAE2CE597 /* AlphabetIndex.swift */; };
@@ -1765,6 +1765,7 @@
 		AA040213EAC5CDD5D3025C89 /* SeerrEpisodeCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = B44799006E1A3521CA4C49E7 /* SeerrEpisodeCard.swift */; };
 		AA080330A34B8AD0B61672BE /* ServerSessionRegistry.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24B44ACD35443D9641F44F88 /* ServerSessionRegistry.swift */; };
 		AA107F1317E4F0B87BF128E7 /* HomeAssistantArtwork.swift in Sources */ = {isa = PBXBuildFile; fileRef = E6E4DF164D2440707B66F956 /* HomeAssistantArtwork.swift */; };
+		AA14F42D633DBBFA385A5931 /* Splash.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 493C943B6C1281BD14C71F52 /* Splash.xcassets */; };
 		AA4C92A186AD802839770255 /* WatchlistStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 79C753EBE529BB63A9DB05FB /* WatchlistStore.swift */; };
 		AA683FADDB18CF1BE0AB9960 /* ServerURLSlotRetentionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86AB15828CD98E784D6AFEDF /* ServerURLSlotRetentionTests.swift */; };
 		AA76ED48F412F70EAFA465CD /* PlayerPanAxisTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0BC3ECE840545260307C7550 /* PlayerPanAxisTests.swift */; };
@@ -1828,6 +1829,7 @@
 		B07DAB242D470D9274D49EF2 /* NamedItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18494A6E0924E7F145118978 /* NamedItem.swift */; };
 		B0B0CB9F6044CECE5EF60057 /* SkipIntervalSplitTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 451205B747836F87BD87A479 /* SkipIntervalSplitTests.swift */; };
 		B0D00BFD4150B22C9F3CF6E3 /* MediaCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 76F40E7C01C00933E04E8256 /* MediaCard.swift */; };
+		B0E8DC75603EA568BE46039B /* MyRequestsWatcherTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7F2C70739627E33A42C7EAF /* MyRequestsWatcherTests.swift */; };
 		B0F09B5291DBC4F235BF2758 /* AtkinsonHyperlegible-Regular.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 71D5A3395CCFD0F65EC678EF /* AtkinsonHyperlegible-Regular.ttf */; };
 		B10D84E348A28DD3F1283BEF /* PlayerEngineErrorFaceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0A55B5BF3CA101AD1ADA277 /* PlayerEngineErrorFaceTests.swift */; };
 		B11A4D2906F75F7CDD30DF41 /* HomeVisibility.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51929D635FF917AAB8D5D381 /* HomeVisibility.swift */; };
@@ -2427,6 +2429,7 @@
 		EEA4F7F0FD5D7207EFFB8D1C /* RouteGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00DDBB19D801144123D2531F /* RouteGate.swift */; };
 		EEC436686ABFE2F4449CE7F3 /* CloudSyncSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18881369176A0ACC16A3B6D0 /* CloudSyncSettingsView.swift */; };
 		EEED3CA5AA91731E56E93C4E /* NextEpisodePolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = B33A613F70B6D5ED2B5A0FBB /* NextEpisodePolicy.swift */; };
+		EF23E3EEBA20993B0D9A225F /* MyRequestsDiffTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D51041816C8479284784870 /* MyRequestsDiffTests.swift */; };
 		EF41509026919346D9ECDFDE /* NowPlayingMetrics.swift in Sources */ = {isa = PBXBuildFile; fileRef = EDF18AEA617B9F71E7826AFC /* NowPlayingMetrics.swift */; };
 		EF63F5A5B70D2EF0AF2C43CB /* LogExportPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE3F48AF7F159A0CEF2D225D /* LogExportPanel.swift */; };
 		EF888BF1F37905264EF8F06C /* SessionBoundReportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 05620DCCB13BAC03F86FA84F /* SessionBoundReportTests.swift */; };
@@ -2938,6 +2941,7 @@
 		3D2A59A7BDF647C939CAEC39 /* ParentalControlsSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ParentalControlsSettingsView.swift; sourceTree = "<group>"; };
 		3D681A1D8DC3EE4331959A01 /* LibraryChannelStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryChannelStore.swift; sourceTree = "<group>"; };
 		3E197F771BF12A74C759A556 /* PlatformImage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlatformImage.swift; sourceTree = "<group>"; };
+		3E303132AC8B7A0B76EC6282 /* MediaflowSplashTV.mp4 */ = {isa = PBXFileReference; path = MediaflowSplashTV.mp4; sourceTree = "<group>"; };
 		3E55B22995F9E005909D664B /* RedactionCorpus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RedactionCorpus.swift; sourceTree = "<group>"; };
 		3E8C4E738E73D31BDDCF430F /* CloudArrivalRestorePolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudArrivalRestorePolicyTests.swift; sourceTree = "<group>"; };
 		3EE4D3B7AEFD2B98765B7BE3 /* PlaceholderCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaceholderCard.swift; sourceTree = "<group>"; };
@@ -2996,6 +3000,7 @@
 		48E17FFCC538D38DE775CA3A /* ServerDiscoveryViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerDiscoveryViewModel.swift; sourceTree = "<group>"; };
 		490C5C00B870C7A97168F3AE /* JellyfinAuthResponse.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JellyfinAuthResponse.swift; sourceTree = "<group>"; };
 		4926129CA2C8CB2399DF0896 /* HomeMerger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeMerger.swift; sourceTree = "<group>"; };
+		493C943B6C1281BD14C71F52 /* Splash.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Splash.xcassets; sourceTree = "<group>"; };
 		4955DFCEA6956EC0D2D44BE2 /* Mediaflow.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Mediaflow.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		49689F19CA5AC8F589A8FDDF /* OpenSourceLicenses.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenSourceLicenses.swift; sourceTree = "<group>"; };
 		49E0BA5CA9584DFFC176770A /* ReplacedEpisodeResolver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReplacedEpisodeResolver.swift; sourceTree = "<group>"; };
@@ -3945,6 +3950,8 @@
 			children = (
 				55DDED0195FCEAF5E2680E78 /* .gitkeep */,
 				0BEBDEC0F5F48E3C26A49AF7 /* MediaflowLaunchScreen.storyboard */,
+				3E303132AC8B7A0B76EC6282 /* MediaflowSplashTV.mp4 */,
+				493C943B6C1281BD14C71F52 /* Splash.xcassets */,
 			);
 			path = tvOS;
 			sourceTree = "<group>";
@@ -5675,6 +5682,7 @@
 				2C189FE712D1139CF639ED11 /* Resources */,
 				DA3DF4C56B16B5413249B0AF /* Frameworks */,
 				5197C42E47F493855090B837 /* Embed Foundation Extensions */,
+				C6445FBAFCCB86D2C900DB13 /* Check Mediaflow application bundle */,
 			);
 			buildRules = (
 			);
@@ -5698,6 +5706,7 @@
 				D3F2A3EDCB5CD5EA5A394F62 /* Sources */,
 				1DCCF427853EA86D5B184217 /* Resources */,
 				FE36BFCD165D99F9B56DDC6C /* Frameworks */,
+				562B76F52AFAA81EC7859E78 /* Check Mediaflow application bundle */,
 			);
 			buildRules = (
 			);
@@ -5720,6 +5729,7 @@
 				7E82BC4EF7173A3900D1F05F /* Sources */,
 				765B12B1A14D73767D8748E1 /* Resources */,
 				1F7F1D9B014BFB880A6EAE95 /* Frameworks */,
+				73108B3456F10D99634A6E74 /* Check Mediaflow application bundle */,
 			);
 			buildRules = (
 			);
@@ -5906,10 +5916,11 @@
 				8D0121EC40C54EB1DAEF5F60 /* LicenseText-dav1d.txt in Resources */,
 				88B022BE3FD83B7652271EAB /* Localizable.xcstrings in Resources */,
 				4BC01FD71B54557AC0A2E365 /* MediaflowLaunchScreen.storyboard in Resources */,
-				4CA80792C93EDFA9098C74A0 /* MediaflowSplashiPadLandscape.mp4 in Resources */,
+				295873104BFAB006176D4180 /* MediaflowSplashTV.mp4 in Resources */,
 				5028A0F6F3D362684B583343 /* OFL.txt in Resources */,
 				B15E9D4EC7A16A89E82E1C0A /* PrivacyInfo.xcprivacy in Resources */,
 				87EC781F1D359D21B97019A2 /* Splash.xcassets in Resources */,
+				AA14F42D633DBBFA385A5931 /* Splash.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -5955,6 +5966,72 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		562B76F52AFAA81EC7859E78 /* Check Mediaflow application bundle */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"$(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)",
+			);
+			name = "Check Mediaflow application bundle";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "/bin/bash \"$SRCROOT/Scripts/check-app-bundle.sh\" --prepare-xcode-build";
+			showEnvVarsInLog = 0;
+		};
+		73108B3456F10D99634A6E74 /* Check Mediaflow application bundle */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"$(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)",
+			);
+			name = "Check Mediaflow application bundle";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "/bin/bash \"$SRCROOT/Scripts/check-app-bundle.sh\" --prepare-xcode-build";
+			showEnvVarsInLog = 0;
+		};
+		C6445FBAFCCB86D2C900DB13 /* Check Mediaflow application bundle */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"$(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)",
+			);
+			name = "Check Mediaflow application bundle";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "/bin/bash \"$SRCROOT/Scripts/check-app-bundle.sh\" --prepare-xcode-build";
+			showEnvVarsInLog = 0;
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		1FAFE0E8B741CDF9C79B1DBE /* Sources */ = {
@@ -7829,6 +7906,8 @@
 				823468A4B96167007DBF71F5 /* MobileMovieRecommendationsTests.swift in Sources */,
 				31050F5CC77BC10B502DE0AE /* MobilePlayerCoordinatorTests.swift in Sources */,
 				CACF933CFEF46ECF50321C76 /* MobilePlayerPresentationStateTests.swift in Sources */,
+				EF23E3EEBA20993B0D9A225F /* MyRequestsDiffTests.swift in Sources */,
+				B0E8DC75603EA568BE46039B /* MyRequestsWatcherTests.swift in Sources */,
 				E0A78CC6BF2C05238828B55B /* PlayerTouchInputTests.swift in Sources */,
 				955E041DC99DC571F54A4700 /* StatisticsTests.swift in Sources */,
 				1B6A24925895E3F7C0947FBC /* WatchStatsCancelRecoveryTests.swift in Sources */,
@@ -8566,6 +8645,30 @@
 			};
 			name = Debug;
 		};
+		113108C6A78CF2A7B08B946A /* Testing */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APP_URL_SCHEME = mediaflow;
+				ASSETCATALOG_COMPILER_APPICON_NAME = MediaflowAppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = "SupportingFiles/Mediaflow-macOS.entitlements";
+				COMBINE_HIDPI_IMAGES = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "SupportingFiles/Info-macOS.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = Mediaflow;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.entertainment";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = de.superuser404.Sodalite;
+				PRODUCT_NAME = Mediaflow;
+				REGISTER_APP_GROUPS = YES;
+				SDKROOT = macosx;
+			};
+			name = Testing;
+		};
 		374C3A51144694544F83D278 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -8592,6 +8695,55 @@
 				SDKROOT = macosx;
 			};
 			name = Release;
+		};
+		3C053FA1BC1C7045E2A22394 /* Testing */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = de.superuser404.MediaflowMobileTests;
+				PRODUCT_NAME = MediaflowMobileTests;
+				SDKROOT = iphoneos;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Mediaflow.app/Mediaflow";
+			};
+			name = Testing;
+		};
+		3DDF7CADAFB5CF3CB204AED2 /* Testing */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = E1F8BF9EFBB1707546C0B4F5 /* Mediaflow-tvOS-Debug.xcconfig */;
+			buildSettings = {
+				APP_URL_SCHEME = mediaflow;
+				ASSETCATALOG_COMPILER_APPICON_NAME = "App Icon & Top Shelf Image";
+				ASSETCATALOG_COMPILER_BRAND_ASSETS_NAME = "App Icon & Top Shelf Image";
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				ASSETCATALOG_COMPILER_LAUNCHIMAGE_NAME = LaunchImage;
+				CODE_SIGN_ENTITLEMENTS = SupportingFiles/Mediaflow.entitlements;
+				"CODE_SIGN_ENTITLEMENTS[sdk=appletvos*]" = "SupportingFiles/Mediaflow-tvOS-Debug.entitlements";
+				"DEVELOPMENT_TEAM[sdk=appletvos*]" = "$(MEDIAFLOW_TVOS_DEVELOPMENT_TEAM)";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = SupportingFiles/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Mediaflow;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.entertainment";
+				INFOPLIST_KEY_UILaunchStoryboardName = MediaflowLaunchScreen;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = de.superuser404.Sodalite;
+				"PRODUCT_BUNDLE_IDENTIFIER[sdk=appletvos*]" = "$(MEDIAFLOW_TVOS_BUNDLE_IDENTIFIER)";
+				PRODUCT_NAME = Mediaflow;
+				SDKROOT = appletvos;
+				"SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=appletvos*]" = "$(inherited) MEDIAFLOW_TVOS_LOCAL";
+				TARGETED_DEVICE_FAMILY = 3;
+			};
+			name = Testing;
 		};
 		4B4BA104B3E0AAA3DC30A804 /* Debug */ = {
 			isa = XCBuildConfiguration;
@@ -8620,6 +8772,36 @@
 				SDKROOT = macosx;
 			};
 			name = Debug;
+		};
+		6EAF37575F35B3C9E7D41DAE /* Testing */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 578EDF8C19F703204C21B607 /* Mediaflow-iOS-Debug.xcconfig */;
+			buildSettings = {
+				APP_URL_SCHEME = mediaflow;
+				ASSETCATALOG_COMPILER_APPICON_NAME = MediaflowAppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = "";
+				CODE_SIGN_IDENTITY = "Apple Development";
+				DEVELOPMENT_TEAM = "$(MEDIAFLOW_IOS_DEVELOPMENT_TEAM)";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = SupportingFiles/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Mediaflow;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.entertainment";
+				INFOPLIST_KEY_UILaunchStoryboardName = MediaflowLaunchScreen;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UIUserInterfaceStyle = Automatic;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.ionnim.mediaflow;
+				PRODUCT_NAME = Mediaflow;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) MEDIAFLOW_IOS_LOCAL";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Testing;
 		};
 		843B35B99D36BBCAEC408E99 /* Release */ = {
 			isa = XCBuildConfiguration;
@@ -8794,6 +8976,27 @@
 			};
 			name = Debug;
 		};
+		89CE571024E1BE15BC63B251 /* Testing */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = E1F8BF9EFBB1707546C0B4F5 /* Mediaflow-tvOS-Debug.xcconfig */;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				"DEVELOPMENT_TEAM[sdk=appletvos*]" = "$(MEDIAFLOW_TVOS_DEVELOPMENT_TEAM)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = de.superuser404.MediaflowTests;
+				PRODUCT_NAME = MediaflowTests;
+				SDKROOT = appletvos;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TARGETED_DEVICE_FAMILY = 3;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Mediaflow.app/Mediaflow";
+			};
+			name = Testing;
+		};
 		8E655E000A16CDB151A590E7 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -8922,8 +9125,13 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = "";
 				CODE_SIGN_IDENTITY = "Apple Development";
+				"DEBUG_INFORMATION_FORMAT[sdk=iphoneos*]" = "dwarf-with-dsym";
+				"DEPLOYMENT_POSTPROCESSING[sdk=iphoneos*]" = YES;
 				DEVELOPMENT_TEAM = "$(MEDIAFLOW_IOS_DEVELOPMENT_TEAM)";
+				"ENABLE_DEBUG_DYLIB[sdk=iphoneos*]" = NO;
 				ENABLE_PREVIEWS = YES;
+				"ENABLE_PREVIEWS[sdk=iphoneos*]" = NO;
+				"ENABLE_TESTABILITY[sdk=iphoneos*]" = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = SupportingFiles/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Mediaflow;
@@ -8939,10 +9147,121 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.ionnim.mediaflow;
 				PRODUCT_NAME = Mediaflow;
 				SDKROOT = iphoneos;
+				"STRIP_INSTALLED_PRODUCT[sdk=iphoneos*]" = YES;
+				"STRIP_STYLE[sdk=iphoneos*]" = debugging;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) MEDIAFLOW_IOS_LOCAL";
+				"SWIFT_OPTIMIZATION_LEVEL[sdk=iphoneos*]" = "-Osize";
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Debug;
+		};
+		C53D65B4784D1417BE62670C /* Testing */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = E1F8BF9EFBB1707546C0B4F5 /* Mediaflow-tvOS-Debug.xcconfig */;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = SupportingFiles/MediaflowTopShelf.entitlements;
+				"CODE_SIGN_ENTITLEMENTS[sdk=appletvos*]" = "SupportingFiles/MediaflowTopShelf-tvOS-Debug.entitlements";
+				"DEVELOPMENT_TEAM[sdk=appletvos*]" = "$(MEDIAFLOW_TVOS_DEVELOPMENT_TEAM)";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "SupportingFiles/MediaflowTopShelf-Info.plist";
+				INFOPLIST_OUTPUT_FORMAT = binary;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				LM_SKIP_METADATA_EXTRACTION = YES;
+				OTHER_LDFLAGS = "-e _NSExtensionMain";
+				PRODUCT_BUNDLE_IDENTIFIER = de.superuser404.Sodalite.TopShelf;
+				"PRODUCT_BUNDLE_IDENTIFIER[sdk=appletvos*]" = "$(MEDIAFLOW_TVOS_BUNDLE_IDENTIFIER).TopShelf";
+				PRODUCT_NAME = MediaflowTopShelf;
+				SDKROOT = appletvos;
+				SKIP_INSTALL = YES;
+				"SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=appletvos*]" = "$(inherited) MEDIAFLOW_TVOS_LOCAL";
+				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+				TARGETED_DEVICE_FAMILY = 3;
+			};
+			name = Testing;
+		};
+		DF78204A99716E9947F43DE9 /* Testing */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ANALYZER_LOCALIZABILITY_NONLOCALIZED = YES;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 16;
+				DEAD_CODE_STRIPPING = YES;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_TEAM = 4NY63S72W9;
+				DISABLE_DIAMOND_PROBLEM_DIAGNOSTIC = YES;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				MARKETING_VERSION = 1.1.1;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 6.0;
+				TVOS_DEPLOYMENT_TARGET = 26.0;
+			};
+			name = Testing;
 		};
 		EC910C0FD139985C0B143127 /* Release */ = {
 			isa = XCBuildConfiguration;
@@ -8983,8 +9302,13 @@
 				ASSETCATALOG_COMPILER_LAUNCHIMAGE_NAME = LaunchImage;
 				CODE_SIGN_ENTITLEMENTS = SupportingFiles/Mediaflow.entitlements;
 				"CODE_SIGN_ENTITLEMENTS[sdk=appletvos*]" = "SupportingFiles/Mediaflow-tvOS-Debug.entitlements";
+				"DEBUG_INFORMATION_FORMAT[sdk=appletvos*]" = "dwarf-with-dsym";
+				"DEPLOYMENT_POSTPROCESSING[sdk=appletvos*]" = YES;
 				"DEVELOPMENT_TEAM[sdk=appletvos*]" = "$(MEDIAFLOW_TVOS_DEVELOPMENT_TEAM)";
+				"ENABLE_DEBUG_DYLIB[sdk=appletvos*]" = NO;
 				ENABLE_PREVIEWS = YES;
+				"ENABLE_PREVIEWS[sdk=appletvos*]" = NO;
+				"ENABLE_TESTABILITY[sdk=appletvos*]" = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = SupportingFiles/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Mediaflow;
@@ -8998,7 +9322,10 @@
 				"PRODUCT_BUNDLE_IDENTIFIER[sdk=appletvos*]" = "$(MEDIAFLOW_TVOS_BUNDLE_IDENTIFIER)";
 				PRODUCT_NAME = Mediaflow;
 				SDKROOT = appletvos;
+				"STRIP_INSTALLED_PRODUCT[sdk=appletvos*]" = YES;
+				"STRIP_STYLE[sdk=appletvos*]" = debugging;
 				"SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=appletvos*]" = "$(inherited) MEDIAFLOW_TVOS_LOCAL";
+				"SWIFT_OPTIMIZATION_LEVEL[sdk=appletvos*]" = "-Osize";
 				TARGETED_DEVICE_FAMILY = 3;
 			};
 			name = Debug;
@@ -9011,6 +9338,7 @@
 			buildConfigurations = (
 				8754BD01256203D796EBD788 /* Debug */,
 				856D3400127A6F56A2EB2DF3 /* Release */,
+				DF78204A99716E9947F43DE9 /* Testing */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
@@ -9020,6 +9348,7 @@
 			buildConfigurations = (
 				BE6115B043348FA592962C06 /* Debug */,
 				A288182169CA2A10ED14804F /* Release */,
+				6EAF37575F35B3C9E7D41DAE /* Testing */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
@@ -9029,6 +9358,7 @@
 			buildConfigurations = (
 				A763E6DB75B6B78BC287D376 /* Debug */,
 				8E655E000A16CDB151A590E7 /* Release */,
+				C53D65B4784D1417BE62670C /* Testing */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
@@ -9038,6 +9368,7 @@
 			buildConfigurations = (
 				F8CA1CDB328C5058C5457E44 /* Debug */,
 				EC910C0FD139985C0B143127 /* Release */,
+				3DDF7CADAFB5CF3CB204AED2 /* Testing */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
@@ -9047,6 +9378,7 @@
 			buildConfigurations = (
 				06B64E507BB2063181810977 /* Debug */,
 				A150F6B25667EE460DB15947 /* Release */,
+				89CE571024E1BE15BC63B251 /* Testing */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
@@ -9056,6 +9388,7 @@
 			buildConfigurations = (
 				4B4BA104B3E0AAA3DC30A804 /* Debug */,
 				374C3A51144694544F83D278 /* Release */,
+				113108C6A78CF2A7B08B946A /* Testing */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
@@ -9065,6 +9398,7 @@
 			buildConfigurations = (
 				A5FC1981ACF30E96700D41E7 /* Debug */,
 				843B35B99D36BBCAEC408E99 /* Release */,
+				3C053FA1BC1C7045E2A22394 /* Testing */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;

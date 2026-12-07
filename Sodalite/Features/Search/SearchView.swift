@@ -1,5 +1,55 @@
 import SwiftUI
 
+struct SearchResultsTabs: View {
+    let selection: SearchResultsTab
+    let select: (SearchResultsTab) -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ForEach(SearchResultsTab.allCases, id: \.self) { tab in
+                let selected = tab == selection
+                let title: LocalizedStringKey = tab == .library ? "search.results.library" : "search.results.requests"
+                Button {
+                    select(tab)
+                } label: {
+                    Text(title)
+                        .font(.subheadline.weight(.semibold))
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(SearchResultsTabStyle(isSelected: selected))
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .accessibilityIdentifier("search.results.tab.\(tab.rawValue)")
+            }
+        }
+        #if os(tvOS)
+        .frame(maxWidth: 700)
+        .focusSection()
+        #else
+        .frame(maxWidth: 420)
+        #endif
+    }
+}
+
+private struct SearchResultsTabStyle: ButtonStyle {
+    let isSelected: Bool
+    @Environment(\.appearanceTheme) private var appearanceTheme
+    @Environment(\.isFocused) private var isFocused
+
+    func makeBody(configuration: Configuration) -> some View {
+        let isFilled = isSelected || configuration.isPressed
+        let palette = appearanceTheme.palette
+        return configuration.label
+            .foregroundStyle(isFilled ? palette.foreground.color : .primary)
+            .background(isFilled ? palette.control.color : Color.primary.opacity(0.10), in: .capsule)
+            .contentShape(.capsule)
+            .focusStroke(Capsule(), isFocused: isFocused && !isSelected)
+            .focusResponse(.tile, isFocused: isFocused)
+    }
+}
+
 #if os(iOS) || os(tvOS)
 enum MobileSearchLibrarySection {
     case unwatched, newReleases, genre(JellyfinGenre)
@@ -327,6 +377,9 @@ struct SearchView: View {
             // Re-run the active query so the Seerr half catches up without retyping.
             viewModel?.scheduleSearch()
         }
+        .onReceive(NotificationCenter.default.publisher(for: .seerrRequestsDidChange)) { _ in
+            if seerrBrowsingEnabled { viewModel?.scheduleSearch() }
+        }
         .onChange(of: appState.activeUser?.id) { _, newValue in
             // Profile switch: drop the VM so .onAppear rebuilds for the new user (mirrors HomeView); keeping it pins the old userID into /Users/{id}/Items searches, 403ing the new token.
             viewModel = nil
@@ -433,8 +486,7 @@ struct SearchView: View {
         let shelves = televisionShelves?.profile == appState.profileKey ? televisionShelves : nil
         let genres = query.count >= 2 ? shelves?.genres.filter { $0.matchesSearch(query) } ?? [] : []
         let library = televisionLibraryMatches(vm.jellyfinResults, query: query, shelves: shelves)
-        let catalog = SeerrLibraryDedupe.removing(vm.seerrResults, matching: library)
-        let isEmpty = library.isEmpty && catalog.isEmpty && vm.peopleResults.isEmpty && genres.isEmpty
+        let catalog = seerrBrowsingEnabled ? SeerrLibraryDedupe.removing(vm.seerrResults, matching: library) : []
         // One scroll view for hits and empty states alike. Once the results host shows a scroll view,
         // UISearchController moves the field and keys into a container that scrolls with it, and when
         // the scroll view goes away again it lays the field out from the top of the screen, ignoring
@@ -446,20 +498,15 @@ struct SearchView: View {
             } else if query.count == 1 {
                 ContentUnavailableView("search.mobile.enterMore", systemImage: "magnifyingglass")
                     .containerRelativeFrame(.vertical)
-            } else if isEmpty {
-                emptyState(vm: vm)
-                    .containerRelativeFrame(.vertical)
             } else {
-                televisionResults(library: library, catalog: catalog, people: vm.peopleResults, genres: genres,
-                                  isSearching: vm.isSearching)
+                televisionResults(vm: vm, library: library, catalog: catalog, genres: genres)
             }
         }
         .scrollDismissesKeyboard(.immediately)
         .drivesShellBar()
         .background(SearchKeyboardFocuser(request: pageFocusRequest))
         #else
-        let isEmpty = vm.jellyfinResults.isEmpty && vm.seerrResults.isEmpty && vm.peopleResults.isEmpty
-        if isEmpty {
+        if vm.query.trimmingCharacters(in: .whitespacesAndNewlines).count < 2 {
             emptyState(vm: vm)
         } else {
             resultsView(vm: vm)
@@ -648,16 +695,26 @@ struct SearchView: View {
         dependencies.jellyfinImageService.posterURL(for: item)
     }
 
-    private func televisionResults(library: [JellyfinItem], catalog: [SeerrMedia], people: [PersonSearchHit],
-                                   genres: [JellyfinGenre], isSearching: Bool) -> some View {
+    private func televisionResults(vm: SearchViewModel, library: [JellyfinItem], catalog: [SeerrMedia],
+                                   genres: [JellyfinGenre]) -> some View {
         let width = metrics.posterSize.width * dependencies.appearancePreferences.cardScale
         let size = CGSize(width: width, height: width * 1.5)
         let columns = [GridItem(.adaptive(minimum: width, maximum: width), spacing: metrics.itemSpacing, alignment: .top)]
+        let tab = vm.resultsTab(hasLibrary: !library.isEmpty, hasRequests: !catalog.isEmpty,
+                                offersRequests: seerrBrowsingEnabled)
+        let libraryHits = tab == .library ? library : []
+        let requestHits = tab == .requests ? catalog : []
+        let genreHits = tab == .library ? genres : []
         return LazyVStack(alignment: .leading, spacing: 20) {
-            if !genres.isEmpty {
+            if seerrBrowsingEnabled {
+                SearchResultsTabs(selection: tab) { vm.selectedResultsTab = $0 }
+                    .padding(.leading, leadingInset)
+                    .padding(.trailing, metrics.rowInset)
+            }
+            if !genreHits.isEmpty {
                 RowScrollView(leading: leadingInset, trailing: metrics.rowInset, vertical: metrics.rowVerticalPadding) {
                     HStack(spacing: 16) {
-                        ForEach(genres) { genre in
+                        ForEach(genreHits) { genre in
                             Button { destination = .librarySection(.genre(genre)) } label: {
                                 Text(verbatim: genre.name)
                                     .font(.subheadline.weight(.semibold))
@@ -670,9 +727,9 @@ struct SearchView: View {
                 .focusSectionCompat()
             }
 
-            if !library.isEmpty || !catalog.isEmpty {
+            if !libraryHits.isEmpty || !requestHits.isEmpty {
                 LazyVGrid(columns: columns, alignment: .leading, spacing: 26) {
-                    ForEach(library, id: \.originKey) { item in
+                    ForEach(libraryHits, id: \.originKey) { item in
                         televisionResultCard(title: item.name, opensMenuOnHold: true,
                                              action: { destination = .library(item) }) { isFocused in
                             MediaCard(item: item, imageURL: televisionPoster(item), isFocused: isFocused,
@@ -680,7 +737,7 @@ struct SearchView: View {
                         }
                         .mediaContextMenu(for: item) { destination = .library($0) }
                     }
-                    ForEach(catalog, id: \.stableKey) { media in
+                    ForEach(requestHits, id: \.stableKey) { media in
                         televisionResultCard(title: media.displayTitle, action: { destination = .catalog(media) }) { isFocused in
                             SeerrMediaCard(media: media, isFocused: isFocused,
                                            presentation: .artworkOnly, artworkWidth: width)
@@ -690,22 +747,18 @@ struct SearchView: View {
                 .padding(.leading, leadingInset)
                 .padding(.trailing, metrics.rowInset)
                 .focusSectionCompat()
+            } else if vm.isSearching || vm.peopleResults.isEmpty && genreHits.isEmpty {
+                emptyState(vm: vm)
+                    .frame(minHeight: 180)
             }
 
-            if !people.isEmpty {
-                MediaCastRow(title: "search.section.people", members: people.map { personMember($0) },
+            if !vm.peopleResults.isEmpty {
+                MediaCastRow(title: "search.section.people", members: vm.peopleResults.map { personMember($0) },
                              inset: leadingInset) { member in
                     destination = .person(PersonRoute(member: member))
                 }
             }
 
-            if isSearching {
-                ProgressView()
-                    .frame(maxWidth: .infinity)
-                    .padding(.leading, leadingInset)
-                    .padding(.trailing, metrics.rowInset)
-                    .padding(.vertical, 20)
-            }
         }
         .padding(.vertical, 22)
     }
@@ -825,29 +878,26 @@ struct SearchView: View {
     }
     #endif
 
-    private func resultsStack(vm: SearchViewModel, library: [JellyfinItem]? = nil,
-                              catalog: [SeerrMedia]? = nil) -> some View {
-        let library = library ?? vm.jellyfinResults
-        let catalog = catalog ?? vm.seerrResults
-        return LazyVStack(alignment: .leading, spacing: 40) {
-            if !library.isEmpty {
-                librarySection(items: library)
+    private func resultsStack(vm: SearchViewModel) -> some View {
+        let library = vm.jellyfinResults
+        let catalog = seerrBrowsingEnabled ? vm.seerrResults : []
+        let tab = vm.resultsTab(hasLibrary: !library.isEmpty, hasRequests: !catalog.isEmpty,
+                                offersRequests: seerrBrowsingEnabled)
+        return LazyVStack(alignment: .leading, spacing: 24) {
+            if seerrBrowsingEnabled {
+                SearchResultsTabs(selection: tab) { vm.selectedResultsTab = $0 }
+                    .padding(.leading, leadingInset)
+                    .padding(.trailing, metrics.rowInset)
             }
-            // People sit between the two title rows: what the library already owns stays on top,
-            // and the person leads into the catalog titles they belong to.
+            if tab == .library && !library.isEmpty {
+                librarySection(items: library)
+            } else if tab == .requests && !catalog.isEmpty {
+                catalogSection(items: catalog)
+            } else if vm.isSearching || vm.peopleResults.isEmpty {
+                emptyState(vm: vm).frame(minHeight: 160)
+            }
             if !vm.peopleResults.isEmpty {
                 peopleSection(people: vm.peopleResults)
-            }
-            if !catalog.isEmpty {
-                catalogSection(items: catalog)
-            }
-            if vm.isSearching {
-                HStack {
-                    Spacer()
-                    ProgressView()
-                    Spacer()
-                }
-                .padding(.vertical, 40)
             }
         }
         .padding(.vertical, 20)
@@ -855,10 +905,6 @@ struct SearchView: View {
 
     private func librarySection(items: [JellyfinItem]) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            sectionHeader(icon: "house.fill", title: "search.section.library", tint: .accentColor)
-                .padding(.leading, leadingInset)
-                .padding(.trailing, 50)
-
             RowScrollView(leading: leadingInset, trailing: 50, vertical: 20) {
                 LazyHStack(spacing: 30) {
                     ForEach(items) { item in
@@ -922,10 +968,6 @@ struct SearchView: View {
 
     private func catalogSection(items: [SeerrMedia]) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            sectionHeader(icon: "tray.and.arrow.down", title: "search.section.catalog", tint: .orange)
-                .padding(.leading, leadingInset)
-                .padding(.trailing, 50)
-
             RowScrollView(leading: leadingInset, trailing: 50, vertical: 20) {
                 LazyHStack(spacing: 30) {
                     // stableKey not id: Seerr's multi-search mixes movies and shows, and the bare
@@ -972,7 +1014,7 @@ struct SearchView: View {
                     .frame(maxWidth: 500)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if vm.query.trimmingCharacters(in: .whitespaces).count < 2 {
+        } else if vm.query.trimmingCharacters(in: .whitespacesAndNewlines).count < 2 {
             VStack(spacing: 12) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 48))

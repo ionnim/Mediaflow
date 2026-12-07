@@ -12,9 +12,9 @@ struct Issue72LimiterSaturationTests {
     @Test("a tap gets the next permit during Home precompute saturation")
     func tapGetsTheNextPermit() async throws {
         let limiter = AsyncSemaphore(limit: Self.limit)
-        for _ in 0..<Self.limit { try await limiter.wait() }
+        for _ in 0..<Self.limit { _ = try await limiter.wait(lane: .interactive) }
         var held = Self.limit
-        defer { for _ in 0..<held { limiter.signal() } }
+        defer { for _ in 0..<held { limiter.signal(.interactive) } }
 
         let order = OrderRecorder()
         let queuedBackground = Self.backgroundConcurrency - Self.limit
@@ -28,7 +28,7 @@ struct Issue72LimiterSaturationTests {
         let tap = waiter(tapID, priority: .userInitiated, limiter: limiter, recording: order)
         defer { tap.cancel() }
         try await waitForQueue(queuedBackground + 1, on: limiter)
-        limiter.signal()
+        limiter.signal(.interactive)
         held -= 1
 
         await tap.value
@@ -41,7 +41,7 @@ struct Issue72LimiterSaturationTests {
     @Test("requests in the same lane are served in arrival order")
     func servesInArrivalOrder() async throws {
         let limiter = AsyncSemaphore(limit: 1)
-        try await limiter.wait()
+        let held = try await limiter.wait()
 
         let order = OrderRecorder()
         var tasks: [Task<Void, Never>] = []
@@ -50,7 +50,7 @@ struct Issue72LimiterSaturationTests {
             tasks.append(waiter(i, priority: .userInitiated, limiter: limiter, recording: order))
             try await waitForQueue(tasks.count, on: limiter)
         }
-        limiter.signal()
+        limiter.signal(held)
         for task in tasks { await task.value }
         let seen = await order.values
         #expect(seen == [0, 1, 2, 3, 4])
@@ -59,7 +59,7 @@ struct Issue72LimiterSaturationTests {
     @Test("an interactive waiter overtakes background ones already in the queue")
     func interactiveOvertakesBackground() async throws {
         let limiter = AsyncSemaphore(limit: 1)
-        try await limiter.wait()
+        let held = try await limiter.wait()
 
         let order = OrderRecorder()
         var tasks: [Task<Void, Never>] = []
@@ -70,17 +70,49 @@ struct Issue72LimiterSaturationTests {
         }
         tasks.append(waiter(99, priority: .userInitiated, limiter: limiter, recording: order))
         try await waitForQueue(tasks.count, on: limiter)
-        limiter.signal()
+        limiter.signal(held)
         for task in tasks { await task.value }
         let seen = await order.values
         #expect(seen == [99, 0, 1, 2])
     }
 
+    @Test("two background requests leave capacity for taps and queued requests can be cancelled")
+    func backgroundCapacityLeavesSpaceForTaps() async throws {
+        let limiter = AsyncSemaphore(limit: Self.limit, backgroundLimit: 2)
+        for _ in 0..<2 { _ = try await limiter.wait(lane: .background) }
+        var held = 2
+        defer { for _ in 0..<held { limiter.signal(.background) } }
+
+        let order = OrderRecorder()
+        let queued = waiter(1, priority: .utility, limiter: limiter, recording: order)
+        let cancelled = waiter(2, priority: .utility, limiter: limiter, recording: order)
+        defer { queued.cancel(); cancelled.cancel() }
+        try await waitForQueue(2, on: limiter)
+        cancelled.cancel()
+        await cancelled.value
+        #expect(limiter.pendingCount == 1)
+
+        let tap = waiter(99, priority: .userInitiated, limiter: limiter, recording: order)
+        defer { tap.cancel() }
+        let tapFinished = await Deadline.race(.seconds(5)) {
+            await tap.value
+            return true
+        }
+        try #require(tapFinished == true)
+        #expect(await order.values == [99])
+        #expect(limiter.pendingCount == 1)
+
+        limiter.signal(.background)
+        held -= 1
+        await queued.value
+        #expect(await order.values == [99, 1])
+    }
+
     private func waiter(_ id: Int, priority: TaskPriority, limiter: AsyncSemaphore,
                         recording order: OrderRecorder) -> Task<Void, Never> {
         Task(priority: priority) {
-            guard (try? await limiter.wait()) != nil else { return }
-            defer { limiter.signal() }
+            guard let lane = try? await limiter.wait() else { return }
+            defer { limiter.signal(lane) }
             await order.record(id)
         }
     }

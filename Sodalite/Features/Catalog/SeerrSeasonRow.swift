@@ -12,6 +12,8 @@ struct SeerrSeasonRow: View {
     /// a season deleted server-side reports stale availability and has to stay re-requestable.
     let status: SeerrMediaStatus?
     let isOn: Bool
+    var isLocked = false
+    var note: String? = nil
     let toggle: () -> Void
 
     @Environment(\.horizontalSizeClass) private var hSizeClass
@@ -19,22 +21,37 @@ struct SeerrSeasonRow: View {
 
     private var isCompact: Bool { hSizeClass == .compact }
 
+    private var symbol: String {
+        if isLocked { return "lock.circle" }
+        return isOn ? "checkmark.circle.fill" : "circle"
+    }
+
     var body: some View {
-        HStack(spacing: 14) {
-            Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
+        HStack(alignment: note == nil ? .center : .top, spacing: 14) {
+            Image(systemName: symbol)
                 .font(.title3)
                 .foregroundStyle(isOn ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-            Text(title)
-                .font(.callout)
-                .fontWeight(.medium)
-                .foregroundStyle(.primary)
-            Spacer(minLength: 12)
-            if let status {
-                Label(status.seasonLabelKey, systemImage: status.systemImage)
-                    .font(.caption)
-                    .foregroundStyle(status.color)
-                    .labelStyle(.titleAndIcon)
-                    .lineLimit(1)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text(title)
+                        .font(.callout)
+                        .fontWeight(.medium)
+                        .foregroundStyle(.primary)
+                    Spacer(minLength: 12)
+                    if let status {
+                        Label(status.seasonLabelKey, systemImage: status.systemImage)
+                            .font(.caption)
+                            .foregroundStyle(status.color)
+                            .labelStyle(.titleAndIcon)
+                            .lineLimit(1)
+                    }
+                }
+                if let note {
+                    Text(verbatim: note)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
         .padding(.horizontal, isCompact ? 16 : 24)

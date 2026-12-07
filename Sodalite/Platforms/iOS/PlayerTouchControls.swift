@@ -58,6 +58,7 @@ struct PlayerTouchControls: View {
 
     private var tint: Color { tintColor }
     private var controls: PlayerControlsLayout { viewModel.preferences.playerControls }
+    @Environment(\.appearanceTheme) private var appearanceTheme
 
     /// Window-safe content width minus the given horizontal margin per side; UIKit truth, immune to
     /// the corrupt SwiftUI safe rect used by AVKit. nil (no window yet) lets
@@ -473,7 +474,7 @@ struct PlayerTouchControls: View {
         switch control {
         case .upscaling where viewModel.upscaleToggleState != nil:
             glassIcon(viewModel.upscaleChipIcon, label: Text(viewModel.upscaleChipLabel),
-                      active: viewModel.upscaleToggleState != .off) {
+                      active: viewModel.upscaleToggleState == .on) {
                 viewModel.toggleUpscaling()
                 viewModel.showControlsTemporarily()
             }
@@ -489,21 +490,23 @@ struct PlayerTouchControls: View {
 
     private func glassIcon(_ symbol: String, label: Text, active: Bool = false,
                            size: CGFloat = 44, grouped: Bool = false, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        let fillSize = grouped ? min(size, 36) : size
+        return Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: size > 44 ? 28 : 17, weight: .semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(active ? appearanceTheme.palette.foreground.color : .white)
+                .frame(width: size, height: size)
                 .background {
-                    if grouped && active {
-                        Circle().fill(tint.opacity(0.65)).frame(width: 36, height: 36)
+                    if active {
+                        Circle().fill(appearanceTheme.palette.control.color).frame(width: fillSize, height: fillSize)
                     }
                 }
-                .frame(width: size, height: size)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .glassEffect(grouped ? .identity : .regular.tint(active ? tint : nil).interactive(), in: .circle)
+        .glassEffect(grouped || active ? .identity : .regular.interactive(), in: .circle)
         .accessibilityLabel(label)
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     private var returnToLiveButton: some View {
@@ -514,13 +517,13 @@ struct PlayerTouchControls: View {
             Label("livetv.returnToLive", systemImage: "forward.end.alt.fill")
                 .font(.footnote.weight(.semibold))
                 .lineLimit(1)
-                .foregroundStyle(.white)
+                .foregroundStyle(appearanceTheme.palette.foreground.color)
                 .padding(.horizontal, 14)
                 .frame(minHeight: 44)
+                .background(appearanceTheme.palette.control.color, in: .capsule)
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .glassEffect(.regular.tint(tint).interactive(), in: .capsule)
     }
 
     // MARK: - Scrubber

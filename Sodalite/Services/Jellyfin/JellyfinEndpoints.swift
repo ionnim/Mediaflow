@@ -27,6 +27,7 @@ enum JellyfinEndpoint: APIEndpoint {
     // Items
     case items(userID: String, query: ItemQuery)
     case itemDetail(userID: String, itemID: String)
+    case itemCollections(userID: String, itemID: String)
     /// GET LocalTrailers: bare BaseItemDto array (not the {Items:[...]} envelope); each is a playable item with its own id.
     case localTrailers(userID: String, itemID: String)
     /// GET SpecialFeatures: bare array like LocalTrailers. The server already filters to the displayable extra types, trailers and theme media excluded.
@@ -146,6 +147,8 @@ enum JellyfinEndpoint: APIEndpoint {
             query.needsItemsRoot ? "/Items" : "/Users/\(userID)/Items"
         case .itemDetail(let userID, let itemID):
             "/Users/\(userID)/Items/\(itemID)"
+        case .itemCollections(_, let itemID):
+            "/Items/\(itemID)/Collections"
         case .localTrailers(let userID, let itemID):
             "/Users/\(userID)/Items/\(itemID)/LocalTrailers"
         case .intros(let userID, let itemID):
@@ -437,6 +440,12 @@ enum JellyfinEndpoint: APIEndpoint {
             return [
                 URLQueryItem(name: "UserId", value: userID),
                 URLQueryItem(name: "Limit", value: String(limit)),
+            ]
+
+        case .itemCollections(let userID, _):
+            return [
+                URLQueryItem(name: "UserId", value: userID),
+                URLQueryItem(name: "Fields", value: Self.homeRowFields),
             ]
 
         case .persons(let userID, let searchTerm, let startIndex, let limit, let useItems, let isFavorite):

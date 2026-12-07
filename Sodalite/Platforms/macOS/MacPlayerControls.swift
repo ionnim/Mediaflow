@@ -35,7 +35,8 @@ struct MacPlayerMenus: View {
                 case .pictureButton: menu(.picture) { pictureItems }
                 case .upscaleButton:
                     MacTransportIconButton(control: .upscaling, systemImage: viewModel.upscaleChipIcon,
-                                           help: viewModel.upscaleChipLabel) { viewModel.toggleUpscaling() }
+                                           help: viewModel.upscaleChipLabel,
+                                           isOn: viewModel.upscaleToggleState == .on) { viewModel.toggleUpscaling() }
                 case .pipButton:
                     MacTransportIconButton(control: .pip, systemImage: "pip.enter") {
                         viewModel.requestPictureInPicture()
@@ -238,10 +239,11 @@ struct MacPlayerMenus: View {
 
 /// A transport control that acts on click rather than opening a menu.
 struct MacTransportIconButton: View {
+    @Environment(\.appearanceTheme) private var appearanceTheme
+
     let control: PlayerControl
     var systemImage: String? = nil
     var help: String? = nil
-    /// Drawn in the accent while on, for a control that toggles a panel.
     var isOn = false
     let action: () -> Void
 
@@ -249,12 +251,14 @@ struct MacTransportIconButton: View {
         Button(action: action) {
             Image(systemName: systemImage ?? PlayerControlsSettingsView.symbol(for: control))
                 .font(.title3)
-                .foregroundStyle(isOn ? AnyShapeStyle(.tint) : AnyShapeStyle(.white))
+                .foregroundStyle(isOn ? appearanceTheme.palette.foreground.color : .white)
                 .frame(width: 34, height: 32)
+                .background(isOn ? appearanceTheme.palette.control.color : .clear, in: .capsule)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .help(help ?? PlayerControlsSettingsView.label(for: control))
+        .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 }
 

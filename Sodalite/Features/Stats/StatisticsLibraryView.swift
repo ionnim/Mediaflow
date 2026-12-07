@@ -4,17 +4,20 @@ struct StatisticsLibraryView: View {
     let snapshot: StatisticsLibrarySnapshot?
     @Environment(\.dependencies) private var dependencies
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.colorScheme) private var colorScheme
     @State private var selectedItem: JellyfinItem?
 
     var body: some View {
         Group {
-            if let snapshot {
+            if let snapshot, snapshot.libraries.isEmpty {
+                ContentUnavailableView("stats.library.empty", systemImage: "externaldrive")
+            } else if let snapshot {
                 VStack(alignment: .leading, spacing: 24) {
                     StatisticsMetricGrid(metrics: [
                         .init(title: String(localized: "stats.library.logical", defaultValue: "Scanned catalog items"), value: String(snapshot.logicalItems), symbol: "rectangle.stack"),
-                        .init(title: String(localized: "stats.library.metadataBytes", defaultValue: "Known file sizes"), value: knownSize(snapshot.knownBytes, partial: !snapshot.complete || snapshot.unknownSizes > 0), symbol: "internaldrive"),
-                        .init(title: String(localized: "stats.library.versions", defaultValue: "Unique file versions"), value: String(snapshot.versions), symbol: "square.on.square"),
-                        .init(title: String(localized: "stats.library.moviesEpisodes", defaultValue: "Movies / episodes"), value: "\(snapshot.movies) / \(snapshot.episodes)", symbol: "film.stack")
+                        .init(title: String(localized: "stats.library.metadataBytes", defaultValue: "Known file sizes"), value: knownSize(snapshot.knownBytes, partial: !snapshot.complete || snapshot.unknownSizes > 0), symbol: "internaldrive", tint: .blue),
+                        .init(title: String(localized: "stats.library.versions", defaultValue: "Unique file versions"), value: String(snapshot.versions), symbol: "square.on.square", tint: .mint),
+                        .init(title: String(localized: "stats.library.moviesEpisodes", defaultValue: "Movies / episodes"), value: "\(snapshot.movies) / \(snapshot.episodes)", symbol: "film.stack", tint: .pink)
                     ])
                     if !snapshot.complete {
                         StatisticsNotice(text: String(localized: "stats.library.capped", defaultValue:
@@ -25,7 +28,7 @@ struct StatisticsLibraryView: View {
                     StatisticsPanel(title: String(localized: "stats.server.library", defaultValue: "Library"), symbol: "externaldrive") {
                         libraryRows(snapshot)
                         StatisticsNotice(text: String(localized: "stats.library.countRules", defaultValue:
-                            "Catalog items exclude folders and virtual entries. Alternative media sources count as file versions. Identical paths (source ID fallback) are counted once across libraries and assigned to the first library by name. Sizes come from Jellyfin metadata; filesystem links, remote sources and physical disk allocation are not verified."))
+                            "This snapshot covers libraries available to this profile. Catalog items exclude folders and virtual entries. Alternative media sources count as file versions. Identical paths (source ID fallback) are counted once across libraries and assigned to the first library by name. Sizes come from Jellyfin metadata; filesystem links, remote sources and physical disk allocation are not verified."))
                     }
                     libraryDetails(snapshot)
                 }
@@ -48,8 +51,11 @@ struct StatisticsLibraryView: View {
                 TableColumn("stats.library.fileCount") { Text($0.versions, format: .number).monospacedDigit() }.width(min: 60, ideal: 75)
                 TableColumn("detail.tech.size") { Text(knownSize($0.knownBytes, partial: !$0.complete || $0.unknownSizes > 0)).monospacedDigit() }.width(min: 80, ideal: 100)
                 TableColumn("stats.library.share") { row in
-                    Text(StatisticsFormatting.percent(snapshot.knownBytes > 0 ? Double(row.knownBytes) / Double(snapshot.knownBytes) : nil))
-                        .monospacedDigit()
+                    VStack(alignment: .leading, spacing: 5) {
+                        let share = snapshot.knownBytes > 0 ? Double(row.knownBytes) / Double(snapshot.knownBytes) : nil
+                        Text(StatisticsFormatting.percent(share)).monospacedDigit()
+                        if let share { StatisticsMeter(fraction: share, color: StatisticsTint.blue.color(in: colorScheme)) }
+                    }
                 }.width(min: 55, ideal: 65)
             }
             .frame(height: min(660, CGFloat(snapshot.libraries.count) * 55 + 46))
@@ -72,7 +78,7 @@ struct StatisticsLibraryView: View {
                 if snapshot.knownBytes > 0 {
                     let share = Double(library.knownBytes) / Double(snapshot.knownBytes)
                     HStack {
-                        ProgressView(value: share).tint(.accentColor)
+                        StatisticsMeter(fraction: share, color: StatisticsTint.blue.color(in: colorScheme))
                         Text(StatisticsFormatting.percent(share)).monospacedDigit()
                     }
                 }
@@ -89,28 +95,28 @@ struct StatisticsLibraryView: View {
 
     @ViewBuilder private func libraryDetails(_ snapshot: StatisticsLibrarySnapshot) -> some View {
         LazyVGrid(columns: [.init(.adaptive(minimum: chartWidth), alignment: .top)], spacing: 24) {
-            StatisticsPanel(title: String(localized: "stats.library.genres", defaultValue: "Genres in the catalog"), symbol: "tag") {
-                StatisticsDistribution(values: snapshot.genres, denominator: snapshot.logicalItems)
+            StatisticsPanel(title: String(localized: "stats.library.genres", defaultValue: "Genres in the catalog"), symbol: "tag", tint: .violet) {
+                StatisticsDistribution(values: snapshot.genres, denominator: snapshot.logicalItems, tint: .violet)
                 StatisticsNotice(text: String(localized: "stats.library.genreNote", defaultValue:
                     "One catalog item can have several genres, so shares can add up to more than 100%. Comparing these shares to viewing needs matching history for the same catalog and period."))
             }
-            StatisticsPanel(title: String(localized: "stats.library.resolution", defaultValue: "Resolution by file version"), symbol: "4k.tv") {
-                StatisticsDistribution(values: snapshot.resolutions)
+            StatisticsPanel(title: String(localized: "stats.library.resolution", defaultValue: "Resolution by file version"), symbol: "4k.tv", tint: .blue) {
+                StatisticsDistribution(values: snapshot.resolutions, tint: .blue)
             }
-            StatisticsPanel(title: String(localized: "stats.library.videoCodecs", defaultValue: "Video codecs"), symbol: "film") {
-                StatisticsDistribution(values: snapshot.videoCodecs)
+            StatisticsPanel(title: String(localized: "stats.library.videoCodecs", defaultValue: "Video codecs"), symbol: "film", tint: .mint) {
+                StatisticsDistribution(values: snapshot.videoCodecs, tint: .mint)
             }
-            StatisticsPanel(title: String(localized: "stats.library.audioCodecs", defaultValue: "Audio codecs"), symbol: "waveform") {
-                StatisticsDistribution(values: snapshot.audioCodecs)
+            StatisticsPanel(title: String(localized: "stats.library.audioCodecs", defaultValue: "Audio codecs"), symbol: "waveform", tint: .amber) {
+                StatisticsDistribution(values: snapshot.audioCodecs, tint: .amber)
             }
-            StatisticsPanel(title: String(localized: "stats.library.audioChannels", defaultValue: "Audio channel counts"), symbol: "hifispeaker.2") {
-                StatisticsDistribution(values: snapshot.audioChannels)
+            StatisticsPanel(title: String(localized: "stats.library.audioChannels", defaultValue: "Audio channel counts"), symbol: "hifispeaker.2", tint: .pink) {
+                StatisticsDistribution(values: snapshot.audioChannels, tint: .pink)
                 StatisticsNotice(text: String(localized: "stats.library.qualityNote", defaultValue:
                     "Quality uses each unique file version's first video stream and default audio stream (first audio stream fallback). Unknown fields stay unknown."))
             }
         }
-        StatisticsPanel(title: String(localized: "stats.library.additions", defaultValue: "Addition dates of current items"), symbol: "calendar.badge.plus") {
-            StatisticsCountChart(values: snapshot.additions)
+        StatisticsPanel(title: String(localized: "stats.library.additions", defaultValue: "Addition dates of current items"), symbol: "calendar.badge.plus", tint: .mint) {
+            StatisticsCountChart(values: snapshot.additions, tint: .mint, dates: .day)
             StatisticsNotice(text: String(localized: "stats.library.additionsNote", defaultValue:
                 "These are the addition dates of items still present in this snapshot. They do not reconstruct deleted items or historical library size. Storage growth and forecasts require regular server snapshots."))
         }
@@ -146,12 +152,23 @@ struct StatisticsLibraryView: View {
 }
 
 struct StatisticsPersonalSourceNotice: View {
+    let traffic: StatisticsDashboardPage<StatisticsDashboardTraffic>?
+    let trafficFailed: Bool
+
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             StatisticsNotice(text: String(localized: "stats.personal.sourceNote", defaultValue:
                 "Source: your current Jellyfin UserData on this server. Watch time is an estimate from runtime × play count for played items. Recently watched shows each item's latest recorded play, not a session history. Period totals cannot be recovered from these fields."))
-            StatisticsPanel(title: String(localized: "stats.personal.traffic", defaultValue: "Your traffic"), symbol: "network") {
-                Text("stats.personal.trafficMissing").font(.subheadline).foregroundStyle(.secondary)
+            if let traffic {
+                StatisticsDashboardTrafficView(page: traffic, personal: true)
+            } else {
+                StatisticsPanel(title: String(localized: "stats.personal.traffic", defaultValue: "Your traffic"), symbol: "network") {
+                    if trafficFailed {
+                        StatisticsNotice(text: StatisticsFailure.connection.message, symbol: "exclamationmark.triangle")
+                    } else {
+                        Text("stats.personal.trafficMissing").font(.subheadline).foregroundStyle(.secondary)
+                    }
+                }
             }
             StatisticsPanel(title: String(localized: "stats.personal.ranking", defaultValue: "Hours leaderboard"), symbol: "trophy") {
                 Text("stats.personal.rankingMissing").font(.subheadline).foregroundStyle(.secondary)
@@ -167,7 +184,7 @@ struct StatisticsPersonalCoverageView: View {
     var body: some View {
         StatisticsPanel(title: String(localized: "stats.coverage.title", defaultValue: "Your library progress"), symbol: "checkmark.circle") {
             if let coverage = model.coverage {
-                LazyVGrid(columns: [.init(.adaptive(minimum: 250), alignment: .top)], spacing: 22) {
+                LazyVGrid(columns: [.init(.adaptive(minimum: 320), alignment: .top)], spacing: 22) {
                     counts(coverage.movies, title: "stats.movies")
                     counts(coverage.series, title: "stats.coverage.series")
                 }
@@ -197,15 +214,24 @@ struct StatisticsPersonalCoverageView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text(title).font(.headline)
             LabeledContent("stats.coverage.denominator", value: String(value.total))
-            LabeledContent("stats.coverage.completed", value: String(value.completed))
-            LabeledContent("stats.coverage.inProgress", value: String(value.inProgress))
-            LabeledContent("stats.coverage.notStarted", value: String(value.notStarted))
-            if value.unknown > 0 { LabeledContent("stats.coverage.unknown", value: String(value.unknown)) }
+            StatisticsRatioChart(slices: coverageSlices(value))
         }
         .font(.subheadline)
         .accessibilityElement(children: .combine)
         #if os(tvOS)
         .focusable()
         #endif
+    }
+
+    private func coverageSlices(_ value: WatchCoverageCounts) -> [StatisticsRatioChart.Slice] {
+        var slices: [StatisticsRatioChart.Slice] = [
+            .init(name: String(localized: "stats.coverage.completed", defaultValue: "Completed"), count: value.completed, tint: .mint),
+            .init(name: String(localized: "stats.coverage.inProgress", defaultValue: "In progress"), count: value.inProgress, tint: .amber),
+            .init(name: String(localized: "stats.coverage.notStarted", defaultValue: "Not started"), count: value.notStarted, tint: .blue)
+        ]
+        if value.unknown > 0 {
+            slices.append(.init(name: String(localized: "stats.coverage.unknown", defaultValue: "Unknown"), count: value.unknown, tint: .neutral))
+        }
+        return slices
     }
 }

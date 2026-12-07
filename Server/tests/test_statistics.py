@@ -55,6 +55,16 @@ class StatisticsTest(unittest.TestCase):
         self.db.execute("DELETE FROM mf_visible")
         self.assertEqual(board(), [])
 
+    def test_leaderboard_omits_old_intervals_without_confirmed_position(self):
+        session = self.session("legacy")
+        self.event(session, 0, None)
+        event = self.db.execute("SELECT id FROM mf_events WHERE session=?", (session,)).fetchone()[0]
+        self.db.execute("INSERT INTO mf_intervals VALUES(?,?,?,'active',?,NULL,NULL)",
+                        (session, 0, 100000, event))
+        rows = self.db.execute((SQL / "Leaderboard.sql").read_text(),
+                               {"from": 0, "until": 110000, "viewer": "legacy"})
+        self.assertEqual(list(rows), [])
+
     def test_stationary_and_missing_positions_are_not_active(self):
         s = self.session("one")
         for at, position in [(0, 0), (5000, 0), (10000, None), (15000, 15000), (20000, 20000)]:

@@ -121,7 +121,7 @@ struct SeerrGenre: Codable, Sendable, Identifiable, Equatable, Hashable {
     let name: String
 }
 
-/// Per-season detail from `/tv/{id}/season/{n}` for the read-only episode list; informational only (requests still take whole seasons).
+/// Per-season detail from `/tv/{id}/season/{n}` for episode browsing and request eligibility.
 struct SeerrSeasonDetail: Codable, Sendable, Equatable {
     let id: Int
     let seasonNumber: Int
@@ -141,6 +141,48 @@ struct SeerrEpisode: Codable, Sendable, Identifiable, Equatable, Hashable {
     let airDate: String?
     let voteAverage: Double?
     let runtime: Int?
+}
+
+enum SeerrSeasonRelease: Equatable {
+    case notStarted(firstEpisode: Date)
+    case airing(finale: Date?)
+    case complete
+    case unconfirmed
+
+    static func resolve(
+        season: SeerrSeason, detail: SeerrSeasonDetail?, now: Date = .now, timeZone: TimeZone = .current
+    ) -> Self {
+        let episodes = (detail?.episodes ?? []).filter { $0.episodeNumber > 0 }
+        var dates: [Int: Date] = [:]
+        for episode in episodes {
+            if let date = airDate(episode.airDate, timeZone: timeZone) {
+                dates[episode.episodeNumber] = date
+            }
+        }
+
+        guard dates.values.contains(where: { $0 <= now }) else {
+            let premiere = dates[1] ?? airDate(detail?.airDate, timeZone: timeZone)
+                ?? airDate(season.airDate, timeZone: timeZone)
+            if let premiere, premiere > now { return .notStarted(firstEpisode: premiere) }
+            return .unconfirmed
+        }
+
+        // The schedule can list fewer episodes than Seerr reports for the season.
+        let finale = max(episodes.map(\.episodeNumber).max() ?? 0, season.episodeCount ?? 0)
+        if dates.count == finale, dates.values.allSatisfy({ $0 <= now }) { return .complete }
+        return .airing(finale: dates[finale])
+    }
+
+    private static func airDate(_ raw: String?, timeZone: TimeZone) -> Date? {
+        guard let raw else { return nil }
+        if raw.count == 10 {
+            // TMDB supplies a calendar day without an airing time.
+            let format = Date.ISO8601FormatStyle(timeZone: timeZone).year().month().day()
+            guard let date = try? format.parse(raw), format.format(date) == raw else { return nil }
+            return date
+        }
+        return ISODateParser.parse(raw)
+    }
 }
 
 // MARK: - Credits

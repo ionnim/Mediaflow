@@ -42,7 +42,7 @@ struct PersonalChannelsView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
                 channelHeader.padding(.bottom, 6)
-                if store.isLoadingSchedule { ProgressView("Загрузка медиатеки…") }
+                if store.isLoadingSchedule { ProgressView("Загрузка медиатеки…").tint(.primary) }
                 if let error = store.errorMessage {
                     retry(error)
                 }

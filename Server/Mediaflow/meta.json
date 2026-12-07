@@ -1,7 +1,7 @@
 {
   "guid": "61d43891-8aa9-4225-ba91-a091eace7262",
   "name": "Mediaflow",
-  "version": "0.2.0.0",
+  "version": "0.4.2.1",
   "targetAbi": "10.11.11.0",
   "overview": "Statistics, reviews, assistant library index and model mirror for Mediaflow",
   "category": "General",

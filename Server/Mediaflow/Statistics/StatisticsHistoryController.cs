@@ -33,7 +33,12 @@ public sealed class StatisticsHistoryController(
         using var transaction = c.BeginTransaction(deferred: true);
         var admin = ViewerAccess.IsAdmin(viewer);
         ScopeItems(transaction, viewer, admin);
+        List<string> features = ["history", "summary", "leaderboard", "activity", "patterns", "outcomes", "compatibility", "quality",
+            "titles", "marathons", "libraryCoverage", "delivery", "dashboardTraffic"];
+        if (admin) features.AddRange(["live", "liveMap", "libraryAnalytics", "serverLibraryCoverage", "users", "downloadRequests", "dashboardHistory"]);
         return Reply(new { apiVersion = 1, serverId = host.SystemId,
+            statisticsVersion = 4, features, leaderboardPeriods = new[] { "7d", "30d", "365d", "all" },
+            deliveryMeterEnabled = DeliveryServices.Enabled, localGeoConfigured = admin && GeoDirectory.Configured,
             coverage = ReadCoverage(transaction, now, admin ? null : viewer.Id.ToString("N")) });
     }
 

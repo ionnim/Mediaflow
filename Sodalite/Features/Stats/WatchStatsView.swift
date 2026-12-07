@@ -165,7 +165,7 @@ struct WatchStatsView: View {
                     .mobileSettingsRow()
             }
         }
-        Section { StatisticsPersonalSourceNotice().mobileSettingsRow() }
+        Section { StatisticsPersonalSourceNotice(traffic: statistics.personalTraffic, trafficFailed: statistics.personalTrafficFailed).mobileSettingsRow() }
         #else
         VStack(alignment: .leading, spacing: 48) {
             if stats.isEmpty { emptyState }
@@ -179,7 +179,7 @@ struct WatchStatsView: View {
             if !stats.recentlyWatched.isEmpty {
                 itemRail(title: "stats.recentlyWatched", items: stats.recentlyWatched, vm: vm)
             }
-            StatisticsPersonalSourceNotice()
+            StatisticsPersonalSourceNotice(traffic: statistics.personalTraffic, trafficFailed: statistics.personalTrafficFailed)
         }
         #endif
     }
@@ -214,27 +214,18 @@ struct WatchStatsView: View {
         let columns = Array(repeating: GridItem(.flexible()), count: hSizeClass == .compact ? 2 : 4)
         let completion = (stats.completionRate * 100).formatted(.number.precision(.fractionLength(0)))
         return LazyVGrid(columns: columns, spacing: 16) {
-            StatTile(icon: "film", value: "\(stats.moviesWatched) / \(stats.totalMovies)", label: "stats.movies")
-            StatTile(icon: "tv", value: "\(stats.episodesWatched) / \(stats.totalEpisodes)", label: "stats.episodes")
-            StatTile(icon: "rectangle.stack", value: "\(stats.seriesStarted)", label: "stats.seriesStarted")
-            StatTile(icon: "checkmark.seal", value: "\(completion)%", label: "stats.completion")
+            StatTile(icon: "film", value: "\(stats.moviesWatched) / \(stats.totalMovies)", label: "stats.movies", tint: .violet)
+            StatTile(icon: "tv", value: "\(stats.episodesWatched) / \(stats.totalEpisodes)", label: "stats.episodes", tint: .blue)
+            StatTile(icon: "rectangle.stack", value: "\(stats.seriesStarted)", label: "stats.seriesStarted", tint: .pink)
+            StatTile(icon: "checkmark.seal", value: "\(completion)%", label: "stats.completion", tint: .mint)
         }
     }
 
     private func topGenres(_ stats: WatchStats) -> some View {
-        let maxCount = max(1, stats.topGenres.map(\.count).max() ?? 1)
         return VStack(alignment: .leading, spacing: 16) {
             Text("stats.topGenres")
                 .font(.title3).fontWeight(.semibold)
-            VStack(spacing: 14) {
-                ForEach(stats.topGenres) { genre in
-                    GenreBar(
-                        name: genre.name,
-                        count: genre.count,
-                        fraction: Double(genre.count) / Double(maxCount)
-                    )
-                }
-            }
+            StatisticsDistribution(values: stats.topGenres, tint: .violet)
         }
     }
 

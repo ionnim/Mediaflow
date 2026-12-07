@@ -3,6 +3,9 @@ import Foundation
 /// Jellyseerr's POST /request signals some failures inside the 2xx range: NoSeasonsAvailableError comes back as 202 + `{status, message}` when every selected season is already requested, processing, or available. Without dedicated handling those bodies die in the SeerrRequest decode as a generic "could not process server response".
 enum SeerrRequestError: LocalizedError, Equatable {
     case movieNotReleased(Date?)
+    case seasonNotStarted(firstEpisode: Date)
+    case seasonReleaseUnconfirmed
+    case noSeasonSelected
     case noSeasonsAvailable
     /// 201 whose body is a request object without a top-level `id`: Jellyseerr auto-approved, failed the Sonarr/Radarr handover (e.g. the series has no TVDB entry yet), and removed the just-created request before serializing it (TypeORM's remove() strips the id).
     case requestDiscarded
@@ -17,6 +20,12 @@ enum SeerrRequestError: LocalizedError, Equatable {
                 localized: "catalog.request.release.unconfirmed",
                 defaultValue: "Seerr has no confirmed digital or disc release for this movie. You can request it once a release is confirmed."
             )
+        case .seasonNotStarted(let date):
+            String(localized: "catalog.request.seasonRelease.upcoming \(date.formatted(date: .long, time: .omitted))")
+        case .seasonReleaseUnconfirmed:
+            String(localized: "catalog.request.seasonRelease.unconfirmed")
+        case .noSeasonSelected:
+            String(localized: "catalog.request.seasonRelease.selectSeason")
         case .noSeasonsAvailable:
             String(
                 localized: "error.seerr.noSeasonsAvailable",
@@ -37,6 +46,16 @@ enum SeerrRequestError: LocalizedError, Equatable {
         format.timeZone = .gmt
         let day = date.formatted(format)
         return String(localized: "catalog.request.release.upcoming \(day)")
+    }
+}
+
+extension SeerrSeasonRelease {
+    var requestBlock: SeerrRequestError? {
+        switch self {
+        case .notStarted(let date): .seasonNotStarted(firstEpisode: date)
+        case .unconfirmed: .seasonReleaseUnconfirmed
+        case .airing, .complete: nil
+        }
     }
 }
 

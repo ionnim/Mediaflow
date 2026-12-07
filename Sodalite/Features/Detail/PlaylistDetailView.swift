@@ -8,8 +8,8 @@ struct PlaylistDetailView: View {
     private var session: ServerSession { .forDetail(serverSessionOverride, dependencies) }
     private var sessionUserID: String? { session.detailUserID(appState: appState) }
     @Environment(\.horizontalSizeClass) private var hSizeClass
-    @Environment(\.verticalSizeClass) private var vSizeClass
     @State private var viewModel: DetailViewModel?
+    @State private var membersHaveLoaded = false
     @State private var selectedItem: JellyfinItem?
     @State private var showPlayer = false
     @State private var playItem: JellyfinItem?
@@ -31,24 +31,15 @@ struct PlaylistDetailView: View {
     let item: JellyfinItem
 
     private var metrics: LayoutMetrics { LayoutMetrics.current(hSizeClass) }
-    private var isPhonePortrait: Bool {
-        #if os(iOS)
-        hSizeClass == .compact && vSizeClass != .compact
-        #else
-        false
-        #endif
-    }
-
     var body: some View {
         Group {
             if let vm = viewModel {
                 contentView(vm: vm)
             } else {
-                ProgressView()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                Color.clear
             }
         }
-        .ignoresSafeArea(when: !isPhonePortrait)
+        .titleDetailChrome()
         .hidesToolbarBackground()
         .overlay {
             if let userID = sessionUserID {
@@ -102,6 +93,7 @@ struct PlaylistDetailView: View {
                 )
                 Task {
                     await viewModel?.loadFullDetail()
+                    membersHaveLoaded = true
                 }
             }
         }
@@ -128,85 +120,38 @@ struct PlaylistDetailView: View {
     }
 
     private func contentView(vm: DetailViewModel) -> some View {
-        ZStack {
-            DetailBackdrop(
-                imageURL: vm.backdropURL(for: vm.item),
-                posterFallbackURL: vm.heroPosterURL(for: vm.item)
-            )
-            .ignoresSafeArea()
-
-            DetailContentOverlay(
-                heroImageURL: vm.backdropURL(for: vm.item),
-                heroPosterURL: vm.heroPosterURL(for: vm.item),
-                primary: {
-                VStack(alignment: .leading, spacing: 24) {
-                    glassPanel(vm: vm)
-                    actionButtonRow(vm: vm)
-                }
-                .padding(.horizontal, metrics.rowInset)
-            }) {
-                let hasOverview = !(vm.item.overview?.isEmpty ?? true)
-                if let overview = vm.item.overview, !overview.isEmpty {
-                    // Up out of the box lands on the row's last button unless corrected (Sodalite#53).
-                    ExpandableTextBox(
-                        text: overview,
-                        onFocusMovedUp: { playButtonFocused = true },
-                        onFocusChanged: { overviewHasFocus = $0 }
-                    )
-                    .padding(.horizontal, metrics.rowInset)
-                }
-
-                if !videoItems(vm).isEmpty {
-                    // No overview above it: the first row is what sits under the fold, and the page
-                    // opens focused on it, so it carries the correction instead.
-                    playlistList(vm: vm, correctsUpMove: !hasOverview)
-                }
+        let poster = vm.heroPosterURL(for: vm.item)
+        return TitleDetailPage(
+            backdrop: vm.backdropURL(for: vm.item),
+            portraitBackdrop: poster,
+            poster: poster,
+            fitsWidePortraitArtwork: true,
+            genres: [],
+            certification: nil,
+            synopsis: nil
+        ) {
+            DetailHeroLogo(viewModel: vm)
+        } actions: {
+            DetailActionRow {
+                if !videoItems(vm).isEmpty { primaryActionButton(vm: vm) }
+                secondaryActionButtons(vm: vm)
+                    .focusSuppressed(belowFoldHasFocus)
             }
-        }
-    }
-
-    // MARK: - Glass Panel
-
-    private func glassPanel(vm: DetailViewModel) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text(vm.item.name)
-                .font(.largeTitle)
-                .fontWeight(.bold)
-
+        } metadata: {
             let count = videoItems(vm).count
             if count > 0 {
                 Text("detail.collection.itemCount \(count)")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
-        }
-        .padding(isPhonePortrait ? 16 : 30)
-        .background(
-            RoundedRectangle(cornerRadius: 20)
-                .fill(.ultraThinMaterial)
-        )
-    }
-
-    /// Play starts direct sequential playback of the ordered queue, unlike
-    /// CollectionDetailView whose Play navigates to the first item's detail.
-    private func actionButtonRow(vm: DetailViewModel) -> some View {
-        Group {
-            if isPhonePortrait {
-                VStack(spacing: 12) {
-                    primaryActionButton(vm: vm)
-                        .frame(maxWidth: .infinity)
-                    DetailActionRow(alignment: .center, balanced: true) {
-                        secondaryActionButtons(vm: vm)
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-            } else {
-                DetailActionRow {
-                    primaryActionButton(vm: vm)
-                    secondaryActionButtons(vm: vm)
-                        .focusSuppressed(belowFoldHasFocus)
-                }
+        } sections: {
+            let overview = vm.item.overview.flatMap { $0.isEmpty ? nil : $0 }
+            if let overview {
+                ExpandableTextBox(text: overview, onFocusMovedUp: { playButtonFocused = true },
+                                  onFocusChanged: { overviewHasFocus = $0 })
+                    .padding(.horizontal, metrics.rowInset)
             }
+            playlistList(vm: vm, correctsUpMove: overview == nil)
         }
     }
 
@@ -215,6 +160,7 @@ struct PlaylistDetailView: View {
             title: "detail.play",
             systemImage: "play.fill",
             isProminent: true,
+            artworkGlass: .play,
             action: {
                 let queue = videoItems(vm)
                 guard let first = queue.first else { return }
@@ -229,22 +175,26 @@ struct PlaylistDetailView: View {
 
     @ViewBuilder
     private func secondaryActionButtons(vm: DetailViewModel) -> some View {
-        GlassActionButton(
-            title: "action.shuffle",
-            systemImage: "shuffle",
-            action: {
-                let queue = videoItems(vm).shuffled()
-                guard let first = queue.first else { return }
-                playItem = first
-                playQueue = queue
-                playFromBeginning = true
-                showPlayer = true
-            }
-        )
+        if !videoItems(vm).isEmpty {
+            GlassActionButton(
+                title: "action.shuffle",
+                systemImage: "shuffle",
+                artworkGlass: .icon,
+                action: {
+                    let queue = videoItems(vm).shuffled()
+                    guard let first = queue.first else { return }
+                    playItem = first
+                    playQueue = queue
+                    playFromBeginning = true
+                    showPlayer = true
+                }
+            )
+        }
 
         GlassActionButton(
             title: vm.isFavorite ? "detail.unfavorite" : "detail.favorite",
             systemImage: vm.isFavorite ? "heart.fill" : "heart",
+            artworkGlass: .icon,
             action: { Task { await vm.toggleFavorite() } }
         )
     }
@@ -268,12 +218,16 @@ struct PlaylistDetailView: View {
         let items = videoItems(vm)
         let rowIDs = Self.uniqueRowIDs(for: items)
         return VStack(alignment: .leading, spacing: 16) {
-            Text("detail.collection.items")
-                .font(.title3)
-                .fontWeight(.semibold)
-                .padding(.horizontal, metrics.rowInset)
+            MediaRowHeading(title: Text("detail.playlist.items"))
 
-            VStack(spacing: 12) {
+            if items.isEmpty {
+                if membersHaveLoaded {
+                    Text("library.empty.message").foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 100)
+                }
+            }
+
+            LazyVStack(spacing: 12) {
                 ForEach(Array(zip(rowIDs, items.enumerated())), id: \.0) { rowID, indexed in
                     let (index, media) = indexed
                     CollectionItemRow(
@@ -291,7 +245,8 @@ struct PlaylistDetailView: View {
                     }
                 }
             }
-            .padding(.horizontal, metrics.rowInset)
+            .focusSectionCompat()
         }
+        .padding(.horizontal, metrics.rowInset)
     }
 }

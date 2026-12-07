@@ -356,20 +356,19 @@ struct MobileSearchPage: View {
                 return matches && seen.insert(item.originKey).inserted
             }
             let libraryHits = viewModel.jellyfinResults + metadataMatches
-            let catalogHits = SeerrLibraryDedupe.removing(viewModel.seerrResults, matching: libraryHits)
-            let matchingGenres = library.genres.filter { $0.matchesSearch(query) }
-            if viewModel.isSearching, libraryHits.isEmpty && catalogHits.isEmpty {
-                let layout = resultLayout(width: width)
-                MobileLoadingGrid(columns: layout.columns, rowSpacing: 15, reservesCaptionSpace: true)
-                    .padding(.horizontal, metrics.rowInset)
-            } else if libraryHits.isEmpty && catalogHits.isEmpty && viewModel.peopleResults.isEmpty && matchingGenres.isEmpty {
-                if let message = viewModel.errorMessage {
-                    ContentUnavailableView { Label("tab.search", systemImage: "wifi.exclamationmark") } description: { Text(message) }
-                } else {
-                    ContentUnavailableView.search(text: query)
+            let offersRequests = catalogIdentity != nil
+            let catalogHits = offersRequests ? SeerrLibraryDedupe.removing(viewModel.seerrResults, matching: libraryHits) : []
+            let tab = viewModel.resultsTab(hasLibrary: !libraryHits.isEmpty, hasRequests: !catalogHits.isEmpty,
+                                           offersRequests: offersRequests)
+            VStack(alignment: .leading, spacing: 16) {
+                if offersRequests {
+                    SearchResultsTabs(selection: tab) { viewModel.selectedResultsTab = $0 }
+                        .padding(.horizontal, metrics.rowInset)
                 }
-            } else {
-                resultsGrid(width: width, libraryHits: libraryHits, catalogHits: catalogHits, matchingGenres: matchingGenres)
+                resultsGrid(width: width,
+                            libraryHits: tab == .library ? libraryHits : [],
+                            catalogHits: tab == .requests ? catalogHits : [],
+                            matchingGenres: tab == .library ? library.genres.filter { $0.matchesSearch(query) } : [])
             }
         }
     }
@@ -408,6 +407,13 @@ struct MobileSearchPage: View {
                     }
                 }
                 .padding(.horizontal, metrics.rowInset)
+            } else if viewModel.isSearching {
+                MobileLoadingGrid(columns: layout.columns, rowSpacing: 15, reservesCaptionSpace: true)
+                    .padding(.horizontal, metrics.rowInset)
+            } else if let message = viewModel.errorMessage {
+                ContentUnavailableView { Label("tab.search", systemImage: "wifi.exclamationmark") } description: { Text(message) }
+            } else if viewModel.peopleResults.isEmpty && matchingGenres.isEmpty {
+                ContentUnavailableView.search(text: query)
             }
             if !viewModel.peopleResults.isEmpty {
                 MediaCastRow(title: "search.section.people", members: viewModel.peopleResults.map(makeCastMember)) { member in

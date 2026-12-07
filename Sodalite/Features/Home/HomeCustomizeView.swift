@@ -1,8 +1,8 @@
 import SwiftUI
 
 struct HomeCustomizeView: View {
-    #if os(iOS) || os(tvOS)
     var librariesOnly = false
+    #if os(iOS) || os(tvOS)
     @State private var mobileLayout = MobileHomeLayout()
     #endif
     #if os(iOS)
@@ -103,7 +103,12 @@ struct HomeCustomizeView: View {
         ScrollView {
             VStack(spacing: 28) {
                 header
-                homeSettings
+                if librariesOnly {
+                    collectionGroupingRow
+                    librarySection
+                } else {
+                    homeSettings
+                }
             }
             .padding(.vertical, 40)
         }
@@ -117,9 +122,7 @@ struct HomeCustomizeView: View {
             heroLibrarySection
             mergeRowToggle
             rewatchRowToggle
-            collectionGroupingRow
             rowList
-            librarySection
             droppedSeriesSection
         }
     }
@@ -140,7 +143,7 @@ struct HomeCustomizeView: View {
         #else
         libraries = MyMediaLibraries.tiles(result.libraries)
         // A server missing from the list would retire its per-library rows for good.
-        guard result.complete else { return }
+        guard !librariesOnly, result.complete else { return }
         let reconciled = HomeRowConfig.reconciled(
             stored: configs,
             libraries: result.libraries,
@@ -161,7 +164,7 @@ struct HomeCustomizeView: View {
         #elseif os(tvOS)
         let title: LocalizedStringKey = librariesOnly ? "settings.mobile.library.customize" : "settings.mobile.home.title"
         #else
-        let title: LocalizedStringKey = "home.customize.title"
+        let title: LocalizedStringKey = librariesOnly ? "settings.mobile.library.customize" : "settings.mobile.home.title"
         #endif
         return HStack(alignment: .top) {
             VStack(alignment: .leading, spacing: 8) {
@@ -194,6 +197,8 @@ struct HomeCustomizeView: View {
         if movingID != nil || movingLibrary != nil { return "home.customize.moveTip" }
         #if os(tvOS)
         if librariesOnly { return "settings.mobile.library.customizeSubtitle" }
+        #elseif os(macOS)
+        if librariesOnly { return "home.customize.libraries.description" }
         #endif
         return "home.customize.description"
     }
@@ -201,21 +206,19 @@ struct HomeCustomizeView: View {
     private func restoreDefaults() {
         movingID = nil
         movingLibrary = nil
-        #if os(iOS) || os(tvOS)
         if librariesOnly {
             withAnimation(.easeInOut(duration: 0.25)) { layout = LibraryLayout(entries: []) }
             LibraryLayout.reset(scope: scope)
             NotificationCenter.default.post(name: .homeConfigDidChange, object: nil)
-        } else {
-            withAnimation(.easeInOut(duration: 0.25)) { mobileLayout = MobileHomeLayout() }
-            saveMobileLayout()
+            return
         }
+        #if os(iOS) || os(tvOS)
+        withAnimation(.easeInOut(duration: 0.25)) { mobileLayout = MobileHomeLayout() }
+        saveMobileLayout()
         #else
         withAnimation(.easeInOut(duration: 0.25)) {
             configs = HomeRowConfig.resetToDefault(current: configs)
-            layout = LibraryLayout(entries: [])
         }
-        LibraryLayout.reset(scope: scope)
         save()
         #endif
     }

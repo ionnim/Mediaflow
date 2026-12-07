@@ -74,6 +74,7 @@ struct MobileEpisodeTile<More: View>: View {
     let imageURL: URL?
     var fallbackURL: URL? = nil
     var item: JellyfinItem? = nil
+    var airDate: String? = nil
     var runtime: String? = nil
     var isPlayed = false
     var isFavorite = false
@@ -101,6 +102,9 @@ struct MobileEpisodeTile<More: View>: View {
                             .font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
                     }
                     Text(verbatim: title).font(.subheadline.weight(.semibold)).lineLimit(2)
+                    if let airDate {
+                        Text(verbatim: airDate).font(.caption).foregroundStyle(.secondary)
+                    }
                     if let synopsis, !synopsis.isEmpty {
                         Text(verbatim: synopsis).font(.caption).foregroundStyle(.secondary)
                             .lineLimit(4, reservesSpace: true)
@@ -130,6 +134,7 @@ struct MobileEpisodeTile<More: View>: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text(verbatim: title))
+        .accessibilityValue(Text(verbatim: airDate ?? ""), isEnabled: airDate != nil)
         .overlay(alignment: .bottomTrailing) { more().padding(.trailing, 3).padding(.bottom, 3) }
     }
 

@@ -6,14 +6,14 @@ import Foundation
 struct MyRequestsWatcherTests {
     private static func request(
         id: Int, by: Int = 4, type: String = "movie", status: Int, media: Int,
-        seasons: [Int] = [], created: String = "1970-01-01T00:00:00.000Z"
+        seasons: [Int] = [], created: String = "1970-01-01T00:00:00.000Z", tmdbID: Int? = nil, is4k: Bool = false
     ) -> SeerrRequest {
         let seasonJSON = seasons.enumerated()
             .map { #"{"id":\#($0.offset + 1),"seasonNumber":\#($0.element),"status":2}"# }
             .joined(separator: ",")
         let json = """
-        {"id":\(id),"status":\(status),"createdAt":"\(created)","type":"\(type)",
-         "media":{"id":\(id),"tmdbId":\(100 + id),"mediaType":"\(type)","status":\(media)},
+        {"id":\(id),"status":\(status),"createdAt":"\(created)","type":"\(type)","is4k":\(is4k),
+         "media":{"id":\(id),"tmdbId":\(tmdbID ?? 100 + id),"mediaType":"\(type)","status":\(media)},
          "seasons":[\(seasonJSON)],"requestedBy":{"id":\(by),"displayName":"u"}}
         """
         return try! JSONDecoder().decode(SeerrRequest.self, from: Data(json.utf8))
@@ -59,6 +59,65 @@ struct MyRequestsWatcherTests {
         await watcher.refresh()
         #expect(watcher.unseenEvents.first?.kind == .available)
         #expect(watcher.unseenEvents.first?.seasons == [1])
+    }
+
+    @Test func playableMovieIsAnnouncedBeforeSeerrAndOnlyOnce() async throws {
+        let (watcher, prefs) = makeWatcher()
+        let movie = try JSONDecoder().decode(JellyfinItem.self, from: Data(#"{"Id":"local-movie","Name":"Library title","Type":"Movie"}"#.utf8))
+        let processing = Self.request(id: 1, status: 2, media: 3)
+        let otherUser = Self.request(id: 2, by: 9, status: 2, media: 3)
+        let requestedIn4K = Self.request(id: 3, status: 2, media: 3, tmdbID: 101, is4k: true)
+        var delivered: [MyRequestEvent] = []
+        watcher.onNewEvents = { delivered += $0 }
+        watcher.fetchRequests = { _ in [processing, otherUser, requestedIn4K] }
+        await watcher.refresh()
+        #expect(watcher.unseenEvents.isEmpty)
+
+        watcher.lookupLibraryMovies = { ids in
+            #expect(ids == [101])
+            return [101: movie]
+        }
+        await watcher.refresh()
+        #expect(delivered.map(\.requestID) == [1])
+        #expect(delivered.first?.kind == .available)
+        #expect(delivered.first?.title == "Library title")
+        #expect(delivered.first?.jellyfinItemID == "local-movie")
+        #expect(prefs.myRequestsSnapshot(scope: "s_a")?.entries[1]?.mediaStatus == 3)
+        #expect(prefs.myRequestsSnapshot(scope: "s_a")?.entries[1]?.libraryMovieID == "local-movie")
+
+        watcher.markAllSeen()
+        watcher.lookupLibraryMovies = { _ in
+            Issue.record("An already confirmed movie should not be looked up again while Seerr catches up.")
+            return [:]
+        }
+        await watcher.refresh()
+        watcher.fetchRequests = { _ in [Self.request(id: 1, status: 5, media: 5)] }
+        await watcher.refresh()
+        #expect(delivered.count == 1)
+        #expect(watcher.unseenEvents.isEmpty)
+        #expect(prefs.myRequestsSnapshot(scope: "s_a")?.entries[1]?.libraryMovieID == nil)
+    }
+
+    @Test func profileSwitchDuringEventLookupDoesNotConsumeAvailability() async {
+        let (watcher, prefs) = makeWatcher()
+        let active = ActiveScope()
+        watcher.scope = { active.value }
+        watcher.fetchRequests = { _ in [Self.request(id: 1, status: 2, media: 3)] }
+        await watcher.refresh()
+
+        watcher.fetchRequests = { _ in [Self.request(id: 1, status: 5, media: 5)] }
+        watcher.lookupMedia = { _, _ in
+            active.set("s_b")
+            return MyRequestsMediaLookup(availableSeasons: [])
+        }
+        await watcher.refresh()
+        #expect(prefs.myRequestsSnapshot(scope: "s_a")?.entries[1]?.mediaStatus == 3)
+        #expect(prefs.unseenMyRequestEvents(scope: "s_a").isEmpty)
+
+        active.set("s_a")
+        watcher.lookupMedia = { _, _ in MyRequestsMediaLookup(availableSeasons: []) }
+        await watcher.refresh()
+        #expect(watcher.unseenEvents.map(\.kind) == [.available])
     }
 
     @Test func profileSwitchMidFetchDiscardsResult() async {

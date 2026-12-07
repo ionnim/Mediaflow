@@ -43,6 +43,8 @@ enum CatalogFilter: Hashable, Sendable, Identifiable {
 enum CatalogBrowseSection: String, Hashable, Sendable {
     case trending, hiddenGems, upcomingMovies, audienceFavoritesTV, upcomingTV, popularMovies, popularTV
 
+    var isUpcoming: Bool { self == .upcomingMovies || self == .upcomingTV }
+
     var title: LocalizedStringResource {
         switch self {
         case .trending: "catalog.section.trending"

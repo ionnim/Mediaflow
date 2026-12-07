@@ -33,6 +33,7 @@ final class DetailViewModel {
     /// Season list still loading (no tabs yet); drives the skeleton season bar + episode row so the structure paints at the snapshot deadline instead of a blank gap on a slow CDN.
     var isLoadingSeasons = false
     var collectionItems: [JellyfinItem] = []
+    var containingCollections: [JellyfinItem] = []
     var currentEpisodeID: String?
     /// Full next-up episode, populated when getNextUp lands; lets the play button render "S1E5 · 12:34" + resume bar before loadEpisodes fills `episodes` (else a flicker on the first focused tile).
     var nextUpEpisode: JellyfinItem?
@@ -683,6 +684,17 @@ final class DetailViewModel {
         }
         episodeDetailCache[episode.id] = detail
         return detail
+    }
+
+    func loadContainingCollections(serverID: String?) async {
+        guard item.type == .movie else { return }
+        let itemID = item.id
+        containingCollections = []
+        guard let collections = try? await itemService.collectionsContainingMovie(userID: userID, itemID: itemID),
+              !Task.isCancelled, item.id == itemID else { return }
+        containingCollections = collections.map { collection in
+            serverID.map { collection.stamped(serverID: $0) } ?? collection
+        }
     }
 
     func loadCollectionItems() async {

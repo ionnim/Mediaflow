@@ -561,6 +561,7 @@ struct MobileHomeAssistant: View {
     let imageURL: (JellyfinItem) -> URL?
     let onSelect: (JellyfinItem) -> Void
 
+    @Environment(\.dependencies) private var dependencies
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
@@ -723,12 +724,61 @@ struct MobileHomeAssistant: View {
 
     private func suggestionArtwork(_ item: JellyfinItem) -> some View {
         GeometryReader { geometry in
+            let size = geometry.size
+            let art = MediaCard(item: item, imageURL: imageURL(item), presentation: .imageOnly,
+                                artworkSize: size)
             Button { onSelect(item) } label: {
-                MediaCard(item: item, imageURL: imageURL(item), presentation: .imageOnly,
-                          artworkSize: geometry.size)
+                if usesTabletBanner {
+                    let spoilerPolicy = dependencies.spoilerPolicy(userID: profile.userID)
+                    let synopsis = spoilerPolicy.isHidden(item, surface: .text) ? nil
+                        : item.overview?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let runtime = item.runTimeTicks.flatMap { $0 > 0 ? $0.ticksToDurationDisplay : nil }
+                    art
+                        .overlay(alignment: .bottomLeading) {
+                            tabletSuggestionDetails(item, synopsis: synopsis, runtime: runtime, size: size)
+                                .accessibilityHidden(true)
+                        }
+                        .accessibilityValue(Text(verbatim: [runtime, synopsis].compactMap { $0 }.joined(separator: "\n")))
+                } else {
+                    art
+                }
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("home.assistant.suggestion")
         }
+    }
+
+    private func tabletSuggestionDetails(_ item: JellyfinItem, synopsis: String?, runtime: String?, size: CGSize) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ContentLogoTitle(itemID: item.id, logo: .from(imageTags: item.imageTags, hasFullDetail: true),
+                             maximumLogoHeight: min(96, size.height * 0.42), alignsLeading: true) {
+                Text(verbatim: item.name)
+                    .font(.title2.bold())
+                    .lineLimit(2)
+            }
+            .environment(\.serverSession, dependencies.sessionRegistry.session(for: item))
+            if let synopsis, !synopsis.isEmpty {
+                Text(verbatim: synopsis)
+                    .font(.subheadline)
+                    .lineLimit(2)
+            }
+            if let runtime {
+                Text(verbatim: runtime)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.82))
+            }
+        }
+        .frame(width: min(430, size.width * 0.57), alignment: .leading)
+        .padding(size.width < 500 ? 16 : 24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+        .background {
+            LinearGradient(stops: [
+                .init(color: .black.opacity(0.84), location: 0),
+                .init(color: .black.opacity(0.64), location: 0.42),
+                .init(color: .clear, location: 0.86)
+            ], startPoint: .leading, endPoint: .trailing)
+        }
+        .allowsHitTesting(false)
     }
 
     private func assistantButtonLabel(_ title: LocalizedStringKey) -> some View {
@@ -1299,6 +1349,7 @@ struct MobileHomeMediaPage: View {
                     ForEach(filtered, id: \.originKey) { item in
                         MobileBrowseMediaRow(item: item, imageURL: imageURL(item), fallbackURL: fallbackURL?(item),
                                              showsSeriesArtwork: showsSeriesArtwork, showsResumeDetails: !showsSearch,
+                                             showsContentLogo: section == .recentlyWatched,
                                              onOpen: { selectedItem = $0 })
                             #if os(iOS)
                             .contextMenu {
@@ -1346,6 +1397,7 @@ struct MobileBrowseMediaRow: View {
     var fallbackURL: URL? = nil
     var showsSeriesArtwork = false
     var showsResumeDetails = false
+    var showsContentLogo = false
     var layout: Layout = .compact
     let onOpen: (JellyfinItem) -> Void
 
@@ -1423,7 +1475,7 @@ struct MobileBrowseMediaRow: View {
     private func artwork(size: CGSize, style: MediaCardStyle = .landscape, isFocused: Bool = false) -> some View {
         MediaCard(item: item, imageURL: imageURL, fallbackURL: fallbackURL,
                   style: style, isFocused: isFocused, showsSeriesArtwork: showsSeriesArtwork, presentation: .imageOnly,
-                  artworkSize: size)
+                  artworkSize: size, showsContentLogo: showsContentLogo)
             .accessibilityHidden(true)
     }
 

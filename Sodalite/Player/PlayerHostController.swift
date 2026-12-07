@@ -177,7 +177,8 @@ final class PlayerHostController: AVPlayerViewController {
         onDismiss: @escaping () -> Void
     ) {
         self.viewModel = viewModel
-        self.theme = theme
+        // The player chrome is drawn over video or black, even in a light app window.
+        self.theme = ResolvedAppearanceTheme(background: theme.background, colorScheme: .dark)
         self.mode = mode
         self.onDismiss = onDismiss
         self.diagnosticID = PlayerHostDiagnostics.makeID()
@@ -479,11 +480,8 @@ final class PlayerHostController: AVPlayerViewController {
         viewModel.onPiPContentEnded = { [weak self] in self?.dismissPlayer() }
         #endif
 
-        // Nothing of MediaflowApp's environment reaches a UIHostingController mounted from UIKit, so
-        // both the tint and the theme are put back here, out of ONE value. The tint alone used to be,
-        // which is how the transport bar's focused chip ended up system blue on a pink accent: it
-        // reads `\.appearanceTheme`, and an unset environment key answers with its default rather
-        // than with nothing.
+        // A UIKit-mounted hosting controller gets a new environment. Give the overlay and
+        // its nested controls the same dark palette.
         let tint = theme.palette.control.color
         var overlay = PlayerOverlayView(
             viewModel: viewModel,

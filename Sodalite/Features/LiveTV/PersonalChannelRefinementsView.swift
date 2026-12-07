@@ -283,7 +283,7 @@ private struct PersonalChannelRefinementSearch: View {
                 }
             }
             .safeAreaInset(edge: .bottom) {
-                Button("Готово") { dismiss() }
+                Button { dismiss() } label: { Text("Готово").foregroundOnAccent() }
                     .buttonStyle(.borderedProminent)
                     .accessibilityIdentifier("personalChannels.refinements.search.done")
                     .frame(maxWidth: .infinity)
@@ -435,7 +435,7 @@ private struct PersonalChannelLibraryPicker: View {
             HStack {
                 Text("Выбрано \(picked.wrappedValue.count)").font(.subheadline.monospacedDigit())
                 Spacer()
-                Button("Готово") { dismiss() }
+                Button { dismiss() } label: { Text("Готово").foregroundOnAccent() }
                     .buttonStyle(.borderedProminent)
                     .accessibilityIdentifier("personalChannels.refinements.search.done")
             }

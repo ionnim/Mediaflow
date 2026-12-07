@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 /// The whole request, in one panel: which seasons it covers, which Radarr/Sonarr options it carries,
 /// and the single action that posts it.
@@ -22,6 +25,7 @@ struct SeerrRequestSheet: View {
     @Environment(\.dependencies) private var dependencies
     @Environment(\.appState) private var appState
     @FocusState private var submitIsFocused: Bool
+    @State private var releaseMessage: String?
 
     var body: some View {
         SeerrRequestPanel(
@@ -53,6 +57,20 @@ struct SeerrRequestSheet: View {
         .task {
             await draft.options.load(service: dependencies.seerrServiceConfigService, mediaType: draft.mediaType)
         }
+        .task {
+            await draft.checkSeasonReleases(service: dependencies.seerrMediaService, status: status)
+            if !Task.isCancelled, let number = draft.preferredSeason {
+                releaseMessage = draft.seasonReleases[number]?.requestBlock?.localizedDescription
+            }
+        }
+        .alert("catalog.request.release.title", isPresented: Binding(
+            get: { releaseMessage != nil },
+            set: { if !$0 { releaseMessage = nil } }
+        )) {
+            Button("common.ok", role: .cancel) {}
+        } message: {
+            if let releaseMessage { Text(verbatim: releaseMessage) }
+        }
     }
 
     @ViewBuilder
@@ -61,28 +79,57 @@ struct SeerrRequestSheet: View {
             VStack(alignment: .leading, spacing: 12) {
                 SettingsSectionHeader("catalog.seasons.title", topPadding: 0)
 
-                SeerrSeasonRow(
-                    title: allSeasonsTitle,
-                    status: nil,
-                    isOn: draft.allSeasonsSelected,
-                    toggle: {
-                        if draft.allSeasonsSelected {
-                            draft.clearSelection()
-                        } else {
-                            draft.selectAll()
-                        }
+                if draft.isCheckingSeasonReleases {
+                    ProgressView("catalog.request.seasonRelease.checking")
+                        .padding(.vertical, 8)
+                } else {
+                    if draft.hasRequestableSeasons {
+                        SeerrSeasonRow(
+                            title: allSeasonsTitle,
+                            status: nil,
+                            isOn: draft.allSeasonsSelected,
+                            toggle: {
+                                if draft.allSeasonsSelected {
+                                    draft.clearSelection()
+                                } else {
+                                    draft.selectAll()
+                                }
+                            }
+                        )
                     }
-                )
 
-                ForEach(draft.seasons) { season in
-                    SeerrSeasonRow(
-                        title: SeerrSeasonRow.seasonTitle(season.seasonNumber),
-                        status: status(season.seasonNumber),
-                        isOn: draft.isSelected(season.seasonNumber),
-                        toggle: { draft.toggle(season.seasonNumber) }
-                    )
+                    ForEach(draft.seasons) { season in
+                        let number = season.seasonNumber
+                        let release = draft.seasonReleases[number] ?? .unconfirmed
+                        let block = release.requestBlock
+                        SeerrSeasonRow(
+                            title: SeerrSeasonRow.seasonTitle(number),
+                            status: status(number),
+                            isOn: draft.isSelected(number),
+                            isLocked: block != nil,
+                            note: seasonNote(release),
+                            toggle: {
+                                if let block {
+                                    releaseMessage = block.localizedDescription
+                                } else {
+                                    draft.toggle(number)
+                                }
+                            }
+                        )
+                    }
                 }
             }
+        }
+    }
+
+    private func seasonNote(_ release: SeerrSeasonRelease) -> String? {
+        switch release {
+        case .airing(let finale?):
+            return String(localized: "catalog.request.seasonRelease.airing \(finale.formatted(date: .long, time: .omitted))")
+        case .airing(nil):
+            return String(localized: "catalog.request.seasonRelease.airingUnknownFinale")
+        default:
+            return release.requestBlock?.localizedDescription
         }
     }
 
@@ -126,6 +173,11 @@ struct SeerrRequestPanel<Content: View, Confirm: View>: View {
 
     @Environment(\.horizontalSizeClass) private var hSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    #if os(iOS)
+    @Environment(\.verticalSizeClass) private var vSizeClass
+    @Environment(\.appState) private var appState
+    @ScaledMetric(relativeTo: .body) private var adminPhoneHeight: CGFloat = 520
+    #endif
     @State private var hasWideFooter = false
 
     // Inset the scroll content so the focus lift on Apple TV stays within the viewport.
@@ -186,7 +238,7 @@ struct SeerrRequestPanel<Content: View, Confirm: View>: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .presentationBackground(Material.detailSheet)
         #if os(iOS)
-        .presentationDetents(prefersLargeSheet || dynamicTypeSize.isAccessibilitySize ? [.large] : [.height(400), .large])
+        .presentationDetents(requestDetents)
         #else
         .presentationDetents([.large])
         #endif
@@ -194,6 +246,17 @@ struct SeerrRequestPanel<Content: View, Confirm: View>: View {
         .interactiveDismissDisabled(isSubmitting)
         #endif
     }
+
+    #if os(iOS)
+    private var requestDetents: Set<PresentationDetent> {
+        if prefersLargeSheet || dynamicTypeSize.isAccessibilitySize { return [.large] }
+        if UIDevice.current.userInterfaceIdiom == .phone, appState.activeSeerrUser?.isAdmin == true {
+            // Leave room for the folder row and the stacked actions on iPhone.
+            return vSizeClass == .compact ? [.large] : [.height(adminPhoneHeight), .large]
+        }
+        return [.height(400), .large]
+    }
+    #endif
 
     private var footer: some View {
         let stacked = !hasWideFooter || dynamicTypeSize.isAccessibilitySize

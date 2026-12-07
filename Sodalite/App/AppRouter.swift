@@ -3,10 +3,14 @@ import SwiftUI
 struct AppRouter: View {
     @Environment(\.appState) private var appState
     @Environment(\.dependencies) private var dependencies
+    @Environment(\.pageBackground) private var pageBackground
     @Environment(\.scenePhase) private var scenePhase
 
     /// Guards the initial restore + splash against SwiftUI re-firing `.task` on AppRouter disappear (e.g. player modal on screen), which would otherwise re-show the splash.
     @State private var hasRestored = false
+    #if os(tvOS)
+    @State private var launchIntroFinished = false
+    #endif
     /// Cloud data that landed while a restore was running. That restore may already have read an
     /// empty keychain, so it runs once more when it is done instead of the arrival being dropped.
     @State private var cloudDataArrivedDuringRestore = false
@@ -94,23 +98,33 @@ struct AppRouter: View {
 
     /// Refresh the pending-approval count and, on iOS, keep the app-icon badge + notifications in sync.
     private func refreshPending() async {
-        #if os(iOS)
-        await PendingRequestsSync.refreshAndSync(
-            monitor: dependencies.pendingRequestsMonitor,
-            preferences: dependencies.seerrNotificationPreferences,
-            jellyfinServerID: dependencies.activeServer?.id,
-            jellyfinUserID: dependencies.activeUserID,
-            syncBadge: { await dependencies.syncAppIconBadge() }
-        )
-        #else
-        await dependencies.pendingRequestsMonitor.refresh()
-        #endif
+        await AsyncSemaphore.Lane.$requestContext.withValue(.background) {
+            #if os(iOS)
+            await PendingRequestsSync.refreshAndSync(
+                monitor: dependencies.pendingRequestsMonitor,
+                preferences: dependencies.seerrNotificationPreferences,
+                jellyfinServerID: dependencies.activeServer?.id,
+                jellyfinUserID: dependencies.activeUserID,
+                syncBadge: { await dependencies.syncAppIconBadge() }
+            )
+            #else
+            await dependencies.pendingRequestsMonitor.refresh()
+            #endif
+        }
     }
 
     /// Who the Seerr connection belongs to, nil when there is none.
     private var seerrIdentityKey: String? {
         guard appState.isSeerrConnected else { return nil }
         return "\(appState.activeSeerrProfile?.serverID ?? ""):\(appState.activeSeerrProfile?.userID ?? ""):\(appState.activeSeerrUser?.id ?? 0)"
+    }
+
+    private var isShowingSplash: Bool {
+        #if os(tvOS)
+        appState.isLoading || !launchIntroFinished
+        #else
+        appState.isLoading
+        #endif
     }
 
     var body: some View {
@@ -138,28 +152,30 @@ struct AppRouter: View {
                 }
             }
             #if os(tvOS)
-            .disabled(appState.isLoading)
-            .accessibilityHidden(appState.isLoading)
+            .disabled(isShowingSplash)
+            .accessibilityHidden(isShowingSplash)
             #endif
 
-            // Splash overlays until restore finishes AND the minimum display time elapses, then cross-fades out (avoids a jarring snap on a <100ms restore).
-            if appState.isLoading {
+            // Let the launch animation finish while the destination loads beneath it.
+            if isShowingSplash {
+                #if os(tvOS)
+                SplashView(onPlaybackFinished: { launchIntroFinished = true })
+                    .transition(SplashView.launchTransition)
+                    .zIndex(1)
+                #else
                 SplashView()
-                    .transition(.opacity)
-                    #if os(iOS) || os(tvOS)
+                    .transition(SplashView.launchTransition)
+                    #if os(iOS)
                     // Keep the outgoing splash above the destination until its opacity reaches zero.
                     .zIndex(1)
                     #endif
+                #endif
             }
 
             // Masks the stale detail view (~1-2s) between deep-link player dismiss and the new fullScreenCover sliding in.
             if appState.isResolvingDeepLink {
-                Color.black
+                pageBackground
                     .ignoresSafeArea()
-                    .overlay {
-                        ProgressView()
-                            .tint(.white)
-                    }
                     .transition(.opacity)
                     #if os(iOS) || os(tvOS)
                     .zIndex(2)
@@ -180,9 +196,9 @@ struct AppRouter: View {
             #endif
         }
         #if os(iOS) || os(tvOS)
-        .animation(.easeInOut(duration: 0.55), value: appState.isLoading)
+        .animation(.easeInOut(duration: 0.55), value: isShowingSplash)
         #else
-        .animation(.easeOut(duration: 0.4), value: appState.isLoading)
+        .animation(.easeOut(duration: 0.4), value: isShowingSplash)
         #endif
         .animation(.easeInOut(duration: 0.2), value: appState.isResolvingDeepLink)
         .animation(.easeInOut(duration: 0.2), value: appState.isLocalNetworkDenied)
@@ -422,9 +438,10 @@ struct AppRouter: View {
             #endif
             profileCover = ProfileCoverRequest(server: server, context: .chooser)
         }
-        .onChange(of: appState.isLoading) { _, isLoading in
+        .onChange(of: isShowingSplash) { _, isShowingSplash in
             // Splash finished: fire What's-New on a release-boundary crossing. isAuthenticated lets the prefs layer tell a fresh install (don't pester) from a pre-Changelog upgrade (0.3.2 and earlier never wrote lastSeenVersion).
-            guard !isLoading else { return }
+            guard !isShowingSplash else { return }
+            LogTap.shared.note("[launch] splash dismissed")
             if ChangelogPreferences.shouldShowOnLaunch(isExistingUser: appState.isAuthenticated) {
                 showWhatsNew = true
             } else {
@@ -596,14 +613,18 @@ struct AppRouter: View {
     private func refreshWatchlistRequests(for account: WatchlistRequestAccount?) {
         watchlistRequestImport?.cancel()
         watchlistRequestImport = account.map { account in
-            Task { await dependencies.refreshWatchlistRequests(for: account) }
+            Task(priority: .utility) {
+                await AsyncSemaphore.Lane.$requestContext.withValue(.background) {
+                    await dependencies.refreshWatchlistRequests(for: account)
+                }
+            }
         }
     }
     #endif
 
     private func restoreSession() async {
         appState.isLoading = true
-        let splashStart = Date()
+        let splashStart = ContinuousClock.now
 
         // Fresh install: give the first iCloud fetch a bounded head start so a
         // synced household lands on the profile picker instead of discovery.
@@ -621,12 +642,9 @@ struct AppRouter: View {
         // with. Detached: it is a repair of the last run, not something the splash should wait on.
         Task { await sweepOrphanedLiveStreams() }
 
-        // Hold the splash for at least the minimum so the brand moment
-        // isn't reduced to a flash on a fast restore path.
-        let elapsed = Date().timeIntervalSince(splashStart)
-        let remaining = SplashView.minimumDisplayDuration - elapsed
-        if remaining > 0 {
-            try? await Task.sleep(for: .seconds(remaining))
+        let remaining = SplashView.minimumDisplayDuration - splashStart.duration(to: .now)
+        if remaining > .zero {
+            try? await Task.sleep(for: remaining)
         }
         appState.isLoading = false
 
@@ -653,7 +671,9 @@ struct AppRouter: View {
         for session in dependencies.sessionRegistry.participants where !session.isActive && !session.userID.isEmpty {
             targets.append((session.userID, session.playbackService))
         }
-        await LiveTunerLedger.shared.sweep(targets: targets)
+        await AsyncSemaphore.Lane.$requestContext.withValue(.background) {
+            await LiveTunerLedger.shared.sweep(targets: targets)
+        }
     }
 
     private func performRestore() async {

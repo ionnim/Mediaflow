@@ -13,6 +13,7 @@ struct TitleDetailPage<Title: View, Actions: View, Metadata: View, Sections: Vie
     var portraitBackdrop: URL? = nil
     var poster: URL? = nil
     var fitsWidePortraitArtwork = false
+    var expandsMobileArtwork = false
     let genres: [String]
     let certification: String?
     let synopsis: String?
@@ -56,9 +57,12 @@ struct TitleDetailPage<Title: View, Actions: View, Metadata: View, Sections: Vie
         GeometryReader { geometry in
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    hero(width: geometry.size.width, topInset: geometry.safeAreaInsets.top)
+                    hero(width: geometry.size.width, topInset: geometry.safeAreaInsets.top,
+                         viewportHeight: geometry.size.height)
                         .id(heroID)
+                    #if !os(tvOS)
                     Divider()
+                    #endif
                     VStack(alignment: .leading, spacing: 28) { sections() }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.top, portrait ? 14 : 18)
@@ -71,7 +75,7 @@ struct TitleDetailPage<Title: View, Actions: View, Metadata: View, Sections: Vie
             .scrollEdgeEffectHidden(true, for: .top)
             #endif
             #if os(tvOS)
-            .ignoresSafeArea(.container, edges: [.top, .horizontal])
+            .scrollClipDisabled()
             #else
             .ignoresSafeArea(.container, edges: .top)
             #endif
@@ -83,6 +87,9 @@ struct TitleDetailPage<Title: View, Actions: View, Metadata: View, Sections: Vie
             }
             #endif
         }
+        #if os(tvOS)
+        .ignoresSafeArea(.container, edges: .vertical)
+        #endif
         .background { pageBackground.ignoresSafeArea() }
         #if os(tvOS)
         .onChange(of: appState.profileKey) { _, _ in heroTrailer?.stop() }
@@ -95,10 +102,25 @@ struct TitleDetailPage<Title: View, Actions: View, Metadata: View, Sections: Vie
         #endif
     }
 
-    private func hero(width: CGFloat, topInset: CGFloat) -> some View {
+    private func hero(width: CGFloat, topInset: CGFloat, viewportHeight: CGFloat) -> some View {
         let alignment: HorizontalAlignment = portrait ? .center : .leading
         let columnWidth = portrait ? width - inset * 2 : min(width * 0.53, 760)
+        #if os(tvOS)
+        // Keep the actions inside the title-safe area and let the next section begin over the fade.
+        let minimumHeight = max(0, viewportHeight - 52)
+        let bottomInset: CGFloat = 88
+        #elseif os(iOS)
+        let defaultHeight = width * (portrait ? 1.42 : 0.365)
+        let hasArtwork = backdrop != nil || portraitBackdrop != nil || poster != nil
+        let artworkHeight = portrait ? width * 1.58 : MobileHeroLayout.wideArtworkHeight(
+            in: CGSize(width: width, height: viewportHeight), compactHeight: verticalSizeClass == .compact
+        )
+        let minimumHeight = expandsMobileArtwork && hasArtwork ? max(defaultHeight, artworkHeight) : defaultHeight
+        let bottomInset: CGFloat = portrait ? 21 : 26
+        #else
         let minimumHeight = width * (portrait ? 1.42 : 0.365)
+        let bottomInset: CGFloat = portrait ? 21 : 26
+        #endif
 
         return VStack(alignment: alignment, spacing: portrait ? 12 : 14) {
             title()
@@ -139,10 +161,17 @@ struct TitleDetailPage<Title: View, Actions: View, Metadata: View, Sections: Vie
         .frame(width: max(1, columnWidth), alignment: portrait ? .center : .leading)
         .padding(.horizontal, inset)
         .padding(.top, topInset + 24)
-        .padding(.bottom, portrait ? 21 : 26)
+        .padding(.bottom, bottomInset)
         .frame(maxWidth: .infinity, minHeight: minimumHeight,
                alignment: portrait ? .bottom : .bottomLeading)
-        .background { heroArtwork }
+        .background(alignment: .top) {
+            #if os(tvOS)
+            heroArtwork.frame(height: viewportHeight)
+                .ignoresSafeArea(.container, edges: .horizontal)
+            #else
+            heroArtwork
+            #endif
+        }
     }
 
     private var heroArtwork: some View {
@@ -184,6 +213,9 @@ struct TitleDetailPage<Title: View, Actions: View, Metadata: View, Sections: Vie
                 #endif
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
+            #if os(tvOS)
+            .overlay { TVHeroArtworkShade() }
+            #else
             .overlay {
                 if !portrait {
                     LinearGradient(stops: [
@@ -202,6 +234,7 @@ struct TitleDetailPage<Title: View, Actions: View, Metadata: View, Sections: Vie
                     .init(color: .black, location: 1)
                 ], startPoint: .top, endPoint: .bottom)
             }
+            #endif
         }
         .accessibilityHidden(true)
         .allowsHitTesting(false)
@@ -209,6 +242,29 @@ struct TitleDetailPage<Title: View, Actions: View, Metadata: View, Sections: Vie
 }
 
 #if os(tvOS)
+/// Keeps the Mediaflow text column readable over the same artwork on Home and in details.
+struct TVHeroArtworkShade: View {
+    var body: some View {
+        ZStack {
+            LinearGradient(stops: [
+                .init(color: .black.opacity(0.68), location: 0),
+                .init(color: .black.opacity(0.48), location: 0.26),
+                .init(color: .black.opacity(0.14), location: 0.50),
+                .init(color: .clear, location: 0.74)
+            ], startPoint: .leading, endPoint: .trailing)
+            LinearGradient(stops: [
+                .init(color: .black.opacity(0.30), location: 0),
+                .init(color: .clear, location: 0.25),
+                .init(color: .black.opacity(0.12), location: 0.56),
+                .init(color: .black.opacity(0.36), location: 0.83),
+                .init(color: .black, location: 1)
+            ], startPoint: .top, endPoint: .bottom)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
 extension EnvironmentValues {
     @Entry var tvHeroTrailerHandoff: TVHeroTrailerHandoff? = nil
 }
@@ -225,7 +281,6 @@ final class TVHeroTrailerHandoff {
 
     @ObservationIgnored private var location: Location = .carousel
     @ObservationIgnored private var bridge: UIWindow?
-    @ObservationIgnored private weak var bridgeSourceWindow: UIWindow?
     @ObservationIgnored private weak var carouselHost: TVHeroTrailerHost?
     @ObservationIgnored private weak var detailHost: TVHeroTrailerHost?
     @ObservationIgnored private let player = AVPlayer()
@@ -234,6 +289,7 @@ final class TVHeroTrailerHandoff {
     @ObservationIgnored private var status: NSKeyValueObservation?
     @ObservationIgnored private var notifications: [any NSObjectProtocol] = []
     @ObservationIgnored private var transitionTask: Task<Void, Never>?
+    @ObservationIgnored private var landingTimeout: Task<Void, Never>?
     @ObservationIgnored private var endTask: Task<Void, Never>?
     @ObservationIgnored private var finish: (() -> Void)?
     @ObservationIgnored private var canLandAt: ContinuousClock.Instant = .now
@@ -251,9 +307,10 @@ final class TVHeroTrailerHandoff {
         itemID = item.id
         self.finish = finish
 
-        let playerItem = AVPlayerItem(url: url)
+        let playerItem = HomeHeroTrailerStream.previewItem(url: url)
         originalItem = ObjectIdentifier(playerItem)
         player.isMuted = true
+        player.appliesMediaSelectionCriteriaAutomatically = false
         player.allowsExternalPlayback = false
         player.preventsDisplaySleepDuringVideoPlayback = false
         player.actionAtItemEnd = .pause
@@ -341,7 +398,6 @@ final class TVHeroTrailerHandoff {
         video.frame = canvas.convert(window.convert(source, to: bridge), from: bridge)
         video.autoresizingMask = []
         self.bridge = bridge
-        bridgeSourceWindow = window
         bridge.isHidden = false
         location = .opening
         detailIsVisible = true
@@ -354,10 +410,11 @@ final class TVHeroTrailerHandoff {
             canvas.backgroundColor = .black
             self.video.frame = canvas.bounds
         }
-        transitionTask = Task { [weak self] in
+        landingTimeout = Task { [weak self] in
             try? await Task.sleep(for: .seconds(4))
-            guard !Task.isCancelled, self?.location == .opening else { return }
-            self?.stop()
+            guard !Task.isCancelled, let self else { return }
+            self.log("handoff timed out")
+            self.stop()
         }
         return true
     }
@@ -422,6 +479,7 @@ final class TVHeroTrailerHandoff {
     }
 
     private func scheduleLanding() {
+        guard let bridge, detailTarget(in: bridge) != nil else { return }
         transitionTask?.cancel()
         location = .landing
         transitionTask = Task { [weak self] in
@@ -433,8 +491,13 @@ final class TVHeroTrailerHandoff {
     }
 
     private func landInDetail() {
-        guard let bridge, let canvas = bridge.rootViewController?.view, let window = bridgeSourceWindow,
-              let host = detailHost, host.window === window else { stop(); return }
+        guard let bridge, let canvas = bridge.rootViewController?.view else { return }
+        // The cover can replace its first artwork view while detail data arrives. Keep the
+        // playing layer in the bridge until the next host lays out within the opening deadline.
+        guard let (host, window) = detailTarget(in: bridge) else {
+            location = .opening
+            return
+        }
         let target = window.convert(host.convert(host.bounds, to: window), to: bridge)
         UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.33, delay: 0,
                        options: [.beginFromCurrentState, .curveEaseInOut]) {
@@ -442,7 +505,10 @@ final class TVHeroTrailerHandoff {
             canvas.backgroundColor = .clear
         } completion: { [weak self] _ in
             guard let self, self.bridge === bridge else { return }
-            guard let host = self.detailHost, host.window === window else { self.stop(); return }
+            guard let (host, _) = self.detailTarget(in: bridge) else {
+                self.location = .opening
+                return
+            }
             self.location = .detail
             self.mount(in: host)
             self.detachBridge()
@@ -452,6 +518,12 @@ final class TVHeroTrailerHandoff {
         }
     }
 
+    private func detailTarget(in bridge: UIWindow) -> (TVHeroTrailerHost, UIWindow)? {
+        guard let host = detailHost, let window = host.window, !host.bounds.isEmpty,
+              window.windowScene === bridge.windowScene else { return nil }
+        return (host, window)
+    }
+
     private func mount(in host: UIView) {
         if video.superview !== host { host.addSubview(video) }
         video.frame = host.bounds
@@ -459,11 +531,12 @@ final class TVHeroTrailerHandoff {
     }
 
     private func detachBridge() {
+        landingTimeout?.cancel()
+        landingTimeout = nil
         video.layer.removeAllAnimations()
         bridge?.isHidden = true
         bridge?.rootViewController = nil
         bridge = nil
-        bridgeSourceWindow = nil
     }
 
     private func updateDetailPlayback() {
@@ -612,6 +685,7 @@ struct TitleDetailActions<Primary: View, Secondary: View, Trailing: View>: View 
             FlowLayout(alignment: centered ? .center : .leading, spacing: 10) {
                 secondary()
             }
+            .environment(\.titleDetailActionGlass, .labeled)
             .padding(isExpanded ? 12 : 0)
             .background(.regularMaterial, in: .rect(cornerRadius: 18))
             .frame(height: isExpanded ? nil : 0)
@@ -627,13 +701,18 @@ struct TitleDetailActions<Primary: View, Secondary: View, Trailing: View>: View 
     }
 
     private var controls: some View {
-        HStack(spacing: 10) {
+        #if os(tvOS)
+        let spacing: CGFloat = 20
+        #else
+        let spacing: CGFloat = 10
+        #endif
+        return HStack(spacing: spacing) {
             primary()
             Button { setExpanded(!isExpanded) } label: {
                 TitleDetailCircle(symbol: isExpanded ? "minus" : "plus", diameter: TitleDetailCircle.actionDiameter)
             }
             #if os(tvOS)
-            .buttonStyle(.plain)
+            .buttonStyle(BareButtonStyle())
             #else
             #if os(iOS)
             .detailArtworkGlass()
@@ -838,6 +917,9 @@ struct TitleDetailCircle: View {
     var diameter: CGFloat = 24
     var font: Font = .body.weight(.semibold)
     var symbolColor: Color? = nil
+    #if os(tvOS)
+    var televisionDiameter: CGFloat = 58
+    #endif
 
     @Environment(\.isFocused) private var isFocused
 
@@ -845,12 +927,11 @@ struct TitleDetailCircle: View {
         Image(systemName: symbol)
             .font(font)
             #if os(tvOS)
-            .foregroundStyle(symbolColor ?? .black)
-            .frame(width: 58, height: 58)
-            .background(.white.opacity(isFocused ? 0.95 : 0.72), in: .circle)
-            .overlay { Circle().strokeBorder(.white.opacity(0.3)) }
-            .focusStroke(Circle(), isFocused: isFocused)
+            .foregroundStyle(symbolColor ?? .primary)
+            .frame(width: televisionDiameter, height: televisionDiameter)
+            .glassEffect(.titleDetailDark, in: .circle)
             .contentShape(Circle())
+            .focusResponse(.pill.flat, isFocused: isFocused)
             #else
             .foregroundStyle(symbolColor ?? .white)
             #if os(iOS)
@@ -864,6 +945,7 @@ struct TitleDetailCircle: View {
 
 extension EnvironmentValues {
     @Entry var titleDetailActionSelection: (() -> Void)? = nil
+    @Entry var titleDetailActionGlass: ArtworkGlassStyle? = nil
     @Entry var titleDetailLocalScore: Double? = nil
 }
 

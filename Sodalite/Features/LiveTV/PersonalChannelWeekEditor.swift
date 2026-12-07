@@ -200,7 +200,7 @@ struct PersonalChannelSlotEditor: View {
         }
         .mobileDarkPageBackground()
         .safeAreaInset(edge: .bottom) {
-            Button("Сохранить слот") { onSave(slot) }
+            Button { onSave(slot) } label: { Text("Сохранить слот").foregroundOnAccent() }
                 .buttonStyle(.borderedProminent)
                 .disabled(!week.accepts(slot))
                 .accessibilityIdentifier("personalChannels.slot.save")

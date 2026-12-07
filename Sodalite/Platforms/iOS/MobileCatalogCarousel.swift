@@ -3,6 +3,7 @@ import SwiftUI
 struct MobileCatalogCarousel: View {
     let items: [SeerrMedia]
     let topInset: CGFloat
+    let viewport: CGSize
     let genres: (SeerrMedia) -> [String]
     let isSaved: (SeerrMedia) -> Bool
     let canSave: (SeerrMedia) -> Bool
@@ -29,11 +30,12 @@ struct MobileCatalogCarousel: View {
         case wrapBefore, item(String), wrapAfter
     }
 
-    init(items: [SeerrMedia], topInset: CGFloat, genres: @escaping (SeerrMedia) -> [String],
+    init(items: [SeerrMedia], topInset: CGFloat, viewport: CGSize, genres: @escaping (SeerrMedia) -> [String],
          isSaved: @escaping (SeerrMedia) -> Bool, canSave: @escaping (SeerrMedia) -> Bool,
          onSelect: @escaping (SeerrMedia) -> Void, onSave: @escaping (SeerrMedia) -> Void) {
         self.items = items
         self.topInset = topInset
+        self.viewport = viewport
         self.genres = genres
         self.isSaved = isSaved
         self.canSave = canSave
@@ -75,7 +77,7 @@ struct MobileCatalogCarousel: View {
 
     var body: some View {
         let rotation = Rotation(keys: items.map(\.stableKey), activeKey: canRotate ? currentKey : nil)
-        layout.bannerBox
+        layout.bannerBox(in: viewport)
             .overlay { pagedArtwork }
             .overlay(alignment: .topLeading) {
                 Text("tab.catalog")

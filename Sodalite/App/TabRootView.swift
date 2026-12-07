@@ -46,6 +46,8 @@ struct TabRootView: View {
     @State private var rememberedProfileCount = 0
     #if os(iOS)
     var isPresentingAppCover = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var mobileProfileMenuAnchor: CGRect?
     @State private var isProfileSheetVisible = false
     @State private var pushStacks = TabPushStacks()
     static let mobileTabs: [AppTab] = [.home, .mediaLibrary, .catalog, .liveTV, .search]
@@ -201,7 +203,8 @@ struct TabRootView: View {
                     tabContent(for: tab)
                 }
             } else {
-                TopBarShell(tabs: tabsOnScreen, selectedTab: $selectedTab) { tab in
+                TopBarShell(tabs: tabsOnScreen, selectedTab: $selectedTab,
+                            isProfileOverlayPresented: televisionProfileMenu != nil || profileDestination != nil) { tab in
                     tabContent(for: tab)
                 }
             }
@@ -223,6 +226,11 @@ struct TabRootView: View {
         }
         #endif
         #if os(iOS)
+        .accessibilityHidden(mobileProfileMenuAnchor != nil)
+        .overlay { mobileProfileMenuOverlay }
+        .onChange(of: isPresentingAppCover) { _, isPresented in
+            if isPresented { mobileProfileMenuAnchor = nil }
+        }
         .sheet(isPresented: $showDownloads) {
             DownloadsView(onClose: { showDownloads = false })
                 .background { AppBackgroundView(style: appearanceTheme.background) }
@@ -301,15 +309,6 @@ struct TabRootView: View {
         // Sodalite#81: the Downloads a profile sees are its own, so the store follows every switch.
         .task(id: appState.profileKey) {
             dependencies.activateDownloads()
-            #if os(iOS) || os(tvOS)
-            if let profile = appState.profileKey {
-                let session = dependencies.sessionRegistry.active
-                _ = try? await session.preloadActivityReviews(for: profile)
-                #if os(iOS)
-                _ = try? await session.loadReviewRatings(for: profile)
-                #endif
-            }
-            #endif
         }
         .task(id: appState.requestContentReload) {
             let signal = appState.requestContentReload
@@ -378,6 +377,9 @@ struct TabRootView: View {
             }
         }
         .onChange(of: selectedTab) { _, _ in
+            #if os(iOS)
+            mobileProfileMenuAnchor = nil
+            #endif
             // The viewer moved, so the switch is over: a later tab change is theirs, not its.
             switchOrigin = nil
             // A profile forgotten on the profile tab changes no identity, so the count is re-read
@@ -385,6 +387,9 @@ struct TabRootView: View {
             refreshRememberedProfileCount()
         }
         .onChange(of: appState.profileKey) { old, new in
+            #if os(iOS)
+            mobileProfileMenuAnchor = nil
+            #endif
             if ProfileShellLayout.switchResetsSettings(
                 from: old, to: new,
                 escapesGated: dependencies.parentalGateRequiredForSessionAction()
@@ -631,10 +636,61 @@ struct TabRootView: View {
     static let profileChromeHeight = MobileTabProfileControls.diameter + 10
 
     private func profileControls() -> MobileTabProfileControls {
-        MobileTabProfileControls(
-            onOpen: openProfileDestination,
-            onSwitchUser: selectProfile
+        MobileTabProfileControls { anchor in
+            mobileProfileMenuAnchor = anchor
+        }
+    }
+
+    private var mobileProfileMenuOverlay: some View {
+        GeometryReader { geometry in
+            ZStack(alignment: .topTrailing) {
+                if let anchor = mobileProfileMenuAnchor {
+                    Color.clear
+                        .ignoresSafeArea()
+                        .contentShape(Rectangle())
+                        .onTapGesture { mobileProfileMenuAnchor = nil }
+                        .accessibilityHidden(true)
+                        .transition(.identity)
+
+                    mobileProfileMenu(at: anchor, in: geometry.frame(in: .global))
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+            .animation(reduceMotion ? .easeOut(duration: 0.16) : .smooth(duration: 0.32),
+                       value: mobileProfileMenuAnchor != nil)
+        }
+        .allowsHitTesting(mobileProfileMenuAnchor != nil)
+    }
+
+    private func mobileProfileMenu(at anchor: CGRect, in bounds: CGRect) -> some View {
+        let inset: CGFloat = 10
+        let width = min(265, max(1, bounds.width - 2 * inset))
+        let trailing = min(max(inset, bounds.maxX - anchor.maxX), max(inset, bounds.width - width - inset))
+        let top = max(inset, anchor.maxY - bounds.minY + 8)
+        let entrance: AnyTransition = reduceMotion ? .opacity : .opacity
+            .combined(with: .scale(scale: 0.92, anchor: .topTrailing))
+            .combined(with: .offset(y: -8))
+
+        // Present over the tab shell so the toolbar can update independently of the menu.
+        return MobileProfileMenu(
+            onOpen: { destination in
+                mobileProfileMenuAnchor = nil
+                openProfileDestination(destination)
+            },
+            onSwitchUser: { user in
+                mobileProfileMenuAnchor = nil
+                selectProfile(user)
+            },
+            availableHeight: max(0, bounds.height - top - inset)
         )
+        .frame(width: width)
+        .glassEffect(.regular, in: .rect(cornerRadius: 28))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("mediaflow.profile.menu.panel")
+        .accessibilityAction(.escape) { mobileProfileMenuAnchor = nil }
+        .transition(.asymmetric(insertion: entrance, removal: .identity))
+        .padding(.top, top)
+        .padding(.trailing, trailing)
     }
     #endif
 
@@ -652,7 +708,9 @@ struct TabRootView: View {
             #endif
         case .reviews:
             if let profile = dependencies.activeProfileRef() {
-                MobileReviewsFeedSheet(profile: profile)
+                let key = ProfileKey(serverID: profile.serverID, userID: profile.userID)
+                let cached = dependencies.sessionRegistry.active.cachedActivityReviews(for: key)
+                MobileReviewsFeedSheet(profile: profile, cachedReviews: cached)
             }
         case .settings, .account, .profiles, .statistics, .seerr:
             SettingsView(onClose: { profileDestination = nil }, initialMobilePage: settingsPage(for: destination))
@@ -796,14 +854,19 @@ enum MobileProfileDestination: String, Identifiable {
     var id: Self { self }
 }
 
+#if os(tvOS)
 private enum ProfileMenuSelection {
     case destination(MobileProfileDestination)
     case user(RememberedUser)
 }
+#endif
 
 struct MobileProfileMenu: View {
     let onOpen: (MobileProfileDestination) -> Void
     let onSwitchUser: (RememberedUser) -> Void
+    #if os(iOS)
+    var availableHeight: CGFloat? = nil
+    #endif
 
     @Environment(\.appState) private var appState
     @Environment(\.dependencies) private var dependencies
@@ -815,7 +878,10 @@ struct MobileProfileMenu: View {
     #else
     @ScaledMetric(relativeTo: .body) private var rowHeight = 44
     private let avatarDiameter: CGFloat = 31
-    private let profileListMaxHeight: CGFloat = 280
+    private var profileListMaxHeight: CGFloat {
+        // The header, divider and management action remain visible above and below the list.
+        min(280, max(CGFloat(rowHeight), (availableHeight ?? .infinity) - 2 * CGFloat(rowHeight) - 42))
+    }
     #endif
 
     var body: some View {
@@ -839,8 +905,6 @@ struct MobileProfileMenu: View {
         .onExitCommandIfEnabled(isExpanded) { collapseProfiles() }
         #else
         .padding(12)
-        .frame(width: 265)
-        .presentationCompactAdaptation(.popover)
         #endif
     }
 
@@ -952,8 +1016,7 @@ struct MobileProfileMenu: View {
 
 #if os(iOS)
 struct MobileTabProfileControls: View {
-    let onOpen: (MobileProfileDestination) -> Void
-    let onSwitchUser: (RememberedUser) -> Void
+    let onOpenMenu: (CGRect) -> Void
 
     private static let scale: CGFloat = 0.9
     static let diameter: CGFloat = 54 * scale
@@ -963,8 +1026,6 @@ struct MobileTabProfileControls: View {
     @Environment(\.dependencies) private var dependencies
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
-    @State private var showsMenu = false
-    @State private var pendingSelection: ProfileMenuSelection?
 
     var body: some View {
         if Self.usesToolbar {
@@ -977,77 +1038,36 @@ struct MobileTabProfileControls: View {
     }
 
     private var profileButton: some View {
-        Button {
-            if !showsMenu { pendingSelection = nil }
-            showsMenu.toggle()
-        } label: {
-            Group {
-                if let user = appState.activeUser {
-                    ProfileAvatar(
-                        name: user.name,
-                        url: dependencies.activeProfileAvatarURL(userID: user.id, tag: user.primaryImageTag),
-                        diameter: 48 * Self.scale,
-                        font: .system(size: 18 * Self.scale, weight: .semibold),
-                        fill: AnyShapeStyle(.white.opacity(0.18)),
-                        textStyle: AnyShapeStyle(.white)
-                    )
-                    .background(Color(red: 0.17, green: 0.19, blue: 0.22), in: Circle())
-                } else {
-                    Image(systemName: "person.crop.circle.fill")
-                        .font(.system(size: 38 * Self.scale))
-                        .foregroundStyle(.primary)
+        GeometryReader { geometry in
+            Button {
+                onOpenMenu(geometry.frame(in: .global))
+            } label: {
+                Group {
+                    if let user = appState.activeUser {
+                        ProfileAvatar(
+                            name: user.name,
+                            url: dependencies.activeProfileAvatarURL(userID: user.id, tag: user.primaryImageTag),
+                            diameter: 48 * Self.scale,
+                            font: .system(size: 18 * Self.scale, weight: .semibold),
+                            fill: AnyShapeStyle(.white.opacity(0.18)),
+                            textStyle: AnyShapeStyle(.white)
+                        )
+                        .background(Color(red: 0.17, green: 0.19, blue: 0.22), in: Circle())
+                    } else {
+                        Image(systemName: "person.crop.circle.fill")
+                            .font(.system(size: 38 * Self.scale))
+                            .foregroundStyle(.primary)
+                    }
                 }
+                .frame(width: Self.diameter, height: Self.diameter)
+                .glassEffect(.regular.interactive(), in: .circle)
+                .contentShape(Rectangle())
             }
-            .frame(width: Self.diameter, height: Self.diameter)
-            .glassEffect(.regular.interactive(), in: .circle)
-            .contentShape(Circle())
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text("settings.profile.title"))
+            .accessibilityIdentifier("mediaflow.profile")
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(Text("settings.profile.title"))
-        .accessibilityIdentifier("mediaflow.profile")
-        .popover(isPresented: $showsMenu, arrowEdge: .top) {
-            MobileProfileMenu(onOpen: { dismissMenu(selecting: .destination($0)) },
-                              onSwitchUser: { dismissMenu(selecting: .user($0)) })
-                .background {
-                    PopoverDismissalObserver(onDismiss: openSelection)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
-        }
-    }
-
-    private func dismissMenu(selecting selection: ProfileMenuSelection) {
-        pendingSelection = selection
-        showsMenu = false
-    }
-
-    private func openSelection() {
-        guard !showsMenu, let selection = pendingSelection else { return }
-        pendingSelection = nil
-        switch selection {
-        case .destination(let destination): onOpen(destination)
-        case .user(let user): onSwitchUser(user)
-        }
-    }
-
-    private struct PopoverDismissalObserver: UIViewControllerRepresentable {
-        let onDismiss: @MainActor () -> Void
-
-        func makeUIViewController(context: Context) -> Controller { Controller() }
-
-        func updateUIViewController(_ controller: Controller, context: Context) {
-            controller.onDismiss = onDismiss
-        }
-
-        final class Controller: UIViewController {
-            var onDismiss: (@MainActor () -> Void)?
-
-            override func viewDidDisappear(_ animated: Bool) {
-                super.viewDidDisappear(animated)
-                // SwiftUI changes the binding before UIKit finishes dismissing the popover.
-                Task { @MainActor [onDismiss] in onDismiss?() }
-            }
-        }
+        .frame(width: Self.diameter, height: Self.diameter)
     }
 }
 

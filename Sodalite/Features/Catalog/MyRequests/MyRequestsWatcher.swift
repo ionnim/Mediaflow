@@ -19,6 +19,7 @@ final class MyRequestsWatcher {
     @ObservationIgnored var scope: @MainActor () -> String? = { nil }
     @ObservationIgnored var selfSeerrID: @MainActor () -> Int? = { nil }
     @ObservationIgnored var fetchRequests: @MainActor (Int) async throws -> [SeerrRequest] = { _ in [] }
+    @ObservationIgnored var lookupLibraryMovies: @MainActor (Set<Int>) async -> [Int: JellyfinItem] = { _ in [:] }
     @ObservationIgnored var lookupMedia: @MainActor (SeerrMediaType, Int) async throws -> MyRequestsMediaLookup = { _, _ in
         MyRequestsMediaLookup(availableSeasons: [])
     }
@@ -70,35 +71,52 @@ final class MyRequestsWatcher {
         guard let requests = try? await fetchRequests(selfID), isCurrent(scope, selfID) else { return }
         let own = requests.filter { $0.requestedBy?.id == selfID }
         let snapshot = preferences.myRequestsSnapshot(scope: scope)
+        var pendingMovieIDs: [Int: Int] = [:]
+        for request in own {
+            let prior = snapshot?.entries[request.id]
+            guard request.type == .movie, request.isOpen, request.is4k != true,
+                  request.media?.status != .available, let tmdbID = request.media?.tmdbId, tmdbID > 0,
+                  prior?.mediaStatus != SeerrMediaStatus.available.rawValue, prior?.libraryMovieID == nil
+            else { continue }
+            pendingMovieIDs[request.id] = tmdbID
+        }
+        let libraryMovies = pendingMovieIDs.isEmpty ? [:] : await lookupLibraryMovies(Set(pendingMovieIDs.values))
+        guard isCurrent(scope, selfID) else { return }
+
         var observations: [MyRequestObservation] = []
         for request in own {
             let available = await availableSeasons(for: request, snapshot: snapshot)
-            observations.append(MyRequestObservation(request: request, availableSeasons: available))
+            let libraryMovie = pendingMovieIDs[request.id].flatMap { libraryMovies[$0] }
+            observations.append(MyRequestObservation(request: request, availableSeasons: available, libraryMovieID: libraryMovie?.id))
         }
         guard isCurrent(scope, selfID) else { return }
         hasOwnRequests = !own.isEmpty
 
         let result = MyRequestsDiff.apply(snapshot: snapshot, observations: observations, selfID: selfID, now: now())
-        preferences.setMyRequestsSnapshot(result.snapshot, scope: scope)
-        guard !result.events.isEmpty else { return }
+        guard !result.events.isEmpty else {
+            preferences.setMyRequestsSnapshot(result.snapshot, scope: scope)
+            return
+        }
 
         var enriched: [MyRequestEvent] = []
         for var event in result.events {
+            event.title = pendingMovieIDs[event.requestID].flatMap { libraryMovies[$0]?.name }
             if let tmdbID = event.tmdbID, let lookup = await lookup(event.mediaType, tmdbID) {
-                event.title = lookup.title
+                event.title = event.title ?? lookup.title
                 event.posterPath = lookup.posterPath
                 event.jellyfinItemID = event.jellyfinItemID ?? lookup.jellyfinItemID
             }
             enriched.append(event)
         }
         guard isCurrent(scope, selfID) else { return }
+        preferences.setMyRequestsSnapshot(result.snapshot, scope: scope)
         unseenEvents = MyRequestEvent.merging(enriched, into: preferences.unseenMyRequestEvents(scope: scope))
         preferences.setUnseenMyRequestEvents(unseenEvents, scope: scope)
         await onNewEvents(enriched)
     }
 
     private func isCurrent(_ scope: String, _ selfID: Int) -> Bool {
-        scope == self.scope() && selfID == selfSeerrID()
+        scope == self.scope() && selfID == selfSeerrID() && preferences.notifyMyRequests(scope: scope)
     }
 
     func markAllSeen() {

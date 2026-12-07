@@ -37,6 +37,7 @@ struct ContentLogoTitle<Fallback: View>: View {
     /// Sodalite#125). No default on purpose, so a new surface has to answer the question.
     let logo: ContentLogoAvailability
     var maximumLogoHeight: CGFloat?
+    var alignsLeading = false
     @ViewBuilder let fallback: () -> Fallback
 
     @Environment(\.dependencies) private var dependencies
@@ -65,10 +66,8 @@ struct ContentLogoTitle<Fallback: View>: View {
         #endif
     }
 
-    /// iPhone portrait centers the title to match the centered primary action button.
-    private var isPhonePortrait: Bool { tier == .phonePortrait }
-
-    private var centersMark: Bool { isPhonePortrait }
+    /// Detail pages center the title on a portrait iPhone to match the primary action button.
+    private var centersMark: Bool { !alignsLeading && tier == .phonePortrait }
 
     /// tvOS draws its 1920x1080 point grid at 2x on the 4K box and reports no useful `displayScale`,
     /// so it asks for the same fixed 2x LayoutMetrics.castImageWidth assumes.

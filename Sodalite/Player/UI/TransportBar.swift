@@ -687,7 +687,8 @@ struct TransportBar: View {
                 // Off for this video is the state worth saying out loud, as Subtitles pins a track.
                 persistsLabel: viewModel.upscaleToggleState == .off,
                 dropdown: [],
-                isOpen: false
+                isOpen: false,
+                isActive: viewModel.upscaleToggleState == .on
             )
         case .pipButton:
             trackButton(
@@ -704,10 +705,11 @@ struct TransportBar: View {
             trackButton(
                 label: String(localized: "player.stats", defaultValue: "Stats"),
                 icon: "info.circle",
-                isFocused: controlsFocus == .infoButton || isStatsOverlayOpen,
+                isFocused: controlsFocus == .infoButton,
                 persistsLabel: false,
                 dropdown: [],
-                isOpen: false
+                isOpen: false,
+                isActive: isStatsOverlayOpen
             )
         #if os(tvOS)
         case .detailsButton:
@@ -778,7 +780,9 @@ struct TransportBar: View {
     }
     #endif
 
-    private func trackButton(label: String, icon: String, isFocused: Bool, persistsLabel: Bool, dropdown: [DropdownItem], isOpen: Bool, countdownProgress: Double? = nil) -> some View {
+    private func trackButton(label: String, icon: String, isFocused: Bool, persistsLabel: Bool,
+                             dropdown: [DropdownItem], isOpen: Bool, isActive: Bool = false,
+                             countdownProgress: Double? = nil) -> some View {
         // 12, not 6: the menu was crammed onto its own chip (#124). The column grows upward from a
         // fixed bottom, and the tallest menu (six 84pt episode rows) tops out 712pt up at 1080p, so
         // the extra 6 comes out of 368pt of headroom.
@@ -792,6 +796,7 @@ struct TransportBar: View {
                 icon: icon,
                 showsLabel: persistsLabel || isFocused,
                 isFocused: isFocused,
+                isActive: isActive,
                 countdownProgress: countdownProgress
             )
         }

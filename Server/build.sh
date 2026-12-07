@@ -31,5 +31,20 @@ with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as archive:
     for name in ["meta.json", *metadata["assemblies"]]:
         archive.write(product / name, name)
 tmp.replace(target)
+if sys.argv[3] == "net10.0":
+    windows = target.with_name(target.stem + "-windows.zip")
+    tmp = windows.with_suffix(".tmp")
+    tools = Path(sys.argv[1]) / "tools"
+    with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for name in ["meta.json", *metadata["assemblies"]]:
+            archive.write(product / name, name)
+        archive.write(tools / "Update-Mediaflow.ps1", "Update-Mediaflow.ps1")
+        for name in ("export_tracearr_backup.py", "export_tracearr_stats.sql", "import_statistics.py",
+                     "transfer_tracearr.py", "import_enhanced.py", "transfer_enhanced_reviews.py"):
+            archive.write(tools / name, "tools/" + name)
+        archive.write(Path(sys.argv[1]) / "Mediaflow/Statistics/TracearrBitrateSchema.sql", "tools/TracearrBitrateSchema.sql")
+        archive.write(Path(sys.argv[1]) / "docs/WindowsUpgrade.md", "README.md")
+    tmp.replace(windows)
+    print(windows.resolve())
 print(target.resolve())
 PY

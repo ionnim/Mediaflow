@@ -152,4 +152,91 @@ struct ServerShapedCollectionsTests {
         #expect(sections.count == 1)
         #expect(sections[0].items.map(\.id) == ["s", "m"])
     }
+
+    @Test func movieUsesTheServerLookupWhenAvailable() async throws {
+        let http = CollectionHTTPStub(legacy: false)
+        let service = makeLookupService(http)
+
+        let collections = try await service.collectionsContainingMovie(userID: "viewer-a", itemID: "movie-a")
+
+        #expect(collections.map(\.id) == ["set-a", "set-b"])
+        #expect(http.calls == ["/Items/movie-a/Collections?UserId=viewer-a"])
+    }
+
+    @Test func legacyCollectionLookupSharesMembershipsWithinTheViewingProfile() async throws {
+        let http = CollectionHTTPStub(legacy: true)
+        let service = makeLookupService(http)
+
+        let first = try await service.collectionsContainingMovie(userID: "viewer-a", itemID: "movie-a")
+        let second = try await service.collectionsContainingMovie(userID: "viewer-a", itemID: "movie-b")
+        let otherProfile = try await service.collectionsContainingMovie(userID: "viewer-b", itemID: "movie-a")
+
+        #expect(first.map(\.id) == ["set-a", "set-b"])
+        #expect(second.map(\.id) == ["set-b"])
+        #expect(otherProfile.isEmpty)
+        let calls = http.calls
+        #expect(calls.filter { $0 == "/Users/viewer-a/Items?IncludeItemTypes=BoxSet" }.count == 1)
+        #expect(calls.contains("/Users/viewer-b/Items?IncludeItemTypes=BoxSet"))
+    }
+
+    private func makeLookupService(_ http: CollectionHTTPStub) -> JellyfinItemService {
+        let client = JellyfinClient(httpClient: http)
+        client.baseURL = URL(string: "https://jellyfin.example")
+        client.accessToken = "test-token"
+        return JellyfinItemService(client: client)
+    }
+
+    @MainActor private final class CollectionHTTPStub: HTTPClientProtocol {
+        let legacy: Bool
+        private(set) var calls: [String] = []
+
+        init(legacy: Bool) { self.legacy = legacy }
+
+        func request<T: Decodable>(
+            baseURL: URL, endpoint: APIEndpoint, headers: [String: String], responseType: T.Type
+        ) async throws -> T {
+            let query = endpoint.queryItems ?? []
+            let user = query.first { $0.name == "UserId" }?.value ?? ""
+            let types = query.first { $0.name == "IncludeItemTypes" }?.value ?? ""
+            let parent = query.first { $0.name == "ParentId" }?.value
+            let path = endpoint.path
+            let items: [[String: String]]
+
+            if path.hasSuffix("/Collections") {
+                calls.append("\(path)?UserId=\(user)")
+                guard !legacy else { throw APIError.httpError(statusCode: 404, data: nil) }
+                items = [item("set-a", "BoxSet"), item("unrelated", "Movie"), item("set-b", "BoxSet")]
+            } else {
+                calls.append("\(path)?IncludeItemTypes=\(types)")
+                switch (path, types, parent) {
+                case ("/Users/viewer-a/Items", "BoxSet", nil):
+                    items = [item("set-a", "BoxSet"), item("set-b", "BoxSet"), item("denied", "BoxSet")]
+                case ("/Users/viewer-b/Items", "BoxSet", nil):
+                    items = []
+                case ("/Users/viewer-a/Items", "Movie", "set-a"):
+                    items = [item("movie-a", "Movie"), item("movie-b", "Series")]
+                case ("/Users/viewer-a/Items", "Movie", "set-b"):
+                    items = [item("movie-a", "Movie"), item("movie-b", "Movie")]
+                default:
+                    throw APIError.httpError(statusCode: 403, data: nil)
+                }
+            }
+            let data = try JSONSerialization.data(withJSONObject: ["Items": items])
+            return try JSONDecoder().decode(T.self, from: data)
+        }
+
+        func request(baseURL: URL, endpoint: APIEndpoint, headers: [String: String]) async throws {
+            throw APIError.httpError(statusCode: 404, data: nil)
+        }
+
+        func requestData(
+            baseURL: URL, endpoint: APIEndpoint, headers: [String: String]
+        ) async throws -> (Data, HTTPURLResponse) {
+            throw APIError.httpError(statusCode: 404, data: nil)
+        }
+
+        private func item(_ id: String, _ type: String) -> [String: String] {
+            ["Id": id, "Name": id, "Type": type]
+        }
+    }
 }

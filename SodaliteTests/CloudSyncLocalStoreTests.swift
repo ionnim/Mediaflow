@@ -1,4 +1,5 @@
 import Foundation
+import enum SwiftUI.ColorScheme
 import Testing
 @testable import Mediaflow
 
@@ -216,7 +217,7 @@ struct CloudSyncLocalStoreTests {
             let appearance = container.appearancePreferences
             #expect(appearance.accentChoice == .systemBlue)
             #expect(appearance.backgroundStyle == .graphiteGlass)
-            #expect(appearance.resolvedTheme == .default)
+            #expect(appearance.resolvedTheme(for: .dark) == .default)
 
             appearance.largeCards.toggle()
             let payload = container.collectSettingsPayload(

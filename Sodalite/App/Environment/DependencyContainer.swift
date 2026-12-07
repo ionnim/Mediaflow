@@ -491,6 +491,9 @@ final class DependencyContainer {
             guard let self else { return [] }
             return try await self.seerrRequestService.myRequests(userID: userID, take: 50, skip: 0, sort: .modified).results
         }
+        watcher.lookupLibraryMovies = { [weak self] tmdbIDs in
+            await self?.lookupAvailableRequestedMovies(tmdbIDs) ?? [:]
+        }
         watcher.lookupMedia = { [weak self] type, tmdbID in
             guard let self else { return MyRequestsMediaLookup(availableSeasons: []) }
             switch type {
@@ -518,6 +521,34 @@ final class DependencyContainer {
             await MyRequestsNotifier.post(events)
             #endif
             await self?.syncAppIconBadge()
+        }
+    }
+
+    /// Seerr scans Jellyfin on its own schedule. Read a single recent page for all open movie
+    /// requests, then ask for media sources only for exact matches visible to this profile.
+    private func lookupAvailableRequestedMovies(_ tmdbIDs: Set<Int>) async -> [Int: JellyfinItem] {
+        guard let profile = activeProfileRef() else { return [:] }
+        return await AsyncSemaphore.Lane.$requestContext.withValue(.background) {
+            let recentQuery = ItemQuery(includeItemTypes: [.movie], sortBy: "DateCreated", sortOrder: "Descending",
+                                        limit: 50, enableTotalRecordCount: false, enableUserData: false,
+                                        isVirtualItem: false, fields: "ProviderIds")
+            guard let recent = try? await jellyfinLibraryService.getItems(userID: profile.userID, query: recentQuery),
+                  !Task.isCancelled, isActiveProfile(profile) else { return [:] }
+            let ids = recent.items.compactMap { item -> String? in
+                guard item.type == .movie, !item.isVirtual, let tmdbID = item.tmdbID, tmdbIDs.contains(tmdbID) else { return nil }
+                return item.id
+            }
+            guard !ids.isEmpty else { return [:] }
+
+            let mediaQuery = ItemQuery(ids: ids, includeItemTypes: [.movie], enableTotalRecordCount: false,
+                                        enableUserData: false, isVirtualItem: false, fields: "ProviderIds,MediaSources")
+            guard let matched = try? await jellyfinLibraryService.getItems(userID: profile.userID, query: mediaQuery),
+                  !Task.isCancelled, isActiveProfile(profile) else { return [:] }
+            return matched.items.reduce(into: [:]) { movies, item in
+                guard item.type == .movie, !item.isVirtual, item.mediaSources?.isEmpty == false,
+                      let tmdbID = item.tmdbID, tmdbIDs.contains(tmdbID) else { return }
+                movies[tmdbID] = item
+            }
         }
     }
 

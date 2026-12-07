@@ -10,6 +10,10 @@ options:
   # Writes LastUpgradeCheck, so Xcode stops offering its "recommended settings" upgrade, which
   # would only edit the generated project.
   xcodeVersion: "27.0"
+configs:
+  Debug: debug
+  Testing: debug
+  Release: release
 settings:
   base:
     MARKETING_VERSION: "1.1.1"
@@ -67,12 +71,22 @@ targets:
     productName: Mediaflow
     configFiles:
       Debug: SupportingFiles/Mediaflow-tvOS-Debug.xcconfig
+      Testing: SupportingFiles/Mediaflow-tvOS-Debug.xcconfig
+    postBuildScripts:
+      - &checkAppBundle
+        name: Check Mediaflow application bundle
+        script: /bin/bash "$SRCROOT/Scripts/check-app-bundle.sh" --prepare-xcode-build
+        inputFiles:
+          - $(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)
+        basedOnDependencyAnalysis: false
+        showEnvVars: false
     sources:
       - path: Sodalite
         name: Mediaflow
         excludes:
           - "Platforms/iOS/**"
           - "Platforms/macOS/**"
+          - "Branding/MediaflowSplashiPadLandscape.mp4"
       # Pure helpers the extension shares with the app (and, via @testable, with MediaflowTests).
       # Compiled here rather than added to the test target: a second JellyfinItem in the test
       # module would make every unqualified use ambiguous.
@@ -90,11 +104,22 @@ targets:
         # silently ignored (which is how remote-notification went missing for cloud sync).
       configs:
         Debug:
-          "CODE_SIGN_ENTITLEMENTS[sdk=appletvos*]": SupportingFiles/Mediaflow-tvOS-Debug.entitlements
-          "DEVELOPMENT_TEAM[sdk=appletvos*]": "$(MEDIAFLOW_TVOS_DEVELOPMENT_TEAM)"
+          <<: &localTVSigning
+            "CODE_SIGN_ENTITLEMENTS[sdk=appletvos*]": SupportingFiles/Mediaflow-tvOS-Debug.entitlements
+            "DEVELOPMENT_TEAM[sdk=appletvos*]": "$(MEDIAFLOW_TVOS_DEVELOPMENT_TEAM)"
+            "PRODUCT_BUNDLE_IDENTIFIER[sdk=appletvos*]": "$(MEDIAFLOW_TVOS_BUNDLE_IDENTIFIER)"
+            "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=appletvos*]": "$(inherited) MEDIAFLOW_TVOS_LOCAL"
           ENABLE_PREVIEWS: YES
-          "PRODUCT_BUNDLE_IDENTIFIER[sdk=appletvos*]": "$(MEDIAFLOW_TVOS_BUNDLE_IDENTIFIER)"
-          "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=appletvos*]": "$(inherited) MEDIAFLOW_TVOS_LOCAL"
+          "ENABLE_PREVIEWS[sdk=appletvos*]": NO
+          "ENABLE_DEBUG_DYLIB[sdk=appletvos*]": NO
+          "ENABLE_TESTABILITY[sdk=appletvos*]": NO
+          "SWIFT_OPTIMIZATION_LEVEL[sdk=appletvos*]": "-Osize"
+          "DEBUG_INFORMATION_FORMAT[sdk=appletvos*]": dwarf-with-dsym
+          "DEPLOYMENT_POSTPROCESSING[sdk=appletvos*]": YES
+          "STRIP_INSTALLED_PRODUCT[sdk=appletvos*]": YES
+          "STRIP_STYLE[sdk=appletvos*]": debugging
+        Testing:
+          <<: *localTVSigning
         Release:
           ENABLE_PREVIEWS: NO
           ENABLE_XOJIT_PREVIEWS: NO
@@ -110,6 +135,9 @@ targets:
     productName: Mediaflow
     configFiles:
       Debug: SupportingFiles/Mediaflow-iOS-Debug.xcconfig
+      Testing: SupportingFiles/Mediaflow-iOS-Debug.xcconfig
+    postBuildScripts:
+      - *checkAppBundle
     sources:
       - path: Sodalite
         name: Mediaflow
@@ -129,12 +157,23 @@ targets:
         INFOPLIST_KEY_UIUserInterfaceStyle: Automatic
       configs:
         Debug:
-          CODE_SIGN_ENTITLEMENTS: ""
-          CODE_SIGN_IDENTITY: Apple Development
-          DEVELOPMENT_TEAM: "$(MEDIAFLOW_IOS_DEVELOPMENT_TEAM)"
+          <<: &localIOSSigning
+            CODE_SIGN_ENTITLEMENTS: ""
+            CODE_SIGN_IDENTITY: Apple Development
+            DEVELOPMENT_TEAM: "$(MEDIAFLOW_IOS_DEVELOPMENT_TEAM)"
+            PRODUCT_BUNDLE_IDENTIFIER: com.ionnim.mediaflow
+            SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) MEDIAFLOW_IOS_LOCAL"
           ENABLE_PREVIEWS: YES
-          PRODUCT_BUNDLE_IDENTIFIER: com.ionnim.mediaflow
-          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) MEDIAFLOW_IOS_LOCAL"
+          "ENABLE_PREVIEWS[sdk=iphoneos*]": NO
+          "ENABLE_DEBUG_DYLIB[sdk=iphoneos*]": NO
+          "ENABLE_TESTABILITY[sdk=iphoneos*]": NO
+          "SWIFT_OPTIMIZATION_LEVEL[sdk=iphoneos*]": "-Osize"
+          "DEBUG_INFORMATION_FORMAT[sdk=iphoneos*]": dwarf-with-dsym
+          "DEPLOYMENT_POSTPROCESSING[sdk=iphoneos*]": YES
+          "STRIP_INSTALLED_PRODUCT[sdk=iphoneos*]": YES
+          "STRIP_STYLE[sdk=iphoneos*]": debugging
+        Testing:
+          <<: *localIOSSigning
         Release:
           ENABLE_PREVIEWS: NO
           ENABLE_XOJIT_PREVIEWS: NO
@@ -147,6 +186,8 @@ targets:
     type: application
     platform: macOS
     productName: Mediaflow
+    postBuildScripts:
+      - *checkAppBundle
     sources:
       - path: Sodalite
         name: Mediaflow
@@ -189,6 +230,7 @@ targets:
     platform: tvOS
     configFiles:
       Debug: SupportingFiles/Mediaflow-tvOS-Debug.xcconfig
+      Testing: SupportingFiles/Mediaflow-tvOS-Debug.xcconfig
     sources:
       - path: SodaliteTopShelf
         name: MediaflowTopShelf
@@ -206,16 +248,18 @@ targets:
         OTHER_LDFLAGS: -e _NSExtensionMain
         TARGETED_DEVICE_FAMILY: "3"
       configs:
-        Debug:
+        Debug: &localTopShelfSigning
           "CODE_SIGN_ENTITLEMENTS[sdk=appletvos*]": SupportingFiles/MediaflowTopShelf-tvOS-Debug.entitlements
           "DEVELOPMENT_TEAM[sdk=appletvos*]": "$(MEDIAFLOW_TVOS_DEVELOPMENT_TEAM)"
           "PRODUCT_BUNDLE_IDENTIFIER[sdk=appletvos*]": "$(MEDIAFLOW_TVOS_BUNDLE_IDENTIFIER).TopShelf"
           "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=appletvos*]": "$(inherited) MEDIAFLOW_TVOS_LOCAL"
+        Testing: *localTopShelfSigning
   MediaflowTests:
     type: bundle.unit-test
     platform: tvOS
     configFiles:
       Debug: SupportingFiles/Mediaflow-tvOS-Debug.xcconfig
+      Testing: SupportingFiles/Mediaflow-tvOS-Debug.xcconfig
     sources:
       - path: SodaliteTests
         name: MediaflowTests
@@ -227,8 +271,9 @@ targets:
         TEST_HOST: $(BUILT_PRODUCTS_DIR)/Mediaflow.app/Mediaflow
         BUNDLE_LOADER: $(TEST_HOST)
       configs:
-        Debug:
+        Debug: &localTVTestSigning
           "DEVELOPMENT_TEAM[sdk=appletvos*]": "$(MEDIAFLOW_TVOS_DEVELOPMENT_TEAM)"
+        Testing: *localTVTestSigning
     dependencies:
       - target: Mediaflow-tvOS
   MediaflowMobileTests:
@@ -242,6 +287,8 @@ targets:
       - path: SodaliteTests/LibraryChannelTests.swift
       - path: SodaliteTests/StatisticsTests.swift
       - path: SodaliteTests/WatchStatsCancelRecoveryTests.swift
+      - path: SodaliteTests/MyRequestsDiffTests.swift
+      - path: SodaliteTests/MyRequestsWatcherTests.swift
     settings:
       base:
         PRODUCT_NAME: MediaflowMobileTests
@@ -257,6 +304,7 @@ schemes:
       targets:
         Mediaflow-tvOS: all
     test:
+      config: Testing
       targets:
         - MediaflowTests
   Mediaflow-iOS:
@@ -264,6 +312,7 @@ schemes:
       targets:
         Mediaflow-iOS: all
     test:
+      config: Testing
       targets:
         - MediaflowMobileTests
   Mediaflow-macOS:

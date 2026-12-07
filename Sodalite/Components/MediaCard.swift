@@ -45,6 +45,7 @@ struct MediaCard: View {
     let serverLabel: String?
     let presentation: MediaCardPresentation
     let artworkSize: CGSize?
+    let showsContentLogo: Bool
 
     @Environment(\.dependencies) private var dependencies
     @Environment(\.appState) private var appState
@@ -79,7 +80,8 @@ struct MediaCard: View {
         showsSeriesArtwork: Bool = false,
         serverLabel: String? = nil,
         presentation: MediaCardPresentation = .standard,
-        artworkSize: CGSize? = nil
+        artworkSize: CGSize? = nil,
+        showsContentLogo: Bool = false
     ) {
         self.item = item
         self.imageURL = imageURL
@@ -90,6 +92,7 @@ struct MediaCard: View {
         self.serverLabel = serverLabel
         self.presentation = presentation
         self.artworkSize = artworkSize
+        self.showsContentLogo = showsContentLogo
     }
 
     var body: some View {
@@ -130,6 +133,9 @@ struct MediaCard: View {
         // Only cards whose artwork aspect matches their style were ever safe, which is why it showed
         // up on one row and not the rest.
         .contentShape(RoundedRectangle(cornerRadius: presentation.cornerRadius(for: style)))
+        .overlay(alignment: .bottomLeading) {
+            if showsContentLogo { contentLogo }
+        }
         .overlay(alignment: .bottom) {
             progressOverlay
         }
@@ -154,6 +160,25 @@ struct MediaCard: View {
                 isFocused: isFocused
             )
         )
+    }
+
+    @ViewBuilder
+    private var contentLogo: some View {
+        if dependencies.appearancePreferences.showContentLogos, let tag = item.imageTags?.logo,
+           let url = dependencies.jellyfinImageService.imageURL(
+               itemID: item.id, serverID: item.serverID, imageType: .logo, tag: tag,
+               maxWidth: ImageWidth.wideCard
+           ) {
+            AsyncCachedImage(url: url, trimsTransparentMargin: true, sizedContent: { image, _ in
+                image.resizable().scaledToFit()
+                    .frame(width: cardWidth * 0.52, height: cardHeight * 0.38, alignment: .bottomLeading)
+                    .shadow(color: .black.opacity(0.85), radius: 5, y: 1)
+                    .shadow(color: .white.opacity(0.20), radius: 3)
+            }, placeholder: { EmptyView() })
+            .padding(max(4, min(14, cardHeight * 0.06)))
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
     }
 
     private var itemInfo: some View {

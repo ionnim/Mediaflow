@@ -43,8 +43,8 @@ final class HTTPClient: HTTPClientProtocol, @unchecked Sendable {
         session.configuration.urlCache?.removeAllCachedResponses()
     }
 
-    /// Caps in-flight requests: unthrottled Home fan-out (60-90 reqs) trips a CDN/WAF in front of Jellyfin into tarpitting + timeout-nil rows (Sodalite#12/#14). 6 = browser-like per-host; per-client so Jellyfin/Seerr don't share a budget.
-    private let inFlightLimiter = AsyncSemaphore(limit: 6)
+    /// Jellyfin and Seerr each have six permits, with at most two occupied by background work.
+    private let inFlightLimiter = AsyncSemaphore(limit: 6, backgroundLimit: 2)
 
     /// Optional per-request transport timing, already rendered to text. Only the discovery client
     /// sets it (see `HTTPClient.discovery()`); nil keeps the delegate out of every other request.
@@ -158,8 +158,9 @@ final class HTTPClient: HTTPClientProtocol, @unchecked Sendable {
         let urlRequest = try buildRequest(baseURL: baseURL, endpoint: endpoint, headers: headers)
 
         // wait() suspends without starting the request's timeout clock; permit balanced by the defer below on every exit path.
-        try await inFlightLimiter.wait()
-        defer { inFlightLimiter.signal() }
+        let lane = try await inFlightLimiter.wait()
+        defer { inFlightLimiter.signal(lane) }
+        try Task.checkCancellation()
 
         let data: Data
         let response: URLResponse

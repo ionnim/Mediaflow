@@ -10,15 +10,34 @@ struct SeerrRequestDraftTests {
 
     // MARK: - Fixtures
 
-    private func season(_ n: Int) -> SeerrSeason {
+    private func season(_ n: Int, episodeCount: Int = 10, airDate: String? = nil) -> SeerrSeason {
         SeerrSeason(
             id: n * 100,
             seasonNumber: n,
             name: "Season \(n)",
             overview: nil,
-            episodeCount: 10,
-            airDate: nil,
+            episodeCount: episodeCount,
+            airDate: airDate,
             posterPath: nil
+        )
+    }
+
+    private func prepareReleasedSeasons(
+        _ numbers: [Int], in draft: SeerrRequestDraft, status: (Int) -> SeerrMediaStatus? = { _ in .available }
+    ) {
+        draft.prepareSeasons(numbers.map { season($0) }, preferredSeason: nil)
+        draft.applySeasonReleases(Dictionary(uniqueKeysWithValues: numbers.map { ($0, .complete) }), status: status)
+    }
+
+    private func schedule(_ dates: [String?]) -> SeerrSeasonDetail {
+        SeerrSeasonDetail(
+            id: 100, seasonNumber: 1, name: nil, overview: nil, airDate: nil,
+            episodes: dates.enumerated().map { index, date in
+                SeerrEpisode(
+                    id: index + 1, episodeNumber: index + 1, seasonNumber: 1, name: nil, overview: nil,
+                    stillPath: nil, airDate: date, voteAverage: nil, runtime: nil
+                )
+            }
         )
     }
 
@@ -138,7 +157,7 @@ struct SeerrRequestDraftTests {
 
     @Test func aSeriesWithNoSeasonPickedCannotBeSubmitted() {
         let draft = SeerrRequestDraft(mediaType: .tv, tmdbID: 42)
-        draft.seasons = [season(1), season(2)]
+        prepareReleasedSeasons([1, 2], in: draft)
         #expect(draft.canSubmit == false)
         draft.toggle(1)
         #expect(draft.canSubmit)
@@ -148,7 +167,7 @@ struct SeerrRequestDraftTests {
     /// carries exactly what was ticked, in order.
     @Test func theSeasonPayloadIsSortedAndOnlyWhatWasPicked() {
         let draft = SeerrRequestDraft(mediaType: .tv, tmdbID: 42)
-        draft.seasons = [season(1), season(2), season(3)]
+        prepareReleasedSeasons([1, 2, 3], in: draft)
         draft.toggle(3)
         draft.toggle(1)
         #expect(draft.seasonsPayload == [1, 3])
@@ -158,7 +177,7 @@ struct SeerrRequestDraftTests {
 
     @Test func selectAllCoversEverySeasonAndClearingUndoesIt() {
         let draft = SeerrRequestDraft(mediaType: .tv, tmdbID: 42)
-        draft.seasons = [season(1), season(2), season(3)]
+        prepareReleasedSeasons([1, 2, 3], in: draft)
         draft.selectAll()
         #expect(draft.allSeasonsSelected)
         #expect(draft.seasonsPayload == [1, 2, 3])
@@ -167,19 +186,17 @@ struct SeerrRequestDraftTests {
         #expect(draft.seasonsPayload == nil)
     }
 
-    /// A stale pick from a season list that has since changed must not keep the all-row ticked, or
-    /// "deselect all" would be offered for a set that is not all of anything.
-    @Test func allSelectedIgnoresSeasonsThatAreNoLongerOffered() {
+    @Test func allSelectedIsFalseWhenAnotherSeasonBecomesAvailable() {
         let draft = SeerrRequestDraft(mediaType: .tv, tmdbID: 42)
-        draft.seasons = [season(1), season(2)]
+        prepareReleasedSeasons([1, 2], in: draft)
         draft.selectAll()
-        draft.seasons = [season(1), season(2), season(3)]
+        prepareReleasedSeasons([1, 2, 3], in: draft)
         #expect(draft.allSeasonsSelected == false)
     }
 
     @Test func togglingTwiceLeavesNothingBehind() {
         let draft = SeerrRequestDraft(mediaType: .tv, tmdbID: 42)
-        draft.seasons = [season(1)]
+        prepareReleasedSeasons([1], in: draft)
         draft.toggle(1)
         draft.toggle(1)
         #expect(draft.selectedSeasons.isEmpty)
@@ -200,7 +217,7 @@ struct SeerrRequestDraftTests {
             6: .deleted,
             7: .unknown,
         ]
-        draft.seed(seasons: (1...7).map(season), status: { statuses[$0] ?? nil })
+        prepareReleasedSeasons(Array(1...7), in: draft, status: { statuses[$0] ?? nil })
         #expect(draft.selectedSeasons == [1, 6, 7])
     }
 
@@ -208,7 +225,7 @@ struct SeerrRequestDraftTests {
     /// action stays disabled instead of submitting an empty request.
     @Test func aFullyAvailableSeriesPreselectsNothing() {
         let draft = SeerrRequestDraft(mediaType: .tv, tmdbID: 42)
-        draft.seed(seasons: [season(1), season(2)], status: { _ in .available })
+        prepareReleasedSeasons([1, 2], in: draft)
         #expect(draft.selectedSeasons.isEmpty)
         #expect(draft.canSubmit == false)
     }
@@ -216,10 +233,77 @@ struct SeerrRequestDraftTests {
     /// Reopening the sheet must not wipe a selection the user has already adjusted.
     @Test func seedingIsIdempotentOnceItRan() {
         let draft = SeerrRequestDraft(mediaType: .tv, tmdbID: 42)
-        draft.seed(seasons: [season(1), season(2)], status: { _ in nil })
+        prepareReleasedSeasons([1, 2], in: draft, status: { _ in nil })
         draft.toggle(1)
-        draft.seed(seasons: [season(1), season(2)], status: { _ in nil })
+        prepareReleasedSeasons([1, 2], in: draft, status: { _ in nil })
         #expect(draft.selectedSeasons == [2])
+    }
+
+    // MARK: - Episode release schedule
+
+    @Test func theScheduleKeepsUpcomingAndPartiallyReleasedSeasonsDistinct() throws {
+        let now = try #require(ISODateParser.parse("2026-06-12T12:00:00Z"))
+        let first = try #require(ISODateParser.parse("2026-06-13T00:00:00Z"))
+        let finale = try #require(ISODateParser.parse("2026-06-20T00:00:00Z"))
+        let summary = season(1, episodeCount: 2, airDate: "2026-06-01")
+        func release(_ dates: [String?]) -> SeerrSeasonRelease {
+            .resolve(season: summary, detail: schedule(dates), now: now, timeZone: .gmt)
+        }
+
+        #expect(release(["2026-06-13", "2026-06-20"]) == .notStarted(firstEpisode: first))
+        #expect(release(["2026-06-10", "2026-06-20"]) == .airing(finale: finale))
+        #expect(release(["2026-06-10", "2026-06-12"]) == .complete)
+    }
+
+    @Test func anUnlistedFinaleAndInvalidDatesNeverClaimACompleteSeason() throws {
+        let now = try #require(ISODateParser.parse("2026-06-12T12:00:00Z"))
+        let summary = season(1, episodeCount: 3, airDate: "2026-06-01")
+        func release(_ detail: SeerrSeasonDetail?) -> SeerrSeasonRelease {
+            .resolve(season: summary, detail: detail, now: now, timeZone: .gmt)
+        }
+
+        #expect(release(schedule(["2026-06-10", "2026-06-20"])) == .airing(finale: nil))
+        #expect(release(schedule(["2026-02-31", nil])) == .unconfirmed)
+        #expect(release(nil) == .unconfirmed)
+    }
+
+    @Test func aCalendarAirDateBeginsOnTheViewersLocalDay() throws {
+        let now = try #require(ISODateParser.parse("2026-06-12T06:00:00Z"))
+        let timeZone = try #require(TimeZone(identifier: "America/Los_Angeles"))
+        let midnight = try #require(ISODateParser.parse("2026-06-12T07:00:00Z"))
+        let summary = season(1, episodeCount: 1)
+        let detail = schedule(["2026-06-12"])
+
+        let before = SeerrSeasonRelease.resolve(season: summary, detail: detail, now: now, timeZone: timeZone)
+        let onTheDay = SeerrSeasonRelease.resolve(season: summary, detail: detail, now: midnight, timeZone: timeZone)
+        #expect(before == .notStarted(firstEpisode: midnight))
+        #expect(onTheDay == .complete)
+    }
+
+    @Test func onlySeasonsWithAiredEpisodesAreSelectedAndPosted() async throws {
+        let draft = SeerrRequestDraft(mediaType: .tv, tmdbID: 42)
+        let spy = CreateSpy()
+        let releases: [Int: SeerrSeasonRelease] = [
+            1: .complete, 2: .airing(finale: .distantFuture),
+            3: .notStarted(firstEpisode: .distantFuture), 4: .unconfirmed
+        ]
+        draft.prepareSeasons((1...4).map { season($0) }, preferredSeason: 3)
+        #expect(!draft.canSubmit)
+        draft.applySeasonReleases(releases, status: { _ in nil })
+        draft.toggle(3)
+        #expect(draft.selectedSeasons.isEmpty)
+        #expect(!draft.canSubmit)
+        await #expect(throws: SeerrRequestError.noSeasonSelected) { try await draft.send(using: spy) }
+        #expect(spy.calls.isEmpty)
+
+        draft.prepareSeasons((1...4).map { season($0) }, preferredSeason: 2)
+        draft.applySeasonReleases(releases, status: { _ in nil })
+        #expect(draft.selectedSeasons == [2])
+        #expect(draft.canSubmit)
+        draft.selectAll()
+        #expect(draft.allSeasonsSelected)
+        #expect(await draft.submit(service: spy))
+        #expect(spy.calls.map(\.seasons) == [[1, 2]])
     }
 
     // MARK: - Submitting
@@ -231,7 +315,7 @@ struct SeerrRequestDraftTests {
         draft.options.profileID = 8
         draft.options.rootFolder = "/tv-4k"
         draft.options.tagIDs = [2, 1]
-        draft.seasons = [season(1), season(2)]
+        prepareReleasedSeasons([1, 2], in: draft)
         draft.toggle(2)
 
         let spy = CreateSpy()
@@ -266,6 +350,7 @@ struct SeerrRequestDraftTests {
         draft.options.setRequester(try user(permissions: permissions.rawValue))
         await draft.options.load(service: config, mediaType: .tv)
         draft.options.rootFolder = "/tv-4k"
+        prepareReleasedSeasons([1], in: draft)
         draft.toggle(1)
 
         #expect(!draft.options.canChooseRootFolder)
@@ -289,6 +374,7 @@ struct SeerrRequestDraftTests {
         draft.options.setRequester(requester)
         await draft.options.load(service: config, mediaType: .tv)
         draft.options.rootFolder = "/tv-4k"
+        prepareReleasedSeasons([1], in: draft)
         draft.toggle(1)
 
         #expect(draft.options.canChooseRootFolder)
@@ -358,7 +444,7 @@ struct SeerrRequestDraftTests {
     @Test func untouchedDefaultsLeaveTheRoutingToSeerr() async {
         let draft = SeerrRequestDraft(mediaType: .tv, tmdbID: 42, options: await resolvedOptions(defaultConfig()))
         #expect(draft.options.profileID == 7)
-        draft.seasons = [season(1)]
+        prepareReleasedSeasons([1], in: draft)
         draft.toggle(1)
         let spy = CreateSpy()
         _ = await draft.submit(service: spy)
@@ -373,7 +459,7 @@ struct SeerrRequestDraftTests {
     @Test func onlyWhatTheUserChangedIsSent() async {
         let draft = SeerrRequestDraft(mediaType: .tv, tmdbID: 42, options: await resolvedOptions(defaultConfig()))
         draft.options.profileID = 8
-        draft.seasons = [season(1)]
+        prepareReleasedSeasons([1], in: draft)
         draft.toggle(1)
         let spy = CreateSpy()
         _ = await draft.submit(service: spy)
@@ -462,7 +548,7 @@ struct SeerrRequestDraftTests {
 
     @Test func aFailedSubmitKeepsTheDraftAndSurfacesTheMessage() async {
         let draft = SeerrRequestDraft(mediaType: .tv, tmdbID: 42)
-        draft.seasons = [season(1)]
+        prepareReleasedSeasons([1], in: draft)
         draft.toggle(1)
         let spy = CreateSpy()
         spy.throwsOnCreate = SeerrRequestError.noSeasonsAvailable
@@ -478,7 +564,7 @@ struct SeerrRequestDraftTests {
 
     @Test func submitRefusesWhenNothingIsPicked() async {
         let draft = SeerrRequestDraft(mediaType: .tv, tmdbID: 42)
-        draft.seasons = [season(1)]
+        prepareReleasedSeasons([1], in: draft)
         let spy = CreateSpy()
         let ok = await draft.submit(service: spy)
         #expect(ok == false)

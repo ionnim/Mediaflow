@@ -119,8 +119,13 @@ final class SeerrRequestDraft {
     var movieReleaseDate: Date?
 
     /// The seasons on offer, specials already filtered out by the page.
-    var seasons: [SeerrSeason] = []
+    private(set) var seasons: [SeerrSeason] = []
     private(set) var selectedSeasons: Set<Int> = []
+    private(set) var preferredSeason: Int?
+    private(set) var isCheckingSeasonReleases = false
+    private(set) var seasonReleases: [Int: SeerrSeasonRelease] = [:]
+    private(set) var seasonDetails: [Int: SeerrSeasonDetail] = [:]
+    private var seasonLoads: [Int: Task<Void, Never>] = [:]
     let options: SeerrRequestOptions
 
     private(set) var isSubmitting = false
@@ -156,7 +161,7 @@ final class SeerrRequestDraft {
     private var isRequestable: Bool {
         switch mediaType {
         case .movie: movieReleaseBlock == nil
-        case .tv: !selectedSeasons.isEmpty
+        case .tv: !isCheckingSeasonReleases && !selectedSeasons.isEmpty && selectedSeasons.isSubset(of: requestableSeasons)
         case .person, .unknown: false
         }
     }
@@ -166,9 +171,18 @@ final class SeerrRequestDraft {
         return selectedSeasons.sorted()
     }
 
+    var hasRequestableSeasons: Bool { !requestableSeasons.isEmpty }
+
+    private var requestableSeasons: Set<Int> {
+        Set(seasons.compactMap { season in
+            let number = season.seasonNumber
+            guard let release = seasonReleases[number], release.requestBlock == nil else { return nil }
+            return number
+        })
+    }
+
     var allSeasonsSelected: Bool {
-        guard !seasons.isEmpty else { return false }
-        return seasons.allSatisfy { selectedSeasons.contains($0.seasonNumber) }
+        hasRequestableSeasons && selectedSeasons == requestableSeasons
     }
 
     func isSelected(_ seasonNumber: Int) -> Bool {
@@ -176,6 +190,7 @@ final class SeerrRequestDraft {
     }
 
     func toggle(_ seasonNumber: Int) {
+        guard !isCheckingSeasonReleases, requestableSeasons.contains(seasonNumber) else { return }
         if selectedSeasons.contains(seasonNumber) {
             selectedSeasons.remove(seasonNumber)
         } else {
@@ -184,26 +199,66 @@ final class SeerrRequestDraft {
     }
 
     func selectAll() {
-        selectedSeasons = Set(seasons.map(\.seasonNumber))
+        guard !isCheckingSeasonReleases else { return }
+        selectedSeasons = requestableSeasons
     }
 
     func clearSelection() {
         selectedSeasons.removeAll()
     }
 
-    /// Fills the draft the first time the sheet opens: everything the server does not already have,
-    /// and is not already fetching, starts ticked. That makes the sheet actionable on open (the old
-    /// flow left the user hunting for a way to say which seasons they meant) while the primary action
-    /// still names the count, so a wide selection is never silent.
-    func seed(seasons: [SeerrSeason], status: (Int) -> SeerrMediaStatus?) {
+    func prepareSeasons(_ seasons: [SeerrSeason], preferredSeason: Int?) {
         self.seasons = seasons
-        guard !didSeed else { return }
-        didSeed = true
-        selectedSeasons = Set(
-            seasons
-                .map(\.seasonNumber)
-                .filter { Self.isWorthRequesting(status($0)) }
-        )
+        self.preferredSeason = preferredSeason
+        seasonReleases = [:]
+        isCheckingSeasonReleases = true
+    }
+
+    func isLoadingSeasonDetail(_ number: Int) -> Bool {
+        seasonLoads[number] != nil
+    }
+
+    /// Browsing the episode strip and checking dates share a single lookup per season.
+    func loadSeasonDetail(_ number: Int, service: SeerrMediaServiceProtocol) async {
+        guard seasonDetails[number] == nil, !Task.isCancelled else { return }
+        let task = seasonLoads[number] ?? Task {
+            let detail = try? await service.tvSeasonDetail(tmdbID: tmdbID, seasonNumber: number)
+            if let detail, detail.seasonNumber == number {
+                seasonDetails[number] = detail
+            }
+            seasonLoads[number] = nil
+        }
+        if seasonLoads[number] == nil { seasonLoads[number] = task }
+        await task.value
+    }
+
+    func checkSeasonReleases(service: SeerrMediaServiceProtocol, status: (Int) -> SeerrMediaStatus?) async {
+        guard isCheckingSeasonReleases else { return }
+        await withTaskGroup(of: Void.self) { group in
+            for season in seasons {
+                group.addTask { await self.loadSeasonDetail(season.seasonNumber, service: service) }
+            }
+        }
+        guard !Task.isCancelled else { return }
+        let now = Date.now
+        let releases = seasons.reduce(into: [Int: SeerrSeasonRelease]()) { releases, season in
+            releases[season.seasonNumber] = .resolve(season: season, detail: seasonDetails[season.seasonNumber], now: now)
+        }
+        applySeasonReleases(releases, status: status)
+    }
+
+    func applySeasonReleases(_ releases: [Int: SeerrSeasonRelease], status: (Int) -> SeerrMediaStatus?) {
+        seasonReleases = releases
+        let requestable = requestableSeasons
+        if let preferredSeason {
+            selectedSeasons = requestable.contains(preferredSeason) ? [preferredSeason] : []
+        } else if !didSeed {
+            selectedSeasons = Set(requestable.filter { Self.isWorthRequesting(status($0)) })
+        } else {
+            selectedSeasons.formIntersection(requestable)
+        }
+        didSeed = didSeed || !requestable.isEmpty
+        isCheckingSeasonReleases = false
     }
 
     /// Availability and pipeline states say "not this one": present, half present, approved and on its
@@ -245,6 +300,7 @@ final class SeerrRequestDraft {
     func send(using service: SeerrRequestServiceProtocol) async throws {
         try Task.checkCancellation()
         if let movieReleaseBlock { throw movieReleaseBlock }
+        if mediaType == .tv, !isRequestable { throw SeerrRequestError.noSeasonSelected }
         _ = try await service.createRequest(
             mediaType: mediaType,
             tmdbID: tmdbID,

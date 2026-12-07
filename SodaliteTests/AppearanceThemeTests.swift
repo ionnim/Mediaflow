@@ -1,10 +1,11 @@
 import Foundation
+import enum SwiftUI.ColorScheme
 import Testing
 @testable import Mediaflow
 
 @Suite("Appearance theme")
 struct AppearanceThemeTests {
-    @Test("appearance offers the four base accents and two backgrounds")
+    @Test("legacy accent IDs and current backgrounds remain readable")
     func catalogMembership() {
         #expect(AccentPreset.allCases == [.systemBlue, .orange, .violet, .silver])
         #expect(BackgroundStyle.allCases == [.graphiteGlass, .oledBlack])
@@ -99,9 +100,20 @@ struct AppearanceThemeTests {
         defaults.set(background, forKey: "appearance.backgroundStyle")
 
         let preferences = AppearancePreferences(store: defaults)
-        #expect(preferences.resolvedTheme == ResolvedAppearanceTheme(accent: expectedAccent, background: expectedBackground))
+        #expect(preferences.resolvedTheme(for: .dark) == ResolvedAppearanceTheme(background: expectedBackground, colorScheme: .dark))
         #expect(preferences.storedAccentRawValue == expectedAccent.rawValue)
         #expect(preferences.storedBackgroundRawValue == expectedBackground.rawValue)
+    }
+
+    @Test("active accent follows the interface scheme")
+    func monochromeAccent() {
+        let light = ResolvedAppearanceTheme(background: .graphiteGlass, colorScheme: .light).palette
+        let dark = ResolvedAppearanceTheme(background: .graphiteGlass, colorScheme: .dark).palette
+
+        #expect(light.control == .black && light.navigation == .black && light.focus == .black)
+        #expect(light.foreground == .white)
+        #expect(dark.control == .white && dark.navigation == .white && dark.focus == .white)
+        #expect(dark.foreground == .black)
     }
 
     @Test("background defaults to graphite and persists")

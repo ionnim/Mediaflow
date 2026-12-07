@@ -19,6 +19,13 @@ struct SeerrHorizontalMediaRow: View {
     @Environment(\.shellPaysLeadingInset) private var shellPaysLeading
     private var metrics: LayoutMetrics { LayoutMetrics.current(hSizeClass) }
     private var leadingInset: CGFloat { metrics.rowLeading(shellPaysLeading: shellPaysLeading) }
+    private var verticalInset: CGFloat {
+        #if os(tvOS)
+        return presentation == .standard ? metrics.rowVerticalPadding : 14
+        #else
+        return presentation == .standard ? metrics.rowVerticalPadding : 2
+        #endif
+    }
     private var previewItems: ArraySlice<SeerrMedia> {
         #if os(iOS)
         items.prefix(MobileBrowse.posterPreviewLimit)
@@ -33,8 +40,7 @@ struct SeerrHorizontalMediaRow: View {
                 .padding(.leading, leadingInset)
                 .padding(.trailing, metrics.rowInset)
 
-            RowScrollView(leading: leadingInset, trailing: metrics.rowInset,
-                          vertical: presentation == .standard ? metrics.rowVerticalPadding : 2) {
+            RowScrollView(leading: leadingInset, trailing: metrics.rowInset, vertical: verticalInset) {
                 LazyHStack(spacing: metrics.itemSpacing) {
                     // stableKey not id: TMDB ids collide across movie/tv (trending mixes both); duplicate ForEach ids cause ghost cards and focus jumps.
                     ForEach(Array(previewItems.enumerated()), id: \.element.stableKey) { index, media in

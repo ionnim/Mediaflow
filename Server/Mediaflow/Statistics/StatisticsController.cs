@@ -1,4 +1,7 @@
 using System.Security.Cryptography;
+using System.Text.Json;
+using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Session;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.Sqlite;
@@ -9,9 +12,11 @@ namespace Mediaflow.Plugin.Statistics;
 
 [ApiController, Authorize, Route("Mediaflow/v1/statistics")]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
-public sealed class StatisticsController(PluginDatabase db, ViewerAccess access, StatisticsStore store, IMemoryCache cache) : ControllerBase
+public sealed partial class StatisticsController(PluginDatabase db, ViewerAccess access, StatisticsStore store, IMemoryCache cache,
+    ILibraryManager libraryManager, IUserManager userManager, ISessionManager sessionManager) : ControllerBase
 {
     private static readonly string Board = StatsSql.Read("Leaderboard");
+    private static readonly object LeaderboardBudgetLock = new();
     private const string HistoryCandidates = "SELECT DISTINCT item FROM mf_sessions WHERE last_seen >= $from AND started < $until AND ($personal IS NULL OR viewer=$personal)";
 
     [HttpGet("self/history")]
@@ -21,7 +26,8 @@ public sealed class StatisticsController(PluginDatabase db, ViewerAccess access,
     public IActionResult ServerHistory(long? from = null, long? until = null, long? before = null) => History(true, false, from, until, before);
 
     [HttpGet("admin/live"), Authorize(Policy = "RequiresElevation")]
-    public IActionResult Live() => History(true, true, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 30000, null, null);
+    public IActionResult Live(long? before = null) =>
+        History(true, true, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 30000, null, before);
 
     private IActionResult History(bool admin, bool live, long? from, long? until, long? before)
     {
@@ -30,12 +36,15 @@ public sealed class StatisticsController(PluginDatabase db, ViewerAccess access,
             var rows = Rows(c, """
                 SELECT s.id sessionId,viewer userId,s.item itemId,source,started startedUtcMs,last_seen lastObservedUtcMs,state,client,device_type platform,
                   (SELECT coalesce(sum(min(finish,$until)-max(start,$from)),0) FROM mf_intervals i
-                   WHERE i.session=s.id AND finish>$from AND start<$until AND kind='active') activeMs,
+                   WHERE i.session=s.id AND finish>$from AND start<$until AND kind='active'
+                     AND position_start IS NOT NULL AND position_end IS NOT NULL) activeMs,
                   (SELECT coalesce(sum(min(finish,$until)-max(start,$from)),0) FROM mf_intervals i
-                   WHERE i.session=s.id AND finish>$from AND start<$until AND kind='unknown') unknownMs,
+                   WHERE i.session=s.id AND finish>$from AND start<$until AND
+                     (kind='unknown' OR (kind='active' AND (position_start IS NULL OR position_end IS NULL)))) unknownMs,
                   e.position_ms positionMs,e.runtime_ms runtimeMs,e.method playbackMethod,e.source_id mediaSourceId,
                   e.bitrate advertisedBitrate,e.bitrate_source bitrateSource,e.video sourceVideoCodec,e.audio selectedAudioCodec,
-                  e.audio_index selectedAudioIndex,e.transcode_reasons transcodeReasons,reported_complete serverPlayedToCompletion
+                  e.audio_index selectedAudioIndex,e.transcode_reasons transcodeReasons,reported_complete serverPlayedToCompletion,
+                  CASE WHEN $live=1 THEN s.transport END transport
                 FROM mf_sessions s JOIN mf_visible v ON v.item=s.item
                 LEFT JOIN mf_events e ON e.id=(SELECT max(id) FROM mf_events WHERE session=s.id)
                 WHERE ($personal IS NULL OR viewer=$personal) AND last_seen >= $from AND started < $until AND s.id < $before
@@ -45,6 +54,18 @@ public sealed class StatisticsController(PluginDatabase db, ViewerAccess access,
                 ("before", before ?? long.MaxValue), ("live", live));
             var hasMore = rows.Count == 101;
             if (hasMore) rows.RemoveAt(100);
+            var devices = live ? sessionManager.Sessions.ToLookup(session => (session.Id, session.UserId, session.NowPlayingItem?.Id),
+                session => session.DeviceName) : null;
+            foreach (var row in rows)
+            {
+                row.Remove("transport", out var transport);
+                if (!live) continue;
+                var viewerId = Guid.Parse((string)row["userId"]!);
+                var itemId = Guid.Parse((string)row["itemId"]!);
+                row["userName"] = userManager.GetUserById(viewerId)?.Username;
+                row["title"] = libraryManager.GetItemById(itemId)?.Name;
+                row["deviceName"] = devices![(Convert.ToString(transport)!, viewerId, itemId)].FirstOrDefault();
+            }
             return Ok(new { rows, nextBefore = hasMore ? rows[^1]["sessionId"] : null });
         });
     }
@@ -82,20 +103,33 @@ public sealed class StatisticsController(PluginDatabase db, ViewerAccess access,
     }
 
     [HttpGet("self/leaderboard")]
-    public IActionResult Leaderboard(long? from = null, long? until = null)
+    public IActionResult Leaderboard(string period = "7d")
     {
         var user = access.Current(User);
         if (user == null) return Forbid();
-        // Limit arbitrary repeated queries. Permission filtering is always re-evaluated, including cached replies.
-        var budget = cache.GetOrCreate(("stats-rate", user.Id), e =>
+        // Only predefined windows are public. Custom cutoffs allow individual viewing events
+        // to be inferred by differencing adjacent anonymous rankings.
+        if (Request.Query.Keys.Any(key => !key.Equals("period", StringComparison.OrdinalIgnoreCase))
+            || Request.Query["period"].Count > 1 || period is not ("7d" or "30d" or "365d" or "all"))
+            return BadRequest();
+        lock (LeaderboardBudgetLock)
         {
-            e.AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(1);
-            return new int[1];
-        })!;
-        if (Interlocked.Increment(ref budget[0]) > 12) return StatusCode(429);
-        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        until ??= now - now % 60000 + 60000;
-        from ??= until - (long)TimeSpan.FromDays(7).TotalMilliseconds;
+            var budget = cache.GetOrCreate(("stats-rate", user.Id), entry =>
+            {
+                entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(1);
+                return new int[1];
+            })!;
+            if (++budget[0] > 12) return StatusCode(429);
+        }
+        var tomorrow = new DateTimeOffset(DateTime.UtcNow.Date.AddDays(1), TimeSpan.Zero);
+        var until = tomorrow.ToUnixTimeMilliseconds();
+        var from = period switch
+        {
+            "7d" => tomorrow.AddDays(-7).ToUnixTimeMilliseconds(),
+            "30d" => tomorrow.AddDays(-30).ToUnixTimeMilliseconds(),
+            "365d" => tomorrow.AddDays(-365).ToUnixTimeMilliseconds(),
+            _ => 0
+        };
         return Scoped(false, from, until, HistoryCandidates, (c, viewer, start, end, visibility) =>
         {
             var key = ("stats-board", viewer.Id, start, end, visibility);
@@ -108,7 +142,12 @@ public sealed class StatisticsController(PluginDatabase db, ViewerAccess access,
                     if (Convert.ToInt32(row["own"]) == 1) row["isYou"] = true;
                     row.Remove("own");
                 }
-                return new { fromUtcMs = start, untilUtcMs = end, coverage = "observedActiveIntervals", rows };
+                var collection = Rows(c, """
+                    SELECT min(started) firstWindowUtcMs, max(observed_until) lastCheckUtcMs,
+                        (SELECT deleted_before FROM mf_retention WHERE id=1) deletedBeforeUtcMs
+                    FROM mf_collection_windows
+                    """).Single();
+                return new { period, fromUtcMs = start, untilUtcMs = end, coverage = "observedActiveIntervals", collection, rows };
             });
             return Ok(result);
         }, allParticipants: true);
@@ -122,13 +161,15 @@ public sealed class StatisticsController(PluginDatabase db, ViewerAccess access,
 
     private IActionResult Totals(bool admin, long? from, long? until)
     {
-        return Scoped(admin, from, until, HistoryCandidates, (c, viewer, start, end, _) =>
+        return Scoped(admin, from, until, HistoryCandidates + " UNION " + DeliveryCandidates, (c, viewer, start, end, _) =>
         {
             (string, object?)[] args = [("from", start), ("until", end), ("personal", admin ? null : viewer.Id.ToString("N"))];
             const string segments = """
                 WITH segments AS (
                   SELECT max(i.start,$from) a,min(i.finish,$until) b, s.client,s.device_type,e.method,
-                         e.video,e.audio,e.bitrate,i.session,i.kind
+                         e.video,e.audio,e.bitrate,i.session,
+                         CASE WHEN i.kind='active' AND (i.position_start IS NULL OR i.position_end IS NULL)
+                              THEN 'unknown' ELSE i.kind END kind
                   FROM mf_intervals i JOIN mf_sessions s ON i.session=s.id JOIN mf_visible v ON v.item=s.item
                   JOIN mf_events e ON e.id=i.event
                   WHERE i.finish>$from AND i.start<$until AND ($personal IS NULL OR s.viewer=$personal)
@@ -143,6 +184,7 @@ public sealed class StatisticsController(PluginDatabase db, ViewerAccess access,
                       sum(b-a) FILTER(WHERE kind='active' AND bitrate IS NOT NULL) weightedAdvertisedBps,
                    max(bitrate) FILTER(WHERE kind='active') peakAdvertisedBps,NULL measuredBytes FROM segments
                 """, args).Single();
+            AddMeasuredDelivery(c, stream, start, end, admin ? null : viewer.Id.ToString("N"));
             var concurrency = Rows(c, segments + """
                 , edges AS (SELECT a at,1 delta FROM segments WHERE kind='active' UNION ALL
                             SELECT b,-1 FROM segments WHERE kind='active'),
@@ -215,21 +257,24 @@ public sealed class StatisticsController(PluginDatabase db, ViewerAccess access,
     }
 
     private IActionResult Scoped(bool admin, long? from, long? until, string candidates,
-        Func<SqliteConnection, JUser, long, long, string, IActionResult> action, bool allParticipants = false)
+        Func<SqliteConnection, JUser, long, long, string, IActionResult> action, bool allParticipants = false,
+        bool allowLongWindow = false)
     {
         _ = store;
         var viewer = access.Current(User);
         if (viewer == null || (admin && !ViewerAccess.IsAdmin(viewer))) return Forbid();
         var end = until ?? (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 1);
         var start = from ?? end - (long)TimeSpan.FromDays(7).TotalMilliseconds;
-        if (start < 0 || start >= end || end - start > (long)TimeSpan.FromDays(366).TotalMilliseconds)
+        if (start < 0 || start >= end || (!allowLongWindow && !(allParticipants && start == 0)
+            && end - start > (long)TimeSpan.FromDays(366).TotalMilliseconds))
             return BadRequest();
+        var originalPolicy = JsonSerializer.Serialize(userManager.GetUserDto(viewer).Policy);
         using var c = db.Open();
         // A temporary table is connection-local. Pooled connections must discard their previous viewer.
         c.Execute("DROP TABLE IF EXISTS temp.mf_visible; CREATE TEMP TABLE mf_visible(item TEXT PRIMARY KEY)");
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         using var query = c.Command(candidates + " ORDER BY item", ("from", start), ("until", end),
-            ("personal", admin || allParticipants ? null : viewer.Id.ToString("N")));
+            ("personal", admin || allParticipants ? null : viewer.Id.ToString("N")), ("origin", Path.GetFileName(db.DirectoryPath)));
         using (var items = query.ExecuteReader())
         {
             var batch = new List<Guid>(128);
@@ -245,12 +290,26 @@ public sealed class StatisticsController(PluginDatabase db, ViewerAccess access,
                 }
             } while (batch.Count == 128);
         }
-        return action(c, viewer, start, end, Convert.ToHexString(hash.GetHashAndReset()));
+        var result = action(c, viewer, start, end, Convert.ToHexString(hash.GetHashAndReset()));
+        var current = access.Current(User);
+        if (current == null || (admin && !ViewerAccess.IsAdmin(current))) return Forbid();
+        return JsonSerializer.Serialize(userManager.GetUserDto(current).Policy) == originalPolicy ? result : Conflict();
     }
 
-    private static List<Dictionary<string, object?>> Rows(SqliteConnection c, string sql, params (string, object?)[] args)
+    internal static List<Dictionary<string, object?>> Rows(SqliteConnection c, string sql, params (string, object?)[] args)
     {
         using var command = c.Command(sql, args);
+        return ReadRows(command);
+    }
+
+    internal static List<Dictionary<string, object?>> Rows(SqliteTransaction t, string sql, params (string, object?)[] args)
+    {
+        using var command = t.Command(sql, args);
+        return ReadRows(command);
+    }
+
+    private static List<Dictionary<string, object?>> ReadRows(SqliteCommand command)
+    {
         using var reader = command.ExecuteReader();
         var rows = new List<Dictionary<string, object?>>();
         while (reader.Read())

@@ -8,7 +8,7 @@ from pathlib import Path
 
 SERVER = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SERVER / "tools"))
-from import_enhanced import import_copy
+from import_enhanced import IncompleteReviewImport, import_copy
 
 
 class ImportReviews(unittest.TestCase):
@@ -26,7 +26,7 @@ class ImportReviews(unittest.TestCase):
         with sqlite3.connect(self.db) as db:
             db.executescript((SERVER / "Mediaflow/Reviews/reviews.sql").read_text())
         self.first = dict(UserId=self.author, Content="  Café • 映画  ", Rating=3.5, MediaType="movie",
-                          TmdbId="123", CreatedAt="2024-06-30T00:01:00+03:00", UpdatedAt="2025-07-31T23:15:03.123Z")
+                          TmdbId="123", CreatedAt="2024-06-30T00:01:00+03:00", UpdatedAt="2025-07-31T23:15:03.1234567Z")
         self.key = self.author + ":movie:123"
         self.export.write_text(json.dumps({"Reviews": {self.key: self.first}}))
 
@@ -62,6 +62,16 @@ class ImportReviews(unittest.TestCase):
             self.apply()
         with sqlite3.connect(self.db) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM mf_reviews").fetchone()[0],0)
+
+    def test_strict_import_rolls_back_when_any_title_is_unmapped(self):
+        unmapped = dict(self.first, TmdbId="456")
+        self.export.write_text(json.dumps({"Reviews": {self.key: self.first, self.author + ":movie:456": unmapped}}))
+        with self.assertRaises(IncompleteReviewImport) as failed:
+            import_copy(self.db, self.export, self.mapping, apply=True, require_complete=True)
+        self.assertEqual(failed.exception.counts["unmapped"], 1)
+        with sqlite3.connect(self.db) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM mf_reviews").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM mf_review_imports").fetchone()[0], 0)
 
 if __name__ == "__main__":
     unittest.main()

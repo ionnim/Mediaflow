@@ -3,9 +3,17 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+import re
 import sqlite3
 import uuid
+from contextlib import closing
 from pathlib import Path
+
+
+class IncompleteReviewImport(Exception):
+    def __init__(self, counts):
+        super().__init__("Some legacy reviews could not be imported without losing information.")
+        self.counts = counts
 
 
 def identifier(value):
@@ -13,7 +21,10 @@ def identifier(value):
 
 
 def timestamp(value):
-    date = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    # Jellyfin serializes up to seven fractional digits. Python 3.9 accepts six.
+    normalized = re.sub(r"\.(\d+)(?=Z$|[+-]\d{2}:\d{2}$)",
+                        lambda match: "." + match[1][:6].ljust(6, "0"), value)
+    date = dt.datetime.fromisoformat(normalized.replace("Z", "+00:00"))
     if date.tzinfo is None:
         raise ValueError("An explicit UTC offset is required on each date.")
     return int(date.timestamp() * 1000)
@@ -32,7 +43,7 @@ def load_json(path, limit):
     return json.loads(path.read_bytes(), object_pairs_hook=unique)
 
 
-def import_copy(db_path, export_path, mapping_path, apply=False):
+def import_copy(db_path, export_path, mapping_path, apply=False, require_complete=False):
     mapping = load_json(mapping_path, 32 << 20)
     server = identifier(mapping["serverId"])
     if identifier(db_path.parent.name) != server or db_path.name != "mediaflow.db" or not db_path.is_file():
@@ -48,7 +59,8 @@ def import_copy(db_path, export_path, mapping_path, apply=False):
     shared = int(audience == "shared")
     in_feed = int(shared and mapping.get("sharedFeed") is True)
     stats = dict(copied=0, duplicate=0, unmapped=0, conflict=0)
-    with sqlite3.connect(db_path) as db:
+    database_uri = db_path.resolve().as_uri() + "?mode=rw"
+    with closing(sqlite3.connect(database_uri, uri=True, timeout=15)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         for key, row in source.items():
             author = identifier(row["UserId"])
@@ -84,6 +96,8 @@ def import_copy(db_path, export_path, mapping_path, apply=False):
                 continue
             db.execute("INSERT INTO mf_review_imports VALUES (?,?,?)", (server, key, digest))
             stats["copied"] += 1
+        if require_complete and (stats["unmapped"] or stats["conflict"]):
+            raise IncompleteReviewImport(stats)
         if not apply:
             db.rollback()
     return stats

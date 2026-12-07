@@ -35,7 +35,7 @@ struct HomeView: View {
     @State private var presentedHeroTrailer: TVHeroTrailerHandoff?
 
     private enum TelevisionDestination: Identifiable {
-        case detail(JellyfinItem)
+        case detail(JellyfinItem, trailer: TVHeroTrailerHandoff?)
         case catalog(SeerrMedia)
         case play(JellyfinItem, fromBeginning: Bool)
         case filter(FilterDestination)
@@ -44,7 +44,7 @@ struct HomeView: View {
 
         var id: String {
             switch self {
-            case .detail(let item): "detail-\(item.originKey)"
+            case .detail(let item, _): "detail-\(item.originKey)"
             case .catalog(let media): "catalog-\(media.stableKey)"
             case .play(let item, let fromBeginning): "play-\(item.originKey)-\(fromBeginning)"
             case .filter(let filter): "filter-\(filter.id)"
@@ -56,7 +56,7 @@ struct HomeView: View {
 
     private var televisionDestination: Binding<TelevisionDestination?> {
         Binding {
-            if let selectedItem { return .detail(selectedItem) }
+            if let selectedItem { return .detail(selectedItem, trailer: presentedHeroTrailer) }
             if let selectedCatalogMedia { return .catalog(selectedCatalogMedia) }
             if let heroPlayItem { return .play(heroPlayItem, fromBeginning: heroPlayFromBeginning) }
             if let selectedFilter { return .filter(selectedFilter) }
@@ -78,10 +78,14 @@ struct HomeView: View {
     #endif
 
     #if os(iOS) || os(tvOS)
-    private var assistantPreparationProfile: ProfileKey? {
-        guard !showsLibrary, !homeIsHidden, scenePhase == .active,
-              viewModel?.mobileHomeOptions.contains(where: { $0.section == .assistant && $0.isEnabled }) == true else { return nil }
+    private var visibleHomeProfile: ProfileKey? {
+        guard !showsLibrary, !appState.isLoading, !homeIsHidden, scenePhase == .active else { return nil }
         return appState.profileKey
+    }
+
+    private var assistantPreparationProfile: ProfileKey? {
+        guard viewModel?.mobileHomeOptions.contains(where: { $0.section == .assistant && $0.isEnabled }) == true else { return nil }
+        return visibleHomeProfile
     }
     #endif
 
@@ -243,9 +247,9 @@ struct HomeView: View {
             #if os(tvOS)
             .detailCoverModal(item: televisionDestination, onDismiss: { watchlistDismissalCount += 1 }) { destination in
                 switch destination {
-                case .detail(let item):
+                case .detail(let item, let trailer):
                     DetailRouterView(item: item)
-                        .environment(\.tvHeroTrailerHandoff, presentedHeroTrailer)
+                        .environment(\.tvHeroTrailerHandoff, trailer)
                 case .catalog(let media):
                     CatalogDetailView(media: media, opensLibraryDetail: true)
                 case .play(let item, let fromBeginning):
@@ -323,8 +327,15 @@ struct HomeView: View {
     var body: some View {
         let lifecycle = homeNavigation
         #if os(iOS) || os(tvOS)
-        .task(id: assistantPreparationProfile) {
-            if let profile = assistantPreparationProfile { dependencies.prepareMovieAssistant(for: profile) }
+        .task(id: visibleHomeProfile, priority: .utility) { [visibleHomeProfile] in
+            guard let profile = visibleHomeProfile else { return }
+            await dependencies.sessionRegistry.active.refreshReviewsAfterShowingHome(for: profile)
+        }
+        .task(id: assistantPreparationProfile, priority: .utility) { [assistantPreparationProfile] in
+            guard !Task.isCancelled, let profile = assistantPreparationProfile else { return }
+            AsyncSemaphore.Lane.$requestContext.withValue(.background) {
+                dependencies.prepareMovieAssistant(for: profile)
+            }
         }
         #endif
         #if os(iOS) || os(tvOS)
@@ -749,16 +760,22 @@ struct HomeView: View {
     private func contentView(vm: HomeViewModel) -> some View {
         #if os(iOS)
         GeometryReader { geometry in
-            scrollingContent(vm: vm, safeTop: geometry.safeAreaInsets.top)
+            scrollingContent(vm: vm, safeTop: geometry.safeAreaInsets.top, mobileViewport: geometry.size)
                 .scrollEdgeEffectHidden(true, for: .top)
                 .ignoresSafeArea(.container, edges: .top)
+        }
+        #elseif os(tvOS)
+        GeometryReader { geometry in
+            scrollingContent(vm: vm, televisionViewportHeight: geometry.size.height
+                + geometry.safeAreaInsets.top + geometry.safeAreaInsets.bottom)
         }
         #else
         scrollingContent(vm: vm)
         #endif
     }
 
-    private func hero(_ vm: HomeViewModel) -> some View {
+    private func hero(_ vm: HomeViewModel, mobileViewport: CGSize = .zero,
+                      televisionViewportHeight: CGFloat? = nil) -> some View {
         #if os(tvOS)
         let awaitsInitialTitles = vm.heroItems.isEmpty && vm.heroLoaded == nil && vm.currentHeroSelection.mode != .off
         let canTakeOpeningFocus = focusedRowIndex.map { $0 == 0 } ?? true
@@ -783,11 +800,14 @@ struct HomeView: View {
             },
             isCovered: homeIsHidden,
             awaitsInitialTitles: awaitsInitialTitles,
-            canTakeOpeningFocus: canTakeOpeningFocus
+            canTakeOpeningFocus: canTakeOpeningFocus,
+            mobileViewport: mobileViewport,
+            televisionViewportHeight: televisionViewportHeight
         )
     }
 
-    private func scrollingContent(vm: HomeViewModel, safeTop: CGFloat = 0) -> some View {
+    private func scrollingContent(vm: HomeViewModel, safeTop: CGFloat = 0, mobileViewport: CGSize = .zero,
+                                  televisionViewportHeight: CGFloat? = nil) -> some View {
         ScrollViewReader { proxy in
             let scroll = ScrollView(.vertical, showsIndicators: false) {
                 #if os(tvOS)
@@ -800,11 +820,11 @@ struct HomeView: View {
                             .frame(height: safeTop + (profileOverlay == nil ? 0 : TabRootView.profileChromeHeight))
                             .overlay(alignment: .topTrailing) { profileOverlay.padding(.top, safeTop) }
                     } else {
-                        hero(vm)
+                        hero(vm, mobileViewport: mobileViewport)
                             .overlay(alignment: .topTrailing) { profileOverlay.padding(.top, safeTop) }
                     }
                     #else
-                    hero(vm)
+                    hero(vm, televisionViewportHeight: televisionViewportHeight)
                     #endif
                 }
                 #if os(iOS) || os(tvOS)
@@ -1152,7 +1172,8 @@ struct HomeView: View {
                     cardStyle: .landscape,
                     presentation: .artworkOnly,
                     subtitle: MobileHomeSection.recentlyWatched.subtitle,
-                    onOpenSection: open
+                    onOpenSection: open,
+                    showsContentLogos: true
                 )
             }
         case .row(.genres):

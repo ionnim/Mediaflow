@@ -11,7 +11,6 @@ struct AppearanceSettingsView: View {
 
     private var appearance: AppearancePreferences { dependencies.appearancePreferences }
     private var playback: PlaybackPreferences { dependencies.playbackPreferences }
-    private var effectiveTheme: ResolvedAppearanceTheme { appearance.resolvedTheme }
 
     var body: some View {
         content
@@ -35,7 +34,6 @@ struct AppearanceSettingsView: View {
         #if os(iOS)
         MobileSettingsForm(title: "settings.appearance.title") {
             interfaceAppearanceSection
-            Section { personalizationRows }
             cardsSection
             detailPagesSection
             spoilersSection
@@ -43,7 +41,7 @@ struct AppearanceSettingsView: View {
         }
         #elseif os(tvOS)
         TVSettingsPage(title: Text("settings.appearance.title")) {
-            TVSettingsGroup { personalizationRows }
+            TVSettingsGroup { backgroundRow }
             cardsSection
             detailPagesSection
             spoilersSection
@@ -61,7 +59,7 @@ struct AppearanceSettingsView: View {
                 .frame(maxWidth: .infinity)
 
                 header
-                VStack(spacing: 4) { personalizationRows }
+                backgroundRow
                 cardsSection
                 detailPagesSection
                 spoilersSection
@@ -73,6 +71,8 @@ struct AppearanceSettingsView: View {
     }
 
     #if os(iOS)
+    private var usesTabletPreviews: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+
     private var interfaceAppearanceSection: some View {
         Section {
             HStack(alignment: .top, spacing: 16) {
@@ -80,7 +80,7 @@ struct AppearanceSettingsView: View {
                 appearanceChoice(.dark, title: "appearance.scheme.dark", image: "AppearancePreviewDark")
             }
             .padding(.vertical, 16)
-            .frame(maxWidth: 360)
+            .frame(maxWidth: usesTabletPreviews ? 600 : 360)
             .frame(maxWidth: .infinity)
             .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
             .mobileSettingsRow()
@@ -109,7 +109,7 @@ struct AppearanceSettingsView: View {
                 Image(image)
                     .resizable()
                     .scaledToFit()
-                    .frame(height: 154)
+                    .frame(maxHeight: usesTabletPreviews ? 196 : 154)
                     .clipShape(.rect(cornerRadius: 10))
                     .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(.primary.opacity(0.10)) }
                     .accessibilityHidden(true)
@@ -155,7 +155,7 @@ struct AppearanceSettingsView: View {
 
             Text(String(
                 localized: "settings.appearance.subtitle",
-                defaultValue: "Customize cards, accent color, and background."
+                defaultValue: "Customize cards and background."
             ))
             .font(.body)
             .foregroundStyle(.secondary)
@@ -362,31 +362,8 @@ struct AppearanceSettingsView: View {
         }
     }
 
-    @ViewBuilder
-    private var personalizationRows: some View {
-        NavigationLink {
-            AccentColorPickerView()
-                .themedNavigationDestination()
-        } label: {
-            AppearanceNavigationRow(
-                icon: "paintpalette.fill",
-                title: String(localized: "appearance.accentPicker.title",
-                              defaultValue: "Accent Color"),
-                value: effectiveTheme.accent.title
-            ) {
-                Circle()
-                    .fill(effectiveTheme.palette.control.color)
-                    .frame(width: 36, height: 36)
-                    .overlay(Circle().stroke(Color.Theme.hairline, lineWidth: 1))
-            }
-        }
-        #if os(iOS)
-        .mobileSettingsRow()
-        #else
-        .buttonStyle(SettingsTileButtonStyle())
-        #endif
-
-        #if !os(iOS)
+    #if !os(iOS)
+    private var backgroundRow: some View {
         NavigationLink {
             BackgroundPickerView()
                 .themedNavigationDestination()
@@ -395,9 +372,9 @@ struct AppearanceSettingsView: View {
                 icon: "rectangle.inset.filled",
                 title: String(localized: "appearance.backgroundPicker.title",
                               defaultValue: "Background"),
-                value: effectiveTheme.background.title
+                value: appearance.backgroundStyle.title
             ) {
-                AppBackgroundView(style: effectiveTheme.background)
+                AppBackgroundView(style: appearance.backgroundStyle)
                 .frame(width: 52, height: 32)
                 .clipShape(RoundedRectangle(cornerRadius: 7))
                 .overlay {
@@ -407,10 +384,11 @@ struct AppearanceSettingsView: View {
             }
         }
         .buttonStyle(SettingsTileButtonStyle())
-        #endif
     }
+    #endif
 }
 
+#if !os(iOS)
 private struct AppearanceNavigationRow<Preview: View>: View {
     let icon: String
     let title: String
@@ -435,15 +413,12 @@ private struct AppearanceNavigationRow<Preview: View>: View {
 
             Spacer()
             preview()
-            #if !os(iOS)
             Image(systemName: "chevron.right")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
-            #endif
         }
-        #if !os(iOS)
         .padding(20)
-        #endif
         .contentShape(Rectangle())
     }
 }
+#endif

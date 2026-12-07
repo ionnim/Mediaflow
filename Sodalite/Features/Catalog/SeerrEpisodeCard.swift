@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SeerrEpisodeCard: View {
     let episode: SeerrEpisode
+    let fallbackArtwork: URL?
     let isFocused: Bool
     var isAvailable = true
 
@@ -32,6 +33,9 @@ struct SeerrEpisodeCard: View {
                 if let name = episode.name {
                     Text(verbatim: name).font(.subheadline.weight(.semibold)).lineLimit(1)
                 }
+                if let airDate = TechFacts.premiereText(episode.airDate) {
+                    Text(verbatim: airDate).font(.caption).foregroundStyle(.secondary)
+                }
                 Text(verbatim: episode.overview ?? "")
                     .font(.caption).foregroundStyle(.secondary)
                     .lineLimit(3, reservesSpace: true)
@@ -57,11 +61,11 @@ struct SeerrEpisodeCard: View {
     }
 
     private var artwork: some View {
-        let url = dependencies.seerrImageURLs.backdrop(path: episode.stillPath, size: .covering(ImageWidth.wideCard))
+        let url = dependencies.seerrImageURLs.episodeStill(path: episode.stillPath)
         return Color(white: 0.19)
             .frame(width: cardSize.width, height: cardSize.height)
             .overlay {
-                AsyncCachedImage(url: url) { image in
+                AsyncCachedImage(url: url, fallbackURL: fallbackArtwork) { image in
                     image.resizable().scaledToFill()
                         .saturation(isAvailable ? 1 : 0)
                 } placeholder: {

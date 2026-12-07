@@ -24,6 +24,17 @@ struct SeerrSettingsView: View {
     #if os(iOS) || os(tvOS)
     @State private var showEditURLs = false
     #endif
+    #if os(tvOS)
+    private enum ConnectionFocus: Hashable { case address, username, password, signIn }
+    @FocusState private var connectionFocus: ConnectionFocus?
+
+    private var initialConnectionFocus: ConnectionFocus? {
+        guard !appState.isSeerrConnected else { return nil }
+        if discoveredServer == nil { return .address }
+        if !isUsernameHidden && !usesJellyfinProfile { return .username }
+        return isPasswordHidden ? .signIn : .password
+    }
+    #endif
 
     var body: some View {
         ZStack {
@@ -165,6 +176,7 @@ struct SeerrSettingsView: View {
                         serverEntry.padding(22)
                     }
                 }
+                .focusSection()
                 if discoveredServer != nil {
                     TVSettingsGroup("settings.seerr.section.credentials") {
                         if hasJellyfinUser && acceptsJellyfinLogin {
@@ -174,8 +186,13 @@ struct SeerrSettingsView: View {
                         }
                         credentialFields.padding(22)
                     }
+                    .focusSection()
                 }
             }
+        }
+        .defaultFocus($connectionFocus, initialConnectionFocus)
+        .onChange(of: discoveredServer, initial: true) { _, _ in
+            if let initialConnectionFocus { connectionFocus = initialConnectionFocus }
         }
         #else
         ScrollView {
@@ -227,6 +244,7 @@ struct SeerrSettingsView: View {
         .textContentType(.URL)
         .verbatimTextEntry(.url)
         #if os(tvOS)
+        .focused($connectionFocus, equals: .address)
         .submitLabel(.go)
         .onSubmit {
             guard isAddressValid, !isDiscovering else { return }
@@ -385,6 +403,7 @@ struct SeerrSettingsView: View {
                 }
             }
             #if os(tvOS)
+            .focused($connectionFocus, equals: .signIn)
             .buttonStyle(.glassProminent)
             .tint(.primary)
             #else
@@ -402,6 +421,9 @@ struct SeerrSettingsView: View {
             text: $usernameText
         )
         .verbatimTextEntry()
+        #if os(tvOS)
+        .focused($connectionFocus, equals: .username)
+        #endif
         .disabled(usesJellyfinProfile)
         .opacity(usesJellyfinProfile ? 0.6 : 1.0)
     }
@@ -412,6 +434,7 @@ struct SeerrSettingsView: View {
             text: $passwordText
         )
         #if os(tvOS)
+        .focused($connectionFocus, equals: .password)
         .submitLabel(.go)
         .onSubmit {
             guard canSubmit, !isLoggingIn else { return }

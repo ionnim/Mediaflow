@@ -13,10 +13,11 @@ struct MyRequestObservation: Equatable {
     let mediaStatus: SeerrMediaStatus?
     let requestedSeasons: [Int]
     let availableSeasons: Set<Int>
+    var libraryMovieID: String? = nil
 }
 
 extension MyRequestObservation {
-    init(request: SeerrRequest, availableSeasons: Set<Int>) {
+    init(request: SeerrRequest, availableSeasons: Set<Int>, libraryMovieID: String? = nil) {
         self.init(
             requestID: request.id,
             requesterID: request.requestedBy?.id,
@@ -27,7 +28,8 @@ extension MyRequestObservation {
             requestStatus: request.status,
             mediaStatus: request.media?.status,
             requestedSeasons: (request.seasons ?? []).map(\.seasonNumber).sorted(),
-            availableSeasons: availableSeasons
+            availableSeasons: availableSeasons,
+            libraryMovieID: libraryMovieID
         )
     }
 }
@@ -45,6 +47,8 @@ struct MyRequestsSnapshot: Codable, Equatable {
         var requestStatus: Int
         var mediaStatus: Int?
         var availableSeasons: Set<Int>
+        // Keep a Jellyfin confirmation through failed lookups until the Seerr scan catches up.
+        var libraryMovieID: String? = nil
     }
 
     var baselineDate: Date

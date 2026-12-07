@@ -56,7 +56,7 @@ struct TitleWatchlistButton: View {
                 if compactIconSize != nil {
                     button.buttonStyle(.glass)
                 } else {
-                    button.buttonStyle(.plain)
+                    button.buttonStyle(BareButtonStyle())
                 }
                 #elseif os(iOS)
                 if compactIconSize != nil {
@@ -497,7 +497,7 @@ struct WatchlistView: View {
     private func cards(_ entries: [WatchlistState.Change], size: CGSize) -> some View {
         ForEach(entries) { entry in
             if let title = entry.title {
-                WatchlistCard(title: title, profile: profile, size: size, isOpening: entry.id == opening?.id,
+                WatchlistCard(title: title, profile: profile, size: size,
                               onOpen: { if opening == nil { opening = entry } },
                               onRemove: {
                                   do {
@@ -545,7 +545,6 @@ private struct WatchlistCard: View {
     let title: WatchlistTitle
     let profile: ProfileKey
     let size: CGSize
-    let isOpening: Bool
     let onOpen: () -> Void
     let onRemove: () -> Void
 
@@ -564,9 +563,6 @@ private struct WatchlistCard: View {
         FocusableCard(opensMenuOnHold: true, action: onOpen, exposesButtonSemantics: true) { isFocused in
             VStack(alignment: .leading, spacing: 4) {
                 artwork(isFocused: isFocused, libraryIsConnected: libraryIsConnected, catalogIsConnected: catalogIsConnected)
-                    .overlay {
-                        if isOpening { ProgressView().padding(10).background(.regularMaterial, in: .circle) }
-                    }
                     .accessibilityHidden(true)
                 #if os(macOS)
                 Text(verbatim: title.name).font(.caption.weight(.medium)).lineLimit(1)

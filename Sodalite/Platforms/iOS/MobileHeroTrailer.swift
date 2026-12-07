@@ -27,7 +27,9 @@ struct MobileHeroTrailer: View {
         GeometryReader { geometry in
             if let stream {
                 let size = geometry.size
-                let videoHeight = min(size.height, size.width * 9 / 16 * (fillsPortraitBanner ? 2 : 1))
+                let aspect = framing?.aspectRatio ?? MobileHeroLayout.wideArtworkAspectRatio
+                let naturalHeight = size.width / aspect
+                let videoHeight = min(size.height, naturalHeight * (fillsPortraitBanner ? 2.25 : 1))
                 let videoSize = CGSize(width: size.width, height: videoHeight)
                 let zoom = framing?.scale(toFill: videoSize) ?? TrailerFraming.baseScale
                 ZStack(alignment: .top) {
@@ -212,6 +214,7 @@ private final class TrailerMovieView: UIView {
         super.init(frame: .zero)
         isUserInteractionEnabled = false
         player.isMuted = true
+        player.appliesMediaSelectionCriteriaAutomatically = false
         player.allowsExternalPlayback = false
         player.preventsDisplaySleepDuringVideoPlayback = false
         player.actionAtItemEnd = .pause
@@ -228,7 +231,7 @@ private final class TrailerMovieView: UIView {
             }
         }
 
-        let item = AVPlayerItem(url: url)
+        let item = HomeHeroTrailerStream.previewItem(url: url)
         item.add(output)
         status = item.observe(\.status, options: [.new]) { [weak self] item, _ in
             guard item.status == .failed else { return }

@@ -125,11 +125,31 @@ extension View {
     /// two scale modifiers would multiply into a shrunken focused control mid-click.
     func focusResponse(_ response: FocusResponse, isFocused: Bool,
                        isPressed: Bool = false, pressedScale: CGFloat = 1.0) -> some View {
-        scaleEffect(isFocused ? response.scale : (isPressed ? pressedScale : 1.0))
+        modifier(FocusResponseModifier(response: response, isFocused: isFocused,
+                                       isPressed: isPressed, pressedScale: pressedScale))
+    }
+}
+
+extension EnvironmentValues {
+    /// Settings on Apple TV use scaling and the control's own fill for focus.
+    @Entry var usesFlatControlFocus = false
+}
+
+private struct FocusResponseModifier: ViewModifier {
+    let response: FocusResponse
+    let isFocused: Bool
+    let isPressed: Bool
+    let pressedScale: CGFloat
+    @Environment(\.usesFlatControlFocus) private var usesFlatControlFocus
+
+    func body(content: Content) -> some View {
+        let shadow = usesFlatControlFocus ? nil : response.shadow
+        content
+            .scaleEffect(isFocused ? response.scale : (isPressed ? pressedScale : 1.0))
             .shadow(
-                color: .black.opacity(isFocused ? (response.shadow?.opacity ?? 0) : 0),
-                radius: response.shadow?.radius ?? 0,
-                y: response.shadow?.y ?? 0
+                color: .black.opacity(isFocused ? (shadow?.opacity ?? 0) : 0),
+                radius: shadow?.radius ?? 0,
+                y: shadow?.y ?? 0
             )
             .animation(response.animation, value: isFocused)
     }

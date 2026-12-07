@@ -19,6 +19,7 @@ public sealed class ReviewsController(ReviewStore store, ViewerAccess access, IL
     IUserManager users) : ControllerBase
 {
     private readonly Dictionary<Guid, JUser?> _authors = new();
+    private readonly ReviewAuthorVisibility _enhancedVisibility = store.EnhancedVisibility;
 
     private JUser? Author(Guid id)
     {
@@ -26,11 +27,13 @@ public sealed class ReviewsController(ReviewStore store, ViewerAccess access, IL
         return author;
     }
 
-    private bool VisibleAuthor(JUser viewer, Guid id, bool shared)
+    private bool VisibleAuthor(JUser viewer, Guid id, bool shared, string source)
     {
         if (viewer.Id == id || ViewerAccess.IsAdmin(viewer)) return true;
-        return shared && Author(id) is { } author && !author.HasPermission(PermissionKind.IsHidden)
-            && !author.HasPermission(PermissionKind.IsDisabled);
+        if (!shared || Author(id) is not { } author) return false;
+        var rules = source == ReviewStore.EnhancedSource ? _enhancedVisibility : ReviewAuthorVisibility.Restricted;
+        return (!rules.HideHidden || !author.HasPermission(PermissionKind.IsHidden))
+            && (!rules.HideDisabled || !author.HasPermission(PermissionKind.IsDisabled));
     }
 
     private bool VisibleTitle(JUser viewer, Guid id) =>
@@ -53,7 +56,7 @@ public sealed class ReviewsController(ReviewStore store, ViewerAccess access, IL
             {
                 ms = row.UpdatedMs;
                 ordinal = row.Ordinal;
-                if (!VisibleAuthor(viewer, row.AuthorId, row.Shared)) continue;
+                if (!VisibleAuthor(viewer, row.AuthorId, row.Shared, row.Source)) continue;
                 reviews.Add(new { userId = row.AuthorId.ToString("N"), userName = Author(row.AuthorId)?.Username ?? "",
                     row.Content, row.Rating, row.CreatedAt, row.UpdatedAt, row.Revision, row.Source });
                 if (reviews.Count == limit)
@@ -79,7 +82,7 @@ public sealed class ReviewsController(ReviewStore store, ViewerAccess access, IL
         var totals = new Dictionary<Guid, (double Sum, int Count, double? Own)>();
         foreach (var row in store.Rated(visible))
         {
-            if (!VisibleAuthor(viewer, row.Author, row.Shared)) continue;
+            if (!VisibleAuthor(viewer, row.Author, row.Shared, row.Source)) continue;
             var old = totals.GetValueOrDefault(row.Item);
             totals[row.Item] = (old.Sum + row.Rating, old.Count + 1, row.Author == viewer.Id ? row.Rating : old.Own);
         }
@@ -144,7 +147,7 @@ public sealed class ReviewsController(ReviewStore store, ViewerAccess access, IL
             {
                 ms = row.UpdatedMs;
                 ordinal = row.Ordinal;
-                if (!visible.Contains(row.ItemId) || !VisibleAuthor(viewer, row.AuthorId, row.Shared)) continue;
+                if (!visible.Contains(row.ItemId) || !VisibleAuthor(viewer, row.AuthorId, row.Shared, row.Source)) continue;
                 var item = library.GetItemById(row.ItemId);
                 if (item is not (Movie or Series)) continue;
                 var id = row.ItemId.ToString("N");

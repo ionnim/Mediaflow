@@ -40,6 +40,7 @@ private struct StatisticsSessionView: View {
     @Environment(\.dependencies) private var dependencies
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.pageBackground) private var pageBackground
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var model: StatisticsViewModel?
     @State private var initialRange = StatisticsRange()
 
@@ -85,6 +86,7 @@ private struct StatisticsSessionView: View {
             await vm.loadSelection()
             while !Task.isCancelled, vm.role == .administrator, vm.section == .live {
                 do { try await Task.sleep(for: .seconds(15)) } catch { return }
+                guard vm.role == .administrator, vm.section == .live, !Task.isCancelled else { return }
                 await vm.loadSelection()
             }
         }
@@ -97,7 +99,7 @@ private struct StatisticsSessionView: View {
             VStack(spacing: 20) {
                 StatisticsUnavailable(title: String(localized: "settings.stats.title"), message: failure.message,
                                       symbol: "lock.shield")
-                Button("common.retry") { Task { await model.loadSelection() } }.foregroundStyle(.primary)
+                Button("stats.error.retry") { Task { await model.loadSelection() } }.foregroundStyle(.primary)
                     .accessibilityIdentifier("statistics.retry")
             }
         } else {
@@ -143,24 +145,50 @@ private struct StatisticsSessionView: View {
             }
             sectionPicker(model)
             if model.section == .history, model.observedAvailable == true { historySourcePicker(model) }
-            if [.history, .activity, .users].contains(model.section) { periodControls(model) }
+            if [.history, .activity, .users, .traffic].contains(model.section) { periodControls(model) }
+            if model.dashboardNeedsUpdate {
+                StatisticsUnavailable(title: model.section.title,
+                    message: String(localized: "stats.dashboard.updatePlugin", defaultValue:
+                        "Update the Mediaflow plugin on this Jellyfin server to load playback and imported sessions together."))
+            }
             if let failure = model.failure {
                 StatisticsPanel(title: model.section.title, symbol: "exclamationmark.triangle") {
                     StatisticsNotice(text: failure.message)
                     if failure != .futurePeriod {
-                        Button("common.retry") { Task { await model.loadSelection() } }.foregroundStyle(.primary)
+                        Button("stats.error.retry") { Task { await model.loadSelection() } }.foregroundStyle(.primary)
                     }
                 }
             }
             if model.isLoading { ProgressView().frame(maxWidth: .infinity).accessibilityIdentifier("statistics.loading") }
             if model.failure == nil || model.section == .live && model.streams != nil
-                || model.section == .history && model.observedAvailable == true {
+                || model.section == .history && model.observedAvailable == true
+                || model.section == .users && model.usersDashboard != nil
+                || model.section == .traffic && model.trafficDashboard != nil {
                 sectionContent(model)
             }
         }
     }
 
-    private func sectionPicker(_ model: StatisticsViewModel) -> some View {
+    @ViewBuilder private func sectionPicker(_ model: StatisticsViewModel) -> some View {
+        #if os(iOS)
+        if sizeClass == .compact {
+            @Bindable var model = model
+            Picker("stats.server.section", selection: $model.section) {
+                ForEach(StatisticsSection.allCases) { section in
+                    Text(section.title).tag(section)
+                }
+            }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("statistics.section.menu")
+        } else {
+            sectionTabs(model)
+        }
+        #else
+        sectionTabs(model)
+        #endif
+    }
+
+    private func sectionTabs(_ model: StatisticsViewModel) -> some View {
         @Bindable var model = model
         return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 10) {
@@ -189,10 +217,9 @@ private struct StatisticsSessionView: View {
 
     private func periodControls(_ model: StatisticsViewModel) -> some View {
         @Bindable var model = model
-        let isObserved = model.section == .history && model.observedAvailable == true && model.historySource == .observed
         return VStack(alignment: .leading, spacing: 12) {
             StatisticsPeriodPicker(range: $model.range)
-            if !isObserved, model.section != .history || model.report != nil {
+            if model.report != nil, [.history, .activity, .users].contains(model.section) {
                 StatisticsNotice(text: String(localized: "stats.period.serverClock", defaultValue:
                     "Dates and hours use Playback Reporting's server clock. Its time zone is not provided. Periods select sessions by their recorded start date."))
             }
@@ -202,16 +229,25 @@ private struct StatisticsSessionView: View {
     @ViewBuilder
     private func sectionContent(_ model: StatisticsViewModel) -> some View {
         switch model.section {
-        case .live: StatisticsLiveView(streams: model.streams, updatedAt: model.updatedAt, stale: model.failure != nil)
+        case .live: StatisticsLiveView(model: model)
         case .history:
             if model.observedAvailable == true, model.historySource == .observed {
                 StatisticsObservedHistoryView(model: model, personal: false)
             } else {
                 StatisticsHistoryView(model: model)
             }
-        case .activity: StatisticsActivityView(report: model.report)
+        case .activity:
+            if let activity = model.activityDashboard { StatisticsDashboardActivityView(page: activity) }
+            else { StatisticsActivityView(report: model.report) }
         case .users: StatisticsUsersView(model: model)
-        case .traffic: StatisticsTrafficView(streams: model.streams)
+        case .traffic:
+            if let traffic = model.trafficDashboard {
+                StatisticsDashboardTrafficView(page: traffic, isLoading: model.isLoading, userName: model.userName) {
+                    Task { await model.loadMoreTrafficUsers() }
+                }
+            } else if !model.isLoading {
+                StatisticsTrafficView(streams: model.streams)
+            }
         case .downloads: StatisticsDownloadsView(model: model)
         case .library: StatisticsLibraryView(snapshot: model.library)
         case .personal: EmptyView()

@@ -9,7 +9,6 @@ struct RecordingsView: View {
     @Environment(\.serverSession) private var serverSessionOverride
     @Environment(\.liveTVPolicy) private var liveTVPolicy
     let model: RecordingsViewModel
-    let tint: Color
 
     @State private var playerItem: JellyfinItem?
     @State private var isPlayerPresented = false
@@ -45,14 +44,17 @@ struct RecordingsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: hSizeClass == .compact ? 28 : 40) {
+            LazyVStack(alignment: .leading, spacing: hSizeClass == .compact ? 28 : 36) {
                 recordingsSection
                 scheduledSection
                 seriesSection
             }
-            .padding(.horizontal, hSizeClass == .compact ? metrics.gridInset : 80)
-            .padding(.vertical, hSizeClass == .compact ? 24 : 40)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, metrics.rowInset)
+            .padding(.vertical, 16)
         }
+        .scrollIndicators(.hidden)
+        .themedRootBackground()
         .drivesShellBar()
         .task { await model.load() }
         .overlay {
@@ -102,67 +104,87 @@ struct RecordingsView: View {
 
     // MARK: - Recordings
 
-    @ViewBuilder
     private var recordingsSection: some View {
-        Text("livetv.recordings.title").font(.title2).bold()
-        if model.recordings.isEmpty && !model.isLoading {
-            Text("livetv.recordings.empty").foregroundStyle(.secondary)
-        } else {
-            LazyVGrid(columns: recordingColumns,
-                      alignment: .leading, spacing: hSizeClass == .compact ? metrics.gridSpacing : 32) {
-                ForEach(model.recordings) { item in
-                    RecordingCard(
-                        item: item,
-                        imageURL: imageService.imageURL(
-                            itemID: item.id, serverID: item.serverID, imageType: .primary,
-                            tag: item.imageTags?.primary, maxWidth: ImageWidth.wideCard),
-                        isInProgress: model.isInProgress(item),
-                        tint: tint,
-                        onPlay: {
-                            playerItem = item
-                            isPlayerPresented = true
-                        },
-                        onDelete: canDelete(item) ? { recordingToDelete = item } : nil
-                    )
+        VStack(alignment: .leading, spacing: 12) {
+            MediaRowHeading(title: Text("livetv.recordings.title"))
+            if model.recordings.isEmpty {
+                if model.isLoading {
+                    #if os(iOS)
+                    MobileLoadingGrid(style: .landscape, columns: recordingColumns)
+                    #else
+                    ProgressView().frame(maxWidth: .infinity, minHeight: 140)
+                    #endif
+                } else {
+                    emptyRow("livetv.recordings.empty", symbol: "record.circle")
                 }
+            } else {
+                LazyVGrid(columns: recordingColumns, alignment: .leading, spacing: metrics.gridSpacing) {
+                    ForEach(model.recordings) { item in
+                        RecordingCard(
+                            item: item,
+                            imageURL: imageService.backdropURL(for: item, maxWidth: ImageWidth.wideCard),
+                            fallbackURL: imageService.imageURL(itemID: item.id, serverID: item.serverID,
+                                tag: item.imageTags?.primary, maxWidth: ImageWidth.wideCard),
+                            isInProgress: model.isInProgress(item),
+                            onPlay: {
+                                playerItem = item
+                                isPlayerPresented = true
+                            },
+                            onDelete: canDelete(item) ? { recordingToDelete = item } : nil
+                        )
+                    }
+                }
+                .focusSectionCompat()
             }
         }
     }
 
     // MARK: - Scheduled
 
-    @ViewBuilder
     private var scheduledSection: some View {
-        Text("livetv.recordings.scheduled").font(.title2).bold()
-        if model.timers.isEmpty && !model.isLoading {
-            Text("livetv.recordings.scheduledEmpty").foregroundStyle(.secondary)
-        } else {
-            ForEach(model.timers) { timer in
-                TimerRow(
-                    title: timer.name ?? "",
-                    subtitle: timerSubtitle(timer),
-                    isSeries: timer.seriesTimerId != nil,
-                    tint: tint,
-                    onCancel: canManageLiveTv ? { Task { await model.cancelTimer(timer) } } : nil
-                )
+        VStack(alignment: .leading, spacing: 10) {
+            MediaRowHeading(title: Text("livetv.recordings.scheduled"))
+            if model.timers.isEmpty && !model.isLoading {
+                emptyRow("livetv.recordings.scheduledEmpty", symbol: "calendar")
+            } else {
+                ForEach(model.timers) { timer in
+                    TimerRow(
+                        title: timer.name ?? "",
+                        subtitle: timerSubtitle(timer),
+                        isSeries: timer.seriesTimerId != nil,
+                        onCancel: canManageLiveTv ? { Task { await model.cancelTimer(timer) } } : nil
+                    )
+                }
             }
         }
+        .focusSectionCompat()
     }
 
     @ViewBuilder
     private var seriesSection: some View {
         if !model.seriesTimers.isEmpty {
-            Text("livetv.recordings.seriesTimers").font(.title2).bold()
-            ForEach(model.seriesTimers) { timer in
-                TimerRow(
-                    title: timer.name ?? "",
-                    subtitle: timer.channelName,
-                    isSeries: true,
-                    tint: tint,
-                    onCancel: canManageLiveTv ? { Task { await model.cancelSeriesTimer(timer) } } : nil
-                )
+            VStack(alignment: .leading, spacing: 10) {
+                MediaRowHeading(title: Text("livetv.recordings.seriesTimers"))
+                ForEach(model.seriesTimers) { timer in
+                    TimerRow(
+                        title: timer.name ?? "",
+                        subtitle: timer.channelName,
+                        isSeries: true,
+                        onCancel: canManageLiveTv ? { Task { await model.cancelSeriesTimer(timer) } } : nil
+                    )
+                }
             }
+            .focusSectionCompat()
         }
+    }
+
+    private func emptyRow(_ title: LocalizedStringKey, symbol: String) -> some View {
+        Label(title, systemImage: symbol)
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.Theme.restFillFaint, in: .rect(cornerRadius: ArtworkCorner.radius))
     }
 
     private func timerSubtitle(_ timer: LiveTvTimer) -> String? {
@@ -180,21 +202,12 @@ struct RecordingsView: View {
 private struct RecordingCard: View {
     let item: JellyfinItem
     let imageURL: URL?
+    let fallbackURL: URL?
     /// Server-confirmed via IsInProgress (see RecordingsViewModel.inProgressIDs); item.status stays empty on modern Jellyfin recordings.
     let isInProgress: Bool
-    let tint: Color
     let onPlay: () -> Void
     /// nil when this profile may not delete it: no trash chip at all.
     let onDelete: (() -> Void)?
-
-    @Environment(\.horizontalSizeClass) private var hSizeClass
-    @FocusState private var focused: Bool
-    @FocusState private var deleteFocused: Bool
-
-    /// tvOS keeps the 180pt backdrop; compact uses the phone landscape height so tiles aren't oversized.
-    private var imageHeight: CGFloat {
-        hSizeClass == .compact ? LayoutMetrics.current(hSizeClass).landscapeSize.height : 180
-    }
 
     /// "1h 32m" runtime; JellyfinItem has no display-ready date (premiereDate is a raw string), so runtime stands in.
     private var runtimeLabel: String? {
@@ -203,56 +216,35 @@ private struct RecordingCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ZStack(alignment: .topLeading) {
-                AsyncCachedImage(url: imageURL) { image in
-                    image.resizable().aspectRatio(contentMode: .fill)
-                } placeholder: {
-                    Rectangle().fill(Color.Theme.restFill)
-                }
-                .frame(height: imageHeight)
-                .clipShape(RoundedRectangle(cornerRadius: 10))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10)
-                        #if os(tvOS)
-                        .strokeBorder(focused ? FocusStroke.style : AnyShapeStyle(Color.Theme.hairline),
-                                      lineWidth: focused ? FocusStroke.width : 1)
-                        #else
-                        .strokeBorder(focused ? tint : Color.Theme.hairline,
-                                      lineWidth: focused ? 4 : 1)
-                        #endif
-                )
-                if isInProgress {
-                    Label("livetv.recordings.inProgress", systemImage: "record.circle")
-                        .font(.caption.bold())
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Capsule().fill(Color.Theme.recording.opacity(0.85)))
-                        .padding(8)
+        VStack(alignment: .leading, spacing: 6) {
+            FocusableCard(action: onPlay) { focused in
+                VStack(alignment: .leading, spacing: 8) {
+                    LiveTVArtwork(imageURL: imageURL, fallbackURL: fallbackURL,
+                                  symbol: "record.circle", isFocused: focused)
+                        .overlay(alignment: .topLeading) {
+                            if isInProgress {
+                                Label("livetv.recordings.inProgress", systemImage: "record.circle")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 8).padding(.vertical, 4)
+                                    .background(Color.Theme.recording, in: .capsule)
+                                    .padding(6)
+                            }
+                        }
+                    Text(item.name).font(.headline).lineLimit(2)
                 }
             }
-            .focusResponse(.card.flat, isFocused: focused)
-            .focusableSurface()
-            .focused($focused)
-            .stableTap(isFocused: focused) { onPlay() }
-
-            Text(item.name).font(.headline).lineLimit(1)
             HStack {
-                if let runtimeLabel {
-                    Text(runtimeLabel)
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
+                Text(runtimeLabel ?? "").font(.caption).foregroundStyle(.secondary)
+                Spacer(minLength: 0)
                 if let onDelete {
-                    Image(systemName: "trash")
-                        .font(.caption)
-                        .foregroundStyle(deleteFocused ? Color.black : .secondary)
-                        .padding(8)
-                        .background(Circle().fill(deleteFocused ? AnyShapeStyle(tint) : AnyShapeStyle(Color.clear)))
-                        .focusableSurface()
-                        .focused($deleteFocused)
-                        .stableTap(isFocused: deleteFocused) { onDelete() }
+                    Button(role: .destructive, action: onDelete) {
+                        Image(systemName: "trash").font(.caption).padding(5)
+                    }
+                    .buttonStyle(.glass)
+                    .buttonBorderShape(.circle)
+                    .tint(.primary)
+                    .accessibilityLabel(Text("livetv.recordings.delete"))
                 }
             }
         }
@@ -263,7 +255,6 @@ private struct TimerRow: View {
     let title: String
     let subtitle: String?
     let isSeries: Bool
-    let tint: Color
     /// nil without Live TV management rights: the row stays (and stays focusable, so the list scrolls)
     /// but offers no cancel.
     let onCancel: (() -> Void)?
@@ -284,15 +275,16 @@ private struct TimerRow: View {
             if onCancel != nil {
                 Text("livetv.recordings.cancelTimer")
                     .font(.caption.bold())
-                    .foregroundStyle(focused ? Color.black : .white)
+                    .foregroundStyle(.primary)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
-                    .background(Capsule().fill(focused ? AnyShapeStyle(tint) : AnyShapeStyle(Color.Theme.restFillStrong)))
+                    .background(Color.Theme.restFillStrong, in: .capsule)
             }
         }
         .padding(.vertical, 12)
         .padding(.horizontal, 20)
-        .background(RoundedRectangle(cornerRadius: 10).fill(focused ? Color.Theme.focusFill : Color.Theme.restFillFaint))
+        .background(focused ? Color.Theme.focusFill : Color.Theme.restFillFaint, in: .rect(cornerRadius: ArtworkCorner.radius))
+        .focusStroke(cornerRadius: ArtworkCorner.radius, isFocused: focused)
         .focusableSurface()
         .focused($focused)
         .stableTap(isFocused: focused) { onCancel?() }

@@ -10,6 +10,10 @@ struct CatalogDetailView: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.horizontalSizeClass) private var hSizeClass
     @Environment(\.verticalSizeClass) private var vSizeClass
+    #if os(tvOS)
+    @Environment(\.returnToCatalogTab) private var returnToCatalogTab
+    @State private var episodeRowPosition = ScrollPosition()
+    #endif
 
     @State private var movieDetail: SeerrMovieDetail?
     @State private var tvDetail: SeerrTVDetail?
@@ -29,10 +33,6 @@ struct CatalogDetailView: View {
 
     /// Currently-viewed season; independent of the request set so the user can browse episodes without requesting.
     @State private var viewedSeasonNumber: Int?
-    /// Per-season episode cache, lazily populated and kept for the view's lifetime.
-    @State private var seasonEpisodes: [Int: [SeerrEpisode]] = [:]
-    /// Per-season in-flight markers driving the episode-strip spinner.
-    @State private var loadingSeasons: Set<Int> = []
 
     /// Jellyfin ground-truth reconcile of Seerr's cached availability. Seerr's mediaInfo.status stays "available" after a Radarr/Sonarr deletion until its ~6h availability-sync runs; Sodalite is the Jellyfin client, so it cross-checks the library directly and overrides stale "available" with .deleted. .unknown = trust Seerr (no Jellyfin user, lookup failed, or Seerr never claimed availability).
     @State private var titlePresence: JellyfinPresence = .unknown
@@ -69,9 +69,12 @@ struct CatalogDetailView: View {
 
     /// First-screen focus. Seeded to `.request` once loaded so no focus lands below the fold and triggers an on-open auto-scroll (old tab-bar-stuck-hidden bug).
     @FocusState private var focusedField: DetailFocus?
-    /// Overview box below the fold holds focus: Withdraw request leaves the focus engine for that
-    /// time so an up-move can only land on the request button (Sodalite#53 follow-up).
-    private enum DetailFocus: Hashable { case request, watchlist }
+    private enum DetailFocus: Hashable {
+        case request, watchlist
+        #if os(tvOS)
+        case seasonPicker, requestSeason, episode(Int)
+        #endif
+    }
 
     init(media: SeerrMedia, opensLibraryDetail: Bool = false) {
         self.media = media
@@ -183,7 +186,8 @@ struct CatalogDetailView: View {
             DetailMoreOverlay(title: episode.name ?? episodeLabel(episode.episodeNumber),
                               synopsis: episode.overview, facts: TechFacts(sections: [], caption: nil),
                               summary: [seasonLabel(episode.seasonNumber ?? viewedSeasonNumber ?? 1),
-                                        episodeLabel(episode.episodeNumber), episode.runtime.flatMap(durationLabel)]
+                                        episodeLabel(episode.episodeNumber), TechFacts.premiereText(episode.airDate),
+                                        episode.runtime.flatMap(durationLabel)]
                                 .compactMap { $0 },
                               isPresented: Binding(get: { selectedEpisode != nil },
                                                    set: { if !$0 { selectedEpisode = nil } }))
@@ -209,8 +213,7 @@ struct CatalogDetailView: View {
     @ViewBuilder
     private var content: some View {
         if isLoading {
-            ProgressView()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Color.clear
         } else if let errorMessage {
             errorState(message: errorMessage)
         } else {
@@ -218,6 +221,7 @@ struct CatalogDetailView: View {
                 backdrop: dependencies.seerrImageURLs.backdrop(path: backdropPath),
                 portraitBackdrop: dependencies.seerrImageURLs.backdrop(path: backdropPath, size: .original),
                 poster: dependencies.seerrImageURLs.poster(path: posterPath, size: .w780),
+                expandsMobileArtwork: media.mediaType == .movie,
                 genres: genreNames,
                 certification: metadataCertification,
                 synopsis: overview,
@@ -279,8 +283,13 @@ struct CatalogDetailView: View {
     // MARK: - Actions
 
     private var requestActionRow: some View {
-        VStack(alignment: isPhonePortrait ? .center : .leading, spacing: 8) {
-            HStack(spacing: 10) {
+        #if os(tvOS)
+        let spacing: CGFloat = 20
+        #else
+        let spacing: CGFloat = 10
+        #endif
+        return VStack(alignment: isPhonePortrait ? .center : .leading, spacing: 8) {
+            HStack(spacing: spacing) {
                 if let libraryItem {
                     GlassActionButton(title: "detail.play", systemImage: "play.fill", isProminent: true,
                                       usesNeutralFill: true, artworkGlass: .play,
@@ -299,11 +308,16 @@ struct CatalogDetailView: View {
                         action: { if draft.didSubmit { dismiss() } else { openRequestSheet() } }
                     )
                     .focused($focusedField, equals: .request)
+                    #if os(tvOS)
+                    .accessibilityIdentifier("catalog.title.request")
+                    .onFocusMoveUp(returnToCatalogTab)
+                    #endif
                 }
                 TitleWatchlistButton(title: WatchlistTitle(catalog: media, name: displayTitle,
                                                            year: displayYear, posterPath: posterPath))
                     #if os(tvOS)
                     .focused($focusedField, equals: .watchlist)
+                    .onFocusMoveUp(returnToCatalogTab)
                     #endif
                 if let isWatchlisted {
                     Button { Task { await toggleWatchlist(isSaved: isWatchlisted) } } label: {
@@ -313,7 +327,8 @@ struct CatalogDetailView: View {
                         )
                     }
                     #if os(tvOS)
-                    .buttonStyle(.plain)
+                    .buttonStyle(BareButtonStyle())
+                    .onFocusMoveUp(returnToCatalogTab)
                     #else
                     .catalogArtworkGlass(.circle)
                     #endif
@@ -435,12 +450,12 @@ struct CatalogDetailView: View {
             return
         }
         draft.options.setRequester(appState.activeSeerrUser)
-        if let seasons = availableSeasons, !seasons.isEmpty {
-            draft.seed(seasons: seasons, status: { seasonStatus(number: $0) })
-            if let seasonNumber, seasons.contains(where: { $0.seasonNumber == seasonNumber }) {
-                draft.clearSelection()
-                draft.toggle(seasonNumber)
+        if media.mediaType == .tv {
+            guard let seasons = availableSeasons, !seasons.isEmpty else {
+                releaseMessage = SeerrRequestError.seasonReleaseUnconfirmed.localizedDescription
+                return
             }
+            draft.prepareSeasons(seasons, preferredSeason: seasonNumber)
         }
         // A failure from a previous attempt is history the moment the sheet is opened again.
         draft.error = nil
@@ -456,8 +471,9 @@ struct CatalogDetailView: View {
         }
         if !trailers.isEmpty || !libraryTrailers.isEmpty {
             TrailersAndExtrasRow(localTrailers: libraryTrailers, youTubeTrailers: trailers, extras: [],
+                                youTubeArtworkFallback: titleCardArtwork,
                                 imageURLProvider: { dependencies.jellyfinImageService.episodeThumbnailURL(for: $0) },
-                                fallbackURLProvider: { _ in dependencies.seerrImageURLs.backdrop(path: backdropPath) },
+                                fallbackURLProvider: { _ in titleCardArtwork },
                                 onItemSelected: { item in
                                     selectedLocalTrailer = item
                                     showLocalTrailer = true
@@ -495,6 +511,9 @@ struct CatalogDetailView: View {
     private func seasonSelection(seasons: [SeerrSeason], selected: SeerrSeason) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
+                #if os(iOS)
+                requestSeasonButton(selected.seasonNumber)
+                #endif
                 Menu {
                     Picker("catalog.season", selection: Binding(
                         get: { selected.seasonNumber },
@@ -514,22 +533,26 @@ struct CatalogDetailView: View {
                 } label: {
                     Label(seasonLabel(selected.seasonNumber), systemImage: "chevron.up.chevron.down")
                         .font(.title3.weight(.semibold))
+                        #if os(tvOS)
+                        .padding(.horizontal, 24)
+                        .padding(.vertical, 12)
+                        .contentShape(.capsule)
+                        #endif
                 }
                 .menuOrder(.fixed)
+                #if os(tvOS)
+                .menuStyle(.button)
+                .buttonStyle(GlassButtonStyle(contentColor: .primary, artworkGlass: .labeled))
+                .focusEffectDisabled()
+                .environment(\.colorScheme, .dark)
+                .accessibilityIdentifier("catalog.title.seasonPicker")
+                .focused($focusedField, equals: .seasonPicker)
+                #else
                 .tint(.white)
+                #endif
 
-                if SeerrRequestDraft.isWorthRequesting(seasonStatus(number: selected.seasonNumber)) {
-                    Button {
-                        openRequestSheet(seasonNumber: selected.seasonNumber)
-                    } label: {
-                        Label("catalog.title.requestSeason", systemImage: "plus")
-                            .font(.subheadline.weight(.medium))
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .buttonBorderShape(.capsule)
-                }
                 #if os(iOS)
-                if let episodes = seasonEpisodes[selected.seasonNumber], episodes.count > MobileBrowse.widePreviewLimit {
+                if let episodes = draft.seasonDetails[selected.seasonNumber]?.episodes, episodes.count > MobileBrowse.widePreviewLimit {
                     Spacer(minLength: 0)
                     NavigationLink {
                         MobileBrowsePage(title: Text(verbatim: seasonLabel(selected.seasonNumber))) {
@@ -545,9 +568,15 @@ struct CatalogDetailView: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel(Text("detail.title.episodes.all"))
                 }
+                #else
+                requestSeasonButton(selected.seasonNumber)
                 #endif
             }
             .padding(.horizontal, metrics.rowInset)
+            #if os(tvOS)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .focusSection()
+            #endif
             Text("detail.title.episodes.subtitle")
                 .font(.caption).foregroundStyle(.secondary)
                 .padding(.horizontal, metrics.rowInset)
@@ -556,33 +585,75 @@ struct CatalogDetailView: View {
     }
 
     @ViewBuilder
+    private func requestSeasonButton(_ seasonNumber: Int) -> some View {
+        if SeerrRequestDraft.isWorthRequesting(seasonStatus(number: seasonNumber)) {
+            #if os(tvOS)
+            GlassActionButton(title: "catalog.title.requestSeason", systemImage: "plus", artworkGlass: .labeled) {
+                openRequestSheet(seasonNumber: seasonNumber)
+            }
+            .environment(\.colorScheme, .dark)
+            .accessibilityIdentifier("catalog.title.requestSeason")
+            .focused($focusedField, equals: .requestSeason)
+            .onMoveCommand { direction in
+                if direction == .down { focusFirstEpisode(seasonNumber: seasonNumber) }
+            }
+            #else
+            Button {
+                openRequestSheet(seasonNumber: seasonNumber)
+            } label: {
+                Label("catalog.title.requestSeason", systemImage: "plus")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundOnAccent()
+            }
+            .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.capsule)
+            #endif
+        }
+    }
+
+    @ViewBuilder
     private func seasonDetailBlock(season: SeerrSeason) -> some View {
         let n = season.seasonNumber
-        let episodes = seasonEpisodes[n]
+        let episodes = draft.seasonDetails[n]?.episodes
+        let isLoading = draft.isLoadingSeasonDetail(n)
 
         VStack(alignment: .leading, spacing: 12) {
-            if loadingSeasons.contains(n) && (episodes?.isEmpty ?? true) {
-                HStack {
-                    ProgressView()
-                    Spacer()
-                }
-                // Reserve the height the card row will actually take, so the swap from spinner to cards doesn't jump.
-                .frame(height: SeerrEpisodeCard.size(
-                    compact: hSizeClass == .compact,
-                    cardScale: dependencies.appearancePreferences.cardScale
-                ).height + (hSizeClass == .compact ? 58 : 40))
-                .padding(.horizontal, metrics.rowInset)
+            if isLoading && (episodes?.isEmpty ?? true) {
+                Color.clear
+                    .frame(height: SeerrEpisodeCard.size(
+                        compact: hSizeClass == .compact,
+                        cardScale: dependencies.appearancePreferences.cardScale
+                    ).height + (hSizeClass == .compact ? 58 : 40))
             } else if let episodes, !episodes.isEmpty {
+                let fallbackArtwork = titleCardArtwork
+                let status = seasonStatus(number: n)
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: hSizeClass == .compact ? metrics.itemSpacing : 24) {
                         #if os(iOS)
                         ForEach(episodes.prefix(MobileBrowse.widePreviewLimit)) { mobileEpisode($0, seasonNumber: n) }
                         #else
                         ForEach(episodes) { episode in
-                            FocusableCard(action: { selectedEpisode = episode }, exposesButtonSemantics: true) { focused in
-                                SeerrEpisodeCard(episode: episode, isFocused: focused,
-                                                 isAvailable: seasonStatus(number: n) == .available)
+                            #if os(tvOS)
+                            Button {
+                                selectedEpisode = episode
+                            } label: {
+                                SeerrEpisodeCard(episode: episode, fallbackArtwork: fallbackArtwork,
+                                                 isFocused: focusedField == .episode(episode.id),
+                                                 isAvailable: status == .available)
                             }
+                            .buttonStyle(EpisodeCardButtonStyle())
+                            .accessibilityIdentifier("catalog.title.episode.\(episode.episodeNumber)")
+                            .focused($focusedField, equals: .episode(episode.id))
+                            .onFocusMoveUp(active: true) {
+                                let target: DetailFocus = SeerrRequestDraft.isWorthRequesting(status) ? .requestSeason : .seasonPicker
+                                deferOnMain(by: 0.03) { focusedField = target }
+                            }
+                            #else
+                            FocusableCard(action: { selectedEpisode = episode }, exposesButtonSemantics: true) { focused in
+                                SeerrEpisodeCard(episode: episode, fallbackArtwork: fallbackArtwork,
+                                                 isFocused: focused, isAvailable: status == .available)
+                            }
+                            #endif
                         }
                         #endif
                     }
@@ -593,7 +664,10 @@ struct CatalogDetailView: View {
                     #endif
                 }
                 .focusSectionCompat()
-            } else if !loadingSeasons.contains(n) {
+                #if os(tvOS)
+                .scrollPosition($episodeRowPosition)
+                #endif
+            } else if !isLoading {
                 Text("catalog.seasons.noEpisodes")
                     .font(.callout)
                     .foregroundStyle(.secondary)
@@ -602,13 +676,26 @@ struct CatalogDetailView: View {
         }
     }
 
+    #if os(tvOS)
+    private func focusFirstEpisode(seasonNumber: Int) {
+        guard let first = draft.seasonDetails[seasonNumber]?.episodes?.first else { return }
+        // A far-right card may have left episode 01 outside the lazy row's rendered area.
+        episodeRowPosition.scrollTo(edge: .leading)
+        deferOnMain {
+            guard viewedSeasonNumber == seasonNumber else { return }
+            focusedField = .episode(first.id)
+        }
+    }
+    #endif
+
     #if os(iOS)
     private func mobileEpisode(_ episode: SeerrEpisode, seasonNumber: Int) -> some View {
         let select = { selectedEpisode = episode }
         return MobileEpisodeTile(number: episode.episodeNumber, title: episode.name ?? episodeLabel(episode.episodeNumber),
                                  synopsis: episode.overview,
-                                 imageURL: dependencies.seerrImageURLs.backdrop(path: episode.stillPath, size: .w780),
-                                 fallbackURL: dependencies.seerrImageURLs.backdrop(path: backdropPath, size: .w780),
+                                 imageURL: dependencies.seerrImageURLs.episodeStill(path: episode.stillPath),
+                                 fallbackURL: titleCardArtwork,
+                                 airDate: TechFacts.premiereText(episode.airDate),
                                  runtime: episode.runtime.flatMap(durationLabel),
                                  artworkSaturation: seasonStatus(number: seasonNumber) == .available ? 1 : 0,
                                  onSelect: select) {
@@ -626,23 +713,14 @@ struct CatalogDetailView: View {
     private func selectSeasonForViewing(_ season: SeerrSeason) {
         let n = season.seasonNumber
         viewedSeasonNumber = n
-        guard seasonEpisodes[n] == nil, !loadingSeasons.contains(n) else { return }
+        #if os(tvOS)
+        episodeRowPosition.scrollTo(edge: .leading)
+        #endif
         Task { await loadSeasonEpisodes(seasonNumber: n) }
     }
 
     private func loadSeasonEpisodes(seasonNumber: Int) async {
-        guard let tvID = tvDetail?.id else { return }
-        loadingSeasons.insert(seasonNumber)
-        defer { loadingSeasons.remove(seasonNumber) }
-        do {
-            let detail = try await dependencies.seerrMediaService.tvSeasonDetail(
-                tmdbID: tvID,
-                seasonNumber: seasonNumber
-            )
-            seasonEpisodes[seasonNumber] = detail.episodes ?? []
-        } catch {
-            // Best-effort: leave the cache empty so "no episodes" renders; a banner would compete with the request-error label.
-        }
+        await draft.loadSeasonDetail(seasonNumber, service: dependencies.seerrMediaService)
     }
 
     // MARK: - Derived
@@ -664,6 +742,11 @@ struct CatalogDetailView: View {
     }
 
     private var genreNames: [String] { GenreFilter.displayNames(genres.map(\.name)) }
+
+    private var titleCardArtwork: URL? {
+        let images = dependencies.seerrImageURLs
+        return images.backdrop(path: backdropPath, size: .covering(ImageWidth.wideCard)) ?? images.poster(path: posterPath)
+    }
 
     private var trailers: [YouTubeTrailer] {
         SeerrRelatedVideo.trailers(tvDetail?.relatedVideos ?? [])

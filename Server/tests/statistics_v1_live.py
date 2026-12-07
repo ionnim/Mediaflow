@@ -2,6 +2,7 @@
 
 import datetime as dt
 import json
+import sqlite3
 import time
 import uuid
 from urllib.parse import urlencode
@@ -58,7 +59,7 @@ class FixturePlayback:
             connection.close()
 
 
-def run(client, admin, viewer, viewer_on_second_device, other_viewer, movies, server_id, restart):
+def run(client, admin, viewer, viewer_on_second_device, other_viewer, movies, server_id, restart, data):
     call = client.call
     item = movies[0]
     admin_route = PREFIX + "/admin/history/page"
@@ -73,6 +74,17 @@ def run(client, admin, viewer, viewer_on_second_device, other_viewer, movies, se
         return poll(lambda: next((r for r in history(token, own=own)["rows"]
                                  if (row_id is None or r["id"] == row_id) and r["id"] not in excluded
                                  and ready(r)), None), "history row", timeout)
+
+    def advance(playback, token, session_id, origin, position, target):
+        # A player sends repeated reports. CPU or network scheduling can legitimately
+        # turn a single report into an unknown interval under the 1x continuity rule.
+        for _ in range(8):
+            time.sleep(2.1)
+            ticks = playback.report(position + time.monotonic() - origin, "Progress")
+            observed = row(token, own=True, row_id=session_id, ready=lambda r: r["positionTicks"] == ticks)
+            if observed["activeSeconds"] >= target:
+                return ticks, observed
+        raise AssertionError("Repeated real-time reports did not produce confirmed activity")
 
     def identity(token):
         user = call("GET", "/Users/Me", token)
@@ -115,15 +127,28 @@ def run(client, admin, viewer, viewer_on_second_device, other_viewer, movies, se
     # Independent connections on the same viewer, reporting overlapping real time.
     first = FixturePlayback(client, viewer, item)
     first.fetch_media()
-    first_origin = time.monotonic()
     first.report(0)
     first_id = row(viewer, own=True)["id"]
     second = FixturePlayback(client, viewer_on_second_device, item)
     second.fetch_media()
-    second_origin = time.monotonic()
     second.report(0)
     second_id = row(viewer, own=True, excluded=(first_id,))["id"]
-    time.sleep(3.2)
+    # Warm both reporters before starting their clocks. The first request may include JIT
+    # and media probing, which a real player would spend preparing the clip.
+    first_origin = time.monotonic()
+    first.report(0, "Progress")
+    second_origin = time.monotonic()
+    second.report(0, "Progress")
+    # Keep both devices reporting together, including enough overlapping observations to
+    # test aggregation independently of a single late HTTP request.
+    for _ in range(8):
+        time.sleep(2.1)
+        first.report(time.monotonic() - first_origin, "Progress")
+        second.report(time.monotonic() - second_origin, "Progress")
+        if (row(viewer, own=True, row_id=first_id)["activeSeconds"] >= 3
+                and row(viewer, own=True, row_id=second_id)["activeSeconds"] >= 3):
+            break
+    time.sleep(1.1)
     held_position = time.monotonic() - first_origin
     held_ticks = first.report(held_position, "Progress", paused=True)
     second.report(time.monotonic() - second_origin, "Progress")
@@ -139,15 +164,13 @@ def run(client, admin, viewer, viewer_on_second_device, other_viewer, movies, se
     first.report(6, "Progress", paused=True)
     resumed_at = time.monotonic()
     first.report(6, "Progress")
-    time.sleep(1.3)
-    before_seek_ticks = first.report(6 + time.monotonic() - resumed_at, "Progress")
-    before_seek = row(viewer, own=True, row_id=first_id, ready=lambda r: r["positionTicks"] == before_seek_ticks)
+    _, before_seek = advance(first, viewer, first_id, resumed_at, 6, paused["activeSeconds"] + 1)
     assert before_seek["activeSeconds"] > paused["activeSeconds"], "Confirmed resume must add time"
     seek_at = time.monotonic()
     seek_ticks = first.report(2, "Progress")
     after_seek = row(viewer, own=True, row_id=first_id, ready=lambda r: r["positionTicks"] == seek_ticks)
     assert after_seek["activeSeconds"] == before_seek["activeSeconds"]
-    time.sleep(2.2)
+    advance(first, viewer, first_id, seek_at, 2, after_seek["activeSeconds"] + 2)
     first_stop = first.report(2 + time.monotonic() - seek_at, "Stopped")
     finished = row(viewer, own=True, row_id=first_id, ready=lambda r: r.get("endedAt") and
                    r.get("positionTicks") == first_stop)
@@ -167,9 +190,7 @@ def run(client, admin, viewer, viewer_on_second_device, other_viewer, movies, se
     abandoned_at = time.monotonic()
     resume.report(resume_position)
     resume_id = row(viewer, own=True, excluded=(first_id, second_id))["id"]
-    time.sleep(2.2)
-    last_observed = resume.report(resume_position + time.monotonic() - abandoned_at, "Progress")
-    open_row = row(viewer, own=True, row_id=resume_id, ready=lambda r: r["positionTicks"] == last_observed)
+    last_observed, open_row = advance(resume, viewer, resume_id, abandoned_at, resume_position, 2)
     assert open_row["activeSeconds"] >= 2 and open_row.get("endedAt") is None
 
     # A different profile contributes another duration, but receives only its own row.
@@ -219,7 +240,11 @@ def run(client, admin, viewer, viewer_on_second_device, other_viewer, movies, se
     continued = history(admin, userId=user_a, client=finished["client"], method="DirectPlay", sort="oldest",
                         limit=1, cursor=filtered["nextCursor"])
     assert continued["rows"][0]["id"] == second_id and continued["activeSeconds"] == filtered["activeSeconds"]
-    started = since(finished["startedAt"])
+    database, = (data / "data" / "mediaflow").glob("*/mediaflow.db")
+    with sqlite3.connect(database) as db:
+        inside, = db.execute("""SELECT start FROM mf_intervals WHERE session=? AND kind='active'
+            AND position_end IS NOT NULL AND finish-start>=1500 ORDER BY start LIMIT 1""", (first_id,)).fetchone()
+    started = dt.datetime.fromtimestamp(inside / 1000, tz=dt.timezone.utc)
     clipped = history(admin, userId=user_a, **{"from": started.isoformat(),
                       "to": (started + dt.timedelta(seconds=1.5)).isoformat()})
     assert clipped["activeSeconds"] == 1, "The requested period must clip active intervals"

@@ -87,6 +87,7 @@ final class CatalogViewModel {
 
     #if os(iOS) || os(tvOS)
     var mobileSections: [CatalogBrowseSection: [SeerrMedia]] = [:]
+    private(set) var mobileUpcomingLoadFailures: Set<CatalogBrowseSection> = []
     #endif
     var watchlist: [SeerrMedia] = []
     var isLoadingWatchlist = false
@@ -154,6 +155,14 @@ final class CatalogViewModel {
         #if os(tvOS)
         sections += [.popularMovies, .popularTV]
         #endif
+        if let cacheIdentity {
+            for section in sections where section.isUpcoming && mobileSections[section] == nil {
+                let key = CatalogFilter.browse(section).cacheKey
+                if let cached = FilterCache.shared.catalogPage(filterKey: key, identity: cacheIdentity), !cached.items.isEmpty {
+                    mobileSections[section] = cached.items
+                }
+            }
+        }
         await withTaskGroup(of: (CatalogBrowseSection, Result<SeerrDiscoverResult, Error>).self) { group in
             for section in sections {
                 group.addTask { [discoverService] in
@@ -172,12 +181,14 @@ final class CatalogViewModel {
                         ($0.mediaType == .movie || $0.mediaType == .tv) && seen.insert($0.stableKey).inserted
                     }
                     mobileSections[section] = items
+                    if section.isUpcoming { mobileUpcomingLoadFailures.remove(section) }
                     if let cacheIdentity {
                         FilterCache.shared.setCatalogPage(items, totalPages: page.totalPages,
                             filterKey: CatalogFilter.browse(section).cacheKey, identity: cacheIdentity)
                     }
                 case .failure(let error):
                     if section == .trending { errorMessage = ErrorText.user(for: error) }
+                    if section.isUpcoming { mobileUpcomingLoadFailures.insert(section) }
                 }
             }
         }

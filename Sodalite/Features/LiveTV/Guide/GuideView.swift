@@ -60,7 +60,7 @@ struct GuideView: View {
             // tvOS 26 re-templates the backgrounded bar gray. The cover covers the bar instead.
             .detailCover(item: $selection) { selected in
                 ProgramInfoPopover(
-                    program: selected.program, channel: selected.channel, tint: tint,
+                    program: selected.program, channel: selected.channel,
                     onWatchLive: onWatchLive == nil ? nil : { watchLive($0) },
                     channelIsFavorite: model.timers.isFavorite(selected.channel.id),
                     onToggleFavorite: { model.timers.toggleFavorite(channelID: selected.channel.id) },

@@ -1,0 +1,202 @@
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true)][string]$JellyfinData,
+    [Parameter(Mandatory = $true)][string]$BackupRoot,
+    [string]$TracearrBackup,
+    [string]$TracearrCsv,
+    [string]$TracearrImage,
+    [string]$TracearrContainer = 'tracearr-db',
+    [string]$JellyfinUrl,
+    [switch]$PluginOnly
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+if ($TracearrBackup -and $TracearrCsv) { throw 'Choose the Tracearr backup or the exported CSV.' }
+if ($PluginOnly -and ($TracearrBackup -or $TracearrCsv -or $TracearrImage)) {
+    throw 'The plugin-only update does not take a Tracearr source.'
+}
+$Data = (Resolve-Path -LiteralPath $JellyfinData).Path.TrimEnd('\')
+$Backups = [IO.Path]::GetFullPath($BackupRoot).TrimEnd('\')
+if ($Backups.Equals($Data, [StringComparison]::OrdinalIgnoreCase) -or
+    $Backups.StartsWith($Data + '\', [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'Keep rollback copies outside the Jellyfin Data directory.'
+}
+$pluginGuid = [guid]'61d43891-8aa9-4225-ba91-a091eace7262'
+$metaPath = Join-Path $PSScriptRoot 'meta.json'
+$dllPath = Join-Path $PSScriptRoot 'Mediaflow.Plugin.dll'
+$meta = Get-Content -LiteralPath $metaPath -Raw | ConvertFrom-Json
+if ([guid]$meta.guid -ne $pluginGuid -or $meta.targetAbi -ne '12.4.0.0' -or
+    [version]$meta.version -lt [version]'0.4.2.0' -or -not (Test-Path -LiteralPath $dllPath -PathType Leaf)) {
+    throw 'Use the Mediaflow Windows package for Jellyfin 12.4, version 0.4.2.0 or later.'
+}
+$plugins = Join-Path $Data 'plugins'
+$configDir = Join-Path $plugins 'configurations'
+$enhancedSettings = Join-Path $configDir 'Jellyfin.Plugin.JellyfinEnhanced.xml'
+$enhancedReviews = Join-Path $configDir 'Jellyfin.Plugin.JellyfinEnhanced\reviews.json'
+if (-not (Test-Path -LiteralPath $enhancedSettings -PathType Leaf) -or
+    -not (Test-Path -LiteralPath $enhancedReviews -PathType Leaf)) {
+    throw 'Jellyfin Enhanced reviews.json and its configuration were not found in this data directory.'
+}
+
+if (-not $JellyfinUrl) {
+    $port = 8096
+    $base = ''
+    $networkPath = Join-Path $Data 'config\network.xml'
+    if (Test-Path -LiteralPath $networkPath -PathType Leaf) {
+        [xml]$settings = Get-Content -LiteralPath $networkPath -Raw
+        $portNode = $settings.SelectSingleNode('/*/InternalHttpPort')
+        $baseNode = $settings.SelectSingleNode('/*/BaseUrl')
+        if ($portNode -and $portNode.InnerText) { $port = [int]$portNode.InnerText }
+        if ($baseNode -and $baseNode.InnerText) { $base = '/' + $baseNode.InnerText.Trim('/') }
+    }
+    $JellyfinUrl = 'http://127.0.0.1:' + $port + $base
+}
+$uri = [Uri]$JellyfinUrl
+if (-not $uri.IsLoopback -or $uri.Scheme -notin @('http','https')) { throw 'Use a Jellyfin loopback URL.' }
+$baseUrl = $uri.AbsoluteUri.TrimEnd('/')
+
+function Invoke-PythonTool([string]$Name, [string[]]$Arguments) {
+    & py -3 -B (Join-Path $PSScriptRoot "tools\$Name") @Arguments
+    if ($LASTEXITCODE -ne 0) { throw "$Name failed (exit $LASTEXITCODE)." }
+}
+
+function Wait-ForMediaflow([bool]$CheckPlugin) {
+    $deadline = (Get-Date).AddSeconds(75)
+    do {
+        try {
+            $info = Invoke-RestMethod -Uri "$baseUrl/System/Info/Public" -TimeoutSec 3 -ErrorAction Stop
+        } catch {
+            Start-Sleep -Seconds 2
+            continue
+        }
+        if ($info.Version -ne '12.4.0') { throw 'The local Jellyfin endpoint is not version 12.4.0.' }
+        if (-not $CheckPlugin) { return }
+        try {
+            $reply = Invoke-WebRequest -UseBasicParsing -Uri "$baseUrl/Mediaflow/v1/capabilities" -TimeoutSec 3
+            if ($reply.StatusCode -eq 401) { return }
+        } catch {
+            $response = $_.Exception.PSObject.Properties['Response']
+            if ($response -and $response.Value -and [int]$response.Value.StatusCode -eq 401) { return }
+        }
+        Start-Sleep -Seconds 2
+    } while ((Get-Date) -lt $deadline)
+    throw 'The local Jellyfin endpoint or the Mediaflow API did not become ready.'
+}
+
+function Set-ReviewSync([string]$Config, [string]$NewFile) {
+    $document = New-Object System.Xml.XmlDocument
+    $document.PreserveWhitespace = $true
+    if (Test-Path -LiteralPath $Config -PathType Leaf) {
+        $document.Load($Config)
+    } else {
+        $document.LoadXml('<Configuration/>')
+    }
+    if ($document.DocumentElement.Name -ne 'Configuration') { throw 'Unexpected Mediaflow XML configuration.' }
+    $field = $document.DocumentElement.SelectSingleNode('EnableEnhancedReviewSync')
+    if (-not $field) {
+        $field = $document.CreateElement('EnableEnhancedReviewSync')
+        [void]$document.DocumentElement.AppendChild($field)
+    }
+    $field.InnerText = 'true'
+    $document.Save($NewFile)
+    if (Test-Path -LiteralPath $Config -PathType Leaf) {
+        [IO.File]::Replace($NewFile, $Config, [NullString]::Value)
+    } else {
+        Move-Item -LiteralPath $NewFile -Destination $Config
+    }
+}
+
+$lock = [System.Threading.Mutex]::new($false, 'MediaflowJellyfinServerUpgrade')
+$locked = $false
+$work = Join-Path ([IO.Path]::GetTempPath()) ('mediaflow-upgrade-' + [guid]::NewGuid().ToString('N'))
+try {
+    $locked = $lock.WaitOne(0)
+    if (-not $locked) { throw 'A Mediaflow upgrade is already running.' }
+    $service = Get-Service -Name 'JellyfinServer'
+    if ($service.Status -ne 'Running') { throw 'Start JellyfinServer before running the update.' }
+    Wait-ForMediaflow $false
+    $oldPackages = @(Get-ChildItem -LiteralPath $plugins -Directory | Where-Object {
+        if ($_.Name -notlike 'Mediaflow*') { return $false }
+        $manifest = Join-Path $_.FullName 'meta.json'
+        if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) { return $false }
+        $previous = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
+        if ([guid]$previous.guid -ne $pluginGuid) { return $false }
+        if ([version]$previous.version -gt [version]$meta.version) { throw 'A newer Mediaflow release is already installed.' }
+        return $true
+    })
+    if ($oldPackages.Count -eq 0) { throw 'No existing Mediaflow installation was found.' }
+    [void](New-Item -ItemType Directory -Path $work)
+    if (-not $PluginOnly) {
+        if (-not $TracearrCsv) {
+            $TracearrCsv = Join-Path $work 'tracearr-history.csv'
+            $export = @('--jellyfin-data', $Data, '--output', $TracearrCsv, '--container', $TracearrContainer)
+            if ($TracearrBackup) { $export += @('--backup', (Resolve-Path -LiteralPath $TracearrBackup).Path) }
+            if ($TracearrImage) { $export += @('--image', $TracearrImage) }
+            Invoke-PythonTool 'export_tracearr_backup.py' $export
+        } else {
+            $TracearrCsv = (Resolve-Path -LiteralPath $TracearrCsv).Path
+        }
+        $enrich = @('--jellyfin-data', $Data, '--source-csv', $TracearrCsv, '--existing-only')
+        Invoke-PythonTool 'transfer_tracearr.py' $enrich
+    }
+
+    $rollback = Join-Path $Backups ('before-mediaflow-' + $meta.version + '-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0,8))
+    $savedPlugins = Join-Path $rollback 'plugins'
+    [void](New-Item -ItemType Directory -Path $savedPlugins -Force)
+    $config = Join-Path $configDir 'Mediaflow.Plugin.xml'
+    $savedConfig = Join-Path $rollback 'Mediaflow.Plugin.xml'
+    $tempConfig = Join-Path $configDir ('.mediaflow-' + [guid]::NewGuid().ToString('N') + '.xml')
+    $target = Join-Path $plugins ('Mediaflow_' + $meta.version)
+    $placed = $false
+    $configChanged = $false
+    try {
+        Stop-Service -Name 'JellyfinServer'
+        (Get-Service -Name 'JellyfinServer').WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
+        if (Test-Path -LiteralPath $config -PathType Leaf) { Copy-Item -LiteralPath $config -Destination $savedConfig }
+        if ($PluginOnly) {
+            Invoke-PythonTool 'transfer_tracearr.py' @('--jellyfin-data', $Data, '--backup-only', '--backup-dir', $rollback)
+        } else {
+            Invoke-PythonTool 'transfer_tracearr.py' ($enrich + @('--apply', '--backup-dir', $rollback))
+        }
+        foreach ($old in $oldPackages) { Move-Item -LiteralPath $old.FullName -Destination $savedPlugins }
+        [void](New-Item -ItemType Directory -Path $target)
+        $placed = $true
+        Copy-Item -LiteralPath $dllPath,$metaPath -Destination $target
+        if ((Get-FileHash -LiteralPath (Join-Path $target 'Mediaflow.Plugin.dll')).Hash -ne (Get-FileHash -LiteralPath $dllPath).Hash) {
+            throw 'The installed Mediaflow DLL does not match the package.'
+        }
+        Set-ReviewSync $config $tempConfig
+        $configChanged = $true
+        Start-Service -Name 'JellyfinServer'
+        Wait-ForMediaflow $true
+    } catch {
+        if ($placed -or $configChanged -or @(Get-ChildItem -LiteralPath $savedPlugins -Directory).Count -gt 0) {
+            if ((Get-Service -Name 'JellyfinServer').Status -ne 'Stopped') {
+                Stop-Service -Name 'JellyfinServer'
+                (Get-Service -Name 'JellyfinServer').WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
+            }
+            if ($placed) { Move-Item -LiteralPath $target -Destination (Join-Path $rollback 'failed-plugin') }
+            Get-ChildItem -LiteralPath $savedPlugins -Directory | ForEach-Object {
+                Move-Item -LiteralPath $_.FullName -Destination $plugins
+            }
+            if ($configChanged) {
+                if (Test-Path -LiteralPath $savedConfig -PathType Leaf) {
+                    Copy-Item -LiteralPath $savedConfig -Destination $config -Force
+                } else {
+                    Move-Item -LiteralPath $config -Destination (Join-Path $rollback 'failed-config.xml')
+                }
+            }
+        }
+        throw
+    } finally {
+        if (Test-Path -LiteralPath $tempConfig -PathType Leaf) { Remove-Item -LiteralPath $tempConfig -Force }
+        if ((Get-Service -Name 'JellyfinServer').Status -eq 'Stopped') { Start-Service -Name 'JellyfinServer' }
+    }
+    Write-Host ('Installed Mediaflow {0}. Enhanced review sync enabled. Rollback files: {1}' -f $meta.version, $rollback)
+} finally {
+    if ($locked) { $lock.ReleaseMutex() }
+    $lock.Dispose()
+    if (Test-Path -LiteralPath $work -PathType Container) { Remove-Item -LiteralPath $work -Recurse -Force }
+}

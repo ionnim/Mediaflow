@@ -71,7 +71,7 @@ enum MobileSettingsPage: String, Hashable {
     }
 
     static func sections(canManageRequests: Bool) -> [(title: LocalizedStringKey, pages: [Self])] {
-        var personalization: [Self] = [.appearance, .shelves, .assistant, .library, .tabs]
+        var personalization: [Self] = [.appearance, .library, .shelves, .assistant, .tabs]
         if canManageRequests { personalization.append(.administration) }
         personalization.append(.parental)
         return [
@@ -207,6 +207,7 @@ struct SettingsView: View {
         .interactiveDismissDisabled(onClose != nil && !isAtRoot)
         #elseif os(tvOS)
         .environment(\.closeTVSettings, onClose)
+        .environment(\.usesFlatControlFocus, true)
         #endif
         // Both session actions ask first. Log Out reads far milder than it is: it does not just end
         // this session, it drops every server, profile and saved login on the device.
@@ -547,8 +548,16 @@ struct SettingsView: View {
         }
 
         SettingsTile(
+            icon: "rectangle.stack",
+            title: "settings.mobile.library.customize",
+            subtitle: "home.customize.libraries.description"
+        ) {
+            HomeCustomizeView(librariesOnly: true)
+        }
+
+        SettingsTile(
             icon: "square.grid.2x2",
-            title: "settings.home.customize",
+            title: "settings.mobile.home.title",
             subtitle: "settings.home.customizeSubtitle"
         ) {
             HomeCustomizeView()
@@ -995,6 +1004,7 @@ struct TVSettingsGroup<Rows: View>: View {
     private let title: LocalizedStringKey?
     private let separatorLeading: CGFloat
     private let rows: Rows
+    private let shape = RoundedRectangle(cornerRadius: 24)
     @Environment(\.colorScheme) private var colorScheme
 
     init(_ title: LocalizedStringKey? = nil, separatorLeading: CGFloat = 22, @ViewBuilder rows: () -> Rows) {
@@ -1024,8 +1034,22 @@ struct TVSettingsGroup<Rows: View>: View {
                 }
             }
             .environment(\.usesGroupedTVSettingsTiles, true)
-            .background(Color.primary.opacity(colorScheme == .dark ? 0.16 : 0.07), in: .rect(cornerRadius: 24))
+            .background(Color.primary.opacity(colorScheme == .dark ? 0.16 : 0.07), in: shape)
+            .clipShape(shape)
         }
+    }
+}
+
+extension View {
+    func tvSettingsRowFocus(_ response: FocusResponse, isFocused: Bool) -> some View {
+        // Lift the label inside the row so the focus fill always stays inside its layout bounds.
+        focusResponse(response.flat, isFocused: isFocused)
+            .background {
+                RoundedRectangle(cornerRadius: 16)
+                    .fill(Color.primary)
+                    .opacity(isFocused ? 0.13 : 0)
+                    .animation(response.animation, value: isFocused)
+            }
     }
 }
 
@@ -1231,13 +1255,24 @@ struct SettingsTileButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.appearanceTheme) private var appearanceTheme
 
+    @ViewBuilder
     func makeBody(configuration: Configuration) -> some View {
         #if os(tvOS)
-        let active = isFocused
+        if isGrouped {
+            configuration.label
+                .foregroundStyle(labelStyle)
+                .tvSettingsRowFocus(.tile, isFocused: isFocused)
+                .opacity(isEnabled ? 1.0 : 0.4)
+        } else {
+            tile(configuration, active: isFocused)
+        }
         #else
-        let active = configuration.isPressed
+        tile(configuration, active: configuration.isPressed)
         #endif
-        return configuration.label
+    }
+
+    private func tile(_ configuration: Configuration, active: Bool) -> some View {
+        configuration.label
             // Same fill as GlassButtonStyle's prominent variant, so the same rule about what goes
             // on top of it applies (Sodalite#111). Only the prominent tile: a resting tile is a dim
             // white on a dark ground, and its label is the call site's to colour.
@@ -1252,9 +1287,6 @@ struct SettingsTileButtonStyle: ButtonStyle {
     }
 
     private func fill(active: Bool) -> AnyShapeStyle {
-        #if os(tvOS)
-        if isGrouped { return AnyShapeStyle(Color.primary.opacity(active ? 0.13 : 0)) }
-        #endif
         #if os(iOS)
         if usesMobileSettingsAppearance {
             let opacity = isProminent ? (active ? 0.9 : 0.7) : (active ? 0.15 : 0.05)
@@ -1262,7 +1294,7 @@ struct SettingsTileButtonStyle: ButtonStyle {
         }
         #endif
         if isProminent {
-            return AnyShapeStyle(TintShapeStyle.tint.opacity(active ? 0.9 : 0.7))
+            return AnyShapeStyle(appearanceTheme.palette.control.color.opacity(active ? 0.9 : 0.7))
         }
         return AnyShapeStyle(Color.white.opacity(active ? 0.15 : 0.05))
     }

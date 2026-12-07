@@ -231,15 +231,11 @@ struct SeriesDetailView: View {
             if let vm = viewModel, !vm.isLoading {
                 contentOverlay(vm: vm)
             } else {
-                // Centred spinner; gating on isLoading avoids the field-fill repaint storm (play title + subtitle + progress all change in a 300ms window) and lands the user on one finished render.
-                ZStack {
-                    ProgressView()
-                    // Invisible focus anchor, else Menu on the loading screen propagates past the nav stack and quits the app instead of popping back.
-                    Button("") { dismiss() }
-                        .opacity(0)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .transition(.opacity)
+                #if os(tvOS)
+                // Keep Menu available while waiting for the first detail render.
+                Button("") { dismiss() }
+                    .opacity(0)
+                #endif
             }
         }
         .animation(didSettleIn ? .easeInOut(duration: 0.25) : nil, value: viewModel?.isLoading)
@@ -751,6 +747,7 @@ struct SeriesDetailView: View {
                             localTrailers: vm.localTrailers,
                             youTubeTrailers: vm.remoteTrailers,
                             extras: vm.specialFeatures,
+                            youTubeArtworkFallback: vm.backdropURL(for: vm.item),
                             imageURLProvider: { dependencies.jellyfinImageService.episodeThumbnailURL(for: $0) },
                             fallbackURLProvider: { _ in vm.backdropURL(for: vm.item) },
                             onItemSelected: { playExtra($0) },
@@ -890,10 +887,6 @@ struct SeriesDetailView: View {
             systemImage: "play.fill",
             isProminent: true,
             subtitle: playButtonSubtitle(vm: vm),
-            // Spinner until a concrete play target: avoids the "Abspielen" → "Fortsetzen + S1, E5 · 12:34" repaint when getNextUp lands a few hundred ms after appear.
-            isLoading: playTarget(vm: vm) == nil,
-            // Keep Play focusable while the target loads. A press waits for the target to resolve.
-            disablesWhileLoading: false,
             usesNeutralFill: true,
             artworkGlass: .play,
             action: {

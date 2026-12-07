@@ -216,7 +216,7 @@ struct LibraryGridSelector {
         .menuStyle(.button)
         .tint(.primary)
         #endif
-        .libraryToolbarButtonStyle()
+        .libraryToolbarButtonStyle(showsFocusOutline: false)
         .accessibilityIdentifier("library.picker")
     }
     #endif
@@ -404,6 +404,7 @@ struct FilteredGridView: View {
     }
     private var usesLocalTitleOrder: Bool { isMobileLibrary && sort.key == .title }
     private var isCollectionsLibrary: Bool { query.includeItemTypes == [.boxSet] }
+    private var isPlaylistsLibrary: Bool { query.includeItemTypes == [.playlist] }
     @State private var mergedGrid = MergedGridState()
     /// A combined provider grid whose secondary dropped out this round: shown, never cached.
     @State private var combinedIncomplete = false
@@ -471,7 +472,8 @@ struct FilteredGridView: View {
         self.hidesAudioPlaylists = hidesAudioPlaylists
         self.sources = sources
         #if os(tvOS)
-        let fallback = librarySelector != nil && query.includeItemTypes != [.boxSet]
+        let fallback = librarySelector != nil && query.recursive
+            && query.includeItemTypes != [.boxSet] && query.includeItemTypes != [.playlist]
             ? LibrarySort(key: .releaseDate, descending: true)
             : initialSort
         televisionLibraryDefaultSort = fallback
@@ -527,7 +529,7 @@ struct FilteredGridView: View {
                 normalGrid
             }
             #else
-            normalGrid
+            normalGrid.background { pageBackground.ignoresSafeArea() }
             #endif
         }
         // On the grid only, so a detail page pushed from here does not inherit it.
@@ -573,7 +575,8 @@ struct FilteredGridView: View {
                 cacheScope: cacheScope.map {
                     FilterCacheScope(key: FilterCacheKey.Home.folder(id: folder.id), identity: $0.identity)
                 },
-                sortScope: sortScope
+                sortScope: sortScope,
+                usesMobileBrowseStyle: true
             )
             .detailCoverPush()
             .hidesShellTabBar(isTabRoot)
@@ -690,7 +693,7 @@ struct FilteredGridView: View {
 
     @ViewBuilder
     private var normalGrid: some View {
-        if usesLibraryHeader {
+        if usesLibraryHeader || usesMobileBrowseStyle {
             GeometryReader { geometry in scrollGrid(viewportWidth: geometry.size.width) }
         } else {
             scrollGrid()
@@ -762,14 +765,22 @@ struct FilteredGridView: View {
                 #if os(iOS) || os(tvOS)
                 if usesLibraryHeader { libraryHeader(librarySelector) }
                 #endif
-                #if os(iOS)
+                #if os(iOS) || os(tvOS)
                 if usesMobileBrowseStyle {
                     MobileBrowseHeader(title: Text(verbatim: title))
                         .padding(.horizontal, contentInset)
                         .padding(.top, topInset + 8)
                 }
+                #else
+                if usesMobileBrowseStyle {
+                    Text(verbatim: title).font(.largeTitle.bold())
+                        .accessibilityAddTraits(.isHeader)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, contentInset)
+                        .padding(.top, 16)
+                }
                 #endif
-                if !usesLibraryHeader && (!usesMobileBrowseStyle || showsSortControls) { classicGridHeader }
+                if !usesLibraryHeader && (!usesMobileBrowseStyle || showsSortControls || browsesFolders) { classicGridHeader }
 
                 Group {
                     if isLoading {
@@ -1075,7 +1086,7 @@ struct FilteredGridView: View {
                 .minimumScaleFactor(0.65)
                 .modifier(LibraryGlassPill(isSelected: active))
         }
-        .libraryToolbarButtonStyle()
+        .libraryToolbarButtonStyle(showsFocusOutline: false)
         .accessibilityAddTraits(active ? .isSelected : [])
         #if os(tvOS)
         .accessibilityIdentifier("library.preset.\(key.rawValue)")
@@ -1165,7 +1176,7 @@ struct FilteredGridView: View {
                     .foregroundStyle(favoritesOnly ? Color.yellow : Color.primary)
                     .modifier(LibraryGlassPill(isSelected: favoritesOnly))
             }
-            .libraryToolbarButtonStyle()
+            .libraryToolbarButtonStyle(showsFocusOutline: false)
             .accessibilityLabel(Text("library.filter.favorites"))
             .accessibilityAddTraits(favoritesOnly ? .isSelected : [])
             .accessibilityIdentifier("library.favorites")
@@ -1185,7 +1196,7 @@ struct FilteredGridView: View {
             Image(systemName: symbol)
                 .modifier(LibraryGlassPill(isSelected: watchFilter != .all))
         }
-        .libraryToolbarButtonStyle()
+        .libraryToolbarButtonStyle(showsFocusOutline: false)
         .accessibilityLabel(Text("library.mobile.watchStatus"))
         .accessibilityValue(Text(watchFilter.localizedTitle))
         .accessibilityAddTraits(watchFilter == .all ? [] : .isSelected)
@@ -1213,7 +1224,7 @@ struct FilteredGridView: View {
             .modifier(LibraryGlassPill())
             .fixedSize(horizontal: true, vertical: false)
         }
-        .libraryToolbarButtonStyle()
+        .libraryToolbarButtonStyle(showsFocusOutline: false)
         #if !os(tvOS)
         .disabled(!hasActiveFilter && sort == .default)
         #endif
@@ -1243,7 +1254,7 @@ struct FilteredGridView: View {
         #if os(tvOS)
         .menuStyle(.button)
         #endif
-        .libraryToolbarButtonStyle()
+        .libraryToolbarButtonStyle(showsFocusOutline: false)
         .accessibilityLabel(Text(title))
     }
 
@@ -1602,7 +1613,8 @@ struct FilteredGridView: View {
     }
 
     private var cardPresentation: MediaCardPresentation {
-        usesLibraryHeader ? .artworkWithBadges : usesMobileBrowseStyle ? .artworkOnly : .standard
+        if isPlaylistsLibrary || (browsesFolders && usesMobileBrowseStyle) { return .standard }
+        return usesLibraryHeader ? .artworkWithBadges : usesMobileBrowseStyle ? .artworkOnly : .standard
     }
 
     private func gridCard(_ item: JellyfinItem, style: MediaCardStyle, isFocused: Bool, artworkSize: CGSize?) -> some View {
@@ -2194,9 +2206,10 @@ private struct GridBadgeEnrichment: ViewModifier {
 
 #if os(iOS) || os(tvOS)
 extension View {
-    func libraryToolbarButtonStyle() -> some View {
+    func libraryToolbarButtonStyle(showsFocusOutline: Bool = true) -> some View {
         #if os(tvOS)
-        buttonStyle(TVLibraryToolbarButtonStyle())
+        buttonStyle(TVLibraryToolbarButtonStyle(showsFocusOutline: showsFocusOutline))
+            .focusEffectDisabled(!showsFocusOutline)
         #else
         buttonStyle(.plain)
         #endif
@@ -2205,13 +2218,14 @@ extension View {
 
 #if os(tvOS)
 private struct TVLibraryToolbarButtonStyle: ButtonStyle {
+    let showsFocusOutline: Bool
     @Environment(\.isFocused) private var isFocused
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .focusStroke(Capsule(), isFocused: isFocused)
-            .focusResponse(.pill, isFocused: isFocused)
+            .focusStroke(Capsule(), isFocused: isFocused && showsFocusOutline)
+            .focusResponse(showsFocusOutline ? .pill : .pill.flat, isFocused: isFocused)
             .opacity(isEnabled ? 1 : 0.4)
     }
 }

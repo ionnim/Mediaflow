@@ -32,7 +32,7 @@ struct MobileCatalogView: View {
         GeometryReader { geometry in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 30) {
-                    hero(topInset: geometry.safeAreaInsets.top)
+                    hero(topInset: geometry.safeAreaInsets.top, viewport: geometry.size)
                         .mobileLoadingTransition(isLoadingHero)
                         .overlay(alignment: .topTrailing) {
                             profileControls.padding(.top, geometry.safeAreaInsets.top)
@@ -43,11 +43,11 @@ struct MobileCatalogView: View {
                     providerRow(isStudio: true)
                     browseRow(.hiddenGems, subtitle: "catalog.mobile.hiddenGems.subtitle", showsRating: true)
                     genreGrid(isMovie: true)
-                    browseRow(.upcomingMovies, subtitle: "catalog.mobile.upcomingMovies.subtitle")
+                    upcomingRow(.upcomingMovies, subtitle: "catalog.mobile.upcomingMovies.subtitle")
                     providerRow(isStudio: false)
                     browseRow(.audienceFavoritesTV, subtitle: "catalog.mobile.audienceFavoritesTV.subtitle", ranked: true)
                     genreGrid(isMovie: false)
-                    browseRow(.upcomingTV, subtitle: "catalog.mobile.upcomingTV.subtitle")
+                    upcomingRow(.upcomingTV, subtitle: "catalog.mobile.upcomingTV.subtitle")
                 }
                 .padding(.bottom, 28)
             }
@@ -87,11 +87,11 @@ struct MobileCatalogView: View {
     }
 
     @ViewBuilder
-    private func hero(topInset: CGFloat) -> some View {
+    private func hero(topInset: CGFloat, viewport: CGSize) -> some View {
         let items = Array((viewModel.mobileSections[.trending] ?? []).prefix(MobileCatalogCarousel.slideLimit))
         if !items.isEmpty {
             MobileCatalogCarousel(
-                items: items, topInset: topInset, genres: genres(for:),
+                items: items, topInset: topInset, viewport: viewport, genres: genres(for:),
                 isSaved: { viewModel.watchlist.contains($0) },
                 canSave: { viewModel.watchlistIsReady && !viewModel.isLoadingWatchlist
                     && !viewModel.changingWatchlistKeys.contains($0.stableKey) },
@@ -124,12 +124,17 @@ struct MobileCatalogView: View {
         return (media.genreIds ?? []).compactMap { id in available.first { $0.id == id }?.displayName }
     }
 
+    private func upcomingRow(_ section: CatalogBrowseSection, subtitle: LocalizedStringKey) -> some View {
+        let isLoading = viewModel.mobileSections[section] == nil && !viewModel.mobileUpcomingLoadFailures.contains(section)
+        return browseRow(section, subtitle: subtitle).mobileLoadingTransition(isLoading)
+    }
+
     @ViewBuilder
     private func browseRow(_ section: CatalogBrowseSection, subtitle: LocalizedStringKey,
                            ranked: Bool = false, showsRating: Bool = false) -> some View {
+        let open = { onSelectFilter(.browse(section)) }
         if let items = viewModel.mobileSections[section], !items.isEmpty {
             let items = Array(items.prefix(ranked ? MobileBrowse.rankedPreviewLimit : MobileBrowse.posterPreviewLimit))
-            let open = { onSelectFilter(.browse(section)) }
             if ranked {
                 MobileRankedPosterShelf(title: Text(section.title), subtitle: subtitle, isShown: isUncovered,
                                         onOpenSection: open) { width, animated in
@@ -147,6 +152,8 @@ struct MobileCatalogView: View {
                     }
                 }
             }
+        } else if section.isUpcoming {
+            CatalogUpcomingPlaceholder(section: section, subtitle: subtitle, viewModel: viewModel, onOpen: open)
         }
     }
 
