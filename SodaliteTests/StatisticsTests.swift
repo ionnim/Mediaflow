@@ -2,6 +2,9 @@ import Foundation
 import SQLite3
 import Testing
 @testable import Mediaflow
+#if os(iOS) || os(tvOS)
+import MediaflowAI
+#endif
 
 @MainActor
 struct StatisticsTests {
@@ -302,14 +305,15 @@ struct StatisticsTests {
     }
 
     @Test func emptyServerAndDeniedServerAreDifferent() async {
-        let empty = StatisticsHTTPStub([admin, admin, "[]"])
+        let empty = StatisticsHTTPStub([admin, "[]"])
         let vm = StatisticsViewModel(service: service(empty))
         await vm.loadSelection()
         #expect(vm.role == .administrator && vm.streams == [])
         #expect(vm.failure == nil && vm.updatedAt != nil)
+        #expect(empty.paths == ["/Users/Me", "/Sessions"])
         #expect(empty.freshRequests.allSatisfy { $0 })
 
-        let forbidden = StatisticsHTTPStub([admin, admin, "[]"], statusCodes: [200, 200, 403])
+        let forbidden = StatisticsHTTPStub([admin, "[]"], statusCodes: [200, 403])
         let denied = StatisticsViewModel(service: service(forbidden))
         await denied.loadSelection()
         #expect(denied.role == .denied && denied.streams == nil)
@@ -324,14 +328,179 @@ struct StatisticsTests {
     }
 
     @Test func roleRevocationClearsAdministrativeRows() async {
-        let http = StatisticsHTTPStub([admin, admin, sessionJSON, viewer])
+        let http = StatisticsHTTPStub([admin, sessionJSON, viewer])
         let vm = StatisticsViewModel(service: service(http))
         await vm.loadSelection()
         #expect(vm.streams?.count == 1)
         await vm.loadSelection()
         #expect(vm.role == .viewer && vm.streams == nil && vm.users.isEmpty)
-        #expect(http.paths.filter { $0 == "/Sessions" }.count == 1)
+        #expect(Array(http.paths.prefix(3)) == ["/Users/Me", "/Sessions", "/Users/Me"])
     }
+
+    #if os(iOS) || os(tvOS)
+    @Test func warmAssistantIndexReusesOnlyTheValidatedProfileSnapshot() async throws {
+        let validation = String(repeating: "a", count: 64)
+        let item = String(repeating: "1", count: 32)
+        let http = StatisticsHTTPStub([
+            assistantCapabilities, assistantPage(ids: [item], validation: validation),
+            assistantPage(ids: [], validation: validation, unchanged: true),
+        ])
+        let jellyfin = client(http)
+        let library = JellyfinLibraryService(client: jellyfin)
+        let target = ProfileKey(serverID: profile.serverID, userID: profile.userID)
+        let scope = try library.assistantIndexScope(for: target)
+        let cold = try #require(try await library.assistantIndex(for: scope, vectors: false))
+        let warm = try #require(try await library.assistantIndex(for: scope, vectors: false, previous: cold))
+        #expect(warm.id == cold.id && warm.items.map(\.id) == [item])
+        #expect(http.queries[2].contains(URLQueryItem(name: "validation", value: validation)))
+        jellyfin.accessToken = "replacement-fixture-token"
+        await #expect(throws: CancellationError.self) {
+            try await library.assistantIndex(for: scope, vectors: false, previous: warm)
+        }
+        #expect(http.paths.count == 3)
+    }
+
+    @Test func assistantReactionsReadPersistedPluginCatalogueAndVectorsWithoutRefetching() async throws {
+        let target = ProfileKey(serverID: profile.serverID, userID: profile.userID)
+        let ids = (1...1_271).map { String(format: "%032llx", UInt64($0)) }
+        let candidates = Set(ids.prefix(4))
+        let validation = String(repeating: "a", count: 64)
+        let pages = stride(from: 0, to: ids.count, by: 128).map { offset in
+            let end = min(offset + 128, ids.count)
+            return assistantPage(ids: Array(ids[offset..<end]), validation: validation,
+                                 next: end < ids.count ? ids[end - 1] : nil, unplayed: candidates)
+        }
+        let items = "{\"Items\":[\(ids.prefix(4).map { assistantItem($0) }.joined(separator: ","))]}"
+        let http = StatisticsHTTPStub([assistantCapabilities] + pages + [items, items, items])
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var index = MobileMovieLibraryIndex(directory: directory)
+        let search = MobileAssistantSearch()
+        let preferences = Task<MobileMovieRecommendations.PreparedProfile, Error> {
+            .init(watched: [], history: [], favoriteActors: [], extraRatings: [], reviewNotes: [],
+                  modelProfile: .init(scope: target.storageScope, evidence: [], actors: [], summary: ""))
+        }
+        let weights = directory.appendingPathComponent("unused-on-complete-server-index.gguf")
+        let load: MobileAssistantSearch.Loader = { feedback, shown, request, execution, metrics, building in
+            let recommendations = MobileMovieRecommendations(profile: target, library: JellyfinLibraryService(client: client(http)), index: index)
+            return try await recommendations.load(preparedProfile: preferences, engine: .local(.bonsai, nil), indexFile: weights,
+                feedback: feedback, alreadyShown: shown, execution: execution, metrics: metrics, viewingRequest: request,
+                onBuildingIndex: building)
+        }
+        func selection() async throws -> JellyfinItem {
+            let deadline = ContinuousClock.now + .seconds(5)
+            while search.searching, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+            return try #require(search.suggestion)
+        }
+
+        search.start(for: target, load: load)
+        let first = try await selection()
+        #expect(search.metrics?.snapshot.catalogueFromCache == false)
+        #expect(search.metrics?.snapshot.vectors == ids.count)
+        #expect(Array(http.paths.prefix(2)) == ["/Mediaflow/v1/capabilities", "/Mediaflow/v1/index"])
+        #expect(DependencyContainer.assistantDiskUsage(index.catalogueDirectory) > 0)
+        index = MobileMovieLibraryIndex(directory: directory)
+
+        var seen = Set([first.id])
+        var last = first
+        for reaction in [AssistantReaction.like, .dislike] {
+            let requestsBefore = http.paths.count
+            search.react(reaction, to: last, for: target, load: load)
+            last = try await selection()
+            let measured = try #require(search.metrics?.snapshot)
+            #expect(seen.insert(last.id).inserted)
+            #expect(measured.catalogueFromCache == true && measured.vectors == ids.count && measured.encoded == 0)
+            #expect(http.paths.count == requestsBefore + 1)
+            #expect(http.queries.last?.contains { $0.name == "Ids" } == true)
+            #expect(http.freshRequests.last == true)
+            let catalogueMs = measured.milliseconds[.catalogue, default: 0]
+            print("Assistant catalogue fixture \(reaction.rawValue): \(catalogueMs) ms, zero index requests")
+        }
+        #expect(http.paths.filter { $0.hasPrefix("/Mediaflow/v1/") }.count == pages.count + 1)
+    }
+
+    @Test func assistantPluginCacheRefreshKeepsServingTheOldSnapshotUntilTheNewOneIsComplete() async throws {
+        let target = ProfileKey(serverID: profile.serverID, userID: profile.userID)
+        let oldID = String(repeating: "1", count: 32), newID = String(repeating: "2", count: 32)
+        let marker = String(repeating: "a", count: 64)
+        let oldHTTP = StatisticsHTTPStub([assistantCapabilities, assistantPage(ids: [oldID], validation: marker)])
+        let newHTTP = StatisticsHTTPStub([
+            assistantCapabilities, assistantPage(ids: [newID], revision: "b", validation: String(repeating: "b", count: 64)),
+            assistantPage(ids: [newID], revision: "b", validation: String(repeating: "b", count: 64)),
+        ])
+        let library = JellyfinLibraryService(client: client(oldHTTP))
+        let refreshedLibrary = JellyfinLibraryService(client: client(newHTTP))
+        let scope = try library.assistantIndexScope(for: target)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let initial = MobileMovieLibraryIndex(directory: directory)
+        let now = Date()
+        _ = try #require(try await initial.serverIndex(for: scope, vectors: true, now: now) { vectors, previous in
+            try await library.assistantIndex(for: scope, vectors: vectors, previous: previous)
+        })
+        let restored = MobileMovieLibraryIndex(directory: directory)
+        let refreshAt = now.addingTimeInterval(MobileMovieLibraryIndex.serverValidationInterval + 1)
+        let started = AsyncStream<Void>.makeStream()
+        let release = AsyncStream<Void>.makeStream()
+        defer { started.continuation.finish(); release.continuation.finish() }
+
+        let whileRefreshing = try #require(try await restored.serverIndex(for: scope, vectors: true, now: refreshAt) { vectors, previous in
+            started.continuation.yield(())
+            for await _ in release.stream { break }
+            return try await refreshedLibrary.assistantIndex(for: scope, vectors: vectors, previous: previous)
+        })
+        #expect(whileRefreshing.fromCache && whileRefreshing.index.items.map(\.id) == [oldID])
+        for await _ in started.stream { break }
+        let unexpected: MobileMovieLibraryIndex.ServerLoader = { _, _ in
+            Issue.record("Started a second refresh")
+            return nil
+        }
+        let repeated = try await restored.serverIndex(for: scope, vectors: true, now: refreshAt, load: unexpected)
+        #expect(repeated?.index.id == whileRefreshing.index.id && newHTTP.paths.isEmpty)
+        release.continuation.yield(())
+        let deadline = ContinuousClock.now + .seconds(5)
+        var updated = repeated
+        while updated?.index.id == whileRefreshing.index.id, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+            updated = try await restored.serverIndex(for: scope, vectors: true, now: refreshAt, load: unexpected)
+        }
+        #expect(updated?.index.items.map(\.id) == [newID] && updated?.index.vectors.keys.sorted() == [newID])
+        #expect(newHTTP.queries[1].contains(URLQueryItem(name: "validation", value: marker)))
+        #expect(newHTTP.queries[2].contains(URLQueryItem(name: "vectors", value: "true")))
+
+        let rotated = MobileAssistantServerIndex.Scope(profile: target, token: "other-fixture-token", base: nil)
+        let rotatedCache = try await restored.serverIndex(for: rotated, vectors: true, now: refreshAt) { _, previous in
+            #expect(previous == nil)
+            return nil
+        }
+        #expect(rotatedCache == nil)
+    }
+
+    private var assistantCapabilities: String { #"{"apiVersion":1,"features":["index"]}"# }
+
+    private func assistantItem(_ id: String, played: Bool = false) -> String {
+        "{\"Id\":\"\(id)\",\"Name\":\"Fixture \(id.suffix(4))\",\"Type\":\"Movie\",\"Genres\":[\"Drama\"],\"UserData\":{\"Played\":\(played)}}"
+    }
+
+    private func assistantPage(ids: [String], revision: String = "a", validation: String, unchanged: Bool = false,
+                               next: String? = nil, unplayed: Set<String>? = nil) -> String {
+        let rows = ids.map { id in
+            let ordinal = Int(id.suffix(4), radix: 16) ?? 0
+            var values = [Float](repeating: 0, count: 640)
+            values[ordinal % 640] = ordinal / 640 % 2 == 0 ? 1 : -1
+            let vector = values.withUnsafeBytes { Data($0).base64EncodedString() }
+            let played = unplayed.map { !$0.contains(id) } ?? false
+            return "{\"item\":\(assistantItem(id, played: played)),\"moods\":[],\"vector\":\"\(vector)\"}"
+        }.joined(separator: ",")
+        let cursor = next.map { "\"\($0)\"" } ?? "null"
+        return """
+        {"schema":1,"moodSchema":2,"dimensions":640,"revision":"\(revision)","serverId":"fixture-server",
+         "userId":"fixture-viewer","model":"harrier","sha256":"\(AssistantModel.harrier.asset.sha256)",
+         "normalization":"movie-text-v1/eos-last-causal/l2-f32le","rows":[\(rows)],
+         "next":\(cursor),"unchanged":\(unchanged),"validation":"\(validation)"}
+        """
+    }
+    #endif
 
     @Test func tokenChangeAfterPreflightCannotSendASessionRequest() async {
         let http = StatisticsHTTPStub([admin])
@@ -382,12 +551,12 @@ struct StatisticsTests {
     }
 
     @Test func serverSwitchDuringAReplyCannotPublishOldStreams() async {
-        let http = StatisticsHTTPStub([admin, admin, sessionJSON])
+        let http = StatisticsHTTPStub([admin, sessionJSON])
         var current = true
         let bound = JellyfinStatisticsService(client: client(http), profile: profile) { current }
         let vm = StatisticsViewModel(service: bound)
         http.didRespond = { count in
-            if count == 3 { current = false; vm.invalidate() }
+            if count == 2 { current = false; vm.invalidate() }
         }
         await vm.loadSelection()
         #expect(vm.role == .checking && vm.streams == nil && vm.updatedAt == nil)
@@ -395,7 +564,7 @@ struct StatisticsTests {
     }
 
     @Test func cancellationEvenIfTransportIgnoresItCannotPublish() async {
-        let http = StatisticsHTTPStub([admin, admin, sessionJSON])
+        let http = StatisticsHTTPStub([admin, sessionJSON])
         let vm = StatisticsViewModel(service: service(http))
         http.delay = .milliseconds(50)
         let task = Task { await vm.loadSelection() }
@@ -515,8 +684,8 @@ struct StatisticsTests {
 
     @Test(arguments: [401, 403])
     func libraryRejectionDoesNotBlockOtherSectionsForAnAuthenticatedAdministrator(status: Int) async {
-        let http = StatisticsHTTPStub([admin, admin, libraryRoot, "", admin, admin, admin, sessionJSON],
-                                     statusCodes: [200, 200, 200, status, 200, 200, 200, 200])
+        let http = StatisticsHTTPStub([admin, admin, libraryRoot, "", admin, admin, sessionJSON],
+                                     statusCodes: [200, 200, 200, status, 200, 200, 200])
         let vm = StatisticsViewModel(service: service(http))
         vm.section = .library
         await vm.loadSelection()

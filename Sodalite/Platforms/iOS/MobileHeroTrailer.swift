@@ -14,39 +14,45 @@ struct MobileHeroTrailer: View {
     let onFinish: () -> Void
 
     @Environment(\.dependencies) private var dependencies
-    @State private var stream: HomeHeroTrailerStream?
+    @State private var preview: Preview?
     @State private var posterHasPlayed = false
     @State private var hasVideoFrame = false
     @State private var ended = false
     @State private var reflection = TrailerReflection()
-    @State private var framing: TrailerFraming?
+    @State private var videoAspectRatio: CGFloat?
+
+    private struct Preview {
+        var stream: HomeHeroTrailerStream
+        let player: AVPlayer
+    }
 
     private var isShowingVideo: Bool { posterHasPlayed && hasVideoFrame && !ended }
 
+    private static var shouldKeepPosterForOtherAudio: Bool {
+        if #available(iOS 27.0, *) { return false }
+        return AVAudioSession.sharedInstance().isOtherAudioPlaying
+    }
+
     var body: some View {
         GeometryReader { geometry in
-            if let stream {
+            if let preview {
                 let size = geometry.size
-                let aspect = framing?.aspectRatio ?? MobileHeroLayout.wideArtworkAspectRatio
+                let aspect = videoAspectRatio ?? MobileHeroLayout.wideArtworkAspectRatio
                 let naturalHeight = size.width / aspect
                 let videoHeight = min(size.height, naturalHeight * (fillsPortraitBanner ? 2.25 : 1))
-                let videoSize = CGSize(width: size.width, height: videoHeight)
-                let zoom = framing?.scale(toFill: videoSize) ?? TrailerFraming.baseScale
                 ZStack(alignment: .top) {
                     color
                     TrailerReflectionBackdrop(poster: poster, reflection: reflection, size: size)
 
                     TrailerMovieSurface(
-                        url: stream.url,
+                        player: preview.player,
+                        url: preview.stream.url,
                         play: posterHasPlayed && !ended,
                         onReady: { hasVideoFrame = true },
                         onEnd: finishPreview,
                         onFrame: { reflection.image = $0 },
-                        onFraming: { framing = $0 }
+                        onAspectRatio: { videoAspectRatio = $0 }
                     )
-                    .frame(width: size.width, height: videoHeight)
-                    .scaleEffect(zoom)
-                    .animation(.easeInOut(duration: 0.28), value: zoom)
                     .frame(width: size.width, height: videoHeight)
                     .mask {
                         LinearGradient(stops: [
@@ -69,20 +75,31 @@ struct MobileHeroTrailer: View {
             }
         }
         .task {
+            guard !Self.shouldKeepPosterForOtherAudio else { return }
             let start = ContinuousClock.now.advanced(by: HomeHeroTrailerStream.posterDelay)
             guard let prepared = await HomeHeroTrailerStream.resolve(for: item, dependencies: dependencies) else {
                 return
             }
-            guard !Task.isCancelled else {
+
+            let player = AVPlayer()
+            player.isMuted = true
+            if #available(iOS 27.0, *) {
+                // Muting AVPlayer still lets it activate the shared audio session on play.
+                // Complete the disconnection before the surface attaches or plays the item.
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    player.setDisconnectedFromSystemAudio(true) { continuation.resume() }
+                }
+            }
+            guard !Task.isCancelled, prepared.isCurrent(), !Self.shouldKeepPosterForOtherAudio else {
                 prepared.finish?()
                 return
             }
-            stream = prepared
+            preview = Preview(stream: prepared, player: player)
             try? await Task.sleep(until: start, clock: .continuous)
             guard !Task.isCancelled else { return }
-            guard prepared.isCurrent() else {
-                prepared.finish?()
-                stream = nil
+            guard prepared.isCurrent(), !Self.shouldKeepPosterForOtherAudio else {
+                preview?.stream.finish?()
+                preview = nil
                 return
             }
             posterHasPlayed = true
@@ -97,13 +114,13 @@ struct MobileHeroTrailer: View {
             finishPreview()
         }
         .onDisappear {
-            stream?.finish?()
-            stream = nil
+            preview?.stream.finish?()
+            preview = nil
             posterHasPlayed = false
             hasVideoFrame = false
             ended = false
             reflection.image = nil
-            framing = nil
+            videoAspectRatio = nil
         }
     }
 
@@ -111,8 +128,8 @@ struct MobileHeroTrailer: View {
         guard !ended else { return }
         let hadVideo = isShowingVideo
         ended = true
-        stream?.finish?()
-        stream?.finish = nil
+        preview?.stream.finish?()
+        preview?.stream.finish = nil
         if hadVideo { onFinish() }
     }
 
@@ -153,30 +170,18 @@ private struct TrailerReflectionBackdrop: View {
     }
 }
 
-private struct TrailerFraming {
-    static let baseScale: CGFloat = 1.05
-
-    let aspectRatio: CGFloat
-    let letterboxInset: CGFloat
-
-    func scale(toFill size: CGSize) -> CGFloat {
-        guard letterboxInset > 0, size.height > 0 else { return Self.baseScale }
-        let videoHeight = max(size.height, size.width / aspectRatio)
-        let pictureHeight = videoHeight * (1 - 2 * letterboxInset)
-        return max(Self.baseScale, 1.012 * size.height / pictureHeight)
-    }
-}
-
 private struct TrailerMovieSurface: UIViewRepresentable {
+    let player: AVPlayer
     let url: URL
     let play: Bool
     let onReady: @MainActor () -> Void
     let onEnd: @MainActor () -> Void
     let onFrame: @MainActor (CGImage) -> Void
-    let onFraming: @MainActor (TrailerFraming) -> Void
+    let onAspectRatio: @MainActor (CGFloat) -> Void
 
     func makeUIView(context: Context) -> TrailerMovieView {
-        TrailerMovieView(url: url, onReady: onReady, onEnd: onEnd, onFrame: onFrame, onFraming: onFraming)
+        TrailerMovieView(player: player, url: url, onReady: onReady, onEnd: onEnd, onFrame: onFrame,
+                         onAspectRatio: onAspectRatio)
     }
 
     func updateUIView(_ view: TrailerMovieView, context: Context) {
@@ -188,10 +193,8 @@ private struct TrailerMovieSurface: UIViewRepresentable {
     }
 }
 
-private final class TrailerMovieView: UIView {
-    override class var layerClass: AnyClass { AVPlayerLayer.self }
-
-    private let player = AVPlayer()
+private final class TrailerMovieView: HomeHeroTrailerVideoView {
+    private let player: AVPlayer
     private let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
         kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
     ])
@@ -201,28 +204,25 @@ private final class TrailerMovieView: UIView {
     private var finishObserver: (any NSObjectProtocol)?
     private var displayLink: CADisplayLink?
     private let onFrame: @MainActor (CGImage) -> Void
-    private let onFraming: @MainActor (TrailerFraming) -> Void
-    private var letterboxInset: CGFloat = 0
+    private let onAspectRatio: @MainActor (CGFloat) -> Void
     private var pendingInset: CGFloat = 0
     private var matchingSamples = 0
     private var nextSampleTime = 0.0
 
-    init(url: URL, onReady: @escaping @MainActor () -> Void, onEnd: @escaping @MainActor () -> Void,
-         onFrame: @escaping @MainActor (CGImage) -> Void, onFraming: @escaping @MainActor (TrailerFraming) -> Void) {
+    init(player: AVPlayer, url: URL, onReady: @escaping @MainActor () -> Void, onEnd: @escaping @MainActor () -> Void,
+         onFrame: @escaping @MainActor (CGImage) -> Void, onAspectRatio: @escaping @MainActor (CGFloat) -> Void) {
+        self.player = player
         self.onFrame = onFrame
-        self.onFraming = onFraming
+        self.onAspectRatio = onAspectRatio
         super.init(frame: .zero)
         isUserInteractionEnabled = false
-        player.isMuted = true
         player.appliesMediaSelectionCriteriaAutomatically = false
         player.allowsExternalPlayback = false
         player.preventsDisplaySleepDuringVideoPlayback = false
         player.actionAtItemEnd = .pause
 
-        let layer = self.layer as! AVPlayerLayer
-        layer.player = player
-        layer.videoGravity = .resizeAspectFill
-        readiness = layer.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self] layer, _ in
+        playerLayer.player = player
+        readiness = playerLayer.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self] layer, _ in
             guard layer.isReadyForDisplay else { return }
             Task { @MainActor [weak self] in
                 guard let self, self.readiness != nil else { return }
@@ -245,7 +245,7 @@ private final class TrailerMovieView: UIView {
         ) { _ in
             Task { @MainActor in onEnd() }
         }
-        player.replaceCurrentItem(with: item)
+        replaceItem(with: item)
     }
 
     required init?(coder: NSCoder) {
@@ -273,7 +273,7 @@ private final class TrailerMovieView: UIView {
         readiness = nil
         status = nil
         setPlaying(false)
-        player.replaceCurrentItem(with: nil)
+        replaceItem(with: nil)
     }
 
     @objc private func displayFrame(_ link: CADisplayLink) {
@@ -287,7 +287,7 @@ private final class TrailerMovieView: UIView {
         let image = CIImage(cvPixelBuffer: buffer)
         let extent = image.extent
         let band = CGRect(x: extent.minX + extent.width * 0.18,
-                          y: extent.minY + extent.height * max(0.17, letterboxInset + 0.025),
+                          y: extent.minY + extent.height * (HomeHeroTrailerStream.autoplayBottomInset + 0.025),
                           width: extent.width * 0.64, height: extent.height * 0.38)
         // Filter the thumbnail before compositing so the GPU does not have to blur the full hero.
         let reflectionSize = CGRect(x: 0, y: 0, width: 48, height: 28)
@@ -301,7 +301,7 @@ private final class TrailerMovieView: UIView {
     }
 
     private func updateFraming(from buffer: CVPixelBuffer, at seconds: TimeInterval) {
-        guard letterboxInset == 0, seconds >= nextSampleTime, seconds < 10 else { return }
+        guard topLetterboxInset == 0, seconds >= nextSampleTime, seconds < 10 else { return }
         nextSampleTime = seconds + 0.15
         guard let inset = Self.measureLetterbox(in: buffer) else {
             matchingSamples = 0
@@ -310,9 +310,9 @@ private final class TrailerMovieView: UIView {
         matchingSamples = abs(pendingInset - inset) < 0.012 ? matchingSamples + 1 : 1
         pendingInset = inset
         guard matchingSamples >= 3 else { return }
-        letterboxInset = inset
+        topLetterboxInset = inset
         let aspectRatio = CGFloat(CVPixelBufferGetWidth(buffer)) / CGFloat(CVPixelBufferGetHeight(buffer))
-        onFraming(TrailerFraming(aspectRatio: aspectRatio, letterboxInset: inset))
+        onAspectRatio(aspectRatio)
     }
 
     /// Crop only after several adjacent samples agree on the paired black bands.

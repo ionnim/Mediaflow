@@ -300,6 +300,15 @@ struct MediaflowApp: App {
                 .onOpenURL { url in
                     handleDeepLink(url)
                 }
+                .sheet(item: Binding(
+                    get: { appState.isLoading ? nil : appState.pendingInvitation },
+                    set: { appState.pendingInvitation = $0 }
+                )) { invitation in
+                    InvitationRegistrationView(invitation: invitation)
+                        .environment(\.appState, appState)
+                        .environment(\.dependencies, dependencies)
+                        .modifier(MediaflowWindowTheme(appearance: appearance))
+                }
                 #if os(macOS)
                 // Artwork runs up to the window's top edge with only the traffic lights over it;
                 // the sidebar already names where you are, so the title is noise.
@@ -348,6 +357,13 @@ struct MediaflowApp: App {
     /// Passes a Top Shelf link to AppRouter. Dismisses any active player synchronously so its
     /// foreground reload cannot delay opening the linked item.
     private func handleDeepLink(_ url: URL) {
+        if let invitation = JellyfinInvitationLink.parse(url) {
+            guard appState.pendingInvitation == nil else { return }
+            PlayerModalDismisser.dismissActive(logPrefix: "[MediaflowApp]")
+            appState.requestPlayerDismissal &+= 1
+            appState.pendingInvitation = invitation
+            return
+        }
         guard let route = DeepLinkRoute.parse(url) else { return }
         PlayerModalDismisser.dismissActive(logPrefix: "[MediaflowApp]")
         appState.requestPlayerDismissal &+= 1

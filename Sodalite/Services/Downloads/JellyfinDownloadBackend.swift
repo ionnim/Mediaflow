@@ -41,6 +41,10 @@ final class JellyfinDownloadBackend: DownloadBackend {
         guard serverID != nil else { return container?.appState?.activeUser?.canTranscodeVideo ?? true }
         return secondary?.user?.canTranscodeVideo ?? true
     }
+    var canDownloadMedia: Bool {
+        guard serverID != nil else { return container?.appState?.activeUser?.canDownloadMedia ?? true }
+        return secondary?.user?.canDownloadMedia ?? true
+    }
 
     struct Unavailable: LocalizedError {
         var errorDescription: String? {

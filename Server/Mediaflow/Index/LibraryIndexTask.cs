@@ -22,14 +22,21 @@ public static class IndexServices
     }
 }
 
-internal sealed class LibraryIndexTask(ILibraryManager library, LibraryIndexStore store, ILogger<LibraryIndexTask> log) : BackgroundService
+internal sealed class LibraryIndexTask(ILibraryManager library, IUserDataManager userData, LibraryIndexStore store,
+    ILogger<LibraryIndexTask> log) : BackgroundService
 {
     private readonly Channel<Guid> _changes = Channel.CreateBounded<Guid>(2048);
     private int _rescan;
 
     private void Changed(object? sender, ItemChangeEventArgs e)
     {
+        if (e.Item is Movie or Folder) store.InvalidateLibrary();
         if (e.Item is Movie && !_changes.Writer.TryWrite(e.Item.Id)) Interlocked.Exchange(ref _rescan, 1);
+    }
+
+    private void Saved(object? sender, UserDataSaveEventArgs e)
+    {
+        if (e.Item is Movie) store.InvalidateViewer(e.UserId);
     }
 
     protected override async Task ExecuteAsync(CancellationToken token)
@@ -38,6 +45,8 @@ internal sealed class LibraryIndexTask(ILibraryManager library, LibraryIndexStor
         library.ItemAdded += Changed;
         library.ItemUpdated += Changed;
         library.ItemRemoved += Changed;
+        userData.UserDataSaved += Saved;
+        store.TrackValidation(true);
         try
         {
             var nextScan = DateTime.MinValue;
@@ -66,6 +75,8 @@ internal sealed class LibraryIndexTask(ILibraryManager library, LibraryIndexStor
         }
         finally
         {
+            store.TrackValidation(false);
+            userData.UserDataSaved -= Saved;
             library.ItemAdded -= Changed;
             library.ItemUpdated -= Changed;
             library.ItemRemoved -= Changed;

@@ -51,6 +51,9 @@ struct PersonDetailView: View {
 
         var id: Self { self }
         var title: LocalizedStringKey { self == .movies ? "search.mobile.movies" : "search.mobile.shows" }
+        var subtitle: LocalizedStringKey {
+            self == .movies ? "person.library.movies.subtitle" : "person.library.series.subtitle"
+        }
     }
     #endif
 
@@ -403,7 +406,8 @@ struct PersonDetailView: View {
                 items: library.movies,
                 imageURLProvider: posterURL,
                 onItemSelected: { navigateToJellyfinItem = $0 },
-                inset: contentInset
+                inset: contentInset,
+                subtitle: "person.library.movies.subtitle"
             )
         }
         if !library.series.isEmpty {
@@ -412,7 +416,8 @@ struct PersonDetailView: View {
                 items: library.series,
                 imageURLProvider: posterURL,
                 onItemSelected: { navigateToJellyfinItem = $0 },
-                inset: contentInset
+                inset: contentInset,
+                subtitle: "person.library.series.subtitle"
             )
         }
         if !library.episodes.isEmpty {
@@ -440,6 +445,7 @@ struct PersonDetailView: View {
             imageURLProvider: posterURL,
             onItemSelected: { navigateToJellyfinItem = $0 },
             presentation: .artworkOnly,
+            subtitle: shelf.subtitle,
             onOpenSection: { selectedShelf = shelf }
         )
     }
@@ -480,7 +486,7 @@ struct PersonDetailView: View {
                     }
                     .detailCoverPush(hidesTabBar: false)
                 } label: {
-                    MediaRowHeading(title: title, showsChevron: true)
+                    MediaRowHeading(title: title, subtitle: "person.filmography.subtitle", showsChevron: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
                 }
@@ -500,9 +506,7 @@ struct PersonDetailView: View {
         }
         #else
         VStack(alignment: .leading, spacing: 16) {
-            Text("person.filmography")
-                .font(.title3)
-                .fontWeight(.semibold)
+            MediaRowHeading(title: Text("person.filmography"), subtitle: "person.filmography.subtitle")
 
             if filmography.isEmpty {
                 VStack(alignment: .leading, spacing: 16) {
@@ -575,9 +579,7 @@ struct PersonDetailView: View {
     /// reading like an app that cannot show a filmography at all (Sodalite#143).
     private func filmographyNotice(_ message: String) -> some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("person.filmography")
-                .font(.title3)
-                .fontWeight(.semibold)
+            MediaRowHeading(title: Text("person.filmography"), subtitle: "person.filmography.subtitle")
             Text(message)
                 .foregroundStyle(.secondary)
         }

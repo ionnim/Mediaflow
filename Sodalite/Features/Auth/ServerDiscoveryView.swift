@@ -12,6 +12,7 @@ struct ServerDiscoveryView: View {
     private enum Route: Hashable {
         case login(JellyfinServer)
         case manual
+        case invitation
         #if os(iOS)
         case credentials(JellyfinServer, UserPickerView.Credentials)
         #endif
@@ -63,6 +64,8 @@ struct ServerDiscoveryView: View {
                     ServerAddressEntryView(addMode: addMode, onCompletion: onCompletion)
                         .themedNavigationDestination()
                     #endif
+                case .invitation:
+                    InvitationLinkEntryView().themedNavigationDestination()
                 #if os(iOS)
                 case .credentials(let server, let selection):
                     LoginView(server: server, preSelectedUser: selection.user, addMode: addMode, onCompletion: onCompletion)
@@ -113,6 +116,10 @@ struct ServerDiscoveryView: View {
             manualButton
                 .padding(.top, 8)
 
+            if !addMode {
+                Button("profile.invitation.open", systemImage: "link") { path.append(Route.invitation) }
+            }
+
             cloudLoadButton
 
             if addMode {
@@ -148,6 +155,9 @@ struct ServerDiscoveryView: View {
             .padding(.top, 8)
 
             VStack(spacing: 8) {
+                if !addMode {
+                    TVOnboardingLinkButton(title: "profile.invitation.open") { path.append(Route.invitation) }
+                }
                 if dependencies.cloudSync != nil {
                     TVOnboardingLinkButton(title: "cloudSync.discovery.load", isLoading: cloudLoadState == .loading) {
                         loadFromCloud()
@@ -218,6 +228,9 @@ struct ServerDiscoveryView: View {
         } actions: {
             OnboardingPrimaryButton(title: "auth.discovery.manual") {
                 path.append(Route.manual)
+            }
+            if !addMode {
+                OnboardingSecondaryButton(title: "profile.invitation.open") { path.append(Route.invitation) }
             }
             if dependencies.cloudSync != nil {
                 OnboardingSecondaryButton(title: "cloudSync.discovery.load", isLoading: cloudLoadState == .loading) {

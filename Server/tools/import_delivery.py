@@ -41,14 +41,22 @@ def decode_counter(line, proxy):
     return key, size, status, None, int(duration * 1000)
 
 
-def apply_record(db, line, proxy="nginx"):
+def apply_record(db, line, proxy="nginx", *, defer_missing=False):
     counter = decode_counter(line, proxy)
     if counter is None:
         return "ignored"
+    return apply_counter(db, counter, defer_missing=defer_missing)
+
+
+def apply_counter(db, counter, *, defer_missing=False):
     key, size, status, complete, ms = counter
     row = db.execute("""SELECT origin_status,measured_bytes,downstream_status,response_completed,elapsed_ms
         FROM mf_delivery_receipts WHERE receipt=?""", (key,)).fetchone()
     if row is None:
+        if defer_missing:
+            db.execute("""INSERT INTO mf_delivery_pending(receipt,bytes,status,complete,ms,expires)
+                VALUES(?,?,?,?,?,CAST(strftime('%s','now') AS INTEGER)+86400)""", counter)
+            return "deferred"
         return "unmatched"
     # A proxy-generated error document is not a measured media body. 499 records the client closing
     # the connection while the proxy was sending an already-identified successful media response.
@@ -111,11 +119,16 @@ def consume(db, file, stream, counts, proxy="nginx"):
             db.execute("BEGIN IMMEDIATE")
             for line in batch:
                 try:
-                    applied.append(apply_record(db, line, proxy))
+                    applied.append(apply_record(db, line, proxy, defer_missing=True))
                 except ValueError:
                     applied.append("invalid")
+            evicted = 0
+            if "deferred" in applied:
+                evicted = db.execute("""DELETE FROM mf_delivery_pending WHERE id <=
+                    (SELECT id FROM mf_delivery_pending ORDER BY id DESC LIMIT 1 OFFSET 16384)""").rowcount
             db.execute("""INSERT OR REPLACE INTO mf_delivery_log_offsets(stream,file,offset,anchor,updated)
                 VALUES(?,?,?,?,strftime('%s','now'))""", (*key, end, anchor(file, end)))
+        counts["unmatched"] += evicted
         for outcome in applied:
             counts[outcome] += 1
         if len(batch) < 128:
@@ -123,16 +136,29 @@ def consume(db, file, stream, counts, proxy="nginx"):
 
 
 def follow_once(db, path, proxy="nginx"):
-    counts = dict(recorded=0, unmatched=0, repeated=0, conflict=0, invalid=0)
+    counts = dict(recorded=0, deferred=0, unmatched=0, repeated=0, conflict=0, invalid=0)
     if proxy == "caddy":
         counts["ignored"] = 0
     stream_name = str(path.resolve()) if proxy == "nginx" else "caddy:" + str(path.resolve())
     stream = hashlib.sha256(os.fsencode(stream_name)).hexdigest()
+    db.execute("""CREATE TABLE IF NOT EXISTS mf_delivery_log_offsets(
+        stream TEXT,file TEXT,offset INTEGER NOT NULL,anchor BLOB NOT NULL,updated INTEGER NOT NULL,
+        PRIMARY KEY(stream,file)) WITHOUT ROWID""")
+    db.execute("""CREATE TABLE IF NOT EXISTS mf_delivery_pending(
+        id INTEGER PRIMARY KEY, receipt TEXT NOT NULL, bytes INTEGER NOT NULL, status INTEGER NOT NULL,
+        complete INTEGER, ms INTEGER NOT NULL, expires INTEGER NOT NULL)""")
+    expiry = "updated < CAST(strftime('%s','now') AS INTEGER)-7776000"
+    pending_expiry = "expires < CAST(strftime('%s','now') AS INTEGER)"
     with db:
-        db.execute("""CREATE TABLE IF NOT EXISTS mf_delivery_log_offsets(
-            stream TEXT,file TEXT,offset INTEGER NOT NULL,anchor BLOB NOT NULL,updated INTEGER NOT NULL,
-            PRIMARY KEY(stream,file)) WITHOUT ROWID""")
-        db.execute("DELETE FROM mf_delivery_log_offsets WHERE updated < strftime('%s','now')-7776000")
+        if db.execute(f"SELECT 1 FROM mf_delivery_log_offsets WHERE {expiry} LIMIT 1").fetchone():
+            db.execute(f"DELETE FROM mf_delivery_log_offsets WHERE {expiry}")
+        if db.execute(f"SELECT 1 FROM mf_delivery_pending WHERE {pending_expiry} LIMIT 1").fetchone():
+            counts["unmatched"] += db.execute(f"DELETE FROM mf_delivery_pending WHERE {pending_expiry}").rowcount
+        ready = db.execute("""SELECT p.id,p.receipt,p.bytes,p.status,p.complete,p.ms FROM mf_delivery_pending p
+            INNER JOIN mf_delivery_receipts r ON r.receipt=p.receipt ORDER BY p.id LIMIT 256""").fetchall()
+        for id, *counter in ready:
+            counts[apply_counter(db, counter)] += 1
+            db.execute("DELETE FROM mf_delivery_pending WHERE id=?", (id,))
     # Keep reading renamed, uncompressed rotations: an old nginx worker can still append to them.
     rotations = re.compile(re.escape(path.name) + r"(?:[.-][0-9][0-9.-]*)?" if proxy == "nginx" else
         re.escape(path.stem) + r"-[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}(?:\.[0-9]+)?(?:-size|-time)?"

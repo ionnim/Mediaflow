@@ -100,6 +100,9 @@
     "+%lld" : {
 
     },
+    "0" : {
+
+    },
     "about.discussions" : {
       "comment" : "macOS About window: link to the project's GitHub Discussions",
       "extractionState" : "manual",
@@ -144052,6 +144055,22 @@
         }
       }
     },
+    "person.filmography.subtitle" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Film and series credits, including titles outside your library."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Фильмы и сериалы, включая работы вне медиатеки."
+          }
+        }
+      }
+    },
     "person.knownFor" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -144537,6 +144556,22 @@
         }
       }
     },
+    "person.library.movies.subtitle" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Film credits available in your library."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Работы в кино, доступные в вашей медиатеке."
+          }
+        }
+      }
+    },
     "person.library.series" : {
       "comment" : "Heading for a row of the person's own library titles on the person page",
       "extractionState" : "manual",
@@ -144695,6 +144730,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "媒體庫中的影集"
+          }
+        }
+      }
+    },
+    "person.library.series.subtitle" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Series credits available in your library."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Работы в сериалах, доступные в вашей медиатеке."
           }
         }
       }
@@ -171203,6 +171254,342 @@
         }
       }
     },
+    "profile.invitation.address" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Server"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сервер"
+          }
+        }
+      }
+    },
+    "profile.invitation.allLibraries" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "All libraries"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Все библиотеки"
+          }
+        }
+      }
+    },
+    "profile.invitation.copied" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Link Copied"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ссылка скопирована"
+          }
+        }
+      }
+    },
+    "profile.invitation.copy" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copy Link"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Скопировать ссылку"
+          }
+        }
+      }
+    },
+    "profile.invitation.create" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Create Invitation Link"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Создать ссылку"
+          }
+        }
+      }
+    },
+    "profile.invitation.downloads" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Allow downloads"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Разрешить скачивание"
+          }
+        }
+      }
+    },
+    "profile.invitation.expires" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Link expires"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ссылка действует до"
+          }
+        }
+      }
+    },
+    "profile.invitation.invalid" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enter the complete invitation link."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Введите ссылку приглашения целиком."
+          }
+        }
+      }
+    },
+    "profile.invitation.libraries" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Library Access"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Доступ к библиотекам"
+          }
+        }
+      }
+    },
+    "profile.invitation.link" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Invitation link"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ссылка приглашения"
+          }
+        }
+      }
+    },
+    "profile.invitation.liveTv" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Allow Live TV"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Разрешить прямой эфир"
+          }
+        }
+      }
+    },
+    "profile.invitation.open" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open Invitation"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Открыть приглашение"
+          }
+        }
+      }
+    },
+    "profile.invitation.passwordLength" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use at least 8 characters."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Используйте не менее 8 символов."
+          }
+        }
+      }
+    },
+    "profile.invitation.playback" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Playback Permissions"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Разрешения на просмотр"
+          }
+        }
+      }
+    },
+    "profile.invitation.profileReady" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your profile is ready. Sign in to continue."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Профиль создан. Войдите, чтобы продолжить."
+          }
+        }
+      }
+    },
+    "profile.invitation.ready" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The link can be used once to create a profile."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "По ссылке можно создать один профиль."
+          }
+        }
+      }
+    },
+    "profile.invitation.register" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Create Profile"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Создать профиль"
+          }
+        }
+      }
+    },
+    "profile.invitation.scan" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scan the code with your phone to open or share the link."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Отсканируйте код телефоном, чтобы открыть ссылку или поделиться ею."
+          }
+        }
+      }
+    },
+    "profile.invitation.share" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Share Link"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Поделиться ссылкой"
+          }
+        }
+      }
+    },
+    "profile.invitation.signIn" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sign In"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Войти"
+          }
+        }
+      }
+    },
+    "profile.invitation.transcoding" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Allow transcoding"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Разрешить перекодирование"
+          }
+        }
+      }
+    },
     "profile.launch.removeHint" : {
       "comment" : "Hint under the launch profile picker pointing at the long-press removal menu",
       "extractionState" : "manual",
@@ -172981,6 +173368,118 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "無法切換設定檔"
+          }
+        }
+      }
+    },
+    "profile.userManagement.confirmPassword" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Confirm password"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Повторите пароль"
+          }
+        }
+      }
+    },
+    "profile.userManagement.create" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Create Profile"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Создать профиль"
+          }
+        }
+      }
+    },
+    "profile.userManagement.created" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Profile “%@” was created."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Профиль «%@» создан."
+          }
+        }
+      }
+    },
+    "profile.userManagement.invite" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Send Invitation"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Отправить приглашение"
+          }
+        }
+      }
+    },
+    "profile.userManagement.manual" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add Manually"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Добавить вручную"
+          }
+        }
+      }
+    },
+    "profile.userManagement.passwordMismatch" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The passwords don’t match."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Пароли не совпадают."
+          }
+        }
+      }
+    },
+    "profile.userManagement.title" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add New User"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Добавить нового пользователя"
           }
         }
       }
@@ -251715,6 +252214,166 @@
     "Version %@" : {
       "comment" : "A title that shows the version of a release.",
       "isCommentAutoGenerated" : true
+    },
+    "userProvisioning.error.busy" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The server is processing other registrations. Try again in a moment."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сервер обрабатывает другие регистрации. Попробуйте чуть позже."
+          }
+        }
+      }
+    },
+    "userProvisioning.error.connection" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn’t complete the request. Check the server connection and try again."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удалось выполнить запрос. Проверьте подключение к серверу и повторите попытку."
+          }
+        }
+      }
+    },
+    "userProvisioning.error.credentials" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Check the username and password. Make sure the username is available."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Проверьте логин и пароль. Убедитесь, что логин свободен."
+          }
+        }
+      }
+    },
+    "userProvisioning.error.denied" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A Jellyfin administrator must perform this action."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Это действие доступно администратору Jellyfin."
+          }
+        }
+      }
+    },
+    "userProvisioning.error.differentAddress" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This address differs from the one saved for this server. Check the link with your administrator."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Адрес в ссылке отличается от сохранённого для этого сервера. Проверьте ссылку у администратора."
+          }
+        }
+      }
+    },
+    "userProvisioning.error.librariesChanged" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The server’s libraries changed. Reload the list and choose the libraries again."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Список библиотек изменился. Обновите его и проверьте выбранный доступ."
+          }
+        }
+      }
+    },
+    "userProvisioning.error.nameTaken" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "That username already exists. Choose another one."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Этот логин уже занят. Выберите другой."
+          }
+        }
+      }
+    },
+    "userProvisioning.error.plugin" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Update the Mediaflow server plugin to create invitations."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Обновите серверный плагин Mediaflow, чтобы создавать приглашения."
+          }
+        }
+      }
+    },
+    "userProvisioning.error.secureAddress" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Set a reachable HTTPS address for this Jellyfin server in Settings → Servers."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Укажите доступный HTTPS-адрес этого Jellyfin в разделе «Настройки → Серверы»."
+          }
+        }
+      }
+    },
+    "userProvisioning.error.unavailable" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This invitation is unavailable. If you have already created a profile, sign in with it."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Приглашение недоступно. Если вы уже создали профиль, войдите с его логином и паролем."
+          }
+        }
+      }
     },
     "watchlist.add" : {
       "localizations" : {

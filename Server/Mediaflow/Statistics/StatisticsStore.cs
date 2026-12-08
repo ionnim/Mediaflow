@@ -68,12 +68,16 @@ public sealed class StatisticsStore
         connection.Execute("UPDATE mf_sessions SET state='restart' WHERE state IN ('playing','paused','observed')");
     }
 
-    internal void Record(Observation e, bool resetAfterFailure)
+    internal void BreakIntervals()
+    {
+        using var c = _db.Open();
+        c.Execute("UPDATE mf_sessions SET state='writeGap' WHERE state IN ('playing','paused','observed')");
+    }
+
+    internal void Record(Observation e, bool extendCoverage)
     {
         using var c = _db.Open();
         using var transaction = c.BeginTransaction();
-        if (resetAfterFailure)
-            transaction.Execute("UPDATE mf_sessions SET state='writeGap' WHERE state IN ('playing','paused','observed')");
         if (e.Kind == "poll")
         {
             using var last = transaction.Command("SELECT max(last_seen) FROM mf_sessions WHERE transport=$transport",
@@ -152,7 +156,7 @@ public sealed class StatisticsStore
             UPDATE mf_sessions SET last_seen=$at,state=$state,reported_complete=$completed,play_key=coalesce(play_key,$play) WHERE id=$id
             """, ("at", e.At), ("state", state), ("completed", e.ReportedComplete), ("play", e.PlayKey), ("id", id));
         var window = Interlocked.Read(ref _collectionWindow);
-        if (window != 0 && !resetAfterFailure)
+        if (window != 0 && extendCoverage)
             transaction.Execute("UPDATE mf_collection_windows SET observed_until=max(observed_until,$now) WHERE started=$start",
                 ("now", e.At), ("start", window));
         transaction.Commit();
@@ -183,18 +187,26 @@ public sealed class StatisticsStore
 
     internal void Maintain(long now, HashSet<string> present)
     {
-        var cutoff = now - (long)TimeSpan.FromDays(90).TotalMilliseconds;
         using var c = _db.Open();
-        using var transaction = c.BeginTransaction();
         var stale = new List<string>();
-        using (var lookup = transaction.Command("SELECT transport,state FROM mf_sessions WHERE state IN ('playing','paused','observed') AND last_seen<$stale", ("stale", now - 30_000)))
+        using (var lookup = c.Command("SELECT transport,state FROM mf_sessions WHERE state IN ('playing','paused','observed') AND last_seen<$stale", ("stale", now - 30_000)))
         using (var reader = lookup.ExecuteReader())
             while (reader.Read())
                 if (reader.GetString(1) != "paused" || !present.Contains(reader.GetString(0)))
                     stale.Add(reader.GetString(0));
+        if (stale.Count == 0) return;
+        using var transaction = c.BeginTransaction();
         foreach (var key in stale)
             transaction.Execute("UPDATE mf_sessions SET state='signalLost' WHERE transport=$key AND state IN ('playing','paused','observed') AND last_seen<$stale",
                 ("key", key), ("stale", now - 30_000));
+        transaction.Commit();
+    }
+
+    internal void Prune(long now)
+    {
+        var cutoff = now - (long)TimeSpan.FromDays(90).TotalMilliseconds;
+        using var c = _db.Open();
+        using var transaction = c.BeginTransaction();
         transaction.Execute("DELETE FROM mf_sessions WHERE last_seen<$before", ("before", cutoff));
         transaction.Execute("DELETE FROM mf_downloads WHERE stamp<$before", ("before", cutoff));
         transaction.Execute("DELETE FROM mf_snapshots WHERE id<$before", ("before", cutoff));

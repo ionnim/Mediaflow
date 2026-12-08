@@ -12,6 +12,13 @@ import UIKit
 struct MobileMovieRecommendations {
     let profile: ProfileKey
     let library: JellyfinLibraryServiceProtocol
+    private let index: MobileMovieLibraryIndex
+
+    init(profile: ProfileKey, library: JellyfinLibraryServiceProtocol, index: MobileMovieLibraryIndex = .shared) {
+        self.profile = profile
+        self.library = library
+        self.index = index
+    }
 
     private static let catalogueFields = "ProviderIds,Genres,Tags,Overview,People"
     private static let movieFields = JellyfinEndpoint.homeRowFields + ",Genres,Tags,Overview,People"
@@ -172,8 +179,8 @@ struct MobileMovieRecommendations {
         }
     }
 
-    func prepareProfile(session: ServerSession) async throws -> PreparedProfile {
-        async let snapshot = catalogue(vectors: false)
+    func prepareProfile(session: ServerSession, vectors: Bool = false) async throws -> PreparedProfile {
+        async let snapshot = catalogue(vectors: vectors)
         async let preferences = loadPreferences(session: session)
         let (catalogue, _, _) = try await snapshot
         let (watched, favorites, people, ratings) = await preferences
@@ -205,7 +212,6 @@ struct MobileMovieRecommendations {
               metrics: AssistantRunMetrics? = nil, viewingRequest: AssistantViewingRequest = .init(),
               onBuildingIndex: @MainActor (Bool) -> Void = { _ in }) async throws -> Batch {
         let start = ContinuousClock.now
-        let index = MobileMovieLibraryIndex.shared
         let canIndex = indexFile != nil && Self.hasMemory(for: .harrier)
         var showingFirstBuild = false
         defer { if showingFirstBuild { onBuildingIndex(false) } }
@@ -234,10 +240,11 @@ struct MobileMovieRecommendations {
         let seen = alreadyShown.filter { $0.serverID == profile.serverID }
         let recommendedIDs = Set(jellyfinRecommendations.lazy.filter { $0.serverID == profile.serverID }.map(\.id))
         var vectors: [String: [Float]] = [:]
-        if let indexFile, canIndex {
+        if let indexFile, canIndex, remote?.includesVectors != false {
             do {
-                if let remote, remote.vectors.count == catalogue.count {
-                    vectors = remote.vectors
+                let serverVectors = remote?.vectors ?? [:]
+                if remote != nil, serverVectors.count == catalogue.count {
+                    vectors = serverVectors
                     metrics?.index(vectors: vectors.count)
                 } else if let cached = await index.preparedVectors(for: profile, catalogue: snapshot.id) {
                     let cachedAt = metrics?.begin(.indexCache)
@@ -250,7 +257,7 @@ struct MobileMovieRecommendations {
                     let documents = catalogue.lazy.filter { !$0.isVirtual }.map { ($0.id, Self.modelMovie($0)) }
                     vectors = try await index.vectors(for: profile, movies: Array(documents), file: indexFile,
                                                       catalogue: snapshot.id, execution: execution, metrics: metrics,
-                                                      supplied: remote?.vectors ?? [:])
+                                                      supplied: serverVectors)
                 }
             } catch is CancellationError {
                 throw CancellationError()
@@ -306,14 +313,21 @@ struct MobileMovieRecommendations {
     }
 
     private func catalogue(vectors: Bool) async throws -> (MobileMovieLibraryIndex.Catalogue, Bool, MobileAssistantServerIndex?) {
-        if let service = library as? JellyfinLibraryService,
-           let remote = try await service.assistantIndex(for: profile, vectors: vectors) {
-            return (.init(id: remote.id, fetchedAt: .now, movies: remote.items), false, remote)
+        if let remote = try await pluginCatalogue(vectors: vectors) {
+            return (remote.catalogue, remote.fromCache, remote.index)
         }
-        let local = try await MobileMovieLibraryIndex.shared.movies(for: profile) {
+        let local = try await index.movies(for: profile) {
             try await allItems(of: .movie, fields: Self.catalogueFields)
         }
         return (local.0, local.1, nil)
+    }
+
+    fileprivate func pluginCatalogue(vectors: Bool) async throws -> MobileMovieLibraryIndex.ServerCatalogue? {
+        guard let service = library as? JellyfinLibraryService else { return nil }
+        let scope = try service.assistantIndexScope(for: profile)
+        return try await index.serverIndex(for: scope, vectors: vectors) { vectors, previous in
+            try await service.assistantIndex(for: scope, vectors: vectors, previous: previous)
+        }
     }
 
     private func loadPreferences(session: ServerSession) async
@@ -353,7 +367,8 @@ struct MobileMovieRecommendations {
     private func verify(_ candidates: [JellyfinItem]) async throws -> [JellyfinItem] {
         guard !candidates.isEmpty else { return [] }
         return try await items(for: ItemQuery(ids: candidates.map(\.id), includeItemTypes: [.movie],
-                                              enableTotalRecordCount: false, fields: Self.movieFields))
+                                              enableTotalRecordCount: false, fields: Self.movieFields,
+                                              bypassesResponseCache: true))
             .filter(Self.isEligible)
     }
 
@@ -916,7 +931,28 @@ struct MobileMovieRecommendations {
 }
 
 /// A live, profile-bound snapshot. Server metadata and vectors are published only after the last page validates.
-nonisolated struct MobileAssistantServerIndex {
+nonisolated struct MobileAssistantServerIndex: Codable, Sendable {
+    nonisolated struct Scope: Hashable, Sendable {
+        let profile: ProfileKey
+        let authorization: Data
+
+        init(profile: ProfileKey, token: String, base: URL?) {
+            self.profile = profile
+            authorization = Data(SHA256.hash(data: Data("\(base?.absoluteString ?? "")\n\(token)".utf8)))
+        }
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.profile.serverID == rhs.profile.serverID && lhs.profile.userID == rhs.profile.userID
+                && lhs.authorization == rhs.authorization
+        }
+
+        func hash(into hasher: inout Hasher) {
+            hasher.combine(profile.serverID)
+            hasher.combine(profile.userID)
+            hasher.combine(authorization)
+        }
+    }
+
     struct Endpoint: APIEndpoint {
         let path = "/Mediaflow/v1/index"
         let method = HTTPMethod.get
@@ -924,10 +960,12 @@ nonisolated struct MobileAssistantServerIndex {
         let revision: String?
         let after: String?
         let vectors: Bool
+        var validation: String? = nil
         var queryItems: [URLQueryItem]? {
             [URLQueryItem(name: "vectors", value: vectors ? "true" : "false")]
                 + [revision.map { URLQueryItem(name: "revision", value: $0) },
-                   after.map { URLQueryItem(name: "after", value: $0) }].compactMap { $0 }
+                   after.map { URLQueryItem(name: "after", value: $0) },
+                   validation.map { URLQueryItem(name: "validation", value: $0) }].compactMap { $0 }
         }
     }
 
@@ -942,22 +980,39 @@ nonisolated struct MobileAssistantServerIndex {
         let revision, serverId, userId, model, sha256, normalization: String
         let rows: [Row]
         let next: String?
+        var validation: String? = nil
+        var unchanged: Bool? = nil
         var compatible: Bool {
             schema == 1 && moodSchema == 2 && model == "harrier" && sha256 == AssistantModel.harrier.asset.sha256
                 && dimensions == 640 && normalization == "movie-text-v1/eos-last-causal/l2-f32le"
         }
+
+        func matches(_ profile: ProfileKey) -> Bool {
+            func canonical(_ id: String) -> String { id.replacingOccurrences(of: "-", with: "").lowercased() }
+            return compatible && canonical(serverId) == canonical(profile.serverID)
+                && canonical(userId) == canonical(profile.userID)
+        }
     }
 
     var id = UUID()
+    var includesVectors = false
     private(set) var revision: String?
+    private(set) var validation: String?
     private(set) var items: [JellyfinItem] = []
     private(set) var moods: [String: [AssistantMovieMood]] = [:]
-    private(set) var vectors: [String: [Float]] = [:]
+    private(set) var vectorData: [String: Data] = [:]
 
-    mutating func append(_ page: Page, profile: ProfileKey, after: String?, reusable: [String: [Float]] = [:]) throws {
-        func canonical(_ id: String) -> String { id.replacingOccurrences(of: "-", with: "").lowercased() }
-        guard page.compatible, canonical(page.serverId) == canonical(profile.serverID),
-              canonical(page.userId) == canonical(profile.userID),
+    var vectors: [String: [Float]] { vectorData.compactMapValues(Self.vectorValues) }
+
+    private static func vectorValues(_ data: Data) -> [Float]? {
+        guard data.count == 640 * MemoryLayout<Float>.size else { return nil }
+        var values = [Float](repeating: 0, count: 640)
+        _ = values.withUnsafeMutableBytes { data.copyBytes(to: $0) }
+        return values.allSatisfy(\.isFinite) ? values : nil
+    }
+
+    mutating func append(_ page: Page, profile: ProfileKey, after: String?, reusable: [String: Data] = [:]) throws {
+        guard page.matches(profile), page.unchanged != true,
               !page.revision.isEmpty, revision == nil || revision == page.revision, page.rows.count <= 128,
               page.next == nil || (!page.rows.isEmpty && page.next == page.rows.last?.item.id)
         else { throw APIError.invalidResponse }
@@ -974,16 +1029,16 @@ nonisolated struct MobileAssistantServerIndex {
             items.append(item)
             if !labels.isEmpty { moods[id] = labels }
             if let data = row.vector {
-                guard data.count == 640 * MemoryLayout<Float>.size else { throw APIError.invalidResponse }
-                var values = [Float](repeating: 0, count: 640)
-                _ = values.withUnsafeMutableBytes { data.copyBytes(to: $0) }
+                guard let values = Self.vectorValues(data) else { throw APIError.invalidResponse }
                 let norm = values.reduce(0.0) { $0 + Double($1) * Double($1) }
                 guard (0.995...1.005).contains(norm) else { throw APIError.invalidResponse }
-                vectors[id] = values
+                vectorData[id] = data
             } else if let value = reusable[id] {
-                vectors[id] = value
+                vectorData[id] = value
             }
         }
+        if revision == nil { validation = page.validation?.count == 64 ? page.validation : nil }
+        else if validation != page.validation { validation = nil }
         revision = page.revision
     }
 }
@@ -1031,11 +1086,41 @@ actor MobileMovieLibraryIndex {
         let movies: [JellyfinItem]
     }
 
+    struct ServerCatalogue: Sendable {
+        let catalogue: Catalogue
+        let index: MobileAssistantServerIndex
+        let fromCache: Bool
+    }
+
+    private struct ServerRecord: Codable, Sendable {
+        let format: String
+        let authorization: Data
+        let refreshedAt: Date
+        let value: MobileAssistantServerIndex
+
+        func catalogue(fromCache: Bool) -> ServerCatalogue {
+            .init(catalogue: .init(id: value.id, fetchedAt: refreshedAt, movies: value.items),
+                  index: value, fromCache: fromCache)
+        }
+    }
+
+    private struct ServerRefresh: Sendable {
+        let id: UUID
+        let scope: MobileAssistantServerIndex.Scope
+        let task: Task<ServerRecord?, Error>
+    }
+
+    typealias ServerLoader = @Sendable (Bool, MobileAssistantServerIndex?) async throws -> MobileAssistantServerIndex?
+
     private let buildVectors: (@Sendable ([AssistantMovie], URL) async throws -> [[Float]])?
     private var catalogue: (scope: String, value: Catalogue)?
     private var recentMatches: (scope: String, value: [MobileMovieRecommendations.SavedMatch])?
     private var refreshes: [String: Task<Catalogue, Error>] = [:]
     private var refreshAttempts: [String: Date] = [:]
+    private var serverRecord: (scope: MobileAssistantServerIndex.Scope, value: ServerRecord?)?
+    private var serverRefreshes: [String: ServerRefresh] = [:]
+    private var serverAttempts: [MobileAssistantServerIndex.Scope: (time: Date, vectors: Bool)] = [:]
+    private var serverUnavailableSince: [MobileAssistantServerIndex.Scope: Date] = [:]
     private var catalogueGeneration = UUID()
     private var recentVectors: (scope: String, cache: Cache)?
     private var prepared: (scope: String, catalogue: UUID, vectors: [String: [Float]])?
@@ -1043,6 +1128,7 @@ actor MobileMovieLibraryIndex {
     private var generation = UUID()
     private static let catalogueAge: TimeInterval = 15 * 60
     private static let catalogueRetryInterval: TimeInterval = 60
+    static let serverValidationInterval: TimeInterval = 60
     // Include the weight digest and the document format used by AssistantMovie.indexText.
     private static let format = "1-" + AssistantModel.harrier.asset.sha256
 
@@ -1133,6 +1219,109 @@ actor MobileMovieLibraryIndex {
         return task
     }
 
+    func serverIndex(for scope: MobileAssistantServerIndex.Scope, vectors: Bool, now: Date = .now,
+                     load: @escaping ServerLoader) async throws -> ServerCatalogue? {
+        try Task.checkCancellation()
+        let profileID = Self.scope(for: scope.profile)
+        if let old = serverRefreshes[profileID], old.scope != scope {
+            old.task.cancel()
+            serverRefreshes[profileID] = nil
+        }
+
+        let cached = readServerIndex(for: scope)
+        let includeVectors = vectors || cached?.value.includesVectors == true
+        if let cached {
+            let age = now.timeIntervalSince(cached.refreshedAt)
+            let interval = cached.value.validation == nil ? Self.catalogueAge : Self.serverValidationInterval
+            let needsVectors = includeVectors && !cached.value.includesVectors
+            let last = serverAttempts[scope]
+            let retryAfter = last.map { now.timeIntervalSince($0.time) } ?? .infinity
+            if (needsVectors || age < 0 || age >= interval),
+               last?.vectors != includeVectors || retryAfter < 0 || retryAfter >= Self.catalogueRetryInterval {
+                _ = refreshServerIndex(for: scope, vectors: includeVectors, cached: cached, now: now, load: load)
+            }
+            return cached.catalogue(fromCache: true)
+        }
+
+        if let unavailable = serverUnavailableSince[scope],
+           (0..<Self.catalogueRetryInterval).contains(now.timeIntervalSince(unavailable)) { return nil }
+        do {
+            let task = refreshServerIndex(for: scope, vectors: includeVectors, cached: nil, now: now, load: load)
+            guard let result = try await task.value else { return nil }
+            try Task.checkCancellation()
+            // A search can join a metadata-only request started before the index was selected.
+            if vectors, !result.value.includesVectors {
+                _ = refreshServerIndex(for: scope, vectors: true, cached: result, now: now, load: load)
+            }
+            return result.catalogue(fromCache: false)
+        } catch APIError.httpError(statusCode: 409, data: _), APIError.httpError(statusCode: 503, data: _) {
+            try Task.checkCancellation()
+            return nil
+        }
+    }
+
+    private func readServerIndex(for scope: MobileAssistantServerIndex.Scope) -> ServerRecord? {
+        if let serverRecord, serverRecord.scope == scope { return serverRecord.value }
+        let url = serverIndexURL(for: scope.profile)
+        let record = (try? Data(contentsOf: url)).flatMap {
+            try? PropertyListDecoder().decode(ServerRecord.self, from: $0)
+        }.flatMap { record in
+            record.format == Self.format && record.authorization == scope.authorization ? record : nil
+        }
+        serverRecord = (scope, record)
+        return record
+    }
+
+    private func refreshServerIndex(for scope: MobileAssistantServerIndex.Scope, vectors: Bool,
+                                    cached: ServerRecord?, now: Date, load: @escaping ServerLoader) -> Task<ServerRecord?, Error> {
+        let profile = scope.profile
+        let profileID = Self.scope(for: profile)
+        if let refresh = serverRefreshes[profileID], refresh.scope == scope { return refresh.task }
+        let id = UUID()
+        serverAttempts[scope] = (now, vectors)
+        let task = Task<ServerRecord?, Error>(priority: cached == nil ? nil : .utility) { [self] in
+            defer { if serverRefreshes[profileID]?.id == id { serverRefreshes[profileID] = nil } }
+            do {
+                let result = try await AsyncSemaphore.Lane.$requestContext.withValue(
+                    cached == nil ? AsyncSemaphore.Lane.requestContext : .background
+                ) {
+                    try await load(vectors, cached?.value)
+                }
+                try Task.checkCancellation()
+                guard serverRefreshes[profileID]?.id == id else { throw CancellationError() }
+
+                let refreshedAt = max(now, .now)
+                serverAttempts[scope] = (refreshedAt, vectors)
+                guard let result else {
+                    serverUnavailableSince[scope] = refreshedAt
+                    discardServerIndex(for: scope)
+                    return nil
+                }
+                serverUnavailableSince[scope] = nil
+                let record = ServerRecord(format: Self.format, authorization: scope.authorization,
+                                          refreshedAt: refreshedAt, value: result)
+                serverRecord = (scope, record)
+                if result.id != cached?.value.id {
+                    try? Self.write(record, to: serverIndexURL(for: profile))
+                }
+                return record
+            } catch {
+                if serverRefreshes[profileID]?.id == id, !(error is CancellationError) {
+                    serverAttempts[scope] = (max(now, .now), vectors)
+                    if (error as? APIError)?.isUnauthorized == true { discardServerIndex(for: scope) }
+                }
+                throw error
+            }
+        }
+        serverRefreshes[profileID] = .init(id: id, scope: scope, task: task)
+        return task
+    }
+
+    private func discardServerIndex(for scope: MobileAssistantServerIndex.Scope) {
+        serverRecord = (scope, nil)
+        try? FileManager.default.removeItem(at: serverIndexURL(for: scope.profile))
+    }
+
     func preparedVectors(for profile: ProfileKey, catalogue: UUID) -> [String: [Float]]? {
         guard let prepared, prepared.scope == Self.scope(for: profile), prepared.catalogue == catalogue else { return nil }
         return prepared.vectors
@@ -1207,6 +1396,11 @@ actor MobileMovieLibraryIndex {
         refreshes.removeAll()
         refreshAttempts.removeAll()
         catalogue = nil
+        for refresh in serverRefreshes.values { refresh.task.cancel() }
+        serverRefreshes.removeAll()
+        serverAttempts.removeAll()
+        serverUnavailableSince.removeAll()
+        serverRecord = nil
         recentMatches = nil
         discardVectors()
         do {
@@ -1245,6 +1439,10 @@ actor MobileMovieLibraryIndex {
 
     private func catalogueURL(for profile: ProfileKey) -> URL {
         catalogueDirectory.appendingPathComponent(url(for: profile).lastPathComponent)
+    }
+
+    private func serverIndexURL(for profile: ProfileKey) -> URL {
+        catalogueURL(for: profile).deletingPathExtension().appendingPathExtension("server-v1.plist")
     }
 
     private func url(for profile: ProfileKey) -> URL {
@@ -1541,15 +1739,19 @@ final class MobileAssistantSearch {
 }
 
 extension DependencyContainer {
-    func prepareMovieAssistant(for profile: ProfileKey) {
-        guard let (identity, recommendations) = try? movieAssistantContext(for: profile) else { return }
-        let models = AssistantModelStore.shared
-        let rankingModel: (AssistantModel, URL)? = if let model = models.selected, model.supportsProfileCache,
-                 MobileMovieRecommendations.hasMemory(for: model), let file = models.installedURL(for: model) {
-            (model, file)
-        } else { nil }
-        mobileAssistantPreparation.prepareOnHome(for: identity, rankingModel: rankingModel,
-                                                 load: assistantPreferences(identity, recommendations))
+    func maintainMovieAssistant(for profile: ProfileKey) async {
+        while !Task.isCancelled, let (identity, recommendations) = try? movieAssistantContext(for: profile) {
+            let models = AssistantModelStore.shared
+            let indexFile = assistantIndexFile(models)
+            let rankingModel: (AssistantModel, URL)? = if let model = models.selected, model.supportsProfileCache,
+                MobileMovieRecommendations.hasMemory(for: model), let file = models.installedURL(for: model) {
+                (model, file)
+            } else { nil }
+            mobileAssistantPreparation.prepareOnHome(for: identity, rankingModel: rankingModel,
+                load: assistantPreferences(identity, recommendations, vectors: indexFile != nil))
+            _ = try? await recommendations.pluginCatalogue(vectors: indexFile != nil)
+            try? await Task.sleep(for: .seconds(MobileMovieLibraryIndex.serverValidationInterval))
+        }
     }
 
     func clearAssistantCachedData() async throws {
@@ -1569,8 +1771,9 @@ extension DependencyContainer {
         let engine: MobileMovieRecommendations.Engine = models.selected.map {
             .local($0, models.installedURL(for: $0))
         } ?? .automatic
-        let indexFile = models.selectedIndex.flatMap { models.installedURL(for: $0) }
-        let preferences = mobileAssistantPreparation.preferences(for: identity, load: assistantPreferences(identity, recommendations))
+        let indexFile = assistantIndexFile(models)
+        let preferences = mobileAssistantPreparation.preferences(for: identity,
+            load: assistantPreferences(identity, recommendations, vectors: indexFile != nil))
         let results = try await recommendations.load(preparedProfile: preferences, engine: engine, indexFile: indexFile,
                                                       jellyfinRecommendations: jellyfinRecommendations, feedback: feedback,
                                                       alreadyShown: alreadyShown, execution: execution, metrics: metrics, viewingRequest: viewingRequest,
@@ -1586,14 +1789,22 @@ extension DependencyContainer {
               isActiveProfile(ProfileRef(serverID: profile.serverID, userID: profile.userID)) else { throw CancellationError() }
         let client = boundJellyfinClient()
         guard let token = client.accessToken, !token.isEmpty else { throw APIError.unauthorized(message: nil) }
+        client.sessionIsStillCurrent = { [weak self] in
+            self?.isCurrentAssistantSession(.init(profile: profile, token: token)) == true
+        }
         return (.init(profile: profile, token: token), .init(profile: profile, library: JellyfinLibraryService(client: client)))
     }
 
+    private func assistantIndexFile(_ models: AssistantModelStore) -> URL? {
+        guard let model = models.selectedIndex, MobileMovieRecommendations.hasMemory(for: model) else { return nil }
+        return models.installedURL(for: model)
+    }
+
     private func assistantPreferences(_ identity: MobileAssistantPreparation.Session,
-                                      _ recommendations: MobileMovieRecommendations) -> MobileAssistantPreparation.Loader {
+                                      _ recommendations: MobileMovieRecommendations, vectors: Bool) -> MobileAssistantPreparation.Loader {
         let session = sessionRegistry.active
         return { [weak self] in
-            let profile = try await recommendations.prepareProfile(session: session)
+            let profile = try await recommendations.prepareProfile(session: session, vectors: vectors)
             guard self?.isCurrentAssistantSession(identity) == true else { throw CancellationError() }
             return profile
         }

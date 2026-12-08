@@ -9,6 +9,7 @@ using MediaBrowser.Model.Activity;
 using MediaBrowser.Model.Dto;
 using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.Session;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Hosting;
@@ -40,11 +41,21 @@ public sealed class PlaybackConsumer(StatisticsCollector collector) :
 public sealed class StatisticsCollector(StatisticsStore store, ISessionManager sessions, IActivityManager activity,
     ILogger<StatisticsCollector> logger) : BackgroundService
 {
-    // Bounded queue with backpressure. Each event captures values before Jellyfin mutates SessionInfo.
-    private readonly Channel<Observation> _queue = Channel.CreateBounded<Observation>(new BoundedChannelOptions(512)
-        { SingleReader = true, FullMode = BoundedChannelFullMode.Wait });
-    private long _firstFailedWrite;
+    private const int Capacity = 1024;
+    private const int Reserved = 128;
+    // Reserve room for starts, stops and maintenance without reordering accepted events.
+    private readonly Channel<Pending> _queue = Channel.CreateBounded<Pending>(new BoundedChannelOptions(Capacity)
+        { SingleReader = true });
+    private readonly object _admission = new();
+    private long _pendingGap;
+    private int _dropped;
     private readonly MemoryCache _sourceCache = new(new MemoryCacheOptions { SizeLimit = 256 });
+
+    private abstract record Work(long At);
+    private sealed record Playback(Observation Value) : Work(Value.At);
+    private sealed record DownloadRequest(long Id, long Stamp, Guid Viewer, Guid Item) : Work(Stamp);
+    private sealed record Maintenance(long Stamp, HashSet<string> Present) : Work(Stamp);
+    private sealed record Pending(Work Work, long GapAt);
 
     internal Task Report(PlaybackProgressEventArgs e, string kind)
     {
@@ -56,8 +67,25 @@ public sealed class StatisticsCollector(StatisticsStore store, ISessionManager s
         var paused = kind == "start" ? state?.IsPaused == true : e.IsPaused;
         var obs = Capture(kind, now, session, item, e.PlaySessionId, e.MediaSourceId, e.MediaInfo, paused,
             e.PlaybackPositionTicks, (e as PlaybackStopEventArgs)?.PlayedToCompletion, e.Item);
-        return _queue.Writer.WriteAsync(obs).AsTask();
+        Enqueue(new Playback(obs), kind is "start" or "stop");
+        return Task.CompletedTask;
     }
+
+    private void Enqueue(Work work, bool critical)
+    {
+        lock (_admission)
+        {
+            if ((critical || _queue.Reader.Count < Capacity - Reserved) && _queue.Writer.TryWrite(new(work, _pendingGap)))
+            {
+                _pendingGap = 0;
+                return;
+            }
+            _pendingGap = FirstGap(_pendingGap, work.At);
+            _dropped++;
+        }
+    }
+
+    private static long FirstGap(long current, long next) => current == 0 ? next : Math.Min(current, next);
 
     private Observation Capture(string kind, long stamp, SessionInfo s, Guid item, string? playKey, string? sourceId,
         BaseItemDto? media, bool paused, long? ticks, bool? completed, BaseItem? libraryItem)
@@ -137,15 +165,66 @@ public sealed class StatisticsCollector(StatisticsStore store, ISessionManager s
 
     private async Task Consume(CancellationToken ct)
     {
-        bool resetAfterFailure = false;
-        await foreach (var observation in _queue.Reader.ReadAllAsync(ct))
+        bool breakIntervals = false;
+        long gapAt = 0;
+        long nextPrune = 0;
+        await foreach (var pending in _queue.Reader.ReadAllAsync(ct))
         {
-            try { store.Record(observation, resetAfterFailure); resetAfterFailure = false; }
-            catch (Exception ex)
+            if (pending.GapAt != 0)
             {
-                resetAfterFailure = true;
-                FlagCoverageGap();
-                logger.LogError("Mediaflow statistics write failed ({Type})", ex.GetType().Name);
+                gapAt = FirstGap(gapAt, pending.GapAt);
+                breakIntervals = true;
+            }
+            for (int attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (breakIntervals)
+                    {
+                        store.BreakIntervals();
+                        breakIntervals = false;
+                    }
+                    switch (pending.Work)
+                    {
+                        case Playback playback:
+                            store.Record(playback.Value, gapAt == 0);
+                            break;
+                        case DownloadRequest download:
+                            store.Download(download.Id, download.At, download.Viewer, download.Item);
+                            break;
+                        case Maintenance maintenance:
+                            store.Maintain(maintenance.At, maintenance.Present);
+                            store.Checkpoint(maintenance.At, gapAt);
+                            gapAt = 0;
+                            break;
+                    }
+                    break;
+                }
+                catch (SqliteException ex) when ((ex.SqliteErrorCode is 5 or 6) && attempt < 2)
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(250), ct).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested)
+                {
+                    breakIntervals = true;
+                    gapAt = FirstGap(gapAt, pending.Work.At);
+                    logger.LogWarning("Mediaflow statistics write failed ({Type})", ex.GetType().Name);
+                    break;
+                }
+            }
+            if (pending.Work is Maintenance tick && tick.At >= nextPrune)
+            {
+                try
+                {
+                    store.Prune(tick.At);
+                    nextPrune = tick.At + (long)TimeSpan.FromHours(1).TotalMilliseconds;
+                }
+                catch (SqliteException)
+                {
+                    nextPrune = tick.At + (long)TimeSpan.FromMinutes(5).TotalMilliseconds;
+                    logger.LogWarning("Mediaflow statistics retention will retry");
+                }
             }
         }
     }
@@ -170,27 +249,20 @@ public sealed class StatisticsCollector(StatisticsStore store, ISessionManager s
                     // Jellyfin extrapolates PositionTicks on its own timer. A poll can recover identity only.
                     var observed = Capture("poll", last, session, item.Id, null, state?.MediaSourceId,
                         item, state?.IsPaused == true, null, null, session.FullNowPlayingItem);
-                    await _queue.Writer.WriteAsync(observed, ct).ConfigureAwait(false);
+                    Enqueue(new Playback(observed), false);
                 }
-                store.Maintain(now, present);
-                var failedAt = Interlocked.Exchange(ref _firstFailedWrite, 0);
-                try { store.Checkpoint(now, failedAt); }
-                catch
-                {
-                    if (failedAt != 0) Interlocked.CompareExchange(ref _firstFailedWrite, failedAt, 0);
-                    throw;
-                }
+                Enqueue(new Maintenance(now, present), true);
+                int dropped;
+                lock (_admission) { dropped = _dropped; _dropped = 0; }
+                if (dropped > 0) logger.LogWarning("Mediaflow statistics queue skipped {Count} records; coverage is incomplete", dropped);
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {
-                FlagCoverageGap();
+                lock (_admission) { _pendingGap = FirstGap(_pendingGap, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()); }
                 logger.LogWarning("Mediaflow statistics reconciliation failed ({Type})", ex.GetType().Name);
             }
         } while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false));
     }
-
-    private void FlagCoverageGap() => Interlocked.CompareExchange(ref _firstFailedWrite,
-        DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), 0);
 
     public override void Dispose()
     {
@@ -202,7 +274,6 @@ public sealed class StatisticsCollector(StatisticsStore store, ISessionManager s
     {
         var e = args.Argument;
         if (e.Type != "UserDownloadingContent" || !Guid.TryParse(e.ItemId, out var item) || e.UserId == Guid.Empty) return;
-        try { store.Download(e.Id, new DateTimeOffset(e.Date.ToUniversalTime()).ToUnixTimeMilliseconds(), e.UserId, item); }
-        catch (Exception ex) { logger.LogError("Mediaflow download request write failed ({Type})", ex.GetType().Name); }
+        Enqueue(new DownloadRequest(e.Id, new DateTimeOffset(e.Date.ToUniversalTime()).ToUnixTimeMilliseconds(), e.UserId, item), true);
     }
 }

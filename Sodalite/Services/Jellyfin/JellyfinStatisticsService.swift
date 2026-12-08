@@ -7,7 +7,7 @@ enum StatisticsServiceError: Error {
 @MainActor
 protocol JellyfinStatisticsProviding: AnyObject {
     func viewer() async throws -> JellyfinUser
-    func liveStreams() async throws -> [StatisticsLiveStream]
+    func liveStreams(for viewer: JellyfinUser?) async throws -> [StatisticsLiveStream]
     func history(range: StatisticsRange, before: StatisticsHistoryRow?) async throws -> StatisticsHistoryPage
     func observedCapabilities() async throws -> StatisticsObservedCapabilities?
     func observedHistory(_ request: StatisticsObservedHistoryRequest, cursor: String?) async throws -> StatisticsObservedHistoryPage
@@ -21,6 +21,12 @@ protocol JellyfinStatisticsProviding: AnyObject {
     func users() async throws -> [JellyfinUser]
     func downloads(startIndex: Int) async throws -> StatisticsDownloadPage
     func librarySnapshot() async throws -> StatisticsLibrarySnapshot
+}
+
+extension JellyfinStatisticsProviding {
+    func liveStreams() async throws -> [StatisticsLiveStream] {
+        try await liveStreams(for: nil)
+    }
 }
 
 struct StatisticsDownloadPage {
@@ -77,8 +83,13 @@ final class JellyfinStatisticsService: JellyfinStatisticsProviding {
         guard try await viewer().policy?.isAdministrator == true else { throw StatisticsServiceError.accessDenied }
     }
 
-    func liveStreams() async throws -> [StatisticsLiveStream] {
-        try await requireAdministrator()
+    func liveStreams(for viewer: JellyfinUser?) async throws -> [StatisticsLiveStream] {
+        try checkContext()
+        let currentViewer: JellyfinUser
+        if let viewer { currentViewer = viewer }
+        else { currentViewer = try await self.viewer() }
+        guard currentViewer.policy?.isAdministrator == true, Self.sameID(currentViewer.id, profile.userID),
+              Self.sameID(currentViewer.serverID, profile.serverID) else { throw StatisticsServiceError.accessDenied }
         let sessions = try await request(JellyfinEndpoint.sessions, as: [StatisticsSessionDTO].self)
         return sessions.compactMap { $0.stream }
             .sorted { ($0.userName ?? "", $0.id) < ($1.userName ?? "", $1.id) }

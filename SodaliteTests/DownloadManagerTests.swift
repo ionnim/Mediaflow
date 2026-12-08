@@ -40,6 +40,19 @@ struct DownloadManagerTests {
         #expect(transport.started.isEmpty)
     }
 
+    @Test func deniedProfileCannotQueueOriginalOrReducedQualityFiles() async {
+        let backend = FakeDownloadBackend()
+        backend.canDownloadMedia = false
+        let (manager, store, transport) = makeManager(backend: backend)
+        for quality: StreamingQuality in [.original, .mbps4] {
+            await #expect(throws: DownloadEnqueueError.notAllowed) {
+                try await manager.enqueue(item: movie("denied"), quality: quality)
+            }
+        }
+        #expect(store.items.isEmpty)
+        #expect(transport.started.isEmpty)
+    }
+
     @Test func aThirdOriginalWaits() async throws {
         let (manager, store, transport) = makeManager()
         for id in ["a", "b", "c"] { try await manager.enqueue(item: movie(id), quality: .original) }
@@ -203,6 +216,7 @@ final class FakeDownloadBackend: DownloadBackend {
     let preferredAudioLanguage: String? = nil
     var versionOrder: VersionOrder = .quality
     var canTranscodeVideo = true
+    var canDownloadMedia = true
 
     func playbackInfo(itemID: String, profile: [String: Any], mediaSourceID: String?, audioStreamIndex: Int?) async throws -> PlaybackInfoResponse {
         if yieldsInPlaybackInfo { try await Task.sleep(for: .milliseconds(20)) }

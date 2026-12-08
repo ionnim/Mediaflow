@@ -333,8 +333,8 @@ struct HomeView: View {
         }
         .task(id: assistantPreparationProfile, priority: .utility) { [assistantPreparationProfile] in
             guard !Task.isCancelled, let profile = assistantPreparationProfile else { return }
-            AsyncSemaphore.Lane.$requestContext.withValue(.background) {
-                dependencies.prepareMovieAssistant(for: profile)
+            await AsyncSemaphore.Lane.$requestContext.withValue(.background) {
+                await dependencies.maintainMovieAssistant(for: profile)
             }
         }
         #endif

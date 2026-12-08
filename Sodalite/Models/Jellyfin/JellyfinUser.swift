@@ -31,6 +31,7 @@ struct JellyfinUser: Codable, Sendable, Identifiable, Equatable {
         var blockUnratedItems: [String]? = nil
         var enableVideoPlaybackTranscoding: Bool? = nil
         var enableAudioPlaybackTranscoding: Bool? = nil
+        var enableContentDownloading: Bool? = nil
 
         enum CodingKeys: String, CodingKey {
             case isAdministrator = "IsAdministrator"
@@ -43,6 +44,7 @@ struct JellyfinUser: Codable, Sendable, Identifiable, Equatable {
             case blockUnratedItems = "BlockUnratedItems"
             case enableVideoPlaybackTranscoding = "EnableVideoPlaybackTranscoding"
             case enableAudioPlaybackTranscoding = "EnableAudioPlaybackTranscoding"
+            case enableContentDownloading = "EnableContentDownloading"
         }
 
         /// Every field is optional on the wire: a server that omits one (seen in TestFlight feedback for
@@ -59,6 +61,7 @@ struct JellyfinUser: Codable, Sendable, Identifiable, Equatable {
             blockUnratedItems = try c.decodeIfPresent([String].self, forKey: .blockUnratedItems)
             enableVideoPlaybackTranscoding = try c.decodeIfPresent(Bool.self, forKey: .enableVideoPlaybackTranscoding)
             enableAudioPlaybackTranscoding = try c.decodeIfPresent(Bool.self, forKey: .enableAudioPlaybackTranscoding)
+            enableContentDownloading = try c.decodeIfPresent(Bool.self, forKey: .enableContentDownloading)
         }
     }
 
@@ -87,6 +90,10 @@ struct JellyfinUser: Codable, Sendable, Identifiable, Equatable {
     /// True while the policy is unloaded, like `canTranscodeVideo`.
     var canTranscodeAudio: Bool {
         policy?.enableAudioPlaybackTranscoding != false
+    }
+
+    var canDownloadMedia: Bool {
+        policy?.enableContentDownloading != false
     }
 
     /// Nothing in the policy keeps library items from this user: every folder, no rating ceiling, no tag

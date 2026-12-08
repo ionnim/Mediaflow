@@ -72,9 +72,11 @@ final class HTTPClient: HTTPClientProtocol, @unchecked Sendable {
 
     nonisolated init(
         session: URLSession? = nil,
-        transportTiming: (@Sendable (URL, String) -> Void)? = nil
+        transportTiming: (@Sendable (URL, String) -> Void)? = nil,
+        recordsDiagnostics: Bool = true
     ) {
         self.transportTiming = transportTiming
+        self.recordsDiagnostics = recordsDiagnostics
         // Cookies disabled: clients set auth manually (Seerr connect.sid, Jellyfin header). Auto-persisted cookies would reattach a stale connect.sid to the fresh /auth/jellyfin POST and earn a 401.
         if let session {
             self.session = session
@@ -117,7 +119,7 @@ final class HTTPClient: HTTPClientProtocol, @unchecked Sendable {
         do {
             return try await Self.decodeValue(from: data, using: decoder)
         } catch {
-            if let url = response.url {
+            if recordsDiagnostics, let url = response.url {
                 LogTap.shared.note(
                     HTTPDiagnostics.decode(method: endpoint.method.rawValue, url: url, type: T.self, error: error)
                 )
@@ -180,7 +182,7 @@ final class HTTPClient: HTTPClientProtocol, @unchecked Sendable {
         } catch let error as CancellationError {
             throw error
         } catch {
-            if let url = urlRequest.url {
+            if recordsDiagnostics, let url = urlRequest.url {
                 LogTap.shared.note(
                     HTTPDiagnostics.transport(method: endpoint.method.rawValue, url: url, error: error)
                 )
@@ -203,7 +205,7 @@ final class HTTPClient: HTTPClientProtocol, @unchecked Sendable {
             return (data, httpResponse)
         default:
             if (500...599).contains(httpResponse.statusCode) { onServerDidNotServe?(baseURL) }
-            if let url = httpResponse.url {
+            if recordsDiagnostics, let url = httpResponse.url {
                 LogTap.shared.note(
                     HTTPDiagnostics.status(
                         method: endpoint.method.rawValue,
@@ -219,6 +221,8 @@ final class HTTPClient: HTTPClientProtocol, @unchecked Sendable {
             throw APIError.httpError(statusCode: httpResponse.statusCode, data: data)
         }
     }
+
+    private let recordsDiagnostics: Bool
 
     /// The `APIError` a transport failure maps to. Cancellation never reaches here: it is answered
     /// above, before the failure log, because a cancelled request is not a failure to report.

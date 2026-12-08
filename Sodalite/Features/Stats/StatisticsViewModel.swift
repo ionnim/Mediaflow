@@ -142,7 +142,7 @@ final class StatisticsViewModel {
             }
             switch section {
             case .live:
-                let result = try await service.liveStreams()
+                let result = try await service.liveStreams(for: viewer)
                 try check(request)
                 streams = result
                 updatedAt = .now
@@ -165,7 +165,7 @@ final class StatisticsViewModel {
                 historyHasMore = page.hasMore
                 users = names
             case .activity, .users, .traffic:
-                try await loadDashboard(section: section, range: range, generation: request)
+                try await loadDashboard(section: section, range: range, viewer: viewer, generation: request)
             case .downloads:
                 downloadEvents = []
                 downloadsScanned = 0
@@ -229,7 +229,8 @@ final class StatisticsViewModel {
         return true
     }
 
-    private func loadDashboard(section: StatisticsSection, range: StatisticsRange, generation request: UUID) async throws {
+    private func loadDashboard(section: StatisticsSection, range: StatisticsRange, viewer: JellyfinUser,
+                               generation request: UUID) async throws {
         let capabilities = try await service.observedCapabilities()
         try check(request)
         if section == .traffic {
@@ -247,7 +248,7 @@ final class StatisticsViewModel {
                     try await loadDashboardUserNames(generation: request)
                 }
             } else {
-                let live = try await service.liveStreams()
+                let live = try await service.liveStreams(for: viewer)
                 try check(request)
                 streams = live
                 updatedAt = .now

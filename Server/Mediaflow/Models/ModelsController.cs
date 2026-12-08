@@ -40,6 +40,8 @@ public sealed class ModelsController(ModelMirror mirror, ViewerAccess access, IU
         }
         else if (access.Current(User) is null) return Unauthorized();
         if (!Enabled || !ModelMirror.Catalog.TryGetValue(id, out var model) || !mirror.Available(model)) return NotFound();
+        if (Url.Action(nameof(License), new { id }) is { } license)
+            Response.Headers.Link = $"<{license}>; rel=\"license\"";
         return PhysicalFile(mirror.PathFor(model), "application/octet-stream", model.Filename,
             null, new EntityTagHeaderValue("\"" + model.Sha256 + "\""), enableRangeProcessing: true);
     }
@@ -49,7 +51,7 @@ public sealed class ModelsController(ModelMirror mirror, ViewerAccess access, IU
     {
         if (access.Current(User) is null) return Forbid();
         if (!Enabled || !ModelMirror.Catalog.TryGetValue(id, out var model)) return NotFound();
-        return File(ModelMirror.Resource(model.License + ".txt"), "text/plain");
+        return File(ModelMirror.LicenseFor(model), "text/plain; charset=utf-8");
     }
 
     [HttpPut("{id}/file"), RequestSizeLimit(2_147_023_008L)]

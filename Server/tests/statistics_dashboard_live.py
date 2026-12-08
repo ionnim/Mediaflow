@@ -11,7 +11,7 @@ import tempfile
 import time
 import uuid
 
-from statistics_v1_live import FixturePlayback
+from statistics_v1_live import FixturePlayback, poll
 
 BASE = "/Mediaflow/v1/statistics"
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
@@ -123,6 +123,12 @@ def measured_traffic(caddy, client, admin, viewer, item, database):
             time.sleep(.1)
         assert sorted(row["size"] for row in observed) == sorted(sizes)
         assert all("request" not in row and "resp_headers" not in row and "user_id" not in row for row in observed)
+        receipts = [row["mediaflow_receipt"] for row in observed]
+        def persisted():
+            with contextlib.closing(sqlite3.connect(database)) as db:
+                return db.execute("SELECT count(*) FROM mf_delivery_receipts WHERE receipt IN (?,?,?,?)",
+                                  receipts).fetchone()[0] == 4
+        poll(persisted, "background Caddy receipts")
         for key in ("recorded", "repeated"):
             result = subprocess.run([sys.executable, "-B", str(TOOLS / "import_delivery.py"), "--proxy", "caddy",
                                      str(database), str(log)], capture_output=True, check=True, text=True)

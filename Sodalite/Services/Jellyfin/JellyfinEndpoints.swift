@@ -276,6 +276,11 @@ enum JellyfinEndpoint: APIEndpoint {
         }
     }
 
+    var bypassesResponseCache: Bool {
+        if case .items(_, let query) = self { return query.bypassesResponseCache }
+        return false
+    }
+
     static let livePlaybackInfoTimeout: TimeInterval = 60
 
     /// 90s for fire-and-forget session writes: a 30s drop on a slow CDN origin loses the position and strands a stale resume point (Sodalite#12). Everything else keeps 30s.
@@ -714,6 +719,8 @@ struct ItemQuery: Sendable {
     /// `JellyfinEndpoint.homeRowFields` for anything that renders a card, `detailFields` for items
     /// handed to the player without a re-fetch, `""` when only ids or `totalRecordCount` are read.
     var fields: String
+    /// Use a fresh view of the profile when validating an item from a snapshot.
+    var bypassesResponseCache = false
     /// `CollapseBoxSetItems`: false (the default) keeps every movie standing alone, true forces
     /// BoxSet grouping, nil omits the param so the server's own "Group movies into collections"
     /// config decides (Sodalite#44). Only the My Media library grids pass nil; home rows, search and

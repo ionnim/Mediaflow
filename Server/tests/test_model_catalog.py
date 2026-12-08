@@ -10,7 +10,10 @@ class CatalogContract(unittest.TestCase):
         server = Path(__file__).resolve().parents[1]
         swift = (server.parent / "Packages/MediaflowAI/Sources/MediaflowAI/AssistantModel.swift").read_text()
         assets = json.loads((server / "Mediaflow/Models/catalog.json").read_text())
-        self.assertEqual(len({entry["id"] for entry in assets}), len(assets))
+        ids = {entry["id"] for entry in assets}
+        with_notices = {"qwen", "bonsai", "harrier"}
+        self.assertEqual(len(ids), len(assets))
+        self.assertTrue(with_notices | {"ministral"} <= ids)
         for entry in assets:
             with self.subTest(model=entry["id"]):
                 # Each catalog entry is a Swift switch case. Backend expressions may contain parentheses.
@@ -20,7 +23,12 @@ class CatalogContract(unittest.TestCase):
                     self.assertIn(f'{name}: "{entry[name]}"', description)
                 self.assertIn(f'revision: "{entry["version"]}"', description)
                 self.assertEqual(entry["bytes"], int(re.search(r"bytes: ([0-9_]+)", description)[1].replace("_", "")))
+                self.assertRegex(entry["version"], r"^[0-9a-f]{40}$")
+                self.assertRegex(entry["sha256"], r"^[0-9a-f]{64}$")
                 self.assertTrue((server / "Mediaflow/Models" / (entry["license"] + ".txt")).is_file())
+                if entry["id"] in with_notices:
+                    notice = server / "Mediaflow/Models" / (entry["id"] + ".notice.txt")
+                    self.assertTrue(notice.read_text().strip())
 
 
 if __name__ == "__main__":

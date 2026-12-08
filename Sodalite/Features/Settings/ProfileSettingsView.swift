@@ -7,6 +7,7 @@ struct ProfileSettingsView: View {
     @Environment(\.horizontalSizeClass) private var hSizeClass
 
     @State private var rememberedUsers: [RememberedUser] = []
+    @State private var serverAdministration: JellyfinUserAdministration?
     @State private var navigateToAddProfile = false
     @State private var actionError: String?
     @State private var pendingSignOutEverywhere: RememberedUser?
@@ -105,6 +106,7 @@ struct ProfileSettingsView: View {
             user.id == appState.activeUser?.id ? commitSignOut() : commitForget(user)
         })
         .onAppear(perform: refresh)
+        .task(id: appState.profileKey) { await checkServerAdministrator() }
         // Hold the cards against the server's own user table, so a profile deleted on the server
         // stops being offered here (Sodalite#90).
         .task {
@@ -150,6 +152,9 @@ struct ProfileSettingsView: View {
                 Text("settings.profile.switchTo.hint").font(.caption).foregroundStyle(.secondary).padding(.horizontal, 22)
             }
             addProfileButton
+            if let serverAdministration, serverAdministration.isCurrent {
+                TVSettingsGroup { addServerUserLink(serverAdministration) }
+            }
             TVSettingsGroup {
                 ValuePickerRow(
                     icon: "person.crop.circle",
@@ -170,6 +175,9 @@ struct ProfileSettingsView: View {
                     .frame(maxWidth: .infinity)
                 profilesGrid
                 addProfileButton
+                if let serverAdministration, serverAdministration.isCurrent {
+                    addServerUserLink(serverAdministration)
+                }
                 launchBehaviorSection
             }
             .screenContentInset()
@@ -221,6 +229,9 @@ struct ProfileSettingsView: View {
                     Button("profile.addAnother", systemImage: "plus.circle") { navigateToAddProfile = true }
                         .listRowBackground(MobileSettingsAppearance.panel)
                 }
+            }
+            if let serverAdministration, serverAdministration.isCurrent {
+                Section { addServerUserLink(serverAdministration) }
             }
 
             mobileLaunchSettings
@@ -419,6 +430,28 @@ struct ProfileSettingsView: View {
     }
 
     #endif
+
+    private func addServerUserLink(_ administration: JellyfinUserAdministration) -> some View {
+        NavigationLink {
+            ServerUserManagementView(administration: administration)
+                .themedNavigationDestination()
+        } label: {
+            UserProvisioningRow("profile.userManagement.title", icon: "person.badge.plus")
+        }
+        .accessibilityIdentifier("profiles.serverUser.add")
+    }
+
+    private func checkServerAdministrator() async {
+        serverAdministration = nil
+        guard let profile = appState.profileKey, let server = appState.activeServer,
+              let administration = JellyfinUserAdministration(
+                client: dependencies.jellyfinClient, server: server, profile: profile,
+                isCurrentProfile: { [appState] in appState.profileKey == profile }
+              ),
+              (try? await administration.isAdministrator()) == true,
+              !Task.isCancelled, administration.isCurrent else { return }
+        serverAdministration = administration
+    }
 
     /// Pinned default profile of the active server (the pin is per server).
     private var defaultUserID: String? {

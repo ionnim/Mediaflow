@@ -279,12 +279,14 @@ final class TVHeroTrailerHandoff {
 
     private enum Location { case carousel, opening, landing, detail, returning }
 
-    @ObservationIgnored private var location: Location = .carousel
+    @ObservationIgnored private var location: Location = .carousel {
+        didSet { video.cropsCaptionArea = location != .detail }
+    }
     @ObservationIgnored private var bridge: UIWindow?
     @ObservationIgnored private weak var carouselHost: TVHeroTrailerHost?
     @ObservationIgnored private weak var detailHost: TVHeroTrailerHost?
     @ObservationIgnored private let player = AVPlayer()
-    @ObservationIgnored private let video = TVHeroTrailerVideoView()
+    @ObservationIgnored private let video = HomeHeroTrailerVideoView(frame: .zero)
     @ObservationIgnored private var readiness: NSKeyValueObservation?
     @ObservationIgnored private var status: NSKeyValueObservation?
     @ObservationIgnored private var notifications: [any NSObjectProtocol] = []
@@ -315,7 +317,6 @@ final class TVHeroTrailerHandoff {
         player.preventsDisplaySleepDuringVideoPlayback = false
         player.actionAtItemEnd = .pause
         video.playerLayer.player = player
-        video.playerLayer.videoGravity = .resizeAspectFill
         video.isUserInteractionEnabled = false
         video.accessibilityElementsHidden = true
 
@@ -336,7 +337,7 @@ final class TVHeroTrailerHandoff {
                 Task { @MainActor [weak self] in self?.finishPlayback() }
             })
         }
-        player.replaceCurrentItem(with: playerItem)
+        video.replaceItem(with: playerItem)
     }
 
     isolated deinit {
@@ -368,7 +369,7 @@ final class TVHeroTrailerHandoff {
         video.removeFromSuperview()
         player.pause()
         stopObserving()
-        player.replaceCurrentItem(with: nil)
+        video.replaceItem(with: nil)
         finishStream()
     }
 
@@ -556,7 +557,7 @@ final class TVHeroTrailerHandoff {
             try? await Task.sleep(for: .milliseconds(550))
             guard !Task.isCancelled, let self, self.bridge == nil else { return }
             self.stopObserving()
-            self.player.replaceCurrentItem(with: nil)
+            self.video.replaceItem(with: nil)
             self.finishStream()
         }
     }
@@ -630,10 +631,6 @@ private final class TVHeroTrailerBridgeWindow: UIWindow {
     override var canBecomeKey: Bool { false }
 }
 
-private final class TVHeroTrailerVideoView: UIView {
-    override class var layerClass: AnyClass { AVPlayerLayer.self }
-    var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
-}
 #endif
 
 struct TitleDetailName: View {

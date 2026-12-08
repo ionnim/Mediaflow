@@ -20,14 +20,19 @@ public sealed class ViewerAccess(IUserManager users, ILibraryManager library)
 
     public static bool IsAdmin(User user) => user.HasPermission(PermissionKind.IsAdministrator);
 
-    public HashSet<Guid> VisibleIds(User user, IEnumerable<Guid> requested)
+    public HashSet<Guid> VisibleIds(User user, IEnumerable<Guid> requested) =>
+        VisibleItems(user, requested).Select(item => item.Id).ToHashSet();
+
+    internal List<BaseItem> AvailableRoots(User user) =>
+        library.GetUserRootFolder().GetChildren(user, true).OfType<CollectionFolder>().Cast<BaseItem>().ToList();
+
+    internal IEnumerable<BaseItem> VisibleItems(User user, IEnumerable<Guid> requested, List<BaseItem>? roots = null)
     {
-        var visible = new HashSet<Guid>();
         var ids = requested.Distinct().Where(id => id != Guid.Empty).ToArray();
-        if (ids.Length == 0) return visible;
+        if (ids.Length == 0) yield break;
         // Jellyfin skips AddUserToQuery's folder restriction when ItemIds is nonempty.
-        var roots = library.GetUserRootFolder().GetChildren(user, true).OfType<CollectionFolder>().Cast<BaseItem>().ToList();
-        if (roots.Count == 0) return visible;
+        roots ??= AvailableRoots(user);
+        if (roots.Count == 0) yield break;
         foreach (var group in ids.Chunk(256))
         {
             var query = new InternalItemsQuery(user)
@@ -36,8 +41,7 @@ public sealed class ViewerAccess(IUserManager users, ILibraryManager library)
             };
             foreach (var item in library.GetItemList(query, roots))
                 if (item.IsVisible(user) && item.GetParents().All(p => p.IsVisible(user, true)))
-                    visible.Add(item.Id);
+                    yield return item;
         }
-        return visible;
     }
 }

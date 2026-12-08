@@ -5,6 +5,7 @@ enum DownloadEnqueueError: LocalizedError, Equatable {
     case noSpace
     case noServer
     case noSource
+    case notAllowed
 
     var errorDescription: String? {
         switch self {
@@ -12,6 +13,8 @@ enum DownloadEnqueueError: LocalizedError, Equatable {
             String(localized: "downloads.error.noSpace", defaultValue: "Not enough free space for this download.")
         case .noServer, .noSource:
             String(localized: "downloads.error.server", defaultValue: "The server could not provide this download.")
+        case .notAllowed:
+            String(localized: "downloads.error.notAllowed", defaultValue: "This server does not allow downloads for this user.")
         }
     }
 }
@@ -27,6 +30,7 @@ enum DownloadEvent: Sendable {
 
 extension DownloadBackend {
     var hasServer: Bool { baseURL != nil }
+    var canDownloadMedia: Bool { true }
 }
 
 /// Foreground API the manager needs; production is `JellyfinDownloadBackend`.
@@ -43,6 +47,7 @@ protocol DownloadBackend: AnyObject {
     var allowsCellular: Bool { get }
     /// False for a user whose policy forbids video transcoding: every rung downloads the original (Sodalite#202).
     var canTranscodeVideo: Bool { get }
+    var canDownloadMedia: Bool { get }
     func playbackInfo(itemID: String, profile: [String: Any], mediaSourceID: String?, audioStreamIndex: Int?) async throws -> PlaybackInfoResponse
     func itemDetail(itemID: String) async throws -> JellyfinItem
     func seasonEpisodes(seriesID: String, seasonID: String) async throws -> [JellyfinItem]
@@ -97,6 +102,8 @@ final class DownloadManager {
         let backend = origin?.backend ?? self.backend
         let quality = backend.canTranscodeVideo ? requested : .original
         guard let profile = store.activeProfile, backend.hasServer else { throw DownloadEnqueueError.noServer }
+        // Reduced-quality offline files use a playback URL, outside Jellyfin's file-download gate.
+        guard backend.canDownloadMedia else { throw DownloadEnqueueError.notAllowed }
 
         let versionID = mediaSourceID ?? VersionSelection(order: backend.versionOrder).preferredSourceID(for: item)
         let probe = try await backend.playbackInfo(itemID: item.id, profile: DirectPlayProfile.downloadProfile(maxStreamingBitrate: quality.maxStreamingBitrate), mediaSourceID: versionID, audioStreamIndex: nil)
@@ -170,6 +177,7 @@ final class DownloadManager {
     func enqueueSeason(seriesID: String, seasonID: String, serverID: String? = nil, quality: StreamingQuality) async throws {
         var firstError: Error?
         let backend = try homeBackend(serverID: serverID)?.backend ?? self.backend
+        guard backend.canDownloadMedia else { throw DownloadEnqueueError.notAllowed }
         for episode in try await backend.seasonEpisodes(seriesID: seriesID, seasonID: seasonID) {
             do {
                 try await enqueue(item: episode, quality: quality)
@@ -229,7 +237,7 @@ final class DownloadManager {
     /// ask leaves the old values, so Retry still tries once.
     func refreshTranscode(itemID: String) async {
         guard let item = store.item(itemID), item.manifest.route == .transcode,
-              let backend = backend(for: item.manifest), let baseURL = backend.baseURL,
+              let backend = backend(for: item.manifest), backend.canDownloadMedia, let baseURL = backend.baseURL,
               let profile = store.activeProfile else { return }
         let manifest = item.manifest
         guard let info = try? await backend.playbackInfo(
@@ -399,7 +407,15 @@ final class DownloadManager {
     /// after a launch) waits in the queue without taking a slot.
     private func pumpQueue() {
         let all = Array(store.items.values.map(\.manifest))
-        let ids = DownloadScheduler.toStart(queued: all.filter { $0.state == .queued && backend(for: $0) != nil },
+        let ready = all.filter { manifest in
+            guard manifest.state == .queued, let backend = backend(for: manifest) else { return false }
+            guard backend.canDownloadMedia else {
+                markDownloadDenied(itemID: manifest.itemID)
+                return false
+            }
+            return true
+        }
+        let ids = DownloadScheduler.toStart(queued: ready,
                                             running: all.filter { $0.state == .downloading })
         for id in ids { start(itemID: id) }
     }
@@ -409,6 +425,10 @@ final class DownloadManager {
         guard let backend = backend(for: item.manifest) else {
             // Its server left the Home since the queue picked it: back to waiting, not stuck as running.
             try? store.update(itemID: itemID) { $0.transition(to: .queued) }
+            return
+        }
+        guard backend.canDownloadMedia else {
+            markDownloadDenied(itemID: itemID)
             return
         }
         guard let baseURL = backend.baseURL, let tag = tag(for: item) else { return }
@@ -430,6 +450,13 @@ final class DownloadManager {
         try? store.update(itemID: itemID) { $0.transition(to: .downloading) }
         transport.start(request: DownloadPlanner.authorizedRequest(url: url, authorization: backend.authorization),
                         resumeData: data, tag: tag, allowsCellular: backend.allowsCellular)
+    }
+
+    private func markDownloadDenied(itemID: String) {
+        try? store.update(itemID: itemID) {
+            $0.transition(to: .failed)
+            $0.failure = .notAllowed
+        }
     }
 
     /// The backend of a download's server, as the user it was fetched as: one that signed in as

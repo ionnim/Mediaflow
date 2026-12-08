@@ -19,7 +19,9 @@ import zipfile
 from urllib.parse import urlencode
 
 import index_live
+import invitations_live
 import library_analytics_live
+import models_live
 import playback_analytics_live
 import statistics_dashboard_live
 import statistics_live
@@ -28,6 +30,7 @@ import statistics_v1_live
 import statistics_features_live
 import reviews_live
 import reviews_sync_live
+import stability_live
 
 
 def wait(check, timeout=100):
@@ -39,7 +42,7 @@ def wait(check, timeout=100):
     raise RuntimeError("Timed out waiting for fixture")
 
 
-def fixtures(root, ffmpeg):
+def fixtures(root, ffmpeg, extra_movies=0):
     video = root / "pattern.mp4"
     subprocess.run([ffmpeg, "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "color=s=128x72:r=5",
                     "-t", "60", "-c:v", "libx264", "-threads", "1", str(video)], check=True)
@@ -51,6 +54,12 @@ def fixtures(root, ffmpeg):
             f'{index_live.nfo(i) if i < 16 else "<genre>Drama</genre>"}'
             f'{"<tag>fixture-parental</tag>" if i == 0 else ""}'
             f'<uniqueid type="Tmdb" default="true">{1000+i}</uniqueid></movie>' )
+    for i in range(extra_movies):
+        folder = root / "movies" / f"Fixture Catalog {i:03} (2020)"
+        folder.mkdir()
+        os.link(video, folder / f"{folder.name}.mp4")
+        (folder / f"{folder.name}.nfo").write_text(f'<movie><title>Fixture Catalog {i:03}</title><year>2020</year>'
+            f'<genre>Drama</genre><uniqueid type="Tmdb" default="true">{10000+i}</uniqueid></movie>')
     series = root / "shows" / "Fixture Series (2020)"
     season = series / "Season 01"
     season.mkdir(parents=True)
@@ -100,78 +109,6 @@ class Client:
         return auth["AccessToken"], auth["User"]["Id"]
 
 
-def check_mirror(client, admin, viewer, model):
-    base = "/Mediaflow/v1/models"
-    call = client.call
-    assert not call("GET", base, viewer)["models"]
-    call("GET", base, expected=401)
-    call("POST", base + "/harrier/lease", viewer, expected=404)
-    call("PUT", base + "/harrier/file", viewer, b"example", 403)
-    call("PUT", base + "/harrier/file", admin, b"example", 422)
-    # The fixture has 400 MB of quota. The unused second catalog model must fail before reading its body.
-    connection, result = client.request("PUT", base + "/ministral/file", admin,
-        headers={"Content-Length": "2147023008", "Content-Type": "application/octet-stream"})
-    try:
-        assert result.status == 507
-    finally:
-        connection.close()
-    if not model:
-        return
-
-    # Exercise SHA validation at the correct length with a single modified byte and bounded RAM.
-    class Altered:
-        def __init__(self, stream):
-            self.stream = stream
-            self.first = True
-
-        def read(self, size):
-            block = self.stream.read(size)
-            if block and self.first:
-                self.first = False
-                return bytes([block[0] ^ 1]) + block[1:]
-            return block
-
-    with model.open("rb") as source:
-        connection, result = client.request("PUT", base + "/harrier/file", admin, Altered(source),
-            {"Content-Length": str(model.stat().st_size), "Content-Type": "application/octet-stream"})
-        try:
-            assert result.status == 422
-        finally:
-            connection.close()
-    assert not call("GET", base, viewer)["models"]
-    with model.open("rb") as source:
-        connection, response = client.request("PUT", base + "/harrier/file", admin, source,
-            {"Content-Length": str(model.stat().st_size), "Content-Type": "application/octet-stream"})
-        try:
-            assert response.status == 204, response.status
-        finally:
-            connection.close()
-    info = call("GET", base, viewer)["models"][0]
-    lease = call("POST", base + "/harrier/lease", viewer)
-    assert info == lease["model"]
-    head = {"Authorization": "Bearer " + lease["key"]}
-    call("GET", base + "/harrier/file", expected=401)
-    for path, authorization in [("/ministral/file", head["Authorization"]), ("/harrier/file", "Bearer invalid")]:
-        connection, response = client.request("GET", base + path, headers={"Authorization": authorization})
-        try:
-            assert response.status == 401
-        finally:
-            connection.close()
-    digest = hashlib.sha256()
-    size = info["bytes"]
-    for first, last in [(0, 100000), (100001, size - 1)]:
-        connection, response = client.request("GET", base + "/harrier/file",
-            headers={**head, "Range": f"bytes={first}-{last}"})
-        try:
-            assert response.status == 206 and response.getheader("Content-Range") == f"bytes {first}-{last}/{size}"
-            while block := response.read(256 * 1024):
-                digest.update(block)
-        finally:
-            connection.close()
-    assert digest.hexdigest() == info["sha256"]
-    print(f"Model: {size} bytes, two HTTP ranges, SHA-256 verified.", flush=True)
-
-
 def exercise(root, args, port):
     data = root / "data"
     config = root / "config"
@@ -187,11 +124,12 @@ def exercise(root, args, port):
         print(f"Installed fixture plugin {plugin_info['version']}, DLL SHA-256 {installed_hash}.", flush=True)
     previous_path = None
     if getattr(args, "previous_package", None):
-        if args.area not in ("all", "statistics-v3", "statistics-dashboard", "reviews-sync"):
-            raise ValueError("Upgrade verification requires statistics-v3, statistics-dashboard, reviews-sync or all")
+        if args.area not in ("all", "statistics-v3", "statistics-dashboard", "reviews-sync", "invitations"):
+            raise ValueError("Use an area that exercises both the previous and current plugin")
         with zipfile.ZipFile(args.previous_package) as archive:
             previous = json.loads(archive.read("meta.json"))
-            assert previous["version"] in ("0.2.0.0", "0.3.0.0", "0.4.0.0", "0.4.1.0", "0.4.2.0") and previous["guid"] == plugin_info["guid"]
+            assert previous["version"] in ("0.2.0.0", "0.3.0.0", "0.4.0.0", "0.4.1.0", "0.4.2.0", "0.4.2.1")
+            assert previous["guid"] == plugin_info["guid"]
             assert previous["targetAbi"] == plugin_info["targetAbi"] and plugin_info["version"] != previous["version"]
             previous_path = data / "plugins" / ("Mediaflow_" + previous["version"])
             previous_path.mkdir(parents=True)
@@ -206,7 +144,7 @@ def exercise(root, args, port):
     pc = data / "plugins" / "configurations"
     pc.mkdir()
     (pc / "Mediaflow.Plugin.xml").write_text('<Configuration><EnableModelMirror>true</EnableModelMirror>'
-        '<ModelQuotaBytes>400000000</ModelQuotaBytes><EnableEnhancedReviewSync>'
+        f'<ModelQuotaBytes>{models_live.quota_for(args.model)}</ModelQuotaBytes><EnableEnhancedReviewSync>'
         + ('true' if args.area == 'reviews-sync' else 'false') + '</EnableEnhancedReviewSync></Configuration>')
     verify_map = args.area == "statistics-map"
     remote = ('<KnownProxies><string>127.0.0.1</string></KnownProxies><EnableRemoteAccess>true</EnableRemoteAccess>'
@@ -215,7 +153,8 @@ def exercise(root, args, port):
         '</InternalHttpPort><LocalNetworkAddresses><string>127.0.0.1</string></LocalNetworkAddresses>'
         '<EnableIPv6>false</EnableIPv6><AutoDiscovery>false</AutoDiscovery>'
         + remote + '</NetworkConfiguration>')
-    fixtures(root, args.ffmpeg)
+    extra_movies = 175 if args.area == "stability" else 0
+    fixtures(root, args.ffmpeg, extra_movies)
     client = Client(port)
     call = client.call
     # Keep synthetic titles local even when a host plugin tries to look them up.
@@ -228,8 +167,8 @@ def exercise(root, args, port):
     verify_analytics = args.area == "statistics-v3" or (
         args.area == "all" and tuple(map(int, plugin_info["version"].split("."))) >= (0, 3, 0, 0)
     )
-    if verify_analytics or args.area == "statistics-dashboard":
-        env["MEDIAFLOW_DELIVERY_METER"] = "1" if verify_analytics or os.getenv("MEDIAFLOW_TEST_CADDY") else "0"
+    if verify_analytics or args.area in ("statistics-dashboard", "stability"):
+        env["MEDIAFLOW_DELIVERY_METER"] = "1" if verify_analytics or args.area == "stability" or os.getenv("MEDIAFLOW_TEST_CADDY") else "0"
     if args.area == "reviews-sync":
         env["MEDIAFLOW_DELIVERY_METER"] = "0"
     def start():
@@ -300,7 +239,7 @@ def exercise(root, args, port):
             return call("GET", f"/Items?Recursive=true&IncludeItemTypes={kind}&Fields=ProviderIds&SortBy=SortName", token)["Items"]
         def indexed_movies():
             rows = titles("Movie", admin)
-            return rows if len(rows) == 17 and all("Tmdb" in r.get("ProviderIds", {}) for r in rows) else None
+            return rows if len(rows) == 17 + extra_movies and all("Tmdb" in r.get("ProviderIds", {}) for r in rows) else None
         all_movies = wait(indexed_movies)
         all_movies.sort(key=lambda i: int(i["ProviderIds"]["Tmdb"]))
         movies = [i["Id"].replace("-", "") for i in all_movies[:16]]
@@ -313,11 +252,21 @@ def exercise(root, args, port):
                        "BlockedTags": list(blocked_tags)}
             call("POST", f"/Users/{uid}/Policy", admin, updated, 204)
         allow(["movies", "shows"])
-        assert len(titles("Movie", viewer)) == 16
+        assert len(titles("Movie", viewer)) == 16 + extra_movies
         if args.enhanced and args.area in ("all", "reviews"):
             reviews_live.seed_enhanced(data, movies, series, aid, uid)
         profile_count = 3 if verify_history else 2
-        print(f"Jellyfin {version}: {profile_count} fixture profiles, 17 synthetic movies, one series.", flush=True)
+        print(f"Jellyfin {version}: {profile_count} fixture profiles, {17 + extra_movies} synthetic movies, one series.", flush=True)
+        if args.area == "stability":
+            tokens = [client.login("Fixture-viewer", password, device_id=f"Fixture-load-{i}")[0] for i in range(8)]
+            stability_live.run(client, admin, tokens, movies, 16 + extra_movies, data, plugin_info["version"], allow)
+            return
+        if args.area == "invitations":
+            if previous_path is not None:
+                call("GET", "/Mediaflow/v1/invitations/options", admin, expected=404)
+                restart()
+            invitations_live.run(client, admin, viewer, libs, data, server["Id"], restart)
+            return
         if args.area == "reviews-sync":
             reviews_sync_live.run(client, admin, viewer, movies, series[0], data, server["Id"], allow,
                                   restart, previous_path is not None, args.enhanced is not None, wait)
@@ -349,7 +298,7 @@ def exercise(root, args, port):
             if args.area == "statistics-v1":
                 return
         if args.area == "models":
-            check_mirror(client, admin, viewer, args.model)
+            models_live.run(client, admin, viewer, args.model)
             return
         if args.area == "reviews":
             reviews_live.run(call, admin, viewer, movies, series, enhanced=bool(args.enhanced))
@@ -387,7 +336,7 @@ def exercise(root, args, port):
         assert not call("GET", "/Mediaflow/v1/statistics/self/history", viewer)["rows"]
         assert not call("GET", "/Mediaflow/v1/index?vectors=false", viewer)["rows"]
         allow(["movies", "shows"])
-        check_mirror(client, admin, viewer, args.model)
+        models_live.run(client, admin, viewer, args.model)
         stop(process)
         if os.getenv("MEDIAFLOW_HARRIER_WORKER"):
             index_live.interrupt_fixture(data, movies)
@@ -415,11 +364,17 @@ def main():
     for name in ("jellyfin", "ffmpeg", "plugin"):
         parser.add_argument("--"+name, required=True, type=lambda s: str(Path(s).resolve(strict=True)))
     parser.add_argument("--enhanced", type=Path)
-    parser.add_argument("--model", type=Path)
+    parser.add_argument("--model", action="append", default=[], metavar="[ID=]GGUF",
+                        help="Verify a real catalog file. Repeat per model. Legacy paths imply harrier.")
     parser.add_argument("--previous-package", type=Path, help="Start with an earlier ZIP, then upgrade the disposable server on restart")
     parser.add_argument("--area", choices=["all", "models", "reviews", "index", "statistics", "statistics-v1",
-                                         "statistics-v3", "statistics-map", "statistics-dashboard", "reviews-sync"], default="all")
+                                         "statistics-v3", "statistics-map", "statistics-dashboard", "reviews-sync",
+                                         "invitations", "stability"], default="all")
     args = parser.parse_args()
+    try:
+        args.model = models_live.files_from_arguments(args.model)
+    except ValueError as error:
+        parser.error(str(error))
     with tempfile.TemporaryDirectory(prefix="mediaflow-live-") as directory:
         with contextlib.closing(socket.socket()) as sock:
             sock.bind(("127.0.0.1", 0))

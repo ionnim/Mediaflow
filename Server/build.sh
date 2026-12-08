@@ -40,8 +40,12 @@ if sys.argv[3] == "net10.0":
             archive.write(product / name, name)
         archive.write(tools / "Update-Mediaflow.ps1", "Update-Mediaflow.ps1")
         for name in ("export_tracearr_backup.py", "export_tracearr_stats.sql", "import_statistics.py",
-                     "transfer_tracearr.py", "import_enhanced.py", "transfer_enhanced_reviews.py"):
+                     "transfer_tracearr.py", "import_enhanced.py", "transfer_enhanced_reviews.py", "import_delivery.py", "import_model.py"):
             archive.write(tools / name, "tools/" + name)
+        models = Path(sys.argv[1]) / "Mediaflow/Models"
+        archive.write(models / "catalog.json", "tools/model-catalog.json")
+        for license in sorted(models.glob("*.txt")):
+            archive.write(license, "licenses/" + license.name)
         archive.write(Path(sys.argv[1]) / "Mediaflow/Statistics/TracearrBitrateSchema.sql", "tools/TracearrBitrateSchema.sql")
         archive.write(Path(sys.argv[1]) / "docs/WindowsUpgrade.md", "README.md")
     tmp.replace(windows)

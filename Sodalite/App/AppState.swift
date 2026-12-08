@@ -30,6 +30,9 @@ final class AppState {
     /// `mediaflow://item/{id}` id set by onOpenURL (usually TopShelf); AppRouter clears it after presenting so a repeat tap re-fires. The deep-link signal field.
     var pendingDeepLinkItemID: String?
 
+    /// Kept in memory only. The scene can present it before any Jellyfin profile is signed in.
+    var pendingInvitation: JellyfinInvitationLink?
+
     /// Set with pendingDeepLinkItemID when the link was the TopShelf's playAction. AppRouter forwards it into DetailRouterView, which starts playback once. Cleared with the id.
     var pendingDeepLinkAutoPlay = false
 

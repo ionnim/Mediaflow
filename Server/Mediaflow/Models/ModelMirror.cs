@@ -33,6 +33,22 @@ public sealed class ModelMirror : IDisposable
 
     public static Stream Resource(string filename) =>
         typeof(ModelMirror).Assembly.GetManifestResourceStream("Mediaflow.Plugin.Models." + filename)!;
+
+    internal static Stream LicenseFor(ModelAsset model)
+    {
+        using var notice = typeof(ModelMirror).Assembly.GetManifestResourceStream($"Mediaflow.Plugin.Models.{model.Id}.notice.txt");
+        var license = Resource(model.License + ".txt");
+        if (notice is null) return license;
+        using (license)
+        {
+            var combined = new MemoryStream();
+            notice.CopyTo(combined);
+            combined.Write("\n\n"u8);
+            license.CopyTo(combined);
+            combined.Position = 0;
+            return combined;
+        }
+    }
     public string PathFor(ModelAsset model) => Path.Combine(_directory, model.Sha256);
     public bool Available(ModelAsset model)
     {

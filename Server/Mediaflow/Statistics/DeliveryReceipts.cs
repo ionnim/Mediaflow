@@ -1,4 +1,5 @@
 using System.Net.Http.Headers;
+using System.Threading.Channels;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Controllers;
@@ -17,17 +18,27 @@ public static class DeliveryServices
     public static void Register(IServiceCollection services)
     {
         services.AddSingleton<DeliveryReceipts>();
+        services.AddHostedService(sp => sp.GetRequiredService<DeliveryReceipts>());
         services.AddHostedService<DeliveryRetention>();
         services.Configure<MvcOptions>(options => options.Filters.Add<DeliveryReceiptFilter>());
     }
 }
 
-public sealed class DeliveryReceipts
+public sealed class DeliveryReceipts : BackgroundService
 {
+    private sealed record Receipt(string Id, long At, Guid Viewer, Guid Item, string Kind, string? PlayKey,
+        int Status, long? Length, long? First, long? Last, long? Total);
+
     private readonly PluginDatabase _db;
-    public DeliveryReceipts(PluginDatabase db)
+    private readonly ILogger<DeliveryReceipts> _logger;
+    private readonly Channel<Receipt> _queue = Channel.CreateBounded<Receipt>(new BoundedChannelOptions(2048)
+        { SingleReader = true });
+    private int _skipped;
+
+    public DeliveryReceipts(PluginDatabase db, ILogger<DeliveryReceipts> logger)
     {
         _db = db;
+        _logger = logger;
         using var c = db.Open();
         c.Execute(StatsSql.Read("DeliverySchema"));
     }
@@ -39,7 +50,7 @@ public sealed class DeliveryReceipts
             ("expiry", DateTimeOffset.UtcNow.AddDays(-90).ToUnixTimeMilliseconds()));
     }
 
-    internal string Create(Guid viewer, Guid item, string kind, string? playKey, HttpResponse response)
+    internal string? Enqueue(Guid viewer, Guid item, string kind, string? playKey, HttpResponse response)
     {
         var id = Guid.NewGuid().ToString("N");
         long? first = null, last = null, total = null;
@@ -48,20 +59,55 @@ public sealed class DeliveryReceipts
             (first, last, total) = (range.From, range.To, range.Length);
         else if (response.StatusCode == 200 && kind == "download")
             total = response.ContentLength;
+        var receipt = new Receipt(id, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), viewer, item, kind, playKey,
+            response.StatusCode, response.ContentLength, first, last, total);
+        if (_queue.Writer.TryWrite(receipt)) return id;
+        Interlocked.Increment(ref _skipped);
+        return null;
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        var batch = new List<Receipt>(64);
+        while (await _queue.Reader.WaitToReadAsync(stoppingToken).ConfigureAwait(false))
+        {
+            batch.Clear();
+            while (batch.Count < 64 && _queue.Reader.TryRead(out var receipt)) batch.Add(receipt);
+            for (int attempt = 0; ; attempt++)
+            {
+                try { Save(batch); break; }
+                catch (SqliteException ex) when ((ex.SqliteErrorCode is 5 or 6) && attempt < 2)
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(250), stoppingToken).ConfigureAwait(false);
+                }
+                catch (SqliteException)
+                {
+                    Interlocked.Add(ref _skipped, batch.Count);
+                    break;
+                }
+            }
+            var skipped = Interlocked.Exchange(ref _skipped, 0);
+            if (skipped > 0) _logger.LogWarning("Mediaflow skipped {Count} delivery receipts", skipped);
+        }
+    }
+
+    private void Save(List<Receipt> batch)
+    {
         using var c = _db.Open();
-        using var command = c.Command("""
-            INSERT INTO mf_delivery_receipts(receipt,stamp,viewer,item,kind,play_session,origin_status,expected_body,
+        using var transaction = c.BeginTransaction();
+        foreach (var receipt in batch)
+            transaction.Execute("""
+            INSERT OR IGNORE INTO mf_delivery_receipts(receipt,stamp,viewer,item,kind,play_session,origin_status,expected_body,
                 range_start,range_end,resource_bytes)
             VALUES($id,$at,$viewer,$item,$kind,
                 (SELECT CASE WHEN count(*)=1 THEN max(id) END FROM mf_sessions
-                 WHERE viewer=$viewer AND item=$item AND play_key=$play AND state IN ('playing','paused','observed')),
+                 WHERE viewer=$viewer AND item=$item AND play_key=$play AND started<=$at
+                   AND (state IN ('playing','paused','observed') OR last_seen>=$at)),
                 $status,$length,$first,$last,$total)
-            """, ("id", id), ("at", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()), ("viewer", viewer.ToString("N")),
-            ("item", item.ToString("N")), ("kind", kind), ("play", playKey), ("status", response.StatusCode),
-            ("length", response.ContentLength), ("first", first), ("last", last), ("total", total));
-        command.CommandTimeout = 1;
-        command.ExecuteNonQuery();
-        return id;
+            """, ("id", receipt.Id), ("at", receipt.At), ("viewer", receipt.Viewer.ToString("N")),
+            ("item", receipt.Item.ToString("N")), ("kind", receipt.Kind), ("play", receipt.PlayKey), ("status", receipt.Status),
+            ("length", receipt.Length), ("first", receipt.First), ("last", receipt.Last), ("total", receipt.Total));
+        transaction.Commit();
     }
 }
 
@@ -79,8 +125,7 @@ internal sealed class DeliveryRetention(DeliveryReceipts receipts, ILogger<Deliv
 }
 
 // The downstream proxy records this *response* header, never a request header supplied by a client.
-public sealed class DeliveryReceiptFilter(DeliveryReceipts receipts, ViewerAccess access,
-    ILogger<DeliveryReceiptFilter> logger) : IAsyncResourceFilter
+public sealed class DeliveryReceiptFilter(DeliveryReceipts receipts, ViewerAccess access) : IAsyncResourceFilter
 {
     public async Task OnResourceExecutionAsync(ResourceExecutingContext context, ResourceExecutionDelegate next)
     {
@@ -96,11 +141,8 @@ public sealed class DeliveryReceiptFilter(DeliveryReceipts receipts, ViewerAcces
             if (play?.Length > 128) play = null;
             http.Response.OnStarting(() =>
             {
-                if (http.Response.StatusCode is 200 or 206)
-                {
-                    try { http.Response.Headers["X-Mediaflow-Receipt"] = receipts.Create(user.Id, item, kind, play, http.Response); }
-                    catch (SqliteException) { logger.LogDebug("Mediaflow skipped a delivery receipt"); }
-                }
+                if (http.Response.StatusCode is 200 or 206 && receipts.Enqueue(user.Id, item, kind, play, http.Response) is { } receipt)
+                    http.Response.Headers["X-Mediaflow-Receipt"] = receipt;
                 return Task.CompletedTask;
             });
         }

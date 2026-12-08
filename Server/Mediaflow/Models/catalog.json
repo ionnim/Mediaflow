@@ -1,5 +1,17 @@
 [
   {
+    "id": "qwen", "name": "Qwen3.5-2B", "format": "Q5_K_M",
+    "repository": "unsloth/Qwen3.5-2B-GGUF", "version": "f6d5376be1edb4d416d56da11e5397a961aca8ae",
+    "filename": "Qwen3.5-2B-Q5_K_M.gguf", "bytes": 1435238656,
+    "sha256": "1885b3a9195f8cc09da9a7a7a75afdc1e8d5cbf9fc4a499c3961dddea37098ac", "license": "Apache-2.0"
+  },
+  {
+    "id": "bonsai", "name": "Ternary Bonsai 2 4B", "format": "Q2_0",
+    "repository": "prism-ml/Ternary-Bonsai-2-4B-gguf", "version": "50ebba61be85e5be07e8083db468ace0fc1bac43",
+    "filename": "Ternary-Bonsai-2-4B-Q2_0.gguf", "bytes": 1212103520,
+    "sha256": "64a5183b44921bdb5ac4a6f5f92007821d6ebe5c66997d3c147fd214ab9433d4", "license": "Apache-2.0"
+  },
+  {
     "id": "harrier", "name": "Microsoft Harrier 270M", "format": "GGUF · Q8_0",
     "repository": "sonalect/harrier-oss-v1-270m-GGUF", "version": "61ef596dcd326bf442e6838fb958d9a9112f29ed",
     "filename": "harrier-oss-v1-270m-q8_0.gguf", "bytes": 299746688,

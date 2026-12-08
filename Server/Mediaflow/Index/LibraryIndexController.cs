@@ -1,8 +1,11 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Jellyfin.Data;
 using Jellyfin.Database.Implementations.Entities;
+using Jellyfin.Database.Implementations.Enums;
 using MediaBrowser.Controller;
+using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -13,15 +16,16 @@ namespace Mediaflow.Plugin.Index;
 
 [Authorize, ApiController, Route("Mediaflow/v1/index")]
 public sealed class LibraryIndexController(LibraryIndexStore store, ViewerAccess access,
-    ILibraryManager library, IUserDataManager userData, IUserManager users, IServerApplicationHost host) : ControllerBase
+    IUserDataManager userData, IUserManager users, IServerApplicationHost host) : ControllerBase
 {
     [HttpGet]
     public IActionResult Get([FromQuery] string? revision = null, [FromQuery] Guid? after = null,
-        [FromQuery] int limit = 128, [FromQuery] bool vectors = true)
+        [FromQuery] int limit = 128, [FromQuery] bool vectors = true, [FromQuery] string? validation = null)
     {
         var user = access.Current(User);
         if (user == null) return Forbid();
-        if (limit is < 1 or > 128 || (after != null && revision == null)) return BadRequest();
+        if (limit is < 1 or > 128 || (after != null && revision == null)
+            || (validation != null && (after != null || revision != null || validation.Length != 64))) return BadRequest();
         using var c = store.Open();
         using var tx = c.BeginTransaction(deferred: true);
         using var state = Query(c, "SELECT version FROM idx_state", tx);
@@ -31,38 +35,64 @@ public sealed class LibraryIndexController(LibraryIndexStore store, ViewerAccess
         if (revision != null && version != revision) return Conflict();
         var rows = new List<object>(limit);
         string? next = null;
+        var roots = access.AvailableRoots(user);
+        var validationAtStart = Validation(version, user, roots);
+        IActionResult Page(string? validated, bool unchanged = false) => Ok(new {
+            schema = 1, revision = version, serverId = host.SystemId, userId = user.Id.ToString("N"),
+            model = "harrier", sha256 = MovieDocument.Harrier, dimensions = MovieDocument.Dimensions,
+            normalization = MovieDocument.Normalization, moodSchema = 2, rows, next, validation = validated, unchanged
+        });
+        if (validation != null && validation == validationAtStart)
+        {
+            var current = access.Current(User);
+            if (current == null) return Forbid();
+            var currentVersion = ViewerRevision(generation, current);
+            if (currentVersion != version || Validation(currentVersion, current, access.AvailableRoots(current)) != validation)
+                return Conflict();
+            return Page(validation, unchanged: true);
+        }
         var cursor = after?.ToString("N") ?? "";
-        while (rows.Count < limit)
+        while (roots.Count > 0 && rows.Count < limit)
         {
             HttpContext.RequestAborted.ThrowIfCancellationRequested();
             using var keys = Query(c, "SELECT id FROM idx_movie WHERE id>$cursor ORDER BY id LIMIT 128", tx, ("$cursor", cursor));
             var ids = new List<Guid>(128);
             using (var rd = keys.ExecuteReader()) while (rd.Read()) ids.Add(Guid.Parse(rd.GetString(0)));
             if (ids.Count == 0) break;
-            var visible = access.VisibleIds(user, ids);
-            foreach (var id in ids.Where(visible.Contains))
+            var visible = access.VisibleItems(user, ids, roots).DistinctBy(item => item.Id).ToDictionary(item => item.Id);
+            var allowed = ids.Where(visible.ContainsKey).Take(limit - rows.Count).ToArray();
+            if (allowed.Length != 0)
             {
-                HttpContext.RequestAborted.ThrowIfCancellationRequested();
-                var item = library.GetItemById(id);
-                if (item == null) continue;
+#if NET10_0_OR_GREATER
+                var playbackById = userData.GetUserDataBatch(allowed.Select(id => visible[id]).ToArray(), user);
+#endif
                 using var record = Query(c, """
-                    SELECT item,coalesce(manual,moods), manual IS NOT NULL,
-                        CASE WHEN $v AND length(vector)>0 THEN vector END FROM idx_movie WHERE id=$id
-                    """, tx, ("$id", id.ToString("N")), ("$v", vectors));
+                    SELECT id,item,coalesce(manual,moods),manual IS NOT NULL,
+                        CASE WHEN $v AND length(vector)>0 THEN vector END
+                    FROM idx_movie WHERE id IN (SELECT value FROM json_each($ids)) ORDER BY id
+                    """, tx, ("$ids", JsonSerializer.Serialize(allowed.Select(id => id.ToString("N")))), ("$v", vectors));
                 using var reader = record.ExecuteReader();
-                if (!reader.Read()) continue;
-                var json = JsonNode.Parse(reader.GetString(0))!.AsObject();
-                var playback = userData.GetUserData(user, item);
-                json["UserData"] = JsonSerializer.SerializeToNode(new {
-                    Played = playback?.Played ?? false, IsFavorite = playback?.IsFavorite ?? false,
-                    PlaybackPositionTicks = playback?.PlaybackPositionTicks ?? 0L, Rating = playback?.Rating
-                });
-                rows.Add(new {
-                    item = json, moods = JsonSerializer.Deserialize<string[]>(reader.GetString(1)),
-                    moodSource = reader.GetBoolean(2) ? "administrator" : MoodRules.Method,
-                    vector = reader.IsDBNull(3) ? null : (byte[])reader[3]
-                });
-                if (rows.Count == limit) { next = id.ToString("N"); break; }
+                while (reader.Read())
+                {
+                    HttpContext.RequestAborted.ThrowIfCancellationRequested();
+                    var id = reader.GetString(0);
+                    var json = JsonNode.Parse(reader.GetString(1))!.AsObject();
+#if NET10_0_OR_GREATER
+                    var playback = playbackById.GetValueOrDefault(Guid.Parse(id));
+#else
+                    var playback = userData.GetUserData(user, visible[Guid.Parse(id)]);
+#endif
+                    json["UserData"] = JsonSerializer.SerializeToNode(new {
+                        Played = playback?.Played ?? false, IsFavorite = playback?.IsFavorite ?? false,
+                        PlaybackPositionTicks = playback?.PlaybackPositionTicks ?? 0L, Rating = playback?.Rating
+                    });
+                    rows.Add(new {
+                        item = json, moods = JsonSerializer.Deserialize<string[]>(reader.GetString(2)),
+                        moodSource = reader.GetBoolean(3) ? "administrator" : MoodRules.Method,
+                        vector = reader.IsDBNull(4) ? null : (byte[])reader[4]
+                    });
+                    if (rows.Count == limit) next = id;
+                }
             }
             cursor = ids[^1].ToString("N");
             if (ids.Count < 128) break;
@@ -70,11 +100,25 @@ public sealed class LibraryIndexController(LibraryIndexStore store, ViewerAccess
         var fresh = access.Current(User);
         if (fresh == null) return Forbid();
         if (ViewerRevision(generation, fresh) != version) return Conflict();
-        return Ok(new {
-            schema = 1, revision = version, serverId = host.SystemId, userId = user.Id.ToString("N"),
-            model = "harrier", sha256 = MovieDocument.Harrier, dimensions = MovieDocument.Dimensions,
-            normalization = MovieDocument.Normalization, moodSchema = 2, rows, next
-        });
+        return Page(validationAtStart != null && Validation(version, fresh, access.AvailableRoots(fresh)) == validationAtStart
+            ? validationAtStart : null);
+    }
+
+    private string? Validation(string revision, User user, List<BaseItem> roots)
+    {
+#if NET10_0_OR_GREATER
+        // The root list already handles folder permissions. Per-title restrictions still require a fresh read.
+        if (user.MaxParentalRatingScore.HasValue || user.GetPreference(PreferenceKind.BlockedTags).Length > 0
+            || user.GetPreference(PreferenceKind.AllowedTags).Length > 0 || user.GetPreference(PreferenceKind.BlockUnratedItems).Length > 0
+            || store.ValidationState(user.Id) is not { } state) return null;
+        return Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new {
+            revision, state.Instance, state.Library, state.Viewer,
+            roots = roots.OrderBy(root => root.Id).Select(root => new { root.Id, root.PhysicalLocations }),
+            epoch = DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 600
+        })));
+#else
+        return null;
+#endif
     }
 
     private string ViewerRevision(string generation, User user) =>

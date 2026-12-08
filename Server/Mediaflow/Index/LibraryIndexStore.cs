@@ -9,6 +9,46 @@ public sealed class LibraryIndexStore
     internal ScanState Scan => _scan;
     internal void Report(string phase, int count) => _scan = new(phase, count);
     private readonly PluginDatabase _database;
+    private readonly object _validationLock = new();
+    private readonly Dictionary<Guid, long> _viewerChanges = new();
+    private readonly Guid _instance = Guid.NewGuid();
+    private bool _tracking;
+    private long _libraryChange;
+    private long _viewerChange;
+
+    internal void TrackValidation(bool tracking)
+    {
+        lock (_validationLock)
+        {
+            _libraryChange++;
+            _tracking = tracking;
+        }
+    }
+
+    internal void InvalidateLibrary()
+    {
+        lock (_validationLock) { _libraryChange++; }
+    }
+
+    internal void InvalidateViewer(Guid viewer)
+    {
+        lock (_validationLock)
+            if (_viewerChanges.ContainsKey(viewer)) _viewerChanges[viewer] = ++_viewerChange;
+    }
+
+    internal (Guid Instance, long Library, long Viewer)? ValidationState(Guid viewer)
+    {
+        lock (_validationLock)
+        {
+            if (!_tracking) return null;
+            if (!_viewerChanges.TryGetValue(viewer, out var stamp))
+            {
+                if (_viewerChanges.Count >= 1024) _viewerChanges.Clear();
+                _viewerChanges[viewer] = stamp = ++_viewerChange;
+            }
+            return (_instance, _libraryChange, stamp);
+        }
+    }
 
     public LibraryIndexStore(PluginDatabase database)
     {

@@ -1,5 +1,52 @@
 # Обновление Mediaflow на Jellyfin 12.4 под Windows
 
+## Mediaflow 0.5.2.0 и зеркало моделей
+
+Скопируйте `Mediaflow-0.5.2.0-jellyfin-12.4-windows.zip` в `J:\Jellyfin`. Откройте PowerShell от имени администратора и выполните команды. Установщик сохранит прежний плагин и SQLite в `J:\Jellyfin\Backups`, обновит DLL, включит зеркало и перезапустит `JellyfinServer`.
+
+```powershell
+$work = Join-Path $env:TEMP ('Mediaflow-0520-' + [guid]::NewGuid().ToString('N'))
+Expand-Archive -LiteralPath 'J:\Jellyfin\Mediaflow-0.5.2.0-jellyfin-12.4-windows.zip' -DestinationPath $work
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $work 'Update-Mediaflow.ps1') `
+    -JellyfinData 'J:\Jellyfin\Data' -BackupRoot 'J:\Jellyfin\Backups' -PluginOnly -EnableModelMirror
+```
+
+После строки `Installed Mediaflow 0.5.2.0` запустите импорт по локальному адресу Jellyfin. Замените `имя_администратора` на логин Jellyfin. Импортёр запрашивает пароль скрыто. Если у Jellyfin настроен другой порт или префикс, укажите фактический локальный URL.
+
+```powershell
+$mirrorTool = Join-Path $work 'tools\import_model.py'
+$jellyfin = 'http://127.0.0.1:8096'
+foreach ($model in 'qwen', 'bonsai', 'harrier') {
+    py -3 -B $mirrorTool $jellyfin $model --download --download-dir 'J:\Jellyfin' --username 'имя_администратора'
+    if ($LASTEXITCODE -ne 0) { throw "Ошибка импорта $model" }
+}
+```
+
+При уже скачанном GGUF передайте его путь вместо `--download --download-dir 'J:\Jellyfin'`. Три файла занимают 2 947 088 864 байта и помещаются в стандартную квоту 3 ГБ. На диске также нужны место для временной загрузки и резерв 128 МиБ. Если в зеркале хранится Ministral, добавьте к команде установщика `-ModelQuotaBytes 6000000000`.
+
+Кнопка «Скачать» в Mediaflow использует зеркало подключённого Jellyfin, когда там есть выбранный проверенный файл. Qwen и Bonsai предназначены для генерации, Harrier — для индекса фильмов. Обработка обычно идёт на устройстве. Серверный воркер Harrier настраивается отдельно. Для этого обновления подходят текущие настройки Caddy.
+
+## Обновление до Mediaflow 0.5.1.0
+
+Для обновления с 0.4.2.1 или 0.5.0.0 используйте режим `-PluginOnly`. Установщик сохранит копию SQLite и текущего плагина в `J:\Jellyfin\Backups`, обновит DLL и перезапустит службу `JellyfinServer`. История Tracearr и её битрейты уже находятся в SQLite Mediaflow. Для такого обновления достаточно локального Python 3 и текущего Jellyfin 12.4.0.
+
+Скопируйте `Mediaflow-0.5.1.0-jellyfin-12.4-windows.zip` в `J:\Jellyfin` и выполните в PowerShell от имени администратора.
+
+```powershell
+$work = Join-Path $env:TEMP ('Mediaflow-0510-' + [guid]::NewGuid().ToString('N'))
+Expand-Archive -LiteralPath 'J:\Jellyfin\Mediaflow-0.5.1.0-jellyfin-12.4-windows.zip' -DestinationPath $work
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $work 'Update-Mediaflow.ps1') `
+    -JellyfinData 'J:\Jellyfin\Data' -BackupRoot 'J:\Jellyfin\Backups' -PluginOnly
+```
+
+После строки `Installed Mediaflow 0.5.1.0` обновите «Сейчас смотрят» и проверьте историю и трафик за период перенесённых сеансов. Серверное обновление сокращает ожидание записи статистики и сверку отзывов. Одна проверка `/Users/Me` за обновление экрана и повторное использование неизменившегося индекса доступны в новой сборке приложения.
+
+Обновление обходится без правок Caddy. Если у вас уже работает импорт измеренных байтов через `import_delivery.py --follow`, обновите файл запущенного импортёра из папки `tools` в ZIP и перезапустите его той же командой. Новый импортёр сохраняет счётчики, которые приходят раньше записи номера ответа. Для трафика по битрейту этот шаг не требуется.
+
+## Пользователи и приглашения
+
+Для приглашений нужна сборка Mediaflow с экраном **Настройки → Управление профилями → Добавить нового пользователя**. В режиме **Отправить приглашение** администратор выбирает библиотеки и разрешения, затем делится готовой HTTPS-ссылкой. После открытия ссылки браузер передаёт её установленному Mediaflow. Если браузер показывает страницу, нажмите **Открыть в Mediaflow**. Ссылка действует 48 часов и создаёт один профиль.
+
 ## После переноса битрейта в Mediaflow 0.4.2.0
 
 Выпуск 0.4.2.1 учитывает настройки видимости авторов Jellyfin Enhanced. Для уже перенесённой истории используйте `-PluginOnly`. Установщик сохранит копию SQLite, обновит плагин и перезапустит Jellyfin. Tracearr для этого обновления можно оставить выключенным.

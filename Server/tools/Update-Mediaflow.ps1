@@ -7,7 +7,9 @@ param(
     [string]$TracearrImage,
     [string]$TracearrContainer = 'tracearr-db',
     [string]$JellyfinUrl,
-    [switch]$PluginOnly
+    [switch]$PluginOnly,
+    [switch]$EnableModelMirror,
+    [long]$ModelQuotaBytes
 )
 
 $ErrorActionPreference = 'Stop'
@@ -16,6 +18,9 @@ Set-StrictMode -Version Latest
 if ($TracearrBackup -and $TracearrCsv) { throw 'Choose the Tracearr backup or the exported CSV.' }
 if ($PluginOnly -and ($TracearrBackup -or $TracearrCsv -or $TracearrImage)) {
     throw 'The plugin-only update does not take a Tracearr source.'
+}
+if ($PSBoundParameters.ContainsKey('ModelQuotaBytes') -and $ModelQuotaBytes -le 0) {
+    throw 'ModelQuotaBytes must be positive.'
 }
 $Data = (Resolve-Path -LiteralPath $JellyfinData).Path.TrimEnd('\')
 $Backups = [IO.Path]::GetFullPath($BackupRoot).TrimEnd('\')
@@ -85,7 +90,7 @@ function Wait-ForMediaflow([bool]$CheckPlugin) {
     throw 'The local Jellyfin endpoint or the Mediaflow API did not become ready.'
 }
 
-function Set-ReviewSync([string]$Config, [string]$NewFile) {
+function Set-MediaflowConfiguration([string]$Config, [string]$NewFile) {
     $document = New-Object System.Xml.XmlDocument
     $document.PreserveWhitespace = $true
     if (Test-Path -LiteralPath $Config -PathType Leaf) {
@@ -94,12 +99,17 @@ function Set-ReviewSync([string]$Config, [string]$NewFile) {
         $document.LoadXml('<Configuration/>')
     }
     if ($document.DocumentElement.Name -ne 'Configuration') { throw 'Unexpected Mediaflow XML configuration.' }
-    $field = $document.DocumentElement.SelectSingleNode('EnableEnhancedReviewSync')
-    if (-not $field) {
-        $field = $document.CreateElement('EnableEnhancedReviewSync')
-        [void]$document.DocumentElement.AppendChild($field)
+    $values = @{ EnableEnhancedReviewSync = 'true' }
+    if ($EnableModelMirror) { $values.EnableModelMirror = 'true' }
+    if ($ModelQuotaBytes -gt 0) { $values.ModelQuotaBytes = $ModelQuotaBytes.ToString([Globalization.CultureInfo]::InvariantCulture) }
+    foreach ($entry in $values.GetEnumerator()) {
+        $field = $document.DocumentElement.SelectSingleNode($entry.Key)
+        if (-not $field) {
+            $field = $document.CreateElement($entry.Key)
+            [void]$document.DocumentElement.AppendChild($field)
+        }
+        $field.InnerText = $entry.Value
     }
-    $field.InnerText = 'true'
     $document.Save($NewFile)
     if (Test-Path -LiteralPath $Config -PathType Leaf) {
         [IO.File]::Replace($NewFile, $Config, [NullString]::Value)
@@ -167,7 +177,7 @@ try {
         if ((Get-FileHash -LiteralPath (Join-Path $target 'Mediaflow.Plugin.dll')).Hash -ne (Get-FileHash -LiteralPath $dllPath).Hash) {
             throw 'The installed Mediaflow DLL does not match the package.'
         }
-        Set-ReviewSync $config $tempConfig
+        Set-MediaflowConfiguration $config $tempConfig
         $configChanged = $true
         Start-Service -Name 'JellyfinServer'
         Wait-ForMediaflow $true

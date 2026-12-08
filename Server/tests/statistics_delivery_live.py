@@ -4,13 +4,14 @@ from io import StringIO
 import os
 from pathlib import Path
 import socket
+import sqlite3
 import struct
 import subprocess
 import sys
 import tempfile
 import time
 
-from statistics_v1_live import FixturePlayback
+from statistics_v1_live import FixturePlayback, poll
 
 BASE = "/Mediaflow/v1/statistics"
 IMPORT = Path(__file__).resolve().parents[1] / "tools/import_delivery.py"
@@ -118,7 +119,10 @@ def run(client, admin, viewer, movies, data, allow):
             assert receipt and receipt != "0"*32, "Origin must assign a fresh receipt"
         finally:
             direct.close()
-        own = call("GET", BASE + "/self/delivery", viewer)
+        def direct_delivery():
+            state = call("GET", BASE + "/self/delivery", viewer)
+            return state if state["rows"] else None
+        own = poll(direct_delivery, "background delivery receipt")
         assert own["enabled"] and own["rows"][0]["stage"] == "request"
         assert own["rows"][0]["rangeEnd"] == 31 and own["rows"][0]["transferredBytes"] is None
         nginx = os.environ.get("MEDIAFLOW_TEST_NGINX")
@@ -157,6 +161,12 @@ def run(client, admin, viewer, movies, data, allow):
                     time.sleep(.1)
                 assert len(log.read_bytes().splitlines()) == 5, "nginx did not observe five distinct deliveries"
                 db, = data.glob("**/mediaflow/*/mediaflow.db")
+                receipts = [line.split()[1].decode() for line in log.read_bytes().splitlines()]
+                def persisted():
+                    with contextlib.closing(sqlite3.connect(db)) as connection:
+                        return connection.execute("SELECT count(*) FROM mf_delivery_receipts WHERE receipt IN (?,?,?,?,?)",
+                                                  receipts).fetchone()[0] == 5
+                poll(persisted, "background proxy receipts")
                 for outcome in ("recorded", "repeated"):
                     import json
                     result = subprocess.run([sys.executable, "-B", str(IMPORT), str(db), str(log)],

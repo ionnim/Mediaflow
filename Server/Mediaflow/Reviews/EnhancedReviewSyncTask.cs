@@ -3,11 +3,13 @@ using System.Text.Json;
 using System.Xml;
 using System.Xml.Linq;
 using Jellyfin.Data.Enums;
+#if !NET10_0_OR_GREATER
 using Jellyfin.Database.Implementations.Enums;
+using MediaBrowser.Model.Entities;
+#endif
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
-using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.Tasks;
 using Microsoft.Extensions.Logging;
 
@@ -175,7 +177,33 @@ public sealed class EnhancedReviewSyncTask(IApplicationPaths paths, ILibraryMana
         var wanted = rows.Where(row => (row.Kind is "movie" or "tv") && row.TmdbId.Length > 0 && row.TmdbId.All(char.IsAsciiDigit))
             .Select(row => (row.Kind, row.TmdbId)).ToHashSet();
         var matches = new Dictionary<(string, string), Guid>();
-        if (wanted.Count == 0) return matches;
+        foreach (var item in MatchingTitles(wanted.Select(key => key.TmdbId).Distinct(), token))
+        {
+            if (!item.ProviderIds.TryGetValue("Tmdb", out var id)) continue;
+            var key = (item.GetBaseItemKind() == BaseItemKind.Movie ? "movie" : "tv", id);
+            if (wanted.Contains(key) && !matches.TryAdd(key, item.Id) && matches[key] != item.Id)
+                matches[key] = Guid.Empty;
+        }
+        return matches;
+    }
+
+    private IEnumerable<BaseItem> MatchingTitles(IEnumerable<string> tmdbIds, CancellationToken token)
+    {
+#if NET10_0_OR_GREATER
+        // Jellyfin 12.4 can resolve a batch of TMDB IDs through its provider filter.
+        foreach (var ids in tmdbIds.Chunk(PageSize))
+        {
+            token.ThrowIfCancellationRequested();
+            foreach (var item in library.GetItemList(new InternalItemsQuery
+            {
+                IncludeItemTypes = [BaseItemKind.Movie, BaseItemKind.Series], Recursive = true, IsVirtualItem = false,
+                GroupByPresentationUniqueKey = false, EnableTotalRecordCount = false,
+                HasAnyProviderIds = new() { ["Tmdb"] = ids }
+            }))
+                yield return item;
+        }
+#else
+        if (!tmdbIds.Any()) yield break;
         for (int offset = 0; ; offset += PageSize)
         {
             token.ThrowIfCancellationRequested();
@@ -185,14 +213,9 @@ public sealed class EnhancedReviewSyncTask(IApplicationPaths paths, ILibraryMana
                 GroupByPresentationUniqueKey = false, EnableTotalRecordCount = false,
                 OrderBy = [(ItemSortBy.SortName, SortOrder.Ascending)], StartIndex = offset, Limit = PageSize
             });
-            foreach (var item in items)
-            {
-                if (!item.ProviderIds.TryGetValue("Tmdb", out var id)) continue;
-                var key = (item.GetBaseItemKind() == BaseItemKind.Movie ? "movie" : "tv", id);
-                if (wanted.Contains(key) && !matches.TryAdd(key, item.Id) && matches[key] != item.Id)
-                    matches[key] = Guid.Empty;
-            }
-            if (items.Count < PageSize) return matches;
+            foreach (var item in items) yield return item;
+            if (items.Count < PageSize) yield break;
         }
+#endif
     }
 }

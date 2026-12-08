@@ -1,7 +1,5 @@
 #if os(tvOS)
 import SwiftUI
-import CoreImage
-import CoreImage.CIFilterBuiltins
 
 /// Hands the diagnostic log to a phone on the same network (Sodalite#148).
 ///
@@ -161,7 +159,7 @@ struct LogExportPanelContent: View {
     /// background is not guaranteed opaque, and dark modules on dark material scan as nothing.
     @ViewBuilder
     private var qrCode: some View {
-        if let image = Self.qrImage(for: url) {
+        if let image = PlatformImage.qrCode(for: url) {
             Image(platformImage: image)
                 // Nearest neighbour: a QR module is a hard square, and smoothing its edges is what
                 // makes a code fail to scan from across a room.
@@ -202,17 +200,5 @@ struct LogExportPanelContent: View {
         .frame(minHeight: 160)
     }
 
-    private static func qrImage(for url: URL) -> PlatformImage? {
-        let filter = CIFilter.qrCodeGenerator()
-        filter.message = Data(url.absoluteString.utf8)
-        // M corrects a quarter of the code. The next level up grows the module count, which on a
-        // television means smaller squares for the same frame, and the code is read off a clean screen
-        // rather than a creased label.
-        filter.correctionLevel = "M"
-        guard let output = filter.outputImage else { return nil }
-        let scaled = output.transformed(by: CGAffineTransform(scaleX: 12, y: 12))
-        guard let cgImage = CIContext().createCGImage(scaled, from: scaled.extent) else { return nil }
-        return PlatformImage.wrapping(cgImage, size: scaled.extent.size)
-    }
 }
 #endif

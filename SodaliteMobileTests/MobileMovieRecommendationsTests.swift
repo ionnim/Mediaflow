@@ -33,7 +33,7 @@ struct MobileMovieRecommendationsTests {
             revision: visible.revision, serverId: "server", userId: "viewer", model: visible.model,
             sha256: visible.sha256, normalization: visible.normalization,
             rows: [.init(item: visible.rows[0].item, moods: ["cozy"], vector: nil)], next: nil)
-        try repeated.append(withoutVector, profile: profile, after: nil, reusable: [id: vector, "revoked": vector])
+        try repeated.append(withoutVector, profile: profile, after: nil, reusable: [id: valid, "revoked": valid])
         #expect(repeated.vectors.keys.sorted() == [id])
         #expect(throws: APIError.self) { try snapshot.append(page(rev: "b"), profile: profile, after: id) }
         #expect(throws: APIError.self) { try snapshot.append(page(), profile: profile, after: id) }
@@ -68,7 +68,7 @@ struct MobileMovieRecommendationsTests {
         let local = service("local")
         let cache = MobileMovieLibraryIndex(directory: dir.appendingPathComponent("empty-cache"))
         let localStart = ContinuousClock.now
-        let missing = try await local.assistantIndex(for: profile, vectors: true)
+        let missing = try await local.assistantIndex(for: local.assistantIndexScope(for: profile), vectors: true)
         #expect(missing == nil)
         let (catalogue, _) = try await cache.movies(for: profile) {
             let query = ItemQuery(includeItemTypes: [.movie], sortBy: "SortName", sortOrder: "Ascending",
@@ -82,14 +82,15 @@ struct MobileMovieRecommendationsTests {
         let localTime = localStart.duration(to: .now)
         let remote = service("plugin")
         let remoteStart = ContinuousClock.now
-        let loaded = try #require(try await remote.assistantIndex(for: profile, vectors: true))
+        let scope = try remote.assistantIndexScope(for: profile)
+        let loaded = try #require(try await remote.assistantIndex(for: scope, vectors: true))
         let remoteTime = remoteStart.duration(to: .now)
         #expect(before.count == 24 && loaded.vectors.keys == before.keys)
         for (id, x) in before {
             let y = try #require(loaded.vectors[id])
             #expect(zip(x,y).reduce(0.0) { $0 + Double($1.0)*Double($1.1) } > 0.999)
         }
-        let warm = try #require(try await remote.assistantIndex(for: profile, vectors: true))
+        let warm = try #require(try await remote.assistantIndex(for: scope, vectors: true, previous: loaded))
         #expect(warm.id == loaded.id && warm.vectors.count == 24)
         print("Mediaflow cold index HTTP local=\(localTime) server=\(remoteTime) docs=\(loaded.vectors.count)")
     }

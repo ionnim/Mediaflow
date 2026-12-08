@@ -65,45 +65,49 @@ final class JellyfinLibraryService: JellyfinLibraryServiceProtocol {
     }
 
     #if os(iOS) || os(tvOS)
-    private struct AssistantVectorCache {
-        let profile: ProfileKey
-        let token: String
-        let base: URL?
-        let revision: String
-        let id: UUID
-        let covered: Set<String>
-        let vectors: [String: [Float]]
+    func assistantIndexScope(for profile: ProfileKey) throws -> MobileAssistantServerIndex.Scope {
+        try Task.checkCancellation()
+        guard let token = client.accessToken else { throw APIError.unauthorized(message: nil) }
+        guard client.sessionIsStillCurrent?() ?? true else { throw CancellationError() }
+        return .init(profile: profile, token: token, base: client.baseURL)
     }
-    private var assistantVectors: AssistantVectorCache?
 
-    func assistantIndex(for profile: ProfileKey, vectors: Bool) async throws -> MobileAssistantServerIndex? {
+    func assistantIndex(for scope: MobileAssistantServerIndex.Scope, vectors: Bool,
+                        previous: MobileAssistantServerIndex? = nil) async throws -> MobileAssistantServerIndex? {
+        let profile = scope.profile
+        guard try assistantIndexScope(for: profile) == scope else { throw CancellationError() }
         guard let token = client.accessToken else { throw APIError.unauthorized(message: nil) }
         let base = client.baseURL
         let live = { self.client.accessToken == token && self.client.baseURL == base
             && (self.client.sessionIsStillCurrent?() ?? true) }
         guard try await client.mediaflowFeatures(viewerID: profile.userID, token: token, isCurrent: live)
             .contains("index") else { return nil }
-        if let old = assistantVectors, old.profile != profile || old.token != token || old.base != base {
-            assistantVectors = nil
-        }
-        let cached = vectors ? assistantVectors : nil
+        let snapshot = previous.flatMap { !vectors || $0.includesVectors ? $0 : nil }
+        let cached = vectors ? snapshot : nil
+        let covered = Set(cached?.items.map(\.id) ?? [])
         for attempt in 0...1 {
-            var result = MobileAssistantServerIndex()
+            var result = MobileAssistantServerIndex(includesVectors: vectors)
             var after: String?
             do {
                 repeat {
                     try Task.checkCancellation()
-                    // Revalidate membership and profile state even when the previous generation is in memory.
                     let tryReuse = cached != nil && (result.revision == nil || result.revision == cached?.revision)
-                    let path = MobileAssistantServerIndex.Endpoint(revision: result.revision, after: after, vectors: vectors && !tryReuse)
+                    let path = MobileAssistantServerIndex.Endpoint(revision: result.revision, after: after,
+                        vectors: vectors && !tryReuse, validation: after == nil ? snapshot?.validation : nil)
                     var page = try await client.request(endpoint: path, responseType: MobileAssistantServerIndex.Page.self,
                                                         sessionIsCurrent: live)
                     guard live() else { throw CancellationError() }
                     guard page.compatible else { return nil }
-                    var reusable: [String: [Float]] = [:]
+                    if page.unchanged == true {
+                        guard after == nil, let snapshot, page.matches(profile), page.revision == snapshot.revision,
+                              page.validation == snapshot.validation, page.next == nil, page.rows.isEmpty
+                        else { throw APIError.invalidResponse }
+                        return snapshot
+                    }
+                    var reusable: [String: Data] = [:]
                     if tryReuse, let cached {
-                        if cached.revision == page.revision && page.rows.allSatisfy({ cached.covered.contains($0.item.id) }) {
-                            reusable = cached.vectors
+                        if cached.revision == page.revision && page.rows.allSatisfy({ covered.contains($0.item.id) }) {
+                            reusable = cached.vectorData
                         } else {
                             // New permissions can expose titles within an otherwise unchanged generation.
                             let full = MobileAssistantServerIndex.Endpoint(revision: page.revision, after: after, vectors: true)
@@ -115,19 +119,11 @@ final class JellyfinLibraryService: JellyfinLibraryServiceProtocol {
                     try result.append(page, profile: profile, after: after, reusable: reusable)
                     after = page.next
                 } while after != nil
-                if vectors, let revision = result.revision {
-                    let covered = Set(result.items.map(\.id))
-                    if let cached, cached.revision == revision && cached.covered == covered { result.id = cached.id }
-                    assistantVectors = .init(profile: profile, token: token, base: base, revision: revision,
-                                             id: result.id, covered: covered, vectors: result.vectors)
-                }
                 return result
             } catch APIError.httpError(statusCode: 409, data: _) where attempt == 0 {
                 continue
-            } catch APIError.httpError(statusCode: 503, data: _) {
-                return nil // The first complete generation is still being prepared.
-            } catch APIError.httpError(statusCode: 409, data: _) {
-                return nil // The library changed during both attempts.
+            } catch let error as APIError where error.isNotFound {
+                return nil
             }
         }
         return nil

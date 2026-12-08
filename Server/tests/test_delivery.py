@@ -67,6 +67,28 @@ class DeliveryTests(unittest.TestCase):
                              .fetchone(), (0, None, 12))
             self.assertFalse(any(meter.follow_once(db, path, "caddy").values()))
 
+    def test_follow_remembers_a_counter_that_arrives_before_the_receipt(self):
+        with tempfile.TemporaryDirectory() as t:
+            path = Path(t) / "delivery.jsonl"
+            database = path.with_suffix(".db")
+            receipt = "a" * 32
+            counter = f'{{"mediaflow_receipt":"{receipt}","status":206,"size":32,"duration":0.01}}\n'
+            path.write_text(counter)
+            with contextlib.closing(sqlite3.connect(database)) as db:
+                db.executescript((SERVER / "Mediaflow/Statistics/DeliverySchema.sql").read_text())
+                self.assertEqual(meter.follow_once(db, path, "caddy")["deferred"], 1)
+                self.assertFalse(any(meter.follow_once(db, path, "caddy").values()))
+            path.unlink()
+            with contextlib.closing(sqlite3.connect(database)) as db:
+                with db:
+                    db.execute("""INSERT INTO mf_delivery_receipts(receipt,stamp,viewer,item,kind,origin_status)
+                        VALUES(?,1,'fixture','item','video',206)""", (receipt,))
+                self.assertEqual(meter.follow_once(db, path, "caddy")["recorded"], 1)
+                path.write_text(counter)
+                self.assertEqual(meter.follow_once(db, path, "caddy")["repeated"], 1)
+                self.assertEqual(db.execute("SELECT measured_bytes,response_completed FROM mf_delivery_receipts").fetchone(),
+                                 (32, None))
+
     def test_city_csv_ipv4_ipv6_and_vpn_overlay(self):
         with tempfile.TemporaryDirectory() as t:
             path = Path(t)

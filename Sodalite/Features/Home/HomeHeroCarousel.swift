@@ -1,6 +1,7 @@
 import SwiftUI
 #if os(iOS) || os(tvOS)
 import AVFoundation
+import UIKit
 #endif
 
 /// The top of Home: the profile's HomeHeroMode titles as a full-width banner that pages by itself,
@@ -1306,6 +1307,9 @@ struct TVHeroPager: View {
 struct HomeHeroTrailerStream {
     static let previewDuration: TimeInterval = 35
     static let posterDelay: Duration = .milliseconds(1500)
+    // Dialogue captions baked into the usual lower portion of the picture are visible even
+    // during Direct Play. The autoplay framing keeps that portion below the preview bounds.
+    static let autoplayBottomInset: CGFloat = 0.26
 
     let url: URL
     let isCurrent: () -> Bool
@@ -1335,8 +1339,12 @@ struct HomeHeroTrailerStream {
 
         let service = session.playbackService
         let reporter = dependencies.sessionBoundReportService(for: service)
+        // Jellyfin honors SubtitleStreamIndex = -1 for a named media source. Local trailer
+        // metadata usually gives us that source, so no additional PlaybackInfo request is needed.
+        let mediaSourceID = trailer.mediaSources?.count == 1 ? trailer.mediaSources?.first?.id : nil
         guard let response = try? await service.getPlaybackInfo(
-            itemID: trailer.id, userID: userID, profile: playbackProfile
+            itemID: trailer.id, userID: userID, profile: playbackProfile,
+            mediaSourceID: mediaSourceID, audioStreamIndex: nil
         ) else { return nil }
         let finish: (() -> Void)? = response.playSessionId.map { id in
             { _ = Task { try? await reporter.stopActiveEncodings(playSessionID: id) } }
@@ -1352,11 +1360,19 @@ struct HomeHeroTrailerStream {
             return Self(url: url, isCurrent: isCurrent)
         }
         guard let path = source.transcodingUrl, let url = service.buildTranscodeURL(relativePath: path),
-              url.pathExtension.lowercased() == "m3u8" else {
+              url.pathExtension.lowercased() == "m3u8", !includesSubtitles(url) else {
             finish?()
             return nil
         }
         return Self(url: url, isCurrent: isCurrent, finish: finish)
+    }
+
+    private static func includesSubtitles(_ url: URL) -> Bool {
+        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        if let index = query.first(where: { $0.name.lowercased() == "subtitlestreamindex" })?.value.flatMap(Int.init) {
+            return index >= 0
+        }
+        return query.contains { $0.name.lowercased() == "subtitlemethod" && $0.value?.lowercased() == "encode" }
     }
 
     /// Native preview capabilities. The full player negotiates independently with the engine profile.
@@ -1373,6 +1389,57 @@ struct HomeHeroTrailerStream {
                  "VideoCodec": "h264", "AudioCodec": "aac", "MaxAudioChannels": "2"]
             ]
         ]
+    }
+}
+
+/// Shares the autoplay crop between the mobile hero and the Apple TV handoff. The player layer
+/// draws the original video, including HLS, with the caption area outside the clipped view.
+@MainActor
+class HomeHeroTrailerVideoView: UIView {
+    let playerLayer = AVPlayerLayer()
+    var cropsCaptionArea = true { didSet { setNeedsLayout() } }
+    var topLetterboxInset: CGFloat = 0 { didSet { setNeedsLayout() } }
+    private var presentationObservation: NSKeyValueObservation?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        clipsToBounds = true
+        playerLayer.videoGravity = .resizeAspectFill
+        layer.addSublayer(playerLayer)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func replaceItem(with item: AVPlayerItem?) {
+        playerLayer.player?.replaceCurrentItem(with: item)
+        presentationObservation = item?.observe(\.presentationSize, options: [.initial, .new]) { [weak self] _, _ in
+            Task { @MainActor in self?.setNeedsLayout() }
+        }
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let frame = cropsCaptionArea
+            ? Self.autoplayFrame(in: bounds, videoSize: playerLayer.player?.currentItem?.presentationSize ?? .zero,
+                                 topInset: topLetterboxInset)
+            : bounds
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        playerLayer.frame = frame
+        CATransaction.commit()
+    }
+
+    static func autoplayFrame(in bounds: CGRect, videoSize: CGSize, topInset: CGFloat) -> CGRect {
+        let pictureTop = videoSize.height * topInset
+        let pictureHeight = videoSize.height * (1 - HomeHeroTrailerStream.autoplayBottomInset - topInset)
+        guard videoSize.width > 0, pictureHeight > 0 else { return .zero }
+        let scale = max(bounds.width / videoSize.width, bounds.height / pictureHeight)
+        return CGRect(x: bounds.midX - videoSize.width * scale / 2,
+                      y: bounds.midY - (pictureTop + pictureHeight / 2) * scale,
+                      width: videoSize.width * scale, height: videoSize.height * scale)
     }
 }
 #endif

@@ -117,18 +117,19 @@ struct AssistantModelStoreTests {
         #expect(failed.completion == .failure)
     }
 
-    @Test func mirrorLeaseBindsToCatalogAndAdmittedServerRoute() throws {
-        let asset = AssistantModel.harrier.asset
+    @Test(arguments: [AssistantModel.harrier, .qwen, .bonsai])
+    func mirrorLeaseBindsToCatalogAndAdmittedServerRoute(_ selected: AssistantModel) throws {
+        let asset = selected.asset
         let key = String(repeating: "a", count: 64)
         let url = URL(string: "https://assistant.fixture.test/jellyfin/")!
-        let model = AssistantModelLease.Asset(id: "harrier", format: asset.format, version: asset.revision,
+        let model = AssistantModelLease.Asset(id: selected.id, format: asset.format, version: asset.revision,
                                               bytes: asset.bytes, sha256: asset.sha256)
         let lease = AssistantModelLease(schemaVersion: 1, model: model, key: key)
-        let request = try #require(lease.downloadRequest(for: .harrier, at: url))
-        #expect(request.url?.path == "/jellyfin/Mediaflow/v1/models/harrier/file")
+        let request = try #require(lease.downloadRequest(for: selected, at: url))
+        #expect(request.url?.path == "/jellyfin/Mediaflow/v1/models/\(selected.id)/file")
         #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer " + key)
-        #expect(lease.downloadRequest(for: .qwen, at: url) == nil)
-        #expect(AssistantModelLease(schemaVersion: 2, model: model, key: key).downloadRequest(for: .harrier, at: url) == nil)
+        #expect(lease.downloadRequest(for: .ministral, at: url) == nil)
+        #expect(AssistantModelLease(schemaVersion: 2, model: model, key: key).downloadRequest(for: selected, at: url) == nil)
     }
 
     @Test func unavailableMirrorRetriesTheVerifiedCatalogDownload() async throws {
