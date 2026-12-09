@@ -41,7 +41,7 @@ enum JellyfinEndpoint: APIEndpoint {
     case resumeItems(userID: String, mediaType: String, limit: Int)
     case nextUp(userID: String, seriesID: String?, limit: Int, rewatching: Bool)
     case latestMedia(userID: String, parentID: String?, includeItemTypes: [ItemType]?, limit: Int)
-    case movieRecommendations(userID: String, limit: Int)
+    case movieRecommendations(userID: String, parentID: String?, limit: Int, fields: String)
     case upcoming(userID: String, limit: Int)
     case seasons(seriesID: String, userID: String)
     case episodes(seriesID: String, seasonID: String, userID: String)
@@ -409,13 +409,15 @@ enum JellyfinEndpoint: APIEndpoint {
             }
             return items
 
-        case .movieRecommendations(let userID, let limit):
-            return [
+        case .movieRecommendations(let userID, let parentID, let limit, let fields):
+            var items = [
                 URLQueryItem(name: "UserId", value: userID),
                 URLQueryItem(name: "CategoryLimit", value: "5"),
                 URLQueryItem(name: "ItemLimit", value: String(limit)),
-                URLQueryItem(name: "Fields", value: Self.homeRowFields)
+                URLQueryItem(name: "Fields", value: fields)
             ]
+            if let parentID { items.append(URLQueryItem(name: "ParentId", value: parentID)) }
+            return items
 
         case .seasons(_, let userID):
             return [

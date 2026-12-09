@@ -1,8 +1,13 @@
 """Verify the paged Mediaflow history API inside live.py's disposable Jellyfin."""
 
+from contextlib import closing
+import csv
 import datetime as dt
 import json
+from pathlib import Path
 import sqlite3
+import subprocess
+import sys
 import time
 import uuid
 from urllib.parse import urlencode
@@ -267,12 +272,120 @@ def run(client, admin, viewer, viewer_on_second_device, other_viewer, movies, se
           flush=True)
 
     before_restart = history(admin)
-    restart()
-    persisted = history(admin)
-    assert {r["id"] for r in persisted["rows"]} == {r["id"] for r in before_restart["rows"]}
-    assert persisted["activeSeconds"] == before_restart["activeSeconds"]
+    admin_id, _ = identity(admin)
+    libraries = call("GET", f"/Users/{admin_id}/Views", admin)["Items"]
+    library_id = key(next(root for root in libraries if root.get("CollectionType") == "movies")["Id"])
+    old_start = int((dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=400)).timestamp()) * 1000
+    old_end = old_start + 3_000
+    previous_cutoff = old_start - 30 * 86_400_000
+    with closing(sqlite3.connect(database)) as db:
+        original_cutoff = db.execute("SELECT deleted_before FROM mf_retention WHERE id=1").fetchone()
+
+    def seed_retained_history():
+        # Age one observation past the former cutoff and preserve a separate, earlier deletion watermark.
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute("INSERT OR REPLACE INTO mf_retention VALUES(1,?)", (previous_cutoff,))
+            session = db.execute("""
+                INSERT INTO mf_sessions(transport,viewer,item,started,last_seen,state,source,source_zone)
+                VALUES('aged-fixture',?,?,?,?,'stopped','jellyfin.start','UTC')
+                """, (key(user_a), item, old_start, old_end)).lastrowid
+            event = db.execute("INSERT INTO mf_events(session,stamp,kind) VALUES(?,?,'start')",
+                               (session, old_start)).lastrowid
+            db.execute("INSERT INTO mf_intervals(session,start,finish,kind,event,position_start,position_end) VALUES(?,?,?,'active',?,0,3000)",
+                       (session, old_start, old_end, event))
+            db.execute("INSERT INTO mf_downloads VALUES(900000001,?,?,?)", (old_start, key(user_a), item))
+            db.execute("INSERT INTO mf_snapshots VALUES(?,?,0)", (old_start, old_end))
+            db.execute("""
+                INSERT INTO mf_delivery_receipts(receipt,stamp,viewer,item,kind,origin_status,measured_bytes)
+                VALUES('aged-fixture',?,?,?,'video',200,1024)
+                """, (old_start, key(user_a), item))
+        backup = data / "synthetic-tracearr.csv"
+        with backup.open("w", newline="") as file:
+            writer = csv.writer(file)
+            writer.writerow("source_server_id record_id user_id item_id started_at stopped_at duration_ms client method bitrate_kbps record_type facts".split())
+            origin = key(server_id)
+            other_date = "2014-03-05T07:00:00Z"
+            offline_date = "2012-01-02T03:04:05Z"
+            overlap = dt.datetime.fromtimestamp(old_start / 1000, tz=dt.timezone.utc).isoformat()
+            ends = dt.datetime.fromtimestamp(old_end / 1000, tz=dt.timezone.utc).isoformat()
+
+            def source_row(kind, owner, media, start, end=None, duration=None, facts=None):
+                session_columns = ["Fixture history", "copy", 4000] if kind == "session" else [None] * 3
+                writer.writerow([origin, uuid.uuid4().hex, owner, media, start, end, duration,
+                                 *session_columns, kind, json.dumps(facts or {})])
+
+            source_row("session", user_a, item, offline_date, "2012-01-02T03:06:05Z", 120000,
+                       {"progress_ms": 60000, "total_duration_ms": 120000, "source_video_height": 1080})
+            source_row("session", user_b, item, other_date, "2014-03-05T07:01:00Z", 60000)
+            source_row("session", user_a, item, overlap, ends, 3000, {"session_key": "aged-fixture"})
+            source_row("session", user_a, "unmatched-fixture", "2011-01-01T00:00:00Z", "2011-01-01T00:01:00Z", 60000)
+            source_row("download", user_a, item, offline_date, "2012-01-02T03:04:08Z", facts={"request_count": 2})
+            source_row("library", None, library_id, offline_date, facts={"item_count": 9, "total_size": 1234})
+        importer = Path(__file__).resolve().parents[1] / "tools" / "import_statistics.py"
+        for _ in range(2):
+            subprocess.run([sys.executable, "-B", str(importer), "tracearr", str(backup), str(database), key(server_id)],
+                           check=True, capture_output=True, text=True)
+
+    restart(seed_retained_history)
+    def after_checkpoint():
+        report = history(admin)
+        if len(report["coverage"]["gaps"]) > len(before_restart["coverage"]["gaps"]):
+            return report
+
+    persisted = poll(after_checkpoint, "post-restart checkpoint")
+    retained = next((r for r in persisted["rows"] if r["activeSeconds"] == 3
+                     and since(r["startedAt"]).timestamp() * 1000 == old_start), None)
+    assert retained is not None, "Aged playback must survive the first maintenance pass"
+    assert {r["id"] for r in persisted["rows"]} == {r["id"] for r in before_restart["rows"]} | {retained["id"]}
+    assert persisted["activeSeconds"] == before_restart["activeSeconds"] + 3
     assert persisted["coverage"]["collectionStartedAt"] == initial["collectionStartedAt"]
-    assert len(persisted["coverage"]["gaps"]) > len(before_restart["coverage"]["gaps"])
+    assert since(persisted["coverage"]["retainedSince"]).timestamp() * 1000 == previous_cutoff
     gap = persisted["coverage"]["gaps"][-1]
     assert since(gap["start"]) < since(gap["end"]) <= since(persisted["coverage"]["asOf"])
-    print("Statistics coverage: empty history, scoped bounds, period clipping, pagination and restart gap passed.", flush=True)
+
+    assert "combinedHistory" in call("GET", caps_route, viewer)["features"]
+    combined = history(admin, combined="true", sort="oldest", limit=1)
+    assert combined["totalSessions"] == persisted["totalSessions"] + 2 and combined["historicalSeconds"] == 180
+    assert combined["activeSeconds"] == persisted["activeSeconds"]
+    first, = combined["rows"]
+    assert first["activeSeconds"] is None and first["reportedSeconds"] == 120 and first["positionTicks"] == 60000 * (TICKS // 1000)
+    next_page = history(admin, combined="true", sort="oldest", limit=1, cursor=combined["nextCursor"])
+    assert key(next_page["rows"][0]["userId"]) == key(user_b)
+    own = history(viewer, own=True, combined="true", search="Fixture history")
+    assert own["historicalSeconds"] == 120 and len(own["rows"]) == 1 and "userId" not in own["rows"][0]
+    assert since(own["coverage"]["earliestRecordedAt"]).year == 2012
+    assert history(viewer, own=True, combined="true", **{"from": "2013-01-01T00:00:00Z"})["historicalSeconds"] is None
+    download_route = PREFIX + "/admin/downloads/history"
+    library_route = PREFIX + "/admin/library/history"
+    for route in (download_route, library_route):
+        call("GET", route, viewer, expected=403)
+    downloads = call("GET", download_route, admin)["rows"]
+    assert any(download["requestCount"] == 2 and download["itemId"] == item for download in downloads)
+    snapshots = call("GET", library_route, admin)["points"]
+    assert any(snapshot["libraryId"] == library_id and snapshot["bytes"] == 1234 for snapshot in snapshots)
+    board = call("GET", PREFIX + "/self/leaderboard?period=all&combined=true", viewer)
+    assert board["coverage"] == "recordedViewingTime" and board["rows"][0]["isYou"] is True
+    assert any(set(row) == {"rank", "hours"} and row["hours"] >= 1/60 for row in board["rows"])
+
+    with closing(sqlite3.connect(database)) as db, db:
+        assert db.execute("""
+            SELECT (SELECT count(*) FROM mf_events WHERE session=?),
+                   (SELECT count(*) FROM mf_downloads WHERE id=900000001),
+                   (SELECT count(*) FROM mf_snapshots WHERE id=?),
+                   (SELECT measured_bytes FROM mf_delivery_receipts WHERE receipt='aged-fixture')
+            """, (retained["id"], old_start)).fetchone() == (1, 1, 1, 1024)
+        # Remove fixture-only archive data for the remaining suites that share this disposable server.
+        db.execute("PRAGMA foreign_keys=ON")
+        db.execute("DELETE FROM mf_sessions WHERE id=?", (retained["id"],))
+        db.execute("DELETE FROM mf_downloads WHERE id=900000001")
+        db.execute("DELETE FROM mf_snapshots WHERE id=?", (old_start,))
+        db.execute("DELETE FROM mf_delivery_receipts WHERE receipt='aged-fixture'")
+        db.execute("DELETE FROM mf_import_history WHERE origin_server=? AND client='Fixture history'", (key(server_id),))
+        db.execute("DELETE FROM mf_import_tracearr_download WHERE first_seen=1325473445000")
+        db.execute("DELETE FROM mf_import_tracearr_library WHERE stamp=1325473445000")
+        if original_cutoff is None:
+            db.execute("DELETE FROM mf_retention WHERE id=1")
+        else:
+            db.execute("UPDATE mf_retention SET deleted_before=? WHERE id=1", original_cutoff)
+    print("Statistics coverage: restart gap, historical watermark and 400-day-old playback, download, snapshot and receipt survived.", flush=True)
+    print("Unified statistics: 2012 and 2014 sessions imported twice, prior overlap deduplicated, downloads, library snapshots, anonymous ranking and profile scope passed.", flush=True)

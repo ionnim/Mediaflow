@@ -17,14 +17,15 @@ extension MobileHomeSection {
         }
     }
 
-    var subtitle: LocalizedStringKey? {
+    var subtitle: LocalizedStringKey {
         switch self {
-        case .row(.continueWatching): "home.mobile.continue.subtitle"
+        case .row(.upcoming): "search.mobile.soon.subtitle"
+        case .row(let type): type.subtitle
+        case .libraryLatest: HomeRowType.libraryLatest.subtitle
         case .requests: "home.mobile.requests.hint"
-        case .row(.recentlyAdded): "home.mobile.added.subtitle"
+        case .assistant: "home.mobile.assistant.subtitle"
         case .recommendedMovies: "home.mobile.recommended.subtitle"
         case .recentlyWatched: "home.mobile.watched.subtitle"
-        default: nil
         }
     }
 }
@@ -577,10 +578,11 @@ struct MobileHomeAssistant: View {
     private var suggestion: JellyfinItem? { isCurrentProfile ? search.suggestion : nil }
     private var viewingRequest: AssistantViewingRequest { isCurrentProfile ? search.viewingRequest : .init() }
     private var reactionIconSize: CGSize { CGSize(width: 46, height: reactionControlHeight) }
+    private var animatesInvitation: Bool { isShown && isVisible && !reduceMotion && scenePhase == .active }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            MediaRowHeading(title: Text("home.mobile.assistant"))
+            MediaRowHeading(title: Text(MobileHomeSection.assistant.title), subtitle: MobileHomeSection.assistant.subtitle)
             viewingRequestButton
             recommendationCard
             if let suggestion {
@@ -631,8 +633,7 @@ struct MobileHomeAssistant: View {
                 }
             }
             .background {
-                let animate = suggestion == nil && isShown && isVisible && !reduceMotion && scenePhase == .active
-                HomeAssistantArtwork(animates: animate)
+                HomeAssistantArtwork(animates: suggestion == nil && animatesInvitation)
             }
             .foregroundStyle(.white)
             .clipShape(.rect(cornerRadius: 22))
@@ -671,11 +672,13 @@ struct MobileHomeAssistant: View {
                 .accessibilityHidden(true)
             Text("home.mobile.assistant.prompt")
                 .font(.title2.weight(.semibold))
-            Text(LocalizedStringKey(invitationMessage))
-                .font(.subheadline)
-                .foregroundStyle(.white.opacity(0.82))
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: 260)
+            if let invitationMessage {
+                Text(LocalizedStringKey(invitationMessage))
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.82))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: 260)
+            }
             if isCurrentProfile && search.searching {
                 loadingLabel
             } else {
@@ -697,29 +700,17 @@ struct MobileHomeAssistant: View {
         .multilineTextAlignment(.center)
     }
 
-    private var invitationMessage: String {
-        guard isCurrentProfile else { return "home.mobile.assistant.subtitle" }
+    private var invitationMessage: String? {
+        guard isCurrentProfile else { return nil }
         if search.buildingIndex { return "home.mobile.assistant.index.first" }
-        return search.messageKey ?? "home.mobile.assistant.subtitle"
+        return search.messageKey
     }
 
-    @ViewBuilder
     private var loadingLabel: some View {
-        let title: LocalizedStringKey = if search.paused { "home.mobile.assistant.background.waiting" }
-            else if search.buildingIndex { "home.mobile.assistant.index.loading" }
-            else { "home.mobile.assistant.loading" }
-        let label = Text(title)
+        HomeAssistantLoadingLabel(paused: search.paused, buildingIndex: search.buildingIndex,
+                                  animates: animatesInvitation)
             .font(.footnote.weight(.semibold))
             .frame(minHeight: 44)
-        if isVisible && isShown && scenePhase == .active && !reduceMotion {
-            label.phaseAnimator([false, true]) { text, dimmed in
-                text.opacity(dimmed ? 0.72 : 1)
-            } animation: { _ in
-                .easeInOut(duration: 0.8)
-            }
-        } else {
-            label
-        }
     }
 
     private func suggestionArtwork(_ item: JellyfinItem) -> some View {
@@ -1349,7 +1340,7 @@ struct MobileHomeMediaPage: View {
                     ForEach(filtered, id: \.originKey) { item in
                         MobileBrowseMediaRow(item: item, imageURL: imageURL(item), fallbackURL: fallbackURL?(item),
                                              showsSeriesArtwork: showsSeriesArtwork, showsResumeDetails: !showsSearch,
-                                             showsContentLogo: section == .recentlyWatched,
+                                             showsContentLogo: true,
                                              onOpen: { selectedItem = $0 })
                             #if os(iOS)
                             .contextMenu {
@@ -1513,7 +1504,9 @@ struct MobileHomeArtworkGrid<Content: View>: View {
     var search: Binding<String>? = nil
     var emptyQuery: String? = nil
     var action: MobileBrowseAction? = nil
+    var searchFocus: FocusState<Bool>.Binding? = nil
     var emptyContent: AnyView? = nil
+    var footer: AnyView? = nil
     var isLoading = false
     @ViewBuilder let content: (CGSize) -> Content
 
@@ -1538,7 +1531,7 @@ struct MobileHomeArtworkGrid<Content: View>: View {
             let height = width * base.height / base.width
             let columns = Array(repeating: GridItem(.fixed(width), spacing: spacing), count: count)
 
-            MobileBrowsePage(title: title, search: search, action: action) {
+            MobileBrowsePage(title: title, search: search, action: action, searchFocus: searchFocus) {
                 Group {
                     if isLoading {
                         MobileLoadingGrid(style: style, columns: columns, spacing: spacing)
@@ -1555,6 +1548,7 @@ struct MobileHomeArtworkGrid<Content: View>: View {
                     }
                 }
                 .mobileLoadingTransition(isLoading)
+                footer
             }
         }
     }
@@ -1564,17 +1558,28 @@ struct MobileHomeRequestsGrid: View {
     let viewModel: CatalogViewModel
     let title: Text
     var action: MobileBrowseAction? = nil
+    var browsing: Binding<CatalogBrowseState>? = nil
+    var searchFocus: FocusState<Bool>.Binding? = nil
     let onSelect: (SeerrRequest) -> Void
     @Environment(\.dependencies) private var dependencies
     @State private var query = ""
 
     var body: some View {
         let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let requests = viewModel.myRequests.filter {
-            search.isEmpty || viewModel.title(for: $0)?.localizedStandardContains(search) == true
+        let state = browsing?.wrappedValue
+        let results = state.map { CatalogRequestSearch(viewModel: viewModel, browsing: $0) }
+        let requests = results?.matches ??
+            viewModel.myRequests.filter { search.isEmpty || viewModel.title(for: $0)?.localizedStandardContains(search) == true }
+        let field: Binding<String>? = if let browsing {
+            browsing.wrappedValue.showsSearch ? browsing.searchText : nil
+        } else {
+            $query
         }
-        MobileHomeArtworkGrid(title: title, style: .poster, search: $query,
-                              emptyQuery: requests.isEmpty && !search.isEmpty ? search : nil, action: action,
+        MobileHomeArtworkGrid(title: title, style: .poster, search: field,
+                              emptyQuery: state == nil && requests.isEmpty && !search.isEmpty ? search : nil, action: action,
+                              searchFocus: searchFocus,
+                              emptyContent: requests.isEmpty ? results.map { AnyView($0.emptyState) } : nil,
+                              footer: state?.narrowsResults == true ? results.map { AnyView($0.paginationControl) } : nil,
                               isLoading: viewModel.myRequests.isEmpty && viewModel.isLoadingRequests) { size in
             ForEach(Array(requests.enumerated()), id: \.element.id) { index, request in
                 if let id = request.media?.tmdbId {
@@ -1591,7 +1596,7 @@ struct MobileHomeRequestsGrid: View {
                         #endif
                     }
                     .onAppear {
-                        if search.isEmpty, index >= requests.count - 5 {
+                        if !(state?.narrowsResults ?? !search.isEmpty), index >= requests.count - 5 {
                             Task { await viewModel.loadMoreMyRequests() }
                         }
                     }
@@ -1648,7 +1653,7 @@ struct MobileHomeRequestsPage: View {
                 }
             } else if let viewModel, userID != nil {
                 CatalogMyRequestsView(viewModel: viewModel, showsArtworkGrid: true, artworkTitle: "home.mobile.requests",
-                                      opensLibraryDetail: true)
+                                      opensLibraryDetail: true, usesCatalogControls: false)
             } else {
                 MobileHomeArtworkGrid(title: Text("home.mobile.requests"), style: .poster,
                                       search: .constant(""), isLoading: true) { _ in

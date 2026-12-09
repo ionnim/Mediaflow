@@ -7,9 +7,10 @@ struct StatisticsView: View {
     @Environment(\.dependencies) private var dependencies
 
     var body: some View {
-        if let server = appState.activeServer, let user = appState.activeUser {
+        if appState.isAuthenticated, let server = appState.activeServer, let user = appState.activeUser {
             let identity = StatisticsIdentity(profile: ProfileRef(serverID: server.id, userID: user.id),
-                                              token: dependencies.jellyfinClient.accessToken)
+                                              credentialGeneration: dependencies.jellyfinCredentialGeneration,
+                                              serverSwitch: appState.serverDidSwitch)
             StatisticsSessionView(identity: identity, serverName: server.name)
                 .id(identity)
         } else {
@@ -21,14 +22,14 @@ struct StatisticsView: View {
 
 private struct StatisticsIdentity: Hashable {
     let profile: ProfileRef
-    let token: String?
+    let credentialGeneration: UInt64
+    let serverSwitch: Int
 }
 
 private struct StatisticsLoadKey: Hashable {
     let section: StatisticsSection
     let range: StatisticsRange
     let personalRange: StatisticsRange
-    let historySource: StatisticsHistorySource
     let historyFilters: StatisticsObservedHistoryFilters
     let personalFilters: StatisticsObservedHistoryFilters
     let active: Bool
@@ -37,23 +38,25 @@ private struct StatisticsLoadKey: Hashable {
 private struct StatisticsSessionView: View {
     let identity: StatisticsIdentity
     let serverName: String
+    @Environment(\.appState) private var appState
     @Environment(\.dependencies) private var dependencies
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.pageBackground) private var pageBackground
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var model: StatisticsViewModel?
-    @State private var initialRange = StatisticsRange()
+    @State private var selectedLiveSession: StatisticsLivePlaybackTarget?
+    @State private var initialRange = StatisticsRange(period: .all)
 
     var body: some View {
         Group {
             if let model {
                 switch model.role {
-                case .viewer: WatchStatsView(statistics: model)
+                case .viewer: WatchStatsView(statistics: model, isSessionCurrent: sessionIsCurrent)
                 case .administrator:
                     if model.section == .personal {
                         VStack(spacing: 0) {
                             sectionPicker(model).padding(.horizontal).padding(.vertical, 8)
-                            WatchStatsView(statistics: model)
+                            WatchStatsView(statistics: model, isSessionCurrent: sessionIsCurrent)
                         }
                     } else {
                         serverPage(model)
@@ -66,18 +69,18 @@ private struct StatisticsSessionView: View {
             }
         }
         .background { pageBackground.ignoresSafeArea() }
+        .detailDestination(item: $selectedLiveSession) { target in
+            if let model { StatisticsLiveSessionView(model: model, target: target, serverName: serverName) }
+        }
         .task(id: StatisticsLoadKey(section: model?.section ?? .live, range: model?.range ?? initialRange,
                                     personalRange: model?.personalRange ?? initialRange,
-                                    historySource: model?.historySource ?? .observed,
                                     historyFilters: model?.historyFilters ?? .init(), personalFilters: model?.personalFilters ?? .init(),
                                     active: scenePhase == .active)) {
             guard scenePhase == .active else { model?.invalidate(); return }
             let vm: StatisticsViewModel
             if let model { vm = model } else {
-                let profile = identity.profile, token = identity.token
-                let service = JellyfinStatisticsService(client: dependencies.jellyfinClient, profile: profile) {
-                    dependencies.isActiveProfile(profile) && dependencies.jellyfinClient.accessToken == token
-                }
+                let service = JellyfinStatisticsService(client: dependencies.jellyfinClient, profile: identity.profile,
+                                                       isCurrent: sessionIsCurrent)
                 vm = StatisticsViewModel(service: service)
                 vm.range = initialRange
                 vm.personalRange = initialRange
@@ -91,6 +94,15 @@ private struct StatisticsSessionView: View {
             }
         }
         .onDisappear { model?.invalidate() }
+    }
+
+    private var sessionIsCurrent: @MainActor () -> Bool {
+        { [appState, dependencies, identity] in
+            appState.isAuthenticated && appState.activeServer?.id == identity.profile.serverID
+                && appState.activeUser?.id == identity.profile.userID && appState.serverDidSwitch == identity.serverSwitch
+                && dependencies.jellyfinCredentialGeneration == identity.credentialGeneration
+                && dependencies.isActiveProfile(identity.profile)
+        }
     }
 
     @ViewBuilder
@@ -144,12 +156,11 @@ private struct StatisticsSessionView: View {
                 .accessibilityIdentifier("statistics.refresh")
             }
             sectionPicker(model)
-            if model.section == .history, model.observedAvailable == true { historySourcePicker(model) }
             if [.history, .activity, .users, .traffic].contains(model.section) { periodControls(model) }
             if model.dashboardNeedsUpdate {
                 StatisticsUnavailable(title: model.section.title,
-                    message: String(localized: "stats.dashboard.updatePlugin", defaultValue:
-                        "Update the Mediaflow plugin on this Jellyfin server to load playback and imported sessions together."))
+                    message: String(localized: "stats.dashboard.historyUpgrade", defaultValue:
+                        "A newer Mediaflow plugin is needed to show the full playback history in this report."))
             }
             if let failure = model.failure {
                 StatisticsPanel(title: model.section.title, symbol: "exclamationmark.triangle") {
@@ -163,7 +174,9 @@ private struct StatisticsSessionView: View {
             if model.failure == nil || model.section == .live && model.streams != nil
                 || model.section == .history && model.observedAvailable == true
                 || model.section == .users && model.usersDashboard != nil
-                || model.section == .traffic && model.trafficDashboard != nil {
+                || model.section == .traffic && model.trafficDashboard != nil
+                || model.section == .downloads && !model.downloadEvents.isEmpty
+                || model.section == .library && (model.library != nil || model.libraryHistory?.points.isEmpty == false) {
                 sectionContent(model)
             }
         }
@@ -207,14 +220,6 @@ private struct StatisticsSessionView: View {
         .scrollClipDisabled()
     }
 
-    private func historySourcePicker(_ model: StatisticsViewModel) -> some View {
-        @Bindable var model = model
-        return Picker("stats.observed.sourcePicker", selection: $model.historySource) {
-            ForEach(StatisticsHistorySource.allCases) { Text($0.title).tag($0) }
-        }
-        .pickerStyle(.menu)
-    }
-
     private func periodControls(_ model: StatisticsViewModel) -> some View {
         @Bindable var model = model
         return VStack(alignment: .leading, spacing: 12) {
@@ -229,9 +234,9 @@ private struct StatisticsSessionView: View {
     @ViewBuilder
     private func sectionContent(_ model: StatisticsViewModel) -> some View {
         switch model.section {
-        case .live: StatisticsLiveView(model: model)
+        case .live: StatisticsLiveView(model: model) { selectedLiveSession = $0 }
         case .history:
-            if model.observedAvailable == true, model.historySource == .observed {
+            if model.observedAvailable == true {
                 StatisticsObservedHistoryView(model: model, personal: false)
             } else {
                 StatisticsHistoryView(model: model)
@@ -249,7 +254,7 @@ private struct StatisticsSessionView: View {
                 StatisticsTrafficView(streams: model.streams)
             }
         case .downloads: StatisticsDownloadsView(model: model)
-        case .library: StatisticsLibraryView(snapshot: model.library)
+        case .library: StatisticsLibraryView(snapshot: model.library, history: model.libraryHistory)
         case .personal: EmptyView()
         }
     }

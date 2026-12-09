@@ -53,6 +53,25 @@ final class PlayerViewModel {
     /// Localised error headline above `errorMessage` in the overlay.
     var errorTitle: String?
     var isPlaying = false
+    #if os(iOS)
+    var playbackHapticStatus: PlaybackHapticStatus = .off
+    @ObservationIgnored private var playbackHaptics: PlaybackHaptics?
+
+    func observePlaybackHaptics() {
+        guard PlaybackHaptics.isSupported, !isLiveSession, playbackHaptics == nil else { return }
+        let haptics = PlaybackHaptics(viewModel: self)
+        playbackHaptics = haptics
+        haptics.start()
+    }
+
+    func setPlaybackHapticsEnabled(_ enabled: Bool) {
+        preferences.device.playbackHapticsEnabled = enabled
+        playbackHaptics?.refresh()
+    }
+
+    func refreshPlaybackHaptics() { playbackHaptics?.refresh() }
+    #endif
+
     var showControls = false {
         // No transport over a pre-roll on tvOS (Sodalite#244), Menu leaves there and Select skips. On
         // iPhone, iPad and Mac the close button lives in the controls, so they still open.
@@ -523,6 +542,8 @@ final class PlayerViewModel {
     /// Fired once at demux EOF when there's no next episode; PlayerHostController routes it to the
     /// Menu dismiss path. Without it the player sits on a black frame with no focus target.
     var onPlaybackReachedEnd: (() -> Void)?
+    /// The detail page that launched this movie can offer a rating once the player is gone.
+    var onFinishedMovie: ((JellyfinItem) -> Void)?
 
     // MARK: - Picture in Picture (tvOS)
 
@@ -1407,6 +1428,7 @@ final class PlayerViewModel {
         guard !Task.isCancelled else { return }
         #if os(iOS)
         endDoubleSpeedHold()
+        playbackHaptics?.sourceChanged()
         #endif
         sessionGeneration += 1
         isTearingDown = false
@@ -1940,6 +1962,8 @@ final class PlayerViewModel {
     func stopPlayback() {
         guard !didStopPlayback else { return }
         #if os(iOS)
+        playbackHaptics?.stop()
+        playbackHaptics = nil
         endDoubleSpeedHold()
         #endif
         didStopPlayback = true
@@ -1999,6 +2023,8 @@ final class PlayerViewModel {
         // so leaving by hand during the credits files the episode as watched instead of parking it on
         // the Continue Watching shelf with a nearly full bar.
         let finalTicks = libraryChannel == nil ? completionAwarePositionTicks : currentPositionTicks
+        let finishedMovie = item.type == .movie && libraryChannel == nil && !isLiveSession
+            && hasStartedPlaying && (player.state == .ended || hasReachedEndOfContent)
         let closeServerSession = makeServerSessionClose(positionTicks: finalTicks,
                                                         reportsPosition: !stopReportVetoed && SuspendedSessionReturn.stopMayReport(
                                                             held: progressReportsHeldForSuspension,
@@ -2010,6 +2036,7 @@ final class PlayerViewModel {
         // Tuner-release safety net: frees the server-side tuner even if the stop report fails to deliver. No-op for VOD.
         releaseLiveTunerIfNeeded()
         closeServerSession()
+        if finishedMovie { onFinishedMovie?(item) }
     }
 
     /// The server half of ending a session: the stop report (only if a start went out) and the
@@ -2222,9 +2249,6 @@ final class PlayerViewModel {
                         // Real end-of-content (movie / last episode), or an advance the user rejected:
                         // `.ended` is terminal in the engine (seek and play are no-ops), so an open
                         // player here would be a dead screen.
-                        NotificationCenter.default.post(
-                            name: .playbackDidReachEnd, object: nil,
-                            userInfo: [PlaybackEndKey.itemID: self.item.id])
                         self.onPlaybackReachedEnd?()
                     }
                 case .idle:
@@ -3804,6 +3828,9 @@ final class PlayerViewModel {
         if isHoldingDoubleSpeed { return }
         #endif
         player.setRate(Self.speedOptions[clamped])
+        #if os(iOS)
+        playbackHaptics?.timingChanged()
+        #endif
     }
 
     func selectSubtitleTrack(id: Int?, userInitiated: Bool = false) {
@@ -4327,12 +4354,14 @@ final class PlayerViewModel {
         isHoldingDoubleSpeed = true
         // AetherEngine stores a nonzero resume rate when paused and leaves the frame parked.
         player.setRate(2)
+        playbackHaptics?.timingChanged()
     }
 
     func endDoubleSpeedHold() {
         guard isHoldingDoubleSpeed else { return }
         isHoldingDoubleSpeed = false
         player.setRate(Self.speedOptions[activeSpeedIndex])
+        playbackHaptics?.timingChanged()
     }
     #endif
 

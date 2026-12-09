@@ -79,7 +79,6 @@ struct MobileEpisodeTile<More: View>: View {
     var isPlayed = false
     var isFavorite = false
     var progress: Double? = nil
-    var artworkSaturation: Double = 1
     let onSelect: () -> Void
     @ViewBuilder let more: () -> More
 
@@ -150,7 +149,6 @@ struct MobileEpisodeTile<More: View>: View {
         }
         .frame(width: width, height: width * 0.52)
         .clipped()
-        .saturation(artworkSaturation)
         .mask {
             VStack(spacing: 0) {
                 Rectangle()

@@ -35,6 +35,9 @@ public sealed class Registration : IPluginServiceRegistrator
     {
         services.AddSingleton<PluginDatabase>();
         services.AddSingleton<ViewerAccess>();
+        services.AddSingleton<Imports.KinopoiskImport>();
+        services.AddSingleton<Imports.ImportItemLocks>();
+        services.Configure<MvcOptions>(options => options.Filters.AddService<Imports.ImportItemLocks>());
         services.AddSingleton<Models.ModelMirror>();
         services.AddSingleton<Invitations.InvitationStore>();
         services.AddSingleton<Invitations.InvitedAccounts>();
@@ -70,7 +73,7 @@ public sealed class CapabilitiesController(ViewerAccess access, IServerApplicati
     {
         var user = access.Current(User);
         if (user is null) return Forbid();
-        List<string> features = ["statistics", "reviews", "index", "moods"];
+        List<string> features = ["statistics", "reviews", "index", "moods", "kinopoiskImport"];
         if (ViewerAccess.IsAdmin(user)) features.Add("invitations");
         if (MediaflowPlugin.Instance.Configuration.EnableModelMirror) features.Add("models");
         return Ok(new { apiVersion = 1, serverId = host.SystemId, features });

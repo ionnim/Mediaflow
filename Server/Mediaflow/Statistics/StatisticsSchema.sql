@@ -6,6 +6,7 @@ CREATE TABLE IF NOT EXISTS mf_sessions (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS mf_open_transport ON mf_sessions(transport) WHERE state IN ('playing','paused','observed');
 CREATE INDEX IF NOT EXISTS mf_personal_history ON mf_sessions(viewer,id);
+CREATE INDEX IF NOT EXISTS mf_session_viewer_time ON mf_sessions(viewer,started,last_seen);
 CREATE INDEX IF NOT EXISTS mf_session_item ON mf_sessions(item);
 CREATE TABLE IF NOT EXISTS mf_events (
   id INTEGER PRIMARY KEY, session INTEGER NOT NULL REFERENCES mf_sessions(id) ON DELETE CASCADE,
@@ -49,6 +50,7 @@ CREATE TABLE IF NOT EXISTS mf_collection_windows (
   started INTEGER PRIMARY KEY,
   observed_until INTEGER NOT NULL CHECK(observed_until >= started)
 );
+-- Historical watermark from installations that already deleted observations. New installations leave it empty.
 CREATE TABLE IF NOT EXISTS mf_retention (
   id INTEGER PRIMARY KEY CHECK(id=1),
   deleted_before INTEGER NOT NULL

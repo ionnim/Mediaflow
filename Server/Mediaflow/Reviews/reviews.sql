@@ -18,3 +18,7 @@ CREATE TABLE IF NOT EXISTS mf_enhanced_review_sync (
     source_key TEXT PRIMARY KEY, item_id TEXT NOT NULL, author_id TEXT NOT NULL,
     revision TEXT, UNIQUE(item_id, author_id)
 );
+CREATE TABLE IF NOT EXISTS mf_enhanced_review_policy (
+    id INTEGER PRIMARY KEY CHECK(id=1), file_length INTEGER NOT NULL, file_write_ticks INTEGER NOT NULL,
+    shared INTEGER NOT NULL, in_feed INTEGER NOT NULL, hide_hidden INTEGER NOT NULL, hide_disabled INTEGER NOT NULL
+);

@@ -113,7 +113,8 @@ struct HorizontalMediaRow: View {
         #if os(iOS) || os(tvOS)
         if showsResumeControls {
             HomeResumeCard(item: item, imageURL: imageURLProvider(item),
-                                 fallbackURL: fallbackURLProvider?(item), showsSeriesArtwork: showsSeriesArtwork) {
+                           fallbackURL: fallbackURLProvider?(item), showsSeriesArtwork: showsSeriesArtwork,
+                           showsContentLogo: showsContentLogos) {
                 onItemSelected?($0)
             }
         } else {

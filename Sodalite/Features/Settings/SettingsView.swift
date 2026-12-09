@@ -5,7 +5,7 @@ import SwiftUI
 enum MobileSettingsPage: String, Hashable {
     case account, profiles, appearance, shelves, assistant, library, tabs, parental, administration
     case playback, subtitles, playerControls, downloads, storage
-    case servers, seerr, cloud
+    case servers, seerr, cloud, kinopoisk
     case statistics, changelog, licenses, diagnostics
 
     var title: LocalizedStringResource {
@@ -26,6 +26,7 @@ enum MobileSettingsPage: String, Hashable {
         case .storage: "settings.mobile.storage"
         case .servers: "multiServer.settings.entry.title"
         case .seerr: "settings.seerr.title"
+        case .kinopoisk: "settings.kinopoisk.title"
         case .cloud: "settings.cloudSync.title"
         case .statistics: "settings.stats.title"
         case .changelog: "settings.changelog.title"
@@ -52,6 +53,7 @@ enum MobileSettingsPage: String, Hashable {
         case .storage: ("internaldrive.fill", .gray)
         case .servers: ("server.rack", .teal)
         case .seerr: ("tray.and.arrow.down.fill", .orange)
+        case .kinopoisk: ("film", .orange)
         case .cloud: ("icloud.fill", .blue)
         case .statistics: ("chart.bar.xaxis", .teal)
         case .changelog: ("sparkles", .blue)
@@ -77,7 +79,7 @@ enum MobileSettingsPage: String, Hashable {
         return [
             ("settings.mobile.personalization", personalization),
             ("tab.settings", [.playback, .subtitles, .playerControls, .downloads, .storage]),
-            ("settings.mobile.services", [.servers, .seerr, .cloud]),
+            ("settings.mobile.services", [.servers, .seerr, .kinopoisk, .cloud]),
             ("settings.mobile.about", [.statistics, .changelog, .licenses, .diagnostics])
         ]
     }
@@ -107,6 +109,7 @@ enum MobileSettingsPage: String, Hashable {
         case .storage: CachedDataView()
         case .servers: ServerManagementView()
         case .seerr: SeerrSettingsView()
+        case .kinopoisk: KinopoiskImportView()
         case .cloud: CloudSyncSettingsView()
         case .statistics: StatisticsView()
         case .changelog: ChangelogListView()
@@ -125,6 +128,11 @@ enum MobileSettingsPage: String, Hashable {
             )
         #endif
         }
+    }
+
+    @ViewBuilder var directoryIcon: some View {
+        if self == .kinopoisk { KinopoiskSettingsIcon() }
+        else { SettingsDirectoryIcon(symbol: icon.symbol, tint: icon.tint) }
     }
 }
 
@@ -321,7 +329,7 @@ struct SettingsView: View {
                         Text("settings.mobile.profile.summary").font(.caption).foregroundStyle(.secondary)
                     }
                 } else {
-                    SettingsDirectoryIcon(symbol: page.icon.symbol, tint: page.icon.tint)
+                    page.directoryIcon
                     Text(page.title)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -360,6 +368,7 @@ struct SettingsView: View {
                     if let host = server.url.host {
                         LabeledContent("settings.about.serverAddress", value: host).padding(22)
                     }
+                    FirstRunReplayButton()
                 }
             }
             TVSettingsGroup {
@@ -503,6 +512,11 @@ struct SettingsView: View {
             SeerrSettingsView()
         }
 
+        SettingsTile(icon: "film", title: "settings.kinopoisk.title", subtitle: "settings.kinopoisk.subtitle",
+                     usesKinopoiskIcon: true) {
+            KinopoiskImportView()
+        }
+
         GatedSettingsTile(
             icon: "icloud",
             title: "settings.cloudSync.title",
@@ -642,18 +656,20 @@ struct SettingsView: View {
     // MARK: - Server Info
 
     private var serverInfo: some View {
-        // Each column takes an equal share of the width, so the middle item's centre sits on the
-        // screen centre regardless of the columns' differing text widths.
-        HStack(alignment: .top, spacing: 16) {
-            infoItem(label: "settings.about.version", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0")
+        VStack(spacing: 20) {
+            // Equal-width columns centre the middle item regardless of the length of the values.
+            HStack(alignment: .top, spacing: 16) {
+                infoItem(label: "settings.about.version", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0")
 
-            if let server = appState.activeServer, let version = server.version {
-                infoItem(label: "settings.about.serverVersion", value: version)
-            }
+                if let server = appState.activeServer, let version = server.version {
+                    infoItem(label: "settings.about.serverVersion", value: version)
+                }
 
-            if let server = appState.activeServer {
-                infoItem(label: "settings.about.serverAddress", value: server.url.host ?? "")
+                if let server = appState.activeServer {
+                    infoItem(label: "settings.about.serverAddress", value: server.url.host ?? "")
+                }
             }
+            FirstRunReplayButton()
         }
         .frame(maxWidth: .infinity)
         .padding(.top, 8)
@@ -1161,6 +1177,7 @@ struct SettingsTile<Destination: View>: View {
     let title: LocalizedStringKey
     let subtitle: LocalizedStringKey
     var tileTint: Color = .blue
+    var usesKinopoiskIcon = false
     @ViewBuilder let destination: () -> Destination
 
     var body: some View {
@@ -1169,7 +1186,7 @@ struct SettingsTile<Destination: View>: View {
                 .hidesShellTabBar()
                 .themedNavigationDestination()
         } label: {
-            SettingsTileLabel(icon: icon, title: title, subtitle: subtitle, tileTint: tileTint)
+            SettingsTileLabel(icon: icon, title: title, subtitle: subtitle, tileTint: tileTint, usesKinopoiskIcon: usesKinopoiskIcon)
         }
         .buttonStyle(SettingsTileButtonStyle())
     }
@@ -1216,13 +1233,18 @@ private struct SettingsTileLabel: View {
     let title: LocalizedStringKey
     let subtitle: LocalizedStringKey?
     let tileTint: Color
+    var usesKinopoiskIcon = false
 
     var body: some View {
         HStack(spacing: 28) {
-            Image(systemName: icon)
-                .font(.title2)
-                .frame(width: 56)
-                .foregroundStyle(.tint)
+            if usesKinopoiskIcon {
+                KinopoiskSettingsIcon().frame(width: 56)
+            } else {
+                Image(systemName: icon)
+                    .font(.title2)
+                    .frame(width: 56)
+                    .foregroundStyle(.tint)
+            }
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.body.weight(.medium))
                 if let subtitle { Text(subtitle).font(.caption).foregroundStyle(.secondary) }

@@ -19,6 +19,7 @@ protocol SeerrDiscoverServiceProtocol: Sendable {
     func movieGenres() async throws -> [SeerrGenreSlide]
     func tvGenres() async throws -> [SeerrGenreSlide]
     func browse(_ section: CatalogBrowseSection, page: Int) async throws -> SeerrDiscoverResult
+    func sortedPage(source: SeerrCatalogSource, sort: LibrarySort, page: Int) async throws -> SeerrDiscoverResult
     func watchlist(page: Int) async throws -> SeerrWatchlistPage
     func setWatchlisted(_ media: SeerrMedia, saved: Bool) async throws
 }
@@ -66,16 +67,22 @@ final class SeerrDiscoverService: SeerrDiscoverServiceProtocol {
     }
 
     func browse(_ section: CatalogBrowseSection, page: Int) async throws -> SeerrDiscoverResult {
-        let endpoint: SeerrEndpoint = switch section {
-        case .trending: .discoverTrending(page: page)
-        case .hiddenGems: .discoverHiddenGems(page: page)
-        case .upcomingMovies: .discoverUpcomingMovies(page: page)
-        case .audienceFavoritesTV: .discoverAudienceFavoritesTV(page: page)
-        case .upcomingTV: .discoverUpcomingTV(page: page)
-        case .popularMovies: .discoverMovies(page: page)
-        case .popularTV: .discoverTV(page: page)
+        let endpoint: SeerrEndpoint
+        switch section {
+        case .trending: endpoint = .discoverTrending(page: page)
+        case .hiddenGems: endpoint = .discoverHiddenGems(page: page)
+        case .upcomingMovies: return try await upcomingMovies(page: page)
+        case .audienceFavoritesTV: endpoint = .discoverAudienceFavoritesTV(page: page)
+        case .upcomingTV: return try await upcomingTV(page: page)
+        case .popularMovies: endpoint = .discoverMovies(page: page)
+        case .popularTV: endpoint = .discoverTV(page: page)
         }
         return try await client.request(endpoint: endpoint, responseType: SeerrDiscoverResult.self)
+    }
+
+    func sortedPage(source: SeerrCatalogSource, sort: LibrarySort, page: Int) async throws -> SeerrDiscoverResult {
+        try await client.request(endpoint: SeerrEndpoint.discoverSorted(source: source, sort: sort, page: page),
+                                 responseType: SeerrDiscoverResult.self)
     }
 
     func watchlist(page: Int) async throws -> SeerrWatchlistPage {
@@ -113,17 +120,38 @@ final class SeerrDiscoverService: SeerrDiscoverServiceProtocol {
     }
 
     func upcomingMovies(page: Int = 1, language: String? = nil) async throws -> SeerrDiscoverResult {
-        try await client.request(
-            endpoint: SeerrEndpoint.discoverUpcomingMovies(page: page, language: language),
-            responseType: SeerrDiscoverResult.self
-        )
+        let endpoint = SeerrEndpoint.discoverUpcomingMovies(page: page, language: language)
+        // The general discovery route treats its language parameter as an original-language filter.
+        if language != nil { return try await client.request(endpoint: endpoint, responseType: SeerrDiscoverResult.self) }
+        let date = SeerrCatalogSource.premiereFloor
+        return try await upcomingPage(endpoint, page: page, fallback: .discoverMovies(page: page, primaryReleaseDateGte: date))
     }
 
     func upcomingTV(page: Int = 1) async throws -> SeerrDiscoverResult {
-        try await client.request(
-            endpoint: SeerrEndpoint.discoverUpcomingTV(page: page),
-            responseType: SeerrDiscoverResult.self
-        )
+        try await upcomingPage(.discoverUpcomingTV(page: page), page: page,
+                               fallback: .discoverTV(page: page, firstAirDateGte: SeerrCatalogSource.premiereFloor))
+    }
+
+    private func upcomingPage(_ endpoint: SeerrEndpoint, page: Int, fallback: SeerrEndpoint) async throws -> SeerrDiscoverResult {
+        let result: SeerrDiscoverResult
+        do {
+            result = try await client.request(endpoint: endpoint, responseType: SeerrDiscoverResult.self)
+        } catch let error as APIError {
+            switch error {
+            case .httpError(let status, _) where status == 404 || (500...599).contains(status):
+                break
+            case .decodingError:
+                break
+            default:
+                throw error
+            }
+            try Task.checkCancellation()
+            return try await client.request(endpoint: fallback, responseType: SeerrDiscoverResult.self)
+        }
+        guard page == 1, result.results.isEmpty else { return result }
+        let alternative = try? await client.request(endpoint: fallback, responseType: SeerrDiscoverResult.self)
+        try Task.checkCancellation()
+        return alternative ?? result
     }
 
     func moviesByGenre(genreID: Int, page: Int = 1) async throws -> SeerrDiscoverResult {

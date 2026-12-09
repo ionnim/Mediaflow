@@ -73,6 +73,8 @@ struct GlassActionButton: View {
     var alwaysShowsLabel: Bool = false
     var usesNeutralFill: Bool = false
     var artworkGlass: ArtworkGlassStyle? = nil
+    /// Alternate visible text inside the space measured for the title and subtitle.
+    var replacementLabel: String? = nil
     var symbolColor: Color? = nil
     let action: () -> Void
 
@@ -106,6 +108,7 @@ struct GlassActionButton: View {
                             Text(verbatim: subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
                     }
+                    .replacingActionLabel(with: replacementLabel, font: .subheadline)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .padding(.horizontal, 10)
@@ -116,6 +119,7 @@ struct GlassActionButton: View {
             .buttonStyle(.plain)
             .disabled(isLoading && disablesWhileLoading)
             .accessibilityLabel(Text(title))
+            .accessibilityValue(Text(verbatim: replacementLabel ?? ""), isEnabled: replacementLabel?.isEmpty == false)
         } else {
             actionPill
         }
@@ -131,6 +135,7 @@ struct GlassActionButton: View {
                 .foregroundStyle(.white)
                 .disabled(isLoading && disablesWhileLoading)
                 .accessibilityLabel(Text(title))
+                .accessibilityValue(Text(verbatim: replacementLabel ?? ""), isEnabled: replacementLabel?.isEmpty == false)
             #if os(iOS)
             if artworkGlass == .labeled {
                 button.catalogArtworkGlass()
@@ -180,11 +185,14 @@ struct GlassActionButton: View {
             HStack(spacing: 8) {
                 if isLoading { ProgressView().controlSize(.small) }
                 else { Image(systemName: systemImage).foregroundStyle(symbolColor ?? .white) }
-                Text(title).lineLimit(1).minimumScaleFactor(0.75)
-                if let subtitle, !subtitle.isEmpty {
-                    Text(verbatim: subtitle).font(.caption).lineLimit(1)
-                        .foregroundStyle(.white.opacity(0.75))
+                HStack(spacing: 8) {
+                    Text(title).lineLimit(1).minimumScaleFactor(0.75)
+                    if let subtitle, !subtitle.isEmpty {
+                        Text(verbatim: subtitle).font(.caption).lineLimit(1)
+                            .foregroundStyle(.white.opacity(0.75))
+                    }
                 }
+                .replacingActionLabel(with: replacementLabel, font: .headline)
             }
             if let progressFraction {
                 ProgressView(value: progressFraction)
@@ -208,6 +216,7 @@ struct GlassActionButton: View {
                         .foregroundStyle(.white.opacity(0.75))
                 }
             }
+            .replacingActionLabel(with: replacementLabel, font: .callout.weight(.medium))
         }
         .padding(.horizontal, 24)
         .padding(.vertical, 12)
@@ -233,6 +242,7 @@ struct GlassActionButton: View {
                 title: title,
                 systemImage: systemImage,
                 subtitle: subtitle,
+                replacementLabel: replacementLabel,
                 isProminent: isProminent,
                 isLoading: isLoading,
                 collapsesLabel: (collapsesLabel || glass == .icon) && !alwaysShowsLabel,
@@ -251,6 +261,24 @@ struct GlassActionButton: View {
         .disabled(isLoading && disablesWhileLoading)
         // Keep the title for VoiceOver even when the visible label collapses to an icon-only pill.
         .accessibilityLabel(Text(title))
+        .accessibilityValue(Text(verbatim: replacementLabel ?? ""), isEnabled: replacementLabel?.isEmpty == false)
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func replacingActionLabel(with label: String?, font: Font) -> some View {
+        if let label {
+            hidden().overlay(alignment: .leading) {
+                Text(verbatim: label)
+                    .font(font)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
+            }
+        } else {
+            self
+        }
     }
 }
 
@@ -259,6 +287,7 @@ private struct GlassActionButtonLabel: View {
     let title: LocalizedStringKey
     let systemImage: String
     let subtitle: String?
+    let replacementLabel: String?
     let isProminent: Bool
     let isLoading: Bool
     let collapsesLabel: Bool
@@ -315,6 +344,7 @@ private struct GlassActionButtonLabel: View {
                     .frame(maxWidth: Self.subtitleCeiling, alignment: .leading)
             }
         }
+        .replacingActionLabel(with: replacementLabel, font: .callout.weight(.medium))
         .padding(.leading, 10)
         .fixedSize()
     }

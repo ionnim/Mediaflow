@@ -889,6 +889,7 @@ final class PlayerHostController: AVPlayerViewController {
             PlayerOrientation.engage(locked: viewModel.preferences.appliesRotationLock, session: orientationSession)
         }
         viewModel.startVolumeObservation()
+        viewModel.observePlaybackHaptics()
         #endif
         // Kick off playback as the modal starts appearing so network/demuxer work overlaps the present-then-layout sequence.
         guard !hasLaunched else { return }

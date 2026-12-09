@@ -19,7 +19,6 @@ final class ServerSession {
     /// loaded, and always on the active session, whose user lives in `AppState`.
     private(set) var user: JellyfinUser?
 
-    #if os(iOS) || os(tvOS)
     private struct RecentReviewRatings {
         let profile: ProfileKey
         let token: String
@@ -260,7 +259,6 @@ final class ServerSession {
         FilterCache.shared.setReviewRatings(entry, identity: CacheIdentity(serverID: profile.serverID,
                                                                             userID: profile.userID))
     }
-    #endif
 
     init(
         client: JellyfinClient,
@@ -322,7 +320,6 @@ final class ServerSession {
     }
 
     func updateActive(server: JellyfinServer?, userID: String) {
-        #if os(iOS) || os(tvOS)
         if self.server?.id != server?.id || self.userID != userID {
             activityReviewsRequest?.task.cancel()
             activityReviewsRequest = nil
@@ -330,7 +327,6 @@ final class ServerSession {
             reviewRatingsRequest?.task.cancel()
             reviewRatingsRequest = nil
         }
-        #endif
         self.server = server
         self.userID = userID
     }

@@ -26,6 +26,7 @@ struct PlayerLauncher: View {
     var libraryPlayback: LibraryChannelPlaybackContext?
     var localDownload: DownloadedItem?
     var downloadStore: DownloadStore?
+    var onFinishedMovie: ((JellyfinItem) -> Void)?
 
     @Environment(\.appearanceTheme) private var appearanceTheme
     @Environment(\.appState) private var appState
@@ -49,7 +50,7 @@ struct PlayerLauncher: View {
 
     private func makeViewModel(for item: JellyfinItem) -> PlayerViewModel {
         let state = appState
-        return PlayerViewModel(
+        let viewModel = PlayerViewModel(
             item: item,
             startFromBeginning: startFromBeginning,
             playbackService: playbackService,
@@ -71,6 +72,16 @@ struct PlayerLauncher: View {
             localDownload: localDownload,
             downloadStore: downloadStore
         )
+        viewModel.onFinishedMovie = onFinishedMovie
+        if onFinishedMovie != nil {
+            viewModel.onPlaybackReachedEnd = { [weak viewModel] in
+                Task { @MainActor in
+                    guard let viewModel else { return }
+                    MacPlayerWindowSession.shared.end(viewModel)
+                }
+            }
+        }
+        return viewModel
     }
 }
 

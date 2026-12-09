@@ -182,7 +182,9 @@ def run(client, admin, viewer, item, data, server, allow, previous_imports=0):
     title, = activity["titles"]
     assert (title["observed"],title["imported"],title["viewers"]) == (2,2,1)
     assert activity["videoDecisions"] == [{"key": "copy", "imported": 1}]
-    assert sum(x["imported"] for x in activity["methods"] if x["key"] is not None) == 0
+    assert {x["key"]: (x["observed"], x["imported"]) for x in activity["methods"]} == {
+        "DirectPlay": (2, 0), "DirectStream": (0, 1), None: (0, 1)
+    }
     reporter = call("GET", base + "users" + bounds, admin)["data"]
     user, = reporter["rows"]
     assert user["userId"] == viewer_id and user["name"]

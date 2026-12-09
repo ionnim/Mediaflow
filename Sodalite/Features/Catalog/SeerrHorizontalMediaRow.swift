@@ -11,6 +11,7 @@ struct SeerrHorizontalMediaRow: View {
     var onOpenSection: (() -> Void)? = nil
     var showsRanks = false
     var showsRatings = false
+    var showsReleaseDetails = false
 
     // Paginate a few items before the end so new cards land before focus reaches them.
     private let prefetchThreshold = 5
@@ -47,7 +48,8 @@ struct SeerrHorizontalMediaRow: View {
                         FocusableCard {
                             onItemSelected?(media)
                         } content: { isFocused in
-                            SeerrMediaCard(media: media, isFocused: isFocused, presentation: presentation)
+                            SeerrMediaCard(media: media, isFocused: isFocused, presentation: presentation,
+                                           showsReleaseDetails: showsReleaseDetails)
                                 .overlay(alignment: .bottomLeading) {
                                     if showsRanks {
                                         shelfBadge((index + 1).formatted(), symbol: nil)

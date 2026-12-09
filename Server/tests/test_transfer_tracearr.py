@@ -49,6 +49,7 @@ class TracearrTransferTests(unittest.TestCase):
             with redirect_stdout(io.StringIO()) as output:
                 transfer_tracearr.run(self.args)
         self.assertIn("1 source sessions, 1 new, 0 already imported", output.getvalue())
+        self.assertIn("Session dates (UTC): 2026-01-01 to 2026-01-01, 1 calendar months with sessions", output.getvalue())
         self.assertEqual(self.imported(self.target), [])
 
     def test_apply_stops_for_running_service_and_saves_preimport_copy(self):

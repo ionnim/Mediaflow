@@ -911,6 +911,7 @@ struct HomeView: View {
                     TagRow(
                         title: tagRow.type.localizedTitle,
                         verbatimTitle: vm.customTitle(forRow: tagRow.id),
+                        subtitle: tagRow.type.subtitle,
                         tags: tagRow.tags,
                         onTagSelected: { tagData in
                             selectedFilter = makeGenreFilter(for: tagData.genre)
@@ -934,7 +935,8 @@ struct HomeView: View {
                             },
                             backdropFor: { provider in
                                 vm.providerBackdrops[provider.id]
-                            }
+                            },
+                            subtitle: HomeRowType.discoverProviders.subtitle
                         )
                         .focused($focusedRowIndex, equals: idx)
                     }
@@ -944,6 +946,7 @@ struct HomeView: View {
                         LibraryRow(
                             titleKey: HomeRowType.myMedia.localizedTitle,
                             verbatimTitle: vm.customTitle(forRow: HomeRowType.myMedia.rawValue),
+                            subtitle: HomeRowType.myMedia.subtitle,
                             libraries: libraries,
                             label: { vm.serverLabel(forLibrary: $0) },
                             onSelect: { library in
@@ -986,7 +989,7 @@ struct HomeView: View {
     }
 
     private func mediaRow(
-        _ row: HomeRowData, vm: HomeViewModel, subtitle: LocalizedStringKey? = nil,
+        _ row: HomeRowData, vm: HomeViewModel,
         mobileTitle: String? = nil,
         onOpenSection: (() -> Void)? = nil
     ) -> some View {
@@ -1039,9 +1042,10 @@ struct HomeView: View {
             presentation: usesArtworkShelf
                 ? (showsShelfPoster && row.type != .recentlyAdded ? .artworkOnly : .artworkWithBadges)
                 : .standard,
-            subtitle: subtitle,
+            subtitle: vm.surface == .mobileLibrary ? nil : row.type.subtitle,
             onOpenSection: onOpenSection,
-            showsResumeControls: usesArtworkShelf && row.type == .continueWatching
+            showsResumeControls: usesArtworkShelf && row.type == .continueWatching,
+            showsContentLogos: row.type == .continueWatching
         )
         .environment(\.dropSeries, row.type == .continueWatching || row.type == .nextUp
             ? DropSeriesAction { item in
@@ -1179,7 +1183,7 @@ struct HomeView: View {
         case .row(.genres):
             let genres = mobileGenres(vm: vm)
             if genres.isEmpty {
-                MobileHomeEmptyRow(title: section.title, subtitle: "search.mobile.genres.subtitle",
+                MobileHomeEmptyRow(title: section.title, subtitle: section.subtitle,
                                    message: vm.isLoading ? nil : "home.mobile.genres.empty", onOpenSection: open)
             } else {
                 MobileSearchGenreShelf(genres: genres, profile: profile, onOpenSection: open,
@@ -1188,7 +1192,7 @@ struct HomeView: View {
         case .row(.upcoming):
             let premieres = mobilePremieres
             if premieres.isEmpty {
-                MobileHomeEmptyRow(title: section.title, subtitle: "search.mobile.soon.subtitle",
+                MobileHomeEmptyRow(title: section.title, subtitle: section.subtitle,
                                    message: premiereMessage, onOpenSection: open)
             } else {
                 MobileSearchPremieresShelf(premieres: premieres, columnCount: premiereColumns,
@@ -1197,13 +1201,13 @@ struct HomeView: View {
         case .row(.discoverProviders):
             CatalogProviderRow(
                 titleKey: section.title, providers: CatalogProviders.networks, onSelect: openProvider,
-                backdropFor: { vm.providerBackdrops[$0.id] }, usesPortraitArtwork: true,
+                backdropFor: { vm.providerBackdrops[$0.id] }, subtitle: section.subtitle, usesPortraitArtwork: true,
                 imageURLs: dependencies.seerrImageURLs, onOpenSection: open,
                 artworkSize: LayoutMetrics.current(hSizeClass).posterSize
             )
         case .row, .libraryLatest:
             if let row = vm.rows.first(where: { $0.id == option.id }) {
-                mediaRow(row, vm: vm, subtitle: section.subtitle, mobileTitle: option.libraryTitle, onOpenSection: open)
+                mediaRow(row, vm: vm, mobileTitle: option.libraryTitle, onOpenSection: open)
             } else {
                 MobileHomeEmptyRow(title: section.title, subtitle: section.subtitle,
                                    message: vm.isLoading ? nil : mobileEmptyMessage(section),
@@ -1670,6 +1674,7 @@ struct HomeResumeCard: View {
     let imageURL: URL?
     let fallbackURL: URL?
     let showsSeriesArtwork: Bool
+    let showsContentLogo: Bool
     let onOpen: (JellyfinItem) -> Void
 
     @Environment(\.dependencies) private var dependencies
@@ -1684,29 +1689,33 @@ struct HomeResumeCard: View {
         let tabletScale: CGFloat = UIDevice.current.userInterfaceIdiom == .pad ? 0.85 : 1
         #endif
         let width = metrics.landscapeSize.width * 1.32 * dependencies.appearancePreferences.cardScale * tabletScale
+        let artworkSize = CGSize(width: width, height: width * 0.75)
         let shape = RoundedRectangle(cornerRadius: ArtworkCorner.radius)
         FocusableCard(opensMenuOnHold: true, action: { onOpen(item) }, exposesButtonSemantics: true) { focused in
             MediaCard(item: item, imageURL: imageURL, fallbackURL: fallbackURL, style: .landscape,
                       isFocused: focused, showsSeriesArtwork: showsSeriesArtwork,
-                      presentation: .imageOnly, artworkSize: CGSize(width: width, height: width * 0.75))
+                      presentation: .imageOnly, artworkSize: artworkSize)
         }
         .mediaContextMenu(for: item, open: onOpen)
-        .overlay(alignment: .bottom) {
-            let footer = controls
-                .frame(minHeight: width * 0.20)
-                .background {
-                    Rectangle()
-                        .fill(.regularMaterial)
-                        .environment(\.colorScheme, .dark)
-                        .overlay(.black.opacity(0.27))
-                        .mask {
-                            LinearGradient(stops: [
-                                .init(color: .clear, location: 0),
-                                .init(color: .black, location: 0.43)
-                            ], startPoint: .top, endPoint: .bottom)
-                        }
-                        .allowsHitTesting(false)
-                }
+        .overlay(alignment: .bottomLeading) {
+            let footer = VStack(alignment: .leading, spacing: 0) {
+                if showsContentLogo { MediaCardLogo(item: item, artworkSize: artworkSize) }
+                controls
+                    .frame(minHeight: width * 0.20)
+                    .background {
+                        Rectangle()
+                            .fill(.regularMaterial)
+                            .environment(\.colorScheme, .dark)
+                            .overlay(.black.opacity(0.27))
+                            .mask {
+                                LinearGradient(stops: [
+                                    .init(color: .clear, location: 0),
+                                    .init(color: .black, location: 0.43)
+                                ], startPoint: .top, endPoint: .bottom)
+                            }
+                            .allowsHitTesting(false)
+                    }
+            }
             #if os(tvOS)
             // The footer is clipped inside the card so its outer focus ring can still lift.
             footer

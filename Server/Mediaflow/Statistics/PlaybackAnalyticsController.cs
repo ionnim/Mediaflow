@@ -14,15 +14,12 @@ public sealed partial class StatisticsController
     private static readonly string QualityDetails = StatsSql.Read("PlaybackQuality");
     private static readonly string Marathons = StatsSql.Read("PlaybackMarathons");
     private static readonly string Ranking = StatsSql.Read("PlaybackRanking");
-    private const string PlaybackCollectionCoverage = """
-        WITH spans AS (
-          SELECT max(started,$from,coalesce((SELECT deleted_before FROM mf_retention WHERE id=1),0)) a,
-                 min(observed_until,$until) b FROM mf_collection_windows
-          WHERE started<$until AND observed_until>$from
-        ), unioned AS (
-          SELECT a,b,max(b) OVER (ORDER BY a,b ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) prev
-          FROM spans WHERE a<b
-        ) SELECT coalesce(sum(max(0,b-max(a,coalesce(prev,a)))),0) covered FROM unioned
+    private static readonly string PlaybackCollectionSpans = StatsSql.Read("PlaybackCollectionSpans");
+    private static readonly string PlaybackCollectionCoverage =
+        PlaybackCollectionSpans + " SELECT coalesce(sum(b-a),0) covered FROM collection_spans";
+    private const string DropPlaybackStage = """
+        DROP TABLE IF EXISTS temp.mf_pa_active; DROP TABLE IF EXISTS temp.mf_pa_sessions;
+        DROP TABLE IF EXISTS temp.mf_pa_views; DROP TABLE IF EXISTS temp.mf_pa_names; DROP TABLE IF EXISTS temp.mf_pa_series;
         """;
 
     [HttpGet("admin/analytics/{report}"), Authorize(Policy = "RequiresElevation")]
@@ -108,10 +105,7 @@ public sealed partial class StatisticsController
             // collection time. Detailed restart/write gaps are available via statistics/capabilities.
             using var coverageQuery = transaction.Command(PlaybackCollectionCoverage, ("from", start), ("until", end));
             var collectionMs = (long)coverageQuery.ExecuteScalar()!;
-            transaction.Execute("""
-                DROP TABLE IF EXISTS temp.mf_pa_active; DROP TABLE IF EXISTS temp.mf_pa_sessions;
-                DROP TABLE IF EXISTS temp.mf_pa_views; DROP TABLE IF EXISTS temp.mf_pa_names; DROP TABLE IF EXISTS temp.mf_pa_series;
-                """);
+            transaction.Execute(DropPlaybackStage);
             transaction.Commit();
             return Ok(new { fromUtcMs = start, untilUtcMs = end, rows,
                 nextOffset = more ? (long?)query.Offset + query.Limit : null,

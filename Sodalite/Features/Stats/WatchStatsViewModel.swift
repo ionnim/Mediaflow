@@ -132,7 +132,7 @@ final class WatchStatsViewModel {
             // Genuine rewatches only, so the rail isn't just "everything watched".
             return resp.items.filter { ($0.userData?.playCount ?? 0) > 1 }
         }
-        return resp.items
+        return resp.items.filter { $0.userData?.lastPlayedDate != nil || ($0.userData?.playCount ?? 0) > 0 }
     }
 
     // MARK: - Heavy scan
@@ -169,7 +169,8 @@ final class WatchStatsViewModel {
             if resp.items.isEmpty { break }
 
             for item in resp.items where !item.isVirtual {
-                estimate.add(runtimeTicks: item.runTimeTicks, playCount: item.userData?.playCount)
+                let count = item.userData?.playCount ?? (item.userData?.lastPlayedDate == nil ? 0 : 1)
+                estimate.add(runtimeTicks: item.runTimeTicks, playCount: count)
                 for genre in item.displayGenres { genreCounts[genre, default: 0] += 1 }
                 if item.type == .episode, let sid = item.seriesId {
                     seriesIDs.insert(sid)

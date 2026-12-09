@@ -1,4 +1,3 @@
-#if os(iOS) || os(tvOS)
 import CoreText
 import SwiftUI
 
@@ -68,7 +67,7 @@ struct DetailReviewsButton: View {
     var afterPlayback: Binding<RatingPrompt?> = .constant(nil)
     var artworkGlass: ArtworkGlassStyle? = nil
     var onDismiss: (() -> Void)? = nil
-    #if os(tvOS)
+    #if !os(iOS)
     var legacyRating: Double? = nil
     var onLegacyRating: ((RatingPrompt) -> Void)? = nil
     #endif
@@ -76,7 +75,7 @@ struct DetailReviewsButton: View {
     var body: some View {
         if item.type == .movie || item.type == .series {
             if let model {
-                #if os(tvOS)
+                #if !os(iOS)
                 if case .unavailable = model.phase, let onLegacyRating {
                     legacyRatingButton(onLegacyRating)
                 } else {
@@ -90,7 +89,7 @@ struct DetailReviewsButton: View {
                 GlassActionButton(title: "reviews.title", systemImage: "star",
                                   isLoading: true, artworkGlass: artworkGlass, action: {})
             } else {
-                #if os(tvOS)
+                #if !os(iOS)
                 if let onLegacyRating {
                     legacyRatingButton(onLegacyRating)
                 } else {
@@ -123,7 +122,7 @@ struct DetailReviewsButton: View {
         }
     }
 
-    #if os(tvOS)
+    #if !os(iOS)
     private func legacyRatingButton(_ action: @escaping (RatingPrompt) -> Void) -> some View {
         let rating = legacyRating
         return GlassActionButton(title: rating == nil ? "detail.rate" : "detail.rating",
@@ -170,7 +169,7 @@ private struct EnhancedReviewButton: View {
                   case .available = model.phase, model.ownReview?.score == nil else { return }
             isPresenting = true
         }
-        .menuPresentation(isPresented: $isPresenting, onDismiss: onDismiss) {
+        .menuPresentation(isPresented: $isPresenting, panel: .plain, onDismiss: onDismiss) {
             DetailReviewsSheet(model: model, item: item, serverID: model.serverID)
         }
     }
@@ -336,11 +335,13 @@ private struct DetailReviewsSheet: View {
     let item: JellyfinItem
     let serverID: String
     #if os(tvOS)
-    private let contentWidth: CGFloat = 1120
-    private let horizontalInset: CGFloat = 36
+    private let contentWidth: CGFloat = 1440
+    private let horizontalInset: CGFloat = 44
+    private let comparisonPosterWidth: CGFloat = 116
     #else
     private let contentWidth: CGFloat = 560
     private let horizontalInset: CGFloat = 22
+    private let comparisonPosterWidth: CGFloat = 86
     #endif
 
     init(model: DetailReviewsModel, item: JellyfinItem, serverID: String) {
@@ -399,11 +400,21 @@ private struct DetailReviewsSheet: View {
                     .overlay { Color.Theme.surface.opacity(0.54) }
             }
         }
-        #else
-        .frame(maxWidth: 1250)
+        #elseif os(tvOS)
+        .frame(maxWidth: 1600, maxHeight: .infinity)
         .background {
-            ratingLight.clipShape(.rect(cornerRadius: 28))
+            let shape = RoundedRectangle(cornerRadius: 36)
+            shape.fill(Color.Theme.surface)
+                .overlay { ratingLight.clipShape(shape) }
+                .overlay { shape.strokeBorder(Color.Theme.panelEdge, lineWidth: 1) }
         }
+        .padding(.horizontal, 72)
+        .padding(.vertical, 38)
+        #else
+        .frame(width: 624)
+        .frame(minHeight: 500, idealHeight: 700)
+        .background { ratingLight.ignoresSafeArea() }
+        .presentationBackground(Material.detailSheet)
         #endif
         .onAppear { isRatingLightOn = true }
         .preferredColorScheme(.dark)
@@ -444,6 +455,7 @@ private struct DetailReviewsSheet: View {
             Text("reviews.title")
                 .font(.title3.weight(.bold))
                 .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("reviews.editor.title")
             Spacer(minLength: 0)
             #if os(iOS)
             GlassCloseButton { dismiss() }
@@ -555,19 +567,23 @@ private struct DetailReviewsSheet: View {
                         LazyHStack(alignment: .top, spacing: 12) {
                             ForEach(matches) { match in
                                 VStack(alignment: .leading, spacing: 6) {
-                                    ReviewPoster(rating: match, serverID: serverID, width: 86)
+                                    ReviewPoster(rating: match, serverID: serverID, width: comparisonPosterWidth)
                                         .accessibilityHidden(true)
                                     Text(verbatim: match.name)
                                         .font(.caption.weight(.medium))
                                         .lineLimit(2)
                                 }
-                                .frame(width: 86, alignment: .leading)
+                                .frame(width: comparisonPosterWidth, alignment: .leading)
                                 .accessibilityElement(children: .combine)
                                 #if os(tvOS)
                                 .focusable()
                                 #endif
                             }
                         }
+                        #if os(tvOS)
+                        .padding(.vertical, 8)
+                        .padding(.horizontal, 4)
+                        #endif
                     }
                     .scrollIndicators(.hidden)
                     .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
@@ -621,7 +637,9 @@ private struct DetailReviewsSheet: View {
                 #else
                 TextEditor(text: $draft.text)
                     .focused($isReviewTextFocused)
+                    #if os(iOS)
                     .textInputAutocapitalization(.sentences)
+                    #endif
                     .scrollContentBackground(.hidden)
                     .padding(8)
                     .frame(minHeight: 130)
@@ -804,15 +822,17 @@ private struct ReviewRatingPicker: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.isEnabled) private var isEnabled
-    #if os(iOS)
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @ScaledMetric(relativeTo: .title) private var figureHeight: CGFloat = 216
-    @GestureState private var dragFraction: Double?
-    @State private var feedbackCount = 0
-    #else
+    #if os(tvOS)
     @ScaledMetric(relativeTo: .title) private var figureHeight: CGFloat = 200
     @FocusState private var isScoreFocused: Bool
     @State private var showsScores = false
+    #else
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @ScaledMetric(relativeTo: .title) private var figureHeight: CGFloat = 216
+    @GestureState private var dragFraction: Double?
+    #if os(iOS)
+    @State private var feedbackCount = 0
+    #endif
     #endif
 
     @Binding var score: Double?
@@ -854,7 +874,7 @@ private struct ReviewRatingPicker: View {
         #endif
     }
 
-    #if os(iOS)
+    #if !os(tvOS)
     private var slider: some View {
         let options = choices
         let selected = options.firstIndex(of: score) ?? 0
@@ -918,6 +938,7 @@ private struct ReviewRatingPicker: View {
             @unknown default: break
             }
         }
+        #if os(iOS)
         .sensoryFeedback(trigger: feedbackCount) { _, _ in
             guard let score else { return nil }
             let weight: SensoryFeedback.Weight = switch score {
@@ -929,6 +950,7 @@ private struct ReviewRatingPicker: View {
             let intensity = 0.24 + (min(level, 7) - 1) * (0.76 / 9) + max(0, level - 7) * 0.021
             return .impact(weight: weight, intensity: intensity)
         }
+        #endif
         .padding(.horizontal, horizontalSizeClass == .regular ? 28 : 18)
     }
 
@@ -1039,15 +1061,22 @@ private struct ReviewRatingPicker: View {
 private struct ReviewGlassNumeral: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
+    #if !os(macOS)
     private static let font: CTFont = {
         let base = UIFont.systemFont(ofSize: 100, weight: .semibold)
         let descriptor = base.fontDescriptor.withDesign(.rounded) ?? base.fontDescriptor
         return UIFont(descriptor: descriptor, size: base.pointSize) as CTFont
     }()
+    #endif
 
     let text: String
 
     var body: some View {
+        #if os(macOS)
+        Text(verbatim: text)
+            .font(.system(size: 144, weight: .semibold, design: .rounded))
+            .foregroundStyle(.white.opacity(reduceTransparency ? 1 : 0.76))
+        #else
         let glyph = MobileRankedNumberStyle.outline(for: text, using: Self.font)
         let shape = ReviewGlassNumeralShape(outline: Path(glyph.path), capHeight: glyph.capHeight)
         let fill = LinearGradient(
@@ -1073,6 +1102,7 @@ private struct ReviewGlassNumeral: View {
                     .shadow(color: .black.opacity(0.30), radius: 2, x: 0, y: 1)
             }
             .allowsHitTesting(false)
+        #endif
     }
 }
 
@@ -1222,10 +1252,9 @@ private struct ReviewPoster: View {
     }
 
     var body: some View {
-        let url = imageTag.flatMap {
-            dependencies.jellyfinImageService.imageURL(itemID: itemID, serverID: serverID, tag: $0,
-                                                        maxWidth: ImageWidth.card)
-        }
+        let url = DeepLinkRoute.isItemID(itemID) ? dependencies.jellyfinImageService.imageURL(
+            itemID: itemID, serverID: serverID, tag: imageTag, maxWidth: ImageWidth.card
+        ) : nil
         AsyncCachedImage(url: url, showsLoadingArtwork: true) { image in
             image.resizable().scaledToFill()
         } placeholder: {
@@ -1243,4 +1272,3 @@ private struct ReviewPoster: View {
         }
     }
 }
-#endif

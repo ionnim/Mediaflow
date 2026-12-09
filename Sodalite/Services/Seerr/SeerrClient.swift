@@ -7,8 +7,12 @@ final class SeerrClient {
     let httpClient: HTTPClientProtocol
 
     var baseURL: URL?
+    private(set) var sessionGeneration: UInt64 = 0
     var sessionCookie: String? {
-        didSet { if let sessionCookie { onSessionCookieSet?(sessionCookie) } }
+        didSet {
+            if oldValue != sessionCookie { sessionGeneration &+= 1 }
+            if let sessionCookie { onSessionCookieSet?(sessionCookie) }
+        }
     }
     /// Set by `DependencyContainer`, so the cookie reaches the log redactors.
     var onSessionCookieSet: ((String) -> Void)?
@@ -33,10 +37,13 @@ final class SeerrClient {
 
     func request<T: Decodable>(
         endpoint: APIEndpoint,
-        responseType: T.Type
+        responseType: T.Type,
+        sessionIsCurrent: (@MainActor () -> Bool)? = nil
     ) async throws -> T {
-        let (data, _) = try await send(endpoint)
-        return try await decode(responseType, from: data)
+        let (data, _) = try await send(endpoint, sessionIsCurrent: sessionIsCurrent)
+        let result = try await decode(responseType, from: data)
+        if let sessionIsCurrent, Task.isCancelled || !sessionIsCurrent() { throw CancellationError() }
+        return result
     }
 
     func request(endpoint: APIEndpoint) async throws {
@@ -68,11 +75,16 @@ final class SeerrClient {
     /// The one path every call takes. A 401 on the cookie this client still holds says Seerr no longer
     /// knows the session, which no retry can fix, so it is announced for the app-wide re-check
     /// (`SeerrSessionRejectionHandler`). A cookie swapped during the request (profile switch) belongs to someone else's verdict.
-    private func send(_ endpoint: APIEndpoint) async throws -> (Data, HTTPURLResponse) {
+    private func send(
+        _ endpoint: APIEndpoint,
+        sessionIsCurrent: (@MainActor () -> Bool)? = nil
+    ) async throws -> (Data, HTTPURLResponse) {
         guard var baseURL else { throw APIError.invalidURL }
         if let routeHold, RouteGate.needsProof(baseURL) {
             baseURL = try await routeHold { self.baseURL }
         }
+        // Route admission may suspend while the live client is assigned to another profile.
+        if let sessionIsCurrent, Task.isCancelled || !sessionIsCurrent() { throw CancellationError() }
         let sentCookie = endpoint.requiresAuth ? sessionCookie : nil
         let headers = buildHeaders(requiresAuth: endpoint.requiresAuth)
         do {
@@ -82,7 +94,8 @@ final class SeerrClient {
                 headers: headers
             )
         } catch let error as APIError {
-            if case .unauthorized = error, let sentCookie, sentCookie == sessionCookie {
+            if case .unauthorized = error, let sentCookie, sentCookie == sessionCookie,
+               sessionIsCurrent?() != false {
                 NotificationCenter.default.post(name: .seerrSessionRejected, object: self)
             }
             throw error

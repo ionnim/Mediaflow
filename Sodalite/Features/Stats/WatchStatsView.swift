@@ -2,6 +2,7 @@ import SwiftUI
 
 struct WatchStatsView: View {
     let statistics: StatisticsViewModel
+    let isSessionCurrent: @MainActor () -> Bool
     @Environment(\.appState) private var appState
     @Environment(\.dependencies) private var dependencies
     @Environment(\.horizontalSizeClass) private var hSizeClass
@@ -9,6 +10,7 @@ struct WatchStatsView: View {
     @State private var viewModel: WatchStatsViewModel?
     @State private var selectedItem: JellyfinItem?
     @State private var loadedProfile: ProfileRef?
+    @State private var recap: YearRecapMode?
 
     private var profile: ProfileRef? {
         guard let server = appState.activeServer, let user = appState.activeUser else { return nil }
@@ -19,6 +21,9 @@ struct WatchStatsView: View {
         page
         .detailDestination(item: $selectedItem) { item in
             DetailRouterView(item: item)
+        }
+        .fullScreenCoverCompat(item: $recap) { mode in
+            YearRecapView(mode: mode, source: statistics.yearRecapSource, isSessionCurrent: isSessionCurrent)
         }
         .task(id: profile) {
             guard let profile else { return }
@@ -32,7 +37,7 @@ struct WatchStatsView: View {
                 vm = existing
             } else {
                 let source = dependencies.jellyfinClient, token = dependencies.jellyfinClient.accessToken
-                let current = { dependencies.isActiveProfile(profile) && source.accessToken == token }
+                let current = { [isSessionCurrent] in isSessionCurrent() && source.accessToken == token }
                 let bound = JellyfinClient(httpClient: source.httpClient)
                 bound.baseURL = source.baseURL
                 bound.accessToken = token
@@ -80,8 +85,10 @@ struct WatchStatsView: View {
     @ViewBuilder
     private var content: some View {
         #if os(iOS)
+        Section { recapEntry.mobileSettingsRow() }
         Section { StatisticsObservedHistoryView(model: statistics, personal: true).mobileSettingsRow() }
         #else
+        recapEntry
         StatisticsObservedHistoryView(model: statistics, personal: true)
         #endif
         if loadedProfile == profile, let vm = viewModel, let stats = vm.stats {
@@ -97,6 +104,30 @@ struct WatchStatsView: View {
                 .mobileSettingsRow()
             #endif
         }
+    }
+
+    private var recapEntry: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) { recapActions }
+            VStack(alignment: .leading, spacing: 12) { recapActions }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private var recapActions: some View {
+        Button { recap = .personal } label: {
+            Label("stats.recap.title", systemImage: "film.stack")
+        }
+        .buttonStyle(.glass)
+        .foregroundStyle(.primary)
+        .accessibilityIdentifier("statistics.recap.personal")
+
+        Button { recap = .demo } label: {
+            Text("stats.recap.demo")
+        }
+        .buttonStyle(.glass)
+        .foregroundStyle(.primary)
+        .accessibilityIdentifier("statistics.recap.demo")
     }
 
     // MARK: - States
@@ -165,7 +196,8 @@ struct WatchStatsView: View {
                     .mobileSettingsRow()
             }
         }
-        Section { StatisticsPersonalSourceNotice(traffic: statistics.personalTraffic, trafficFailed: statistics.personalTrafficFailed).mobileSettingsRow() }
+        Section { StatisticsPersonalSourceNotice(traffic: statistics.personalTraffic, trafficFailed: statistics.personalTrafficFailed,
+                                                 statistics: statistics).mobileSettingsRow() }
         #else
         VStack(alignment: .leading, spacing: 48) {
             if stats.isEmpty { emptyState }
@@ -179,7 +211,8 @@ struct WatchStatsView: View {
             if !stats.recentlyWatched.isEmpty {
                 itemRail(title: "stats.recentlyWatched", items: stats.recentlyWatched, vm: vm)
             }
-            StatisticsPersonalSourceNotice(traffic: statistics.personalTraffic, trafficFailed: statistics.personalTrafficFailed)
+            StatisticsPersonalSourceNotice(traffic: statistics.personalTraffic, trafficFailed: statistics.personalTrafficFailed,
+                                           statistics: statistics)
         }
         #endif
     }

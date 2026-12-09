@@ -15,6 +15,7 @@ struct CatalogView: View {
     private var metrics: LayoutMetrics { LayoutMetrics.current(hSizeClass) }
     private var leadingInset: CGFloat { metrics.rowLeading(shellPaysLeading: shellPaysLeading) }
     @State private var viewModel: CatalogViewModel?
+    @State private var initialLoad: Task<Void, Never>?
     @State private var selectedMedia: SeerrMedia?
     @State private var selectedFilter: CatalogFilter?
     @State private var selectedSection: Section = .discover
@@ -173,43 +174,27 @@ struct CatalogView: View {
         }
         .onChange(of: appState.activeUser?.id) { _, _ in
             // Profile switch: cached Seerr state (permission-scoped discover, prior-user My Requests) is stale; reset so bootstrap() rebuilds once Seerr reconnects.
-            viewModel = nil
-            selectedMedia = nil
-            selectedFilter = nil
-            selectedSection = .discover
+            resetCatalog()
         }
         .onChange(of: appState.isSeerrConnected) { _, connected in
             // Seerr came online after .onAppear already bailed bootstrap (no connection then); without this trigger the user saw an endless spinner until tab-hopping away and back.
             if connected {
                 bootstrap()
             } else {
-                viewModel = nil
-                selectedMedia = nil
-                selectedFilter = nil
-                selectedSection = .discover
+                resetCatalog()
             }
         }
         .onChange(of: appState.activeSeerrServer?.id) { oldID, newID in
             if oldID != nil, newID != nil {
-                selectedSection = .discover
-                viewModel = nil
-                selectedMedia = nil
-                selectedFilter = nil
+                resetCatalog()
                 bootstrap()
             }
         }
-        #if !os(iOS)
         .onChange(of: appState.activeSeerrUser?.id) { oldID, newID in
             guard newID != nil else { return }
-            if oldID != nil {
-                viewModel = nil
-                selectedMedia = nil
-                selectedFilter = nil
-                selectedSection = .discover
-            }
+            if oldID != nil { resetCatalog() }
             bootstrap()
         }
-        #endif
     }
 
     #if os(tvOS)
@@ -250,34 +235,36 @@ struct CatalogView: View {
     #endif
 
     private func bootstrap() {
-        guard appState.isSeerrConnected else { return }
-        if viewModel == nil {
-            #if os(iOS) || os(tvOS)
-            let requiresRequesterMatch = true
-            #else
-            let requiresRequesterMatch = false
-            #endif
-            let vm = CatalogViewModel(
-                discoverService: dependencies.seerrDiscoverService,
-                requestService: dependencies.seerrRequestService,
-                mediaService: dependencies.seerrMediaService,
-                cacheIdentity: appState.cacheIdentity,
-                requiresRequesterMatch: requiresRequesterMatch
-            )
-            viewModel = vm
-            #if os(tvOS)
-            Task {
-                async let discover: Void = vm.loadMobileDiscover()
-                async let watchlist: Void = vm.loadWatchlist()
-                if let userID = appState.activeSeerrUser?.id {
-                    await vm.loadMyRequests(userID: userID)
-                }
-                _ = await (discover, watchlist)
-            }
-            #elseif !os(iOS)
-            Task { await vm.loadDiscover() }
-            #endif
-        }
+        guard appState.isSeerrConnected, viewModel == nil else { return }
+        #if os(iOS) || os(tvOS)
+        let requiresRequesterMatch = true
+        #else
+        let requiresRequesterMatch = false
+        #endif
+        let vm = CatalogViewModel(
+            discoverService: dependencies.seerrDiscoverService,
+            requestService: dependencies.seerrRequestService,
+            mediaService: dependencies.seerrMediaService,
+            cacheIdentity: appState.cacheIdentity,
+            requiresRequesterMatch: requiresRequesterMatch
+        )
+        viewModel = vm
+        // The catalog session owns this load, so a tab change cannot interrupt the shelves.
+        #if os(iOS) || os(tvOS)
+        let userID = appState.activeSeerrUser?.id
+        initialLoad = Task { await vm.refreshMobileCatalog(userID: userID) }
+        #else
+        initialLoad = Task { await vm.loadDiscover() }
+        #endif
+    }
+
+    private func resetCatalog() {
+        initialLoad?.cancel()
+        initialLoad = nil
+        viewModel = nil
+        selectedMedia = nil
+        selectedFilter = nil
+        selectedSection = .discover
     }
 
     private var notConnectedState: some View {

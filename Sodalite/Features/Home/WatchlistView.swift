@@ -141,13 +141,6 @@ struct WatchlistView: View {
 
     private var metrics: LayoutMetrics { LayoutMetrics.current(sizeClass) }
     private var displayTitle: Text { customTitle.map { Text(verbatim: $0) } ?? Text("watchlist.title") }
-    private var shelfSubtitle: LocalizedStringKey? {
-        #if os(iOS) || os(tvOS)
-        "watchlist.subtitle"
-        #else
-        nil
-        #endif
-    }
 
     private var shelfPosterSize: CGSize {
         #if os(iOS) || os(tvOS)
@@ -299,7 +292,7 @@ struct WatchlistView: View {
                        onOpenSection: @escaping () -> Void) -> some View {
         let leading = metrics.rowLeading(shellPaysLeading: shellPaysLeading)
         return VStack(alignment: .leading, spacing: 9) {
-            MediaRowHeading(title: displayTitle, subtitle: shelfSubtitle) {
+            MediaRowHeading(title: displayTitle, subtitle: HomeRowType.watchlist.subtitle) {
                 #if os(tvOS)
                 returnTarget = .heading
                 #endif

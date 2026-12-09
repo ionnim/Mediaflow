@@ -26,6 +26,11 @@ struct AnimatedSplashView: View {
         GeometryReader { geometry in
             let asset = "MediaflowSplash\(variant(for: geometry.size))"
             let movieURL = Bundle.main.url(forResource: asset, withExtension: "mp4")
+            #if os(iOS)
+            let playsMovie = !reduceMotion && !SilentAutoplayAudio.requiresStillImage
+            #else
+            let playsMovie = !reduceMotion
+            #endif
             ZStack {
                 Color(.mediaflowLaunchBackground)
                 #if os(tvOS)
@@ -33,10 +38,10 @@ struct AnimatedSplashView: View {
                     splashImage(asset + "Still", size: geometry.size)
                 }
                 #else
-                splashImage(asset + (reduceMotion ? "Still" : "First"), size: geometry.size)
+                splashImage(asset + (playsMovie ? "First" : "Still"), size: geometry.size)
                 #endif
 
-                if !reduceMotion, let movieURL {
+                if playsMovie, let movieURL {
                     SplashMovie(url: movieURL, onReady: { hasVideoFrame = true }, onEnd: onPlaybackFinished)
                         .frame(width: geometry.size.width, height: geometry.size.height)
                         .opacity(hasVideoFrame ? 1 : 0)
@@ -109,8 +114,10 @@ private final class SplashMovieView: UIView {
     private var readinessObservation: NSKeyValueObservation?
     private var playbackEndObserver: (any NSObjectProtocol)?
     #if os(iOS)
+    private var preparationTask: Task<Void, Never>?
     private var splashHaptics: SplashHaptics?
     private var didPrepareHaptics = false
+    private var hapticsAreActive = false
     #endif
 
     init(onReady: @escaping @MainActor () -> Void, onEnd: (@MainActor () -> Void)?) {
@@ -118,11 +125,12 @@ private final class SplashMovieView: UIView {
         super.init(frame: .zero)
         isUserInteractionEnabled = false
         backgroundColor = .clear
+        #if os(tvOS)
         player.isMuted = true
+        #endif
         player.automaticallyWaitsToMinimizeStalling = false
         player.actionAtItemEnd = .pause
         player.preventsDisplaySleepDuringVideoPlayback = false
-        playerLayer.player = player
         playerLayer.videoGravity = .resizeAspectFill
         readinessObservation = playerLayer.observe(\.isReadyForDisplay) { [weak self] layer, _ in
             guard layer.isReadyForDisplay else { return }
@@ -143,6 +151,20 @@ private final class SplashMovieView: UIView {
         // An iPad rotation changes the composition without restarting the intro.
         let time = loadedURL == nil ? CMTime.zero : player.currentTime()
         loadedURL = url
+        #if os(iOS)
+        preparationTask?.cancel()
+        preparationTask = Task { [weak self, player] in
+            await SilentAutoplayAudio.prepare(player)
+            guard !Task.isCancelled, !SilentAutoplayAudio.requiresStillImage else { return }
+            self?.play(url, from: time)
+        }
+        #else
+        play(url, from: time)
+        #endif
+    }
+
+    private func play(_ url: URL, from time: CMTime) {
+        if playerLayer.player == nil { playerLayer.player = player }
         let item = AVPlayerItem(url: url)
         if let onEnd {
             clearPlaybackEndObserver()
@@ -156,17 +178,26 @@ private final class SplashMovieView: UIView {
         if time > .zero {
             player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
         }
+        #if os(iOS)
+        prepareHaptics()
+        #endif
         player.play()
     }
 
     #if os(iOS)
     func setHapticsActive(_ active: Bool) {
+        hapticsAreActive = active
         guard active else {
             splashHaptics?.stop()
             splashHaptics = nil
             return
         }
-        guard !didPrepareHaptics, UIDevice.current.userInterfaceIdiom == .phone else { return }
+        prepareHaptics()
+    }
+
+    private func prepareHaptics() {
+        guard hapticsAreActive, player.currentItem != nil, !didPrepareHaptics,
+              UIDevice.current.userInterfaceIdiom == .phone else { return }
         didPrepareHaptics = true
         splashHaptics = SplashHaptics(video: player, layer: playerLayer)
     }
@@ -174,6 +205,8 @@ private final class SplashMovieView: UIView {
 
     func stop() {
         #if os(iOS)
+        preparationTask?.cancel()
+        preparationTask = nil
         setHapticsActive(false)
         #endif
         readinessObservation = nil
@@ -205,7 +238,7 @@ private final class SplashHaptics {
 
     init?(video: AVPlayer, layer: AVPlayerLayer) {
         guard CHHapticEngine.capabilitiesForHardware().supportsHaptics,
-              let engine = try? CHHapticEngine() else { return nil }
+              let engine = try? CHHapticEngine(audioSession: nil) else { return nil }
         self.video = video
         self.layer = layer
         self.engine = engine

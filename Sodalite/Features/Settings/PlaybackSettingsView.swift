@@ -169,6 +169,36 @@ struct PlaybackSettingsView: View {
             }
 
             settingsSection("settings.playback.section.controls") {
+                #if os(iOS)
+                if PlaybackHaptics.isPhone {
+                    SettingsToggleRow(
+                        icon: PlaybackHaptics.symbol,
+                        title: "player.haptics",
+                        subtitle: PlaybackHaptics.isSupported
+                            ? "settings.playback.haptics.subtitle" : "player.haptics.unsupportedHardware",
+                        value: Binding(
+                            get: { prefs.device.playbackHapticsEnabled },
+                            set: { prefs.device.playbackHapticsEnabled = $0 }
+                        )
+                    )
+                    .disabled(!PlaybackHaptics.isSupported)
+                    .accessibilityIdentifier("playbackHaptics.settings")
+
+                    Picker(selection: Bindable(prefs.device).playbackHapticsStrength) {
+                        ForEach(PlaybackHapticStrength.allCases, id: \.self) { strength in
+                            Text(strength.title).tag(strength)
+                        }
+                    } label: {
+                        Text("settings.playback.haptics.strength")
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .pickerStyle(.menu)
+                    .mobileSettingsRow()
+                    .disabled(!PlaybackHaptics.isSupported)
+                    .accessibilityIdentifier("playbackHaptics.strength")
+                }
+                #endif
+
                 ValuePickerRow(
                     icon: "goforward",
                     title: "settings.playback.skipForward",

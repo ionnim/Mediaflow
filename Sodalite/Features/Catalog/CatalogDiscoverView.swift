@@ -38,7 +38,8 @@ struct CatalogDiscoverView: View {
                                 onItemSelected: onSelect,
                                 onNeedsMore: {
                                     Task { await viewModel.loadMore(row: .trending) }
-                                }
+                                },
+                                onOpenSection: { onSelectFilter(.browse(.trending)) }
                             )
                         }
                         if !viewModel.upcomingMovies.items.isEmpty {
@@ -49,7 +50,9 @@ struct CatalogDiscoverView: View {
                                 onItemSelected: onSelect,
                                 onNeedsMore: {
                                     Task { await viewModel.loadMore(row: .upcomingMovies) }
-                                }
+                                },
+                                onOpenSection: { onSelectFilter(.browse(.upcomingMovies)) },
+                                showsReleaseDetails: true
                             )
                         }
                         if !viewModel.upcomingTV.items.isEmpty {
@@ -60,7 +63,9 @@ struct CatalogDiscoverView: View {
                                 onItemSelected: onSelect,
                                 onNeedsMore: {
                                     Task { await viewModel.loadMore(row: .upcomingTV) }
-                                }
+                                },
+                                onOpenSection: { onSelectFilter(.browse(.upcomingTV)) },
+                                showsReleaseDetails: true
                             )
                         }
                         if !viewModel.popularMovies.items.isEmpty {
@@ -71,7 +76,8 @@ struct CatalogDiscoverView: View {
                                 onItemSelected: onSelect,
                                 onNeedsMore: {
                                     Task { await viewModel.loadMore(row: .movies) }
-                                }
+                                },
+                                onOpenSection: { onSelectFilter(.browse(.popularMovies)) }
                             )
                         }
                         if !viewModel.popularTV.items.isEmpty {
@@ -82,7 +88,8 @@ struct CatalogDiscoverView: View {
                                 onItemSelected: onSelect,
                                 onNeedsMore: {
                                     Task { await viewModel.loadMore(row: .tv) }
-                                }
+                                },
+                                onOpenSection: { onSelectFilter(.browse(.popularTV)) }
                             )
                         }
                         if !viewModel.movieGenres.isEmpty {
@@ -315,7 +322,8 @@ struct CatalogDiscoverView: View {
                         LazyHStack(spacing: metrics.itemSpacing) {
                             ForEach(items.prefix(MobileBrowse.posterPreviewLimit), id: \.stableKey) { media in
                                 MobileCatalogPoster(media: media, width: metrics.posterSize.width,
-                                                   showsRating: showsRatings, onSelect: onSelect)
+                                                   showsRating: showsRatings, showsReleaseDetails: section.isUpcoming,
+                                                   onSelect: onSelect)
                             }
                         }
                     }
@@ -415,23 +423,33 @@ struct TVCatalogDirectoryPage: View {
     @Environment(\.appState) private var appState
     @Environment(\.dependencies) private var dependencies
     @State private var selectedFilter: CatalogFilter?
+    @State private var browsing = CatalogBrowseState()
+    @FocusState private var searchFocused: Bool
 
     var body: some View {
+        let search = browsing.showsSearch ? $browsing.searchText : nil
+        let action = MobileBrowseAction.control(AnyView(CatalogBrowseControls(state: $browsing, sortKeys: [.title])))
         Group {
             switch directory {
             case .genres(let isMovie):
-                MobileBrowsePage(title: Text(directory.title)) {
-                    MobileCatalogGenreGrid(genres: isMovie ? viewModel.movieGenres : viewModel.tvGenres,
-                                           isMovie: isMovie, posterPaths: viewModel.genrePosters(for:)) {
-                        selectedFilter = $0
+                let genres = browsing.directoryEntries(isMovie ? viewModel.movieGenres : viewModel.tvGenres, named: \.displayName)
+                MobileBrowsePage(title: Text(directory.title), search: search, action: action, searchFocus: $searchFocused) {
+                    if genres.isEmpty && !browsing.query.isEmpty {
+                        ContentUnavailableView.search(text: browsing.query)
+                    } else {
+                        MobileCatalogGenreGrid(genres: genres, isMovie: isMovie, posterPaths: viewModel.genrePosters(for:),
+                                               onSelect: { selectedFilter = $0 }, preservesInputOrder: browsing.options.sort != nil)
                     }
                 }
             case .providers(let isStudio):
                 let backdrops = isStudio ? viewModel.studioBackdrops : viewModel.networkBackdrops
                 let urls = dependencies.seerrImageURLs
+                let providers = browsing.directoryEntries(viewModel.mobileProviders(isStudio: isStudio), named: \.name)
                 MobileHomeArtworkGrid(title: Text(directory.title), style: isStudio ? .landscape : .poster,
-                                      columnCount: isStudio ? 2 : nil) { size in
-                    ForEach(viewModel.mobileProviders(isStudio: isStudio)) { provider in
+                                      columnCount: isStudio ? 2 : nil, search: search,
+                                      emptyQuery: providers.isEmpty && !browsing.query.isEmpty ? browsing.query : nil,
+                                      action: action, searchFocus: $searchFocused) { size in
+                    ForEach(providers) { provider in
                         ProviderTile(title: provider.name, backdropURL: urls.backdrop(path: backdrops[provider.id], size: .w780),
                                      logoURL: urls.duotoneLogo(path: provider.logoPath), usesPortraitArtwork: !isStudio,
                                      artworkSize: size) {
@@ -627,20 +645,39 @@ struct CatalogWatchlistPage: View {
 
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var selectedMedia: SeerrMedia?
+    @State private var browsing = CatalogBrowseState()
+    @FocusState private var searchFocused: Bool
 
     var body: some View {
         let metrics = LayoutMetrics.current(sizeClass)
+        let items = browsing.options.ordered(viewModel.watchlist.filter { browsing.options.includes($0, matching: browsing.query) })
         return VStack(alignment: .leading, spacing: 12) {
-            Text("catalog.mobile.watchlist")
-                .font(.largeTitle.bold())
-                .accessibilityAddTraits(.isHeader)
+            HStack {
+                Text("catalog.mobile.watchlist").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                Spacer()
+                CatalogBrowseControls(state: $browsing, sortKeys: [.title], showsMediaType: true)
+            }
+            .padding(.horizontal, metrics.gridInset)
+            .padding(.top, 36)
+            if browsing.showsSearch {
+                Group {
+                    #if os(tvOS)
+                    MobileBrowseSearchField(text: $browsing.searchText, prompt: "tab.search", focus: $searchFocused)
+                    #else
+                    TextField("tab.search", text: $browsing.searchText)
+                        .textFieldStyle(.roundedBorder)
+                        .focused($searchFocused)
+                    #endif
+                }
+                .task { searchFocused = true }
+                .frame(maxWidth: 480)
                 .padding(.horizontal, metrics.gridInset)
-                .padding(.top, 36)
-            if !viewModel.watchlist.isEmpty {
+            }
+            if !items.isEmpty {
                 ScrollView {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: metrics.posterSize.width),
                                                   spacing: metrics.gridSpacing)], spacing: metrics.gridSpacing) {
-                        ForEach(viewModel.watchlist, id: \.stableKey) { media in
+                        ForEach(items, id: \.stableKey) { media in
                             SeerrSavedCard(media: media, viewModel: viewModel, onSelect: { selectedMedia = $0 })
                         }
                     }
@@ -648,6 +685,10 @@ struct CatalogWatchlistPage: View {
                     .padding(.vertical, 36)
                 }
                 .drivesShellBar()
+            } else if !viewModel.watchlist.isEmpty && !browsing.query.isEmpty {
+                ContentUnavailableView.search(text: browsing.query)
+            } else if !viewModel.watchlist.isEmpty && browsing.options.narrowsResults {
+                ContentUnavailableView("library.filter.noMatch", systemImage: "line.3.horizontal.decrease")
             } else if let error = viewModel.watchlistLoadError {
                 VStack(spacing: 18) {
                     ContentUnavailableView { Label("catalog.mobile.watchlist.unavailable", systemImage: "star") }
@@ -764,6 +805,7 @@ struct MobileCatalogPoster: View {
     let width: CGFloat
     var poster: URL? = nil
     var showsRating = false
+    var showsReleaseDetails = false
     let onSelect: (SeerrMedia) -> Void
 
     var body: some View {
@@ -781,7 +823,7 @@ struct MobileCatalogPoster: View {
 
     private func artwork(isFocused: Bool) -> some View {
         SeerrMediaCard(media: media, isFocused: isFocused, posterURL: poster, presentation: .artworkOnly,
-                       artworkWidth: width)
+                       artworkWidth: width, showsReleaseDetails: showsReleaseDetails)
             .overlay(alignment: .bottomLeading) {
                 if showsRating, let rating = media.voteAverage, rating > 0 {
                     Text(rating, format: .number.precision(.fractionLength(1)))

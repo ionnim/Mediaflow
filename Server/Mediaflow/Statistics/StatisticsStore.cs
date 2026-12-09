@@ -64,6 +64,7 @@ public sealed class StatisticsStore
         using var connection = db.Open();
         connection.Execute(StatsSql.Read("StatisticsSchema"));
         connection.Execute(StatsSql.Read("TracearrBitrateSchema"));
+        connection.Execute(StatsSql.Read("TracearrHistorySchema"));
         connection.Execute(StatsSql.Read("PlaybackSchema"));
         connection.Execute("UPDATE mf_sessions SET state='restart' WHERE state IN ('playing','paused','observed')");
     }
@@ -199,21 +200,6 @@ public sealed class StatisticsStore
         foreach (var key in stale)
             transaction.Execute("UPDATE mf_sessions SET state='signalLost' WHERE transport=$key AND state IN ('playing','paused','observed') AND last_seen<$stale",
                 ("key", key), ("stale", now - 30_000));
-        transaction.Commit();
-    }
-
-    internal void Prune(long now)
-    {
-        var cutoff = now - (long)TimeSpan.FromDays(90).TotalMilliseconds;
-        using var c = _db.Open();
-        using var transaction = c.BeginTransaction();
-        transaction.Execute("DELETE FROM mf_sessions WHERE last_seen<$before", ("before", cutoff));
-        transaction.Execute("DELETE FROM mf_downloads WHERE stamp<$before", ("before", cutoff));
-        transaction.Execute("DELETE FROM mf_snapshots WHERE id<$before", ("before", cutoff));
-        transaction.Execute("""
-            INSERT INTO mf_retention VALUES(1,$cutoff)
-            ON CONFLICT(id) DO UPDATE SET deleted_before=max(deleted_before,excluded.deleted_before)
-            """, ("cutoff", cutoff));
         transaction.Commit();
     }
 

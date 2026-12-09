@@ -6,7 +6,7 @@ protocol JellyfinLibraryServiceProtocol: Sendable {
     func getResumeItems(userID: String, mediaType: String, limit: Int) async throws -> JellyfinItemsResponse
     func getNextUp(userID: String, seriesID: String?, limit: Int, rewatching: Bool) async throws -> JellyfinItemsResponse
     func getLatestMedia(userID: String, parentID: String?, includeItemTypes: [ItemType]?, limit: Int) async throws -> [JellyfinItem]
-    func getMovieRecommendations(userID: String, limit: Int) async throws -> [[JellyfinItem]]
+    func getMovieRecommendations(userID: String, parentID: String?, limit: Int, fields: String) async throws -> [[JellyfinItem]]
     func getFavoritePeople(userID: String) async throws -> [JellyfinItem]
     func getGenres(userID: String) async throws -> [NamedItem]
     func getGenreCatalogSource(userID: String) async throws -> GenreCatalogSource
@@ -16,7 +16,7 @@ protocol JellyfinLibraryServiceProtocol: Sendable {
 }
 
 extension JellyfinLibraryServiceProtocol {
-    func getMovieRecommendations(userID: String, limit: Int) async throws -> [[JellyfinItem]] { [] }
+    func getMovieRecommendations(userID: String, parentID: String?, limit: Int, fields: String) async throws -> [[JellyfinItem]] { [] }
     func getFavoritePeople(userID: String) async throws -> [JellyfinItem] { [] }
 
     func getGenreCatalogSource(userID: String) async throws -> GenreCatalogSource {
@@ -263,9 +263,9 @@ final class JellyfinLibraryService: JellyfinLibraryServiceProtocol {
         return response.elements
     }
 
-    func getMovieRecommendations(userID: String, limit: Int) async throws -> [[JellyfinItem]] {
+    func getMovieRecommendations(userID: String, parentID: String?, limit: Int, fields: String) async throws -> [[JellyfinItem]] {
         try await client.request(
-            endpoint: JellyfinEndpoint.movieRecommendations(userID: userID, limit: limit),
+            endpoint: JellyfinEndpoint.movieRecommendations(userID: userID, parentID: parentID, limit: limit, fields: fields),
             responseType: [MovieRecommendationGroup].self
         ).map(\.items)
     }

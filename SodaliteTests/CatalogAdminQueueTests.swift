@@ -22,6 +22,7 @@ struct CatalogAdminQueueTests {
         func movieGenres() async throws -> [SeerrGenreSlide] { throw Boom() }
         func tvGenres() async throws -> [SeerrGenreSlide] { throw Boom() }
         func browse(_ section: CatalogBrowseSection, page: Int) async throws -> SeerrDiscoverResult { throw Boom() }
+        func sortedPage(source: SeerrCatalogSource, sort: LibrarySort, page: Int) async throws -> SeerrDiscoverResult { throw Boom() }
         func watchlist(page: Int) async throws -> SeerrWatchlistPage { throw Boom() }
         func setWatchlisted(_ media: SeerrMedia, saved: Bool) async throws { throw Boom() }
     }

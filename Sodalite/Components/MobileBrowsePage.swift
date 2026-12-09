@@ -107,6 +107,7 @@ struct MobileBrowsePage<Content: View>: View {
     let title: Text
     var search: Binding<String>? = nil
     var action: MobileBrowseAction? = nil
+    var searchFocus: FocusState<Bool>.Binding? = nil
     @ViewBuilder let content: () -> Content
 
     @Environment(\.dismiss) private var dismiss
@@ -122,8 +123,9 @@ struct MobileBrowsePage<Content: View>: View {
                         .padding(.horizontal, inset)
 
                     if let search {
-                        MobileBrowseSearchField(text: search, prompt: "tab.search")
+                        MobileBrowseSearchField(text: search, prompt: "tab.search", focus: searchFocus)
                             .padding(.horizontal, inset)
+                            .task { searchFocus?.wrappedValue = true }
                     }
 
                     content()

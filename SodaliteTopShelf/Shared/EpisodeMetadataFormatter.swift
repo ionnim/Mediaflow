@@ -1,6 +1,6 @@
 import Foundation
 
-/// One spelling for every season/episode line the app draws: `S1, E5 · Title`.
+/// Shared formatting for season and episode numbers, usually `S1, E5 · Title`.
 ///
 /// The token stays verbatim across locales (`S1, E5` is universal in streaming UIs), which is why
 /// nothing here goes through the string catalog. The separator is the middle dot Sodalite already
@@ -17,11 +17,11 @@ enum EpisodeMetadataFormatter {
     ///
     /// A season with no episode number degrades to `S1`, never `S1, `: Jellyfin returns
     /// `ParentIndexNumber` without `IndexNumber` for specials and unnumbered entries.
-    nonisolated static func seasonEpisode(season: Int?, episode: Int?) -> String {
+    nonisolated static func seasonEpisode(season: Int?, episode: Int?, compact: Bool = false) -> String {
         var parts: [String] = []
         if let season { parts.append("S\(season)") }
         if let episode { parts.append("E\(episode)") }
-        return parts.joined(separator: ", ")
+        return parts.joined(separator: compact ? "," : ", ")
     }
 
     /// `[series] · [token] · [title]`, skipping every segment that is missing or empty:

@@ -142,6 +142,17 @@ final class JellyfinImageService {
         return nil
     }
 
+    func contentLogoURL(for item: JellyfinItem) -> URL? {
+        if let tag = item.imageTags?.logo {
+            return imageURL(itemID: item.id, serverID: item.serverID, imageType: .logo,
+                            tag: tag, maxWidth: ImageWidth.wideCard)
+        }
+        guard item.type == .episode, let parentID = item.parentLogoItemID,
+              let tag = item.parentLogoImageTag else { return nil }
+        return imageURL(itemID: parentID, serverID: item.serverID, imageType: .logo,
+                        tag: tag, maxWidth: ImageWidth.wideCard)
+    }
+
     /// Music cover: album primary image else the item's own poster.
     func musicCoverURL(for item: JellyfinItem, maxWidth: Int = ImageWidth.card) -> URL? {
         if let albumID = item.albumId, let albumTag = item.albumPrimaryImageTag {

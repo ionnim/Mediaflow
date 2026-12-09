@@ -33,6 +33,7 @@ final class CatalogViewModel {
     private var myRequestsTotal: Int = 0
     private var myRequestsSkip: Int = 0
     private var myRequestsUserID: Int?
+    var hasMoreMyRequests: Bool { myRequestsSkip < myRequestsTotal }
 
     // MARK: - Admin requests (Phase B)
     /// Via `allRequests(filter:)`; visible only when the SeerrUser has MANAGE_REQUESTS or ADMIN.
@@ -142,6 +143,13 @@ final class CatalogViewModel {
     }
 
     #if os(iOS) || os(tvOS)
+    func refreshMobileCatalog(userID: Int?) async {
+        async let discover: Void = loadMobileDiscover()
+        async let watchlist: Void = loadWatchlist()
+        if let userID { await loadMyRequests(userID: userID) }
+        _ = await (discover, watchlist)
+    }
+
     func loadMobileDiscover() async {
         guard !isLoadingDiscover else { return }
         isLoadingDiscover = true
@@ -558,7 +566,7 @@ final class CatalogViewModel {
     /// page, so the tab must paginate instead of capping at the first 50.
     func loadMoreMyRequests() async {
         guard let userID = myRequestsUserID,
-              myRequestsSkip < myRequestsTotal,
+              hasMoreMyRequests,
               !isLoadingMoreRequests,
               !isLoadingRequests else { return }
         isLoadingMoreRequests = true

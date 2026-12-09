@@ -246,7 +246,7 @@ struct MobileSettingsRoot: View {
                         Text("settings.mobile.profile.summary").font(.subheadline).foregroundStyle(.secondary)
                     }
                 } else {
-                    SettingsDirectoryIcon(symbol: page.icon.symbol, tint: page.icon.tint)
+                    page.directoryIcon
                     Text(page.title)
                 }
                 Spacer(minLength: 8)
@@ -310,6 +310,7 @@ struct MobileSettingsRoot: View {
                         LabeledContent("settings.about.serverAddress", value: host)
                             .mobileSettingsRow()
                     }
+                    FirstRunReplayButton()
                 }
             }
             Section {

@@ -24,11 +24,14 @@ import library_analytics_live
 import models_live
 import playback_analytics_live
 import statistics_dashboard_live
+import statistics_session_live
 import statistics_live
 import statistics_delivery_live
 import statistics_v1_live
 import statistics_features_live
+import statistics_year_live
 import reviews_live
+import kinopoisk_live
 import reviews_sync_live
 import stability_live
 
@@ -119,16 +122,19 @@ def exercise(root, args, port):
     def install_current():
         plugin_path.mkdir(parents=True)
         shutil.copyfile(args.plugin, plugin_path / "Mediaflow.Plugin.dll")
+        for assembly in plugin_info["assemblies"]:
+            if assembly != "Mediaflow.Plugin.dll":
+                shutil.copyfile(Path(args.plugin).with_name(assembly), plugin_path / assembly)
         shutil.copyfile(manifest, plugin_path / "meta.json")
         installed_hash = hashlib.sha256((plugin_path / "Mediaflow.Plugin.dll").read_bytes()).hexdigest()
         print(f"Installed fixture plugin {plugin_info['version']}, DLL SHA-256 {installed_hash}.", flush=True)
     previous_path = None
     if getattr(args, "previous_package", None):
-        if args.area not in ("all", "statistics-v3", "statistics-dashboard", "reviews-sync", "invitations"):
+        if args.area not in ("all", "statistics-v3", "statistics-dashboard", "statistics-year", "reviews-sync", "invitations"):
             raise ValueError("Use an area that exercises both the previous and current plugin")
         with zipfile.ZipFile(args.previous_package) as archive:
             previous = json.loads(archive.read("meta.json"))
-            assert previous["version"] in ("0.2.0.0", "0.3.0.0", "0.4.0.0", "0.4.1.0", "0.4.2.0", "0.4.2.1")
+            assert previous["version"] in ("0.2.0.0", "0.3.0.0", "0.4.0.0", "0.4.1.0", "0.4.2.0", "0.4.2.1", "0.5.2.0", "0.5.3.0")
             assert previous["guid"] == plugin_info["guid"]
             assert previous["targetAbi"] == plugin_info["targetAbi"] and plugin_info["version"] != previous["version"]
             previous_path = data / "plugins" / ("Mediaflow_" + previous["version"])
@@ -155,6 +161,10 @@ def exercise(root, args, port):
         + remote + '</NetworkConfiguration>')
     extra_movies = 175 if args.area == "stability" else 0
     fixtures(root, args.ffmpeg, extra_movies)
+    if args.area == "kinopoisk":
+        kinopoisk_live.seed(root)
+    if args.area == "statistics-year":
+        statistics_year_live.create_poster(root, args.ffmpeg)
     client = Client(port)
     call = client.call
     # Keep synthetic titles local even when a host plugin tries to look them up.
@@ -257,6 +267,12 @@ def exercise(root, args, port):
             reviews_live.seed_enhanced(data, movies, series, aid, uid)
         profile_count = 3 if verify_history else 2
         print(f"Jellyfin {version}: {profile_count} fixture profiles, {17 + extra_movies} synthetic movies, one series.", flush=True)
+        if args.area == "kinopoisk":
+            kinopoisk_live.run(call, admin, viewer, uid, movies, series, allow, data)
+            return
+        if args.area == "statistics-session":
+            statistics_session_live.run(client, admin, viewer, aid, movies)
+            return
         if args.area == "stability":
             tokens = [client.login("Fixture-viewer", password, device_id=f"Fixture-load-{i}")[0] for i in range(8)]
             stability_live.run(client, admin, tokens, movies, 16 + extra_movies, data, plugin_info["version"], allow)
@@ -278,6 +294,12 @@ def exercise(root, args, port):
                 restart()
                 previous_imports = 1
             statistics_dashboard_live.run(client, admin, viewer, movies[0], data, server["Id"], allow, previous_imports)
+            return
+        if args.area == "statistics-year":
+            if previous_path is not None:
+                call("GET", statistics_year_live.ROUTE, viewer, expected=404)
+                restart()
+            statistics_year_live.run(client, admin, viewer, aid, uid, movies, hidden, data, server["Id"], allow)
             return
         if verify_map:
             statistics_delivery_live.run_map(client, admin, viewer, movies[0])
@@ -368,8 +390,8 @@ def main():
                         help="Verify a real catalog file. Repeat per model. Legacy paths imply harrier.")
     parser.add_argument("--previous-package", type=Path, help="Start with an earlier ZIP, then upgrade the disposable server on restart")
     parser.add_argument("--area", choices=["all", "models", "reviews", "index", "statistics", "statistics-v1",
-                                         "statistics-v3", "statistics-map", "statistics-dashboard", "reviews-sync",
-                                         "invitations", "stability"], default="all")
+                                         "statistics-v3", "statistics-map", "statistics-dashboard", "statistics-year", "statistics-session", "reviews-sync",
+                                         "invitations", "stability", "kinopoisk"], default="all")
     args = parser.parse_args()
     try:
         args.model = models_live.files_from_arguments(args.model)

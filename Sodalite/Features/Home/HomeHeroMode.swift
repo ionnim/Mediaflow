@@ -1,13 +1,16 @@
 import Foundation
 
 /// What the banner at the top of Home pages through, per profile scope like the rows below it.
-enum HomeHeroMode: String, CaseIterable {
+enum HomeHeroMode: String, CaseIterable, Sendable {
     case off
     /// The newest titles the viewer has not watched yet (Sodalite#246).
     case recentlyAdded
-    /// Unwatched titles from the whole library, shuffled on every load: what the rows below do not show.
+    /// A shuffled selection of unwatched titles.
     case discover
     case favorites
+    case recommendations
+    case topUnwatched
+    case randomMovie
 
     static let `default`: HomeHeroMode = .recentlyAdded
 
@@ -33,6 +36,9 @@ enum HomeHeroMode: String, CaseIterable {
         case .recentlyAdded: String(localized: "home.recentlyAdded", defaultValue: "Recently Added")
         case .discover: String(localized: "catalog.tab.discover", defaultValue: "Discover")
         case .favorites: String(localized: "home.favorites", defaultValue: "Favorites")
+        case .recommendations: String(localized: "home.customize.carousel.recommendations", defaultValue: "Recommendations")
+        case .topUnwatched: String(localized: "home.customize.carousel.topUnwatched", defaultValue: "Top Unwatched")
+        case .randomMovie: String(localized: "home.customize.carousel.randomMovie", defaultValue: "Random Movie")
         }
     }
 }

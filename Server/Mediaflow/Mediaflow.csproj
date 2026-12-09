@@ -5,9 +5,10 @@
     <TargetFramework Condition="'$(JellyfinAbi)' == '12.4.0.0'">net10.0</TargetFramework>
     <AssemblyName>Mediaflow.Plugin</AssemblyName>
     <RootNamespace>Mediaflow.Plugin</RootNamespace>
-    <Version>0.5.2.0</Version>
+    <Version>0.6.1.0</Version>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
   </PropertyGroup>
   <!-- Compile against the exact self-contained Jellyfin distribution under test. -->
   <Target Name="CheckHost" BeforeTargets="ResolveReferences">
@@ -23,6 +24,7 @@
   <ItemGroup>
     <None Update="meta.json" CopyToOutputDirectory="PreserveNewest" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="HtmlAgilityPack" Version="[1.12.4]" />
     <Reference Include="$(JellyfinDir)/MediaBrowser.*.dll;$(JellyfinDir)/Jellyfin.*.dll;$(JellyfinDir)/Microsoft.Data.Sqlite.dll"><Private>false</Private></Reference>
     <Reference Include="$(JellyfinDir)/Microsoft.EntityFrameworkCore.dll;$(JellyfinDir)/Microsoft.EntityFrameworkCore.Relational.dll"><Private>false</Private></Reference>
     <EmbeddedResource Include="Statistics/*.sql;Reviews/*.sql;Index/*.sql;Models/*.json;Models/*.txt;Invitations/*.html" />

@@ -9,8 +9,9 @@ public sealed partial class ReviewStore
     private sealed record SyncedReview(string Key, Guid Item, Guid Author, string? Revision);
 
     internal (int Added, int Updated, int Deleted, int Preserved) ApplyEnhancedSnapshot(
-        HashSet<string> sourceKeys, List<(Guid Id, EnhancedReview Row)> mapped, bool shared, bool inFeed, CancellationToken token)
+        HashSet<string> sourceKeys, List<(Guid Id, EnhancedReview Row)> mapped, VerifiedEnhancedPolicy policy, CancellationToken token)
     {
+        var (shared, inFeed, authors) = policy.Visibility;
         using var connection = _database.Open();
         using var tx = connection.BeginTransaction();
         var known = ReadSyncedReviews(tx);
@@ -79,7 +80,14 @@ public sealed partial class ReviewStore
         }
 
         token.ThrowIfCancellationRequested();
+        tx.Execute("""
+            INSERT INTO mf_enhanced_review_policy VALUES(1,$length,$ticks,$shared,$feed,$hidden,$disabled)
+            ON CONFLICT(id) DO UPDATE SET file_length=excluded.file_length,file_write_ticks=excluded.file_write_ticks,
+                shared=excluded.shared,in_feed=excluded.in_feed,hide_hidden=excluded.hide_hidden,hide_disabled=excluded.hide_disabled
+            """, ("length", policy.Stamp.Length), ("ticks", policy.Stamp.WriteTicks), ("shared", shared),
+            ("feed", inFeed), ("hidden", authors.HideHidden), ("disabled", authors.HideDisabled));
         tx.Commit();
+        Volatile.Write(ref _enhancedPolicy, policy);
         return (added, updated, deleted, preserved);
     }
 

@@ -19,7 +19,6 @@ public static class DeliveryServices
     {
         services.AddSingleton<DeliveryReceipts>();
         services.AddHostedService(sp => sp.GetRequiredService<DeliveryReceipts>());
-        services.AddHostedService<DeliveryRetention>();
         services.Configure<MvcOptions>(options => options.Filters.Add<DeliveryReceiptFilter>());
     }
 }
@@ -41,13 +40,6 @@ public sealed class DeliveryReceipts : BackgroundService
         _logger = logger;
         using var c = db.Open();
         c.Execute(StatsSql.Read("DeliverySchema"));
-    }
-
-    internal void Prune()
-    {
-        using var c = _db.Open();
-        c.Execute("DELETE FROM mf_delivery_receipts WHERE stamp < $expiry",
-            ("expiry", DateTimeOffset.UtcNow.AddDays(-90).ToUnixTimeMilliseconds()));
     }
 
     internal string? Enqueue(Guid viewer, Guid item, string kind, string? playKey, HttpResponse response)
@@ -108,19 +100,6 @@ public sealed class DeliveryReceipts : BackgroundService
             ("item", receipt.Item.ToString("N")), ("kind", receipt.Kind), ("play", receipt.PlayKey), ("status", receipt.Status),
             ("length", receipt.Length), ("first", receipt.First), ("last", receipt.Last), ("total", receipt.Total));
         transaction.Commit();
-    }
-}
-
-internal sealed class DeliveryRetention(DeliveryReceipts receipts, ILogger<DeliveryRetention> logger) : BackgroundService
-{
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
-    {
-        using var timer = new PeriodicTimer(TimeSpan.FromHours(12));
-        do
-        {
-            try { receipts.Prune(); }
-            catch (SqliteException) { logger.LogWarning("Mediaflow delivery retention will retry"); }
-        } while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false));
     }
 }
 

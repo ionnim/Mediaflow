@@ -8,6 +8,7 @@ struct SeerrMediaCard: View {
     var posterURL: URL? = nil
     var presentation: MediaCardPresentation = .standard
     var artworkWidth: CGFloat? = nil
+    var showsReleaseDetails = false
 
     @Environment(\.dependencies) private var dependencies
     @Environment(\.horizontalSizeClass) private var hSizeClass
@@ -21,7 +22,7 @@ struct SeerrMediaCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             posterImage
-            if presentation == .standard { itemInfo }
+            if presentation == .standard || showsReleaseDetails { itemInfo }
         }
         .frame(width: cardWidth)
         .accessibilityLabel(Text(verbatim: media.displayTitle), isEnabled: presentation != .standard)
@@ -30,6 +31,7 @@ struct SeerrMediaCard: View {
     private var posterImage: some View {
         AsyncCachedImage(
             url: posterURL ?? dependencies.seerrImageURLs.poster(path: media.posterPath, size: .covering(ImageWidth.card)),
+            fallbackURL: showsReleaseDetails ? dependencies.seerrImageURLs.backdrop(path: media.backdropPath, size: .w780) : nil,
             showsLoadingArtwork: true
         ) { image in
             image
@@ -70,8 +72,9 @@ struct SeerrMediaCard: View {
                 .font(.caption)
                 .lineLimit(1)
 
-            if let year = media.displayYear {
-                Text(year)
+            if let date = showsReleaseDetails
+                ? TechFacts.premiereText(media.releaseDate ?? media.firstAirDate) : media.displayYear {
+                Text(verbatim: date)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }

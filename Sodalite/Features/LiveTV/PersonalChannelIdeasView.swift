@@ -96,8 +96,6 @@ struct PersonalChannelIdeasView: View {
 
             PersonalChannelContinueButton(action: onContinue)
                 .disabled(selected.isEmpty)
-                .opacity(selected.isEmpty ? 0 : 1)
-                .accessibilityHidden(selected.isEmpty)
                 .accessibilityIdentifier("personalChannels.ideas.next")
                 .padding(.vertical, 10)
         }

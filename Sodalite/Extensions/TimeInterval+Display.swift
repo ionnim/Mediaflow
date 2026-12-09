@@ -11,9 +11,13 @@ extension TimeInterval {
     /// for anything longer than zero. A runtime takes the same rounding, or a film of 1h 47m 10s
     /// would list 1h 47m and show 1h 48m left five seconds in.
     var durationDisplay: String {
+        durationDisplay(locale: .autoupdatingCurrent)
+    }
+
+    func durationDisplay(locale: Locale) -> String {
         Duration.seconds(Swift.max(0, self))
             .formatted(.units(allowed: [.hours, .minutes], width: .narrow,
-                              fractionalPart: .hide(rounded: .up)))
+                              fractionalPart: .hide(rounded: .up)).locale(locale))
     }
 }
 

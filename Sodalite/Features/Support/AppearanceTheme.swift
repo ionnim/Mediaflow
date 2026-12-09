@@ -146,6 +146,10 @@ enum BackgroundStyle: String, CaseIterable, Identifiable, Sendable {
 enum InterfaceAppearance: String, Sendable {
     case automatic, light, dark
 
+    init(fixed colorScheme: ColorScheme) {
+        self = colorScheme == .dark ? .dark : .light
+    }
+
     var colorScheme: ColorScheme? {
         switch self {
         case .automatic: nil

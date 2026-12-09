@@ -406,54 +406,10 @@ struct StatisticsDashboardSessionMetrics: View {
 
     var body: some View {
         StatisticsMetricGrid(metrics: [
-            .init(title: String(localized: "stats.observed.sessionCount", defaultValue: "Sessions recorded by the plugin"),
-                  value: totals.observedSessions.formatted(), symbol: "play.rectangle"),
-            .init(title: String(localized: "stats.dashboard.importedSessions", defaultValue: "Imported sessions"),
-                  value: totals.importedSessions.formatted(), symbol: "clock.arrow.circlepath", tint: .blue),
-            .init(title: String(localized: "stats.dashboard.importedDuration", defaultValue: "Reported time from imports"),
-                  value: StatisticsFormatting.duration(totals.importedDurationMs.map { $0 / 1000 }), symbol: "clock", tint: .amber)
+            .init(title: String(localized: "stats.history.sessions", defaultValue: "Recorded sessions"),
+                  value: totals.sessions.formatted(), symbol: "play.rectangle"),
+            .init(title: String(localized: "stats.history.viewingTime", defaultValue: "Viewing time"),
+                  value: StatisticsFormatting.duration(totals.viewingMs.map { $0 / 1000 }), symbol: "clock", tint: .blue)
         ])
-    }
-}
-
-struct StatisticsDashboardCountChart: View {
-    let values: [StatisticsDashboardActivity.Count]
-    var dates: StatisticsChartDates? = nil
-    private let observed = String(localized: "stats.observed.source", defaultValue: "Mediaflow Statistics")
-    private let imported = String(localized: "stats.dashboard.importedSessions", defaultValue: "Imported sessions")
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        let categories = values.map { $0.key ?? "—" }
-        Chart {
-            ForEach(values) { point in
-                let period = String(localized: "stats.chart.period", defaultValue: "Period")
-                if let dates {
-                    if let date = dates.parse(point.key) {
-                        bars(x: .value(period, date, unit: dates.unit, calendar: dates.calendar), point: point)
-                    }
-                } else {
-                    bars(x: .value(period, point.key ?? "—"), point: point)
-                }
-            }
-        }
-        .chartForegroundStyleScale(domain: [observed, imported],
-                                   range: [StatisticsTint.violet.color(in: colorScheme), StatisticsTint.blue.color(in: colorScheme)])
-        .chartLegend(position: .bottom, alignment: .leading, spacing: 10)
-        .statisticsChartXAxis(dates: dates, categories: categories)
-        .statisticsCountYAxis()
-        .frame(height: 220)
-    }
-
-    @ChartContentBuilder
-    private func bars<X: Plottable>(x: PlottableValue<X>, point: StatisticsDashboardActivity.Count) -> some ChartContent {
-        // A zero-height mark keeps empty weekday/hour categories in their correct positions.
-        if point.observed > 0 || dates == nil { bar(x: x, count: point.observed, source: observed) }
-        if point.imported > 0 { bar(x: x, count: point.imported, source: imported) }
-    }
-
-    private func bar<X: Plottable>(x: PlottableValue<X>, count: Int, source: String) -> some ChartContent {
-        BarMark(x: x, y: .value(String(localized: "stats.chart.count", defaultValue: "Count"), count))
-            .foregroundStyle(by: .value(String(localized: "stats.observed.sourcePicker", defaultValue: "Source"), source))
     }
 }

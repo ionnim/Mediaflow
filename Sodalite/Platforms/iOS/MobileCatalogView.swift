@@ -12,7 +12,6 @@ struct MobileCatalogView: View {
     @Environment(\.detailCoverStack) private var coverStack
     @Environment(\.horizontalSizeClass) private var sizeClass
     @ScaledMetric(relativeTo: .largeTitle) private var headingHeight = 48
-    @State private var hasLoaded = false
     @State private var requestRevision = 0
     @State private var destination: Destination?
 
@@ -24,8 +23,7 @@ struct MobileCatalogView: View {
     private var isUncovered: Bool { isShown && coverStack?.isPushed != true }
     private var posterWidth: CGFloat { metrics.posterSize.width }
     private var isLoadingHero: Bool {
-        (viewModel.mobileSections[.trending]?.isEmpty ?? true)
-            && viewModel.errorMessage == nil && (viewModel.isLoadingDiscover || !hasLoaded)
+        viewModel.mobileSections[.trending] == nil && viewModel.errorMessage == nil
     }
 
     var body: some View {
@@ -56,11 +54,6 @@ struct MobileCatalogView: View {
             .refreshable { await refresh() }
         }
         .drivesShellBar()
-        .task(id: isShown) {
-            guard isShown, !hasLoaded else { return }
-            await refresh()
-            if !Task.isCancelled { hasLoaded = true }
-        }
         .task(id: requestRevision) {
             guard requestRevision > 0, let userID = appState.activeSeerrUser?.id else { return }
             await viewModel.loadMyRequests(userID: userID)
@@ -148,7 +141,8 @@ struct MobileCatalogView: View {
             } else {
                 MobileCatalogShelf(title: Text(section.title), subtitle: subtitle, onOpen: open) {
                     ForEach(items, id: \.stableKey) { media in
-                        MobileCatalogPoster(media: media, width: posterWidth, showsRating: showsRating, onSelect: onSelect)
+                        MobileCatalogPoster(media: media, width: posterWidth, showsRating: showsRating,
+                                            showsReleaseDetails: section.isUpcoming, onSelect: onSelect)
                     }
                 }
             }
@@ -234,12 +228,7 @@ struct MobileCatalogView: View {
     }
 
     private func refresh() async {
-        async let discover: Void = viewModel.loadMobileDiscover()
-        async let watchlist: Void = viewModel.loadWatchlist()
-        if let userID = appState.activeSeerrUser?.id {
-            await viewModel.loadMyRequests(userID: userID)
-        }
-        _ = await (discover, watchlist)
+        await viewModel.refreshMobileCatalog(userID: appState.activeSeerrUser?.id)
     }
 }
 
@@ -249,13 +238,21 @@ private struct MobileCatalogGenresPage: View {
 
     @Environment(\.appState) private var appState
     @State private var selectedGenre: CatalogFilter?
+    @State private var browsing = CatalogBrowseState()
+    @FocusState private var searchFocused: Bool
 
     var body: some View {
-        MobileBrowsePage(title: Text(MobileCatalogGenreGrid.title(isMovie: isMovie))) {
-            MobileCatalogGenreGrid(
-                genres: isMovie ? viewModel.movieGenres : viewModel.tvGenres,
-                isMovie: isMovie, posterPaths: viewModel.genrePosters(for:), onSelect: { selectedGenre = $0 }
-            )
+        let genres = browsing.directoryEntries(isMovie ? viewModel.movieGenres : viewModel.tvGenres, named: \.displayName)
+        MobileBrowsePage(title: Text(MobileCatalogGenreGrid.title(isMovie: isMovie)),
+                         search: browsing.showsSearch ? $browsing.searchText : nil,
+                         action: .control(AnyView(CatalogBrowseControls(state: $browsing, sortKeys: [.title]))),
+                         searchFocus: $searchFocused) {
+            if genres.isEmpty && !browsing.query.isEmpty {
+                ContentUnavailableView.search(text: browsing.query)
+            } else {
+                MobileCatalogGenreGrid(genres: genres, isMovie: isMovie, posterPaths: viewModel.genrePosters(for:),
+                                       onSelect: { selectedGenre = $0 }, preservesInputOrder: browsing.options.sort != nil)
+            }
         }
         .navigationDestination(item: $selectedGenre) { filter in
             CatalogFilteredGridView(filter: filter, cacheIdentity: appState.cacheIdentity)
@@ -271,6 +268,8 @@ private struct MobileCatalogProvidersPage: View {
     @Environment(\.appState) private var appState
     @Environment(\.dependencies) private var dependencies
     @State private var selection: CatalogFilter?
+    @State private var browsing = CatalogBrowseState()
+    @FocusState private var searchFocused: Bool
 
     static func title(isStudio: Bool) -> LocalizedStringKey {
         isStudio ? "catalog.mobile.studios" : "catalog.mobile.networks"
@@ -283,9 +282,14 @@ private struct MobileCatalogProvidersPage: View {
     var body: some View {
         let backdrops = isStudio ? viewModel.studioBackdrops : viewModel.networkBackdrops
         let urls = dependencies.seerrImageURLs
+        let providers = browsing.directoryEntries(viewModel.mobileProviders(isStudio: isStudio), named: \.name)
         MobileHomeArtworkGrid(title: Text(Self.title(isStudio: isStudio)), style: isStudio ? .landscape : .poster,
-                              columnCount: isStudio ? 2 : nil) { size in
-            ForEach(viewModel.mobileProviders(isStudio: isStudio)) { provider in
+                              columnCount: isStudio ? 2 : nil,
+                              search: browsing.showsSearch ? $browsing.searchText : nil,
+                              emptyQuery: providers.isEmpty && !browsing.query.isEmpty ? browsing.query : nil,
+                              action: .control(AnyView(CatalogBrowseControls(state: $browsing, sortKeys: [.title]))),
+                              searchFocus: $searchFocused) { size in
+            ForEach(providers) { provider in
                 ProviderTile(title: provider.name, backdropURL: urls.backdrop(path: backdrops[provider.id], size: .w780),
                              logoURL: urls.duotoneLogo(path: provider.logoPath), usesPortraitArtwork: !isStudio,
                              artworkSize: size) {
@@ -347,45 +351,49 @@ private struct MobileCatalogSavedPoster: View {
 private struct MobileCatalogWatchlist: View {
     let viewModel: CatalogViewModel
     @State private var selectedMedia: SeerrMedia?
+    @State private var browsing = CatalogBrowseState()
+    @FocusState private var searchFocused: Bool
 
     var body: some View {
         let isLoading = viewModel.watchlist.isEmpty && viewModel.watchlistLoadError == nil && viewModel.isLoadingWatchlist
-        Group {
-            if !viewModel.watchlist.isEmpty || isLoading {
-                MobileHomeArtworkGrid(title: Text("catalog.mobile.watchlist"), style: .poster, isLoading: isLoading) { size in
-                    ForEach(viewModel.watchlist, id: \.stableKey) { media in
-                        MobileCatalogSavedPoster(media: media, width: size.width, onSelect: { selectedMedia = $0 })
-                            .contextMenu {
-                                Button {
-                                    Task { await viewModel.toggleWatchlist(media) }
-                                } label: {
-                                    Label("catalog.mobile.watchlist.remove", systemImage: "star.slash")
-                                }
-                            }
+        let items = browsing.options.ordered(viewModel.watchlist.filter { browsing.options.includes($0, matching: browsing.query) })
+        MobileHomeArtworkGrid(title: Text("catalog.mobile.watchlist"), style: .poster,
+                              search: browsing.showsSearch ? $browsing.searchText : nil,
+                              emptyQuery: items.isEmpty && !browsing.query.isEmpty && !viewModel.watchlist.isEmpty
+                                ? browsing.query : nil,
+                              action: .control(AnyView(CatalogBrowseControls(state: $browsing, sortKeys: [.title], showsMediaType: true))),
+                              searchFocus: $searchFocused, emptyContent: items.isEmpty ? AnyView(emptyState) : nil,
+                              isLoading: isLoading) { size in
+            ForEach(items, id: \.stableKey) { media in
+                MobileCatalogSavedPoster(media: media, width: size.width, onSelect: { selectedMedia = $0 })
+                    .contextMenu {
+                        Button {
+                            Task { await viewModel.toggleWatchlist(media) }
+                        } label: {
+                            Label("catalog.mobile.watchlist.remove", systemImage: "star.slash")
+                        }
                     }
-                }
-            } else if let error = viewModel.watchlistLoadError {
-                MobileBrowsePage(title: Text("catalog.mobile.watchlist")) {
-                    ContentUnavailableView {
-                        Label("catalog.mobile.watchlist.unavailable", systemImage: "star")
-                    } description: {
-                        Text(error)
-                    } actions: {
-                        Button("home.retry") { Task { await viewModel.loadWatchlist() } }
-                    }
-                }
-            } else {
-                MobileBrowsePage(title: Text("catalog.mobile.watchlist")) {
-                    ContentUnavailableView {
-                        Label("catalog.mobile.watchlist", systemImage: "star")
-                    } description: {
-                        Text("catalog.mobile.watchlist.empty")
-                    }
-                }
             }
         }
         .detailCover(item: $selectedMedia) { CatalogDetailView(media: $0) }
         .catalogWatchlistAlert(viewModel)
+    }
+
+    @ViewBuilder
+    private var emptyState: some View {
+        if let error = viewModel.watchlistLoadError {
+            ContentUnavailableView {
+                Label("catalog.mobile.watchlist.unavailable", systemImage: "star")
+            } description: {
+                Text(error)
+            } actions: {
+                Button("home.retry") { Task { await viewModel.loadWatchlist() } }
+            }
+        } else if browsing.narrowsResults && !viewModel.watchlist.isEmpty {
+            ContentUnavailableView("library.filter.noMatch", systemImage: "line.3.horizontal.decrease")
+        } else {
+            ContentUnavailableView("catalog.mobile.watchlist.empty", systemImage: "star")
+        }
     }
 }
 

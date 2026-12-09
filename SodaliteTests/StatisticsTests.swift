@@ -173,7 +173,7 @@ struct StatisticsTests {
         #expect(vm.sessionHistoryRows.first?.id == "recorded:first")
         #expect(vm.sessionHistoryRows.first?.duration == 65)
         let imported = try #require(vm.sessionHistoryRows.first { $0.id == "imported:101" })
-        #expect(imported.sourceLabel == "Tracearr" && imported.title == "Archived film")
+        #expect(imported.title == "Archived film")
         #expect(imported.duration == 120 && imported.progress == nil && imported.viewer == nil)
         try #require(http.paths.count == 5)
         #expect(http.paths[3] == "/Mediaflow/v1/statistics/self/imported")
@@ -192,6 +192,29 @@ struct StatisticsTests {
         #expect(http.queries[7].first { $0.name == "until" }?.value == from)
         #expect(!http.queries[7].contains { $0.name == "before" || $0.name == "includeUndated" })
         #expect(vm.displayedObservedHistory?.activeSeconds == 65)
+    }
+
+    @Test func combinedPersonalHistoryUsesOneCursorAcrossTheFullPeriod() async throws {
+        let combined = capabilities.replacingOccurrences(of: "\"apiVersion\":1", with: "\"apiVersion\":1,\"features\":[\"combinedHistory\"]")
+        let second = """
+        {"rows":[{"id":"-10","itemId":"movie","title":"Old film","itemType":"Movie","startedAt":"2012-01-02T03:04:05Z",
+          "activeSeconds":null,"reportedSeconds":1800,"positionTicks":300000000,"runtimeTicks":600000000,"isIncomplete":false}],
+         "totalSessions":2,"activeSeconds":65,"historicalSeconds":1800,"nativeSessions":1,"coverage":\(observedCoverage)}
+        """
+        let http = StatisticsHTTPStub([viewer, combined, observedPage(cursor: "first"), second])
+        let vm = StatisticsViewModel(service: service(http))
+        #expect(vm.personalRange.period == .all)
+        await vm.loadSelection()
+        await vm.loadMoreSessionHistory()
+        let page = try #require(vm.displayedObservedHistory)
+        #expect(page.rows.map(\.id) == ["first", "-10"] && page.historicalSeconds == 1800 && page.activeSeconds == 65)
+        #expect(vm.sessionHistoryRows.last?.duration == 1800 && vm.sessionHistoryRows.last?.progress == 0.5)
+        #expect(vm.displayedArchive == nil && !vm.sessionHistoryHasMore)
+        #expect(http.paths == ["/Users/Me", "/Mediaflow/v1/statistics/capabilities", "/Mediaflow/v1/statistics/self/history/page",
+                               "/Mediaflow/v1/statistics/self/history/page"])
+        #expect(http.queries[2].contains(URLQueryItem(name: "combined", value: "true")))
+        #expect(!http.queries[2].contains { $0.name == "from" })
+        #expect(http.queries[3].contains(URLQueryItem(name: "cursor", value: "first")))
     }
 
     @Test func visibleImportedSessionsUseTheHistoryFilters() async {
@@ -593,6 +616,88 @@ struct StatisticsTests {
         #expect(sparse.progress == nil && sparse.paused == nil && sparse.method == .unknown)
     }
 
+    @Test func liveDetailsUseTheSelectedTracksAndConfirmedTime() async throws {
+        let http = StatisticsHTTPStub([admin, liveDetailSessions, liveDetailAccess])
+        let detail = try #require(try await service(http).liveSession(liveDetailTarget))
+        #expect(detail.stream.title == "Fixture series" && detail.stream.episodeNumber == 2)
+        #expect(detail.stream.progress == 0.4 && detail.stream.bitrate == 3_000_000 && !detail.stream.bitrateIsSource)
+        #expect(detail.stream.media.sourceVideo?.codec == "hevc" && detail.stream.media.sourceVideo?.height == 2160)
+        #expect(detail.stream.media.outputVideo?.codec == "h264" && detail.stream.media.outputVideo?.height == 1080)
+        #expect(detail.stream.media.outputVideo?.framesPerSecond == nil)
+        #expect(detail.stream.media.sourceAudio?.language == "rus" && detail.stream.media.outputAudio?.sampleRate == 48_000)
+        #expect(detail.stream.media.subtitle?.codec == "subrip")
+        #expect(detail.access?.observation?.activeMs == 6000 && detail.access?.observation?.startedAt != nil)
+        #expect(http.paths == ["/Users/Me", "/Sessions", "/Mediaflow/v1/statistics/admin/live/session"])
+        #expect(http.queries.last?.contains(.init(name: "sessionId", value: "fixture-session")) == true)
+    }
+
+    @Test func liveDetailsHandleAChangedTargetAndAnOlderPlugin() async throws {
+        let changed = StatisticsHTTPStub([admin, liveDetailSessions.replacingOccurrences(of: "queue-item", with: "new-item")])
+        #expect(try await service(changed).liveSession(liveDetailTarget) == nil)
+        #expect(changed.paths == ["/Users/Me", "/Sessions"])
+
+        let older = StatisticsHTTPStub([admin, liveDetailSessions, ""], statusCodes: [200, 200, 404])
+        let detail = try #require(try await service(older).liveSession(liveDetailTarget))
+        #expect(detail.stream.media.sourceVideo?.codec == "hevc" && detail.access == nil)
+    }
+
+    @Test func liveCommandPostsTheBoundPlaybackAndUsesTheCurrentRole() async throws {
+        let access = try JSONDecoder().decode(StatisticsLiveSessionAccess.self, from: Data(liveDetailAccess.utf8))
+        let http = StatisticsHTTPStub([admin, ""], statusCodes: [200, 204])
+        try await service(http).sendLiveAction(.message("  Fixture message  "), access: access)
+        #expect(http.paths == ["/Users/Me", "/Mediaflow/v1/statistics/admin/live/command"])
+        let body = try #require(http.liveCommands.first)
+        let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        #expect(json["command"] as? String == "DisplayMessage" && json["text"] as? String == "Fixture message")
+        #expect(json["observationId"] as? Int == 8)
+        #expect((json["target"] as? [String: String])?["playlistItemId"] == "queue-item")
+
+        let denied = StatisticsHTTPStub([viewer])
+        await #expect(throws: StatisticsServiceError.self) { try await service(denied).sendLiveAction(.pause, access: access) }
+        #expect(denied.paths == ["/Users/Me"])
+
+        let conflict = StatisticsHTTPStub([admin, ""], statusCodes: [200, 409])
+        await #expect(throws: StatisticsLiveCommandError.sessionChanged) { try await service(conflict).sendLiveAction(.stop, access: access) }
+        #expect(conflict.paths.count == 2)
+
+        let switched = StatisticsHTTPStub([admin])
+        let client = client(switched)
+        let bound = JellyfinStatisticsService(client: client, profile: profile) { true }
+        switched.didRespond = { _ in client.accessToken = "replacement-fixture-token" }
+        await #expect(throws: CancellationError.self) { try await bound.sendLiveAction(.stop, access: access) }
+        #expect(switched.paths == ["/Users/Me"])
+    }
+
+    private var liveDetailTarget: StatisticsLivePlaybackTarget {
+        .init(sessionId: "fixture-session", userId: "fixture-viewer", itemId: "fixture-item",
+              playlistItemId: "queue-item", mediaSourceId: "fixture-source", liveStreamId: nil)
+    }
+
+    private var liveDetailAccess: String {
+        """
+        {"target":{"sessionId":"fixture-session","userId":"fixture-viewer","itemId":"fixture-item",
+                   "playlistItemId":"queue-item","mediaSourceId":"fixture-source"},
+         "observation":{"id":8,"observedSinceUtcMs":1680000000000,"startedUtcMs":1680000000000,"activeMs":6000},
+         "canControlPlayback":true,"canDisplayMessage":true}
+        """
+    }
+
+    private var liveDetailSessions: String {
+        """
+        [{"Id":"fixture-session","UserId":"fixture-viewer","DeviceType":"Browser","ApplicationVersion":"1.0",
+          "PlaylistItemId":"queue-item","IsActive":true,
+          "NowPlayingItem":{"Id":"fixture-item","Name":"Fixture episode","SeriesName":"Fixture series",
+            "IndexNumber":2,"ParentIndexNumber":1,"RunTimeTicks":1000000000,"MediaStreams":[
+              {"Index":0,"Type":"Video","Codec":"hevc","Width":3840,"Height":2160,"AverageFrameRate":24},
+              {"Index":1,"Type":"Audio","Codec":"aac","Language":"eng"},
+              {"Index":3,"Type":"Audio","Codec":"ac3","Language":"rus","SampleRate":48000},
+              {"Index":5,"Type":"Subtitle","Codec":"subrip","Language":"rus"}]},
+          "PlayState":{"MediaSourceId":"fixture-source","PositionTicks":400000000,"PlayMethod":"Transcode",
+            "AudioStreamIndex":3,"SubtitleStreamIndex":5},
+          "TranscodingInfo":{"VideoCodec":"h264","Width":1920,"Height":1080,"Bitrate":3000000,"IsAudioDirect":true}}]
+        """
+    }
+
     @Test(arguments: ["10.1.2.3", "172.16.0.4:8096", "192.168.9.4", "127.0.0.1", "169.254.1.1", "[fd12::1]:443", "fe80::1%en0", "::ffff:192.168.1.1"])
     func localNetworkDoesNotNeedExternalGeocoding(_ address: String) {
         #expect(StatisticsNetwork.classify(address) == .local)
@@ -684,8 +789,8 @@ struct StatisticsTests {
 
     @Test(arguments: [401, 403])
     func libraryRejectionDoesNotBlockOtherSectionsForAnAuthenticatedAdministrator(status: Int) async {
-        let http = StatisticsHTTPStub([admin, admin, libraryRoot, "", admin, admin, sessionJSON],
-                                     statusCodes: [200, 200, 200, status, 200, 200, 200])
+        let http = StatisticsHTTPStub([admin, admin, "", admin, libraryRoot, "", admin, admin, sessionJSON],
+                                     statusCodes: [200, 200, 404, 200, 200, status, 200, 200, 200])
         let vm = StatisticsViewModel(service: service(http))
         vm.section = .library
         await vm.loadSelection()
@@ -698,7 +803,8 @@ struct StatisticsTests {
     }
 
     @Test func libraryScanDoesNotPublishAfterAdministratorRoleIsRevoked() async {
-        let http = StatisticsHTTPStub([admin, admin, libraryRoot, libraryPage, viewer])
+        let http = StatisticsHTTPStub([admin, admin, "", admin, libraryRoot, libraryPage, viewer],
+                                     statusCodes: [200, 200, 404, 200, 200, 200, 200])
         let vm = StatisticsViewModel(service: service(http))
         vm.section = .library
         await vm.loadSelection()
@@ -731,6 +837,9 @@ struct StatisticsTests {
 
     @Test func personalTimeIsAnEstimateAndMissingRuntimeIsNotAZeroLengthView() {
         var estimate = WatchTimeEstimate()
+        estimate.add(runtimeTicks: 54_000_000_000, playCount: 0)
+        estimate.add(runtimeTicks: nil, playCount: 0)
+        #expect(estimate.seconds == 0 && estimate.missingRuntimeItems == 0)
         estimate.add(runtimeTicks: 54_000_000_000, playCount: 2)
         estimate.add(runtimeTicks: nil, playCount: 3)
         estimate.add(runtimeTicks: -1, playCount: 1)
@@ -810,12 +919,217 @@ struct StatisticsTests {
 }
 
 @MainActor
+extension StatisticsTests {
+    @Test func yearRecapIsAOneRequestSelfReportWithAValidatedYearAndServer() async throws {
+        let http = StatisticsHTTPStub([try yearRecapJSON(serverID: profile.serverID)])
+        let report = try #require(try await service(http).yearRecap(year: 2026))
+        #expect(report.slides == [.cover, .time, .finale])
+        #expect(report.isInProgress)
+        #expect(http.paths == ["/Mediaflow/v1/statistics/self/analytics/year"])
+        #expect(http.queries == [[URLQueryItem(name: "year", value: "2026")]])
+        #expect(http.freshRequests == [true])
+
+        let wrongServer = StatisticsHTTPStub([try yearRecapJSON(serverID: "different-server")])
+        await #expect(throws: StatisticsServiceError.self) { try await service(wrongServer).yearRecap(year: 2026) }
+        let wrongYear = StatisticsHTTPStub([try yearRecapJSON(serverID: profile.serverID)])
+        await #expect(throws: StatisticsServiceError.self) { try await service(wrongYear).yearRecap(year: 2025) }
+    }
+
+    @Test func yearRecapDistinguishesMissingPartialAndKnownZeroHistory() async throws {
+        let cases: [(Double, Bool, YearRecapReport.Empty)] = [
+            (0, false, .noHistory), (0.25, false, .partialHistory), (1, false, .zero), (1, true, .noConfirmedViews)
+        ]
+        for (coverage, starts, expected) in cases {
+            let http = StatisticsHTTPStub([try yearRecapJSON(serverID: profile.serverID, coverage: coverage,
+                                                            hasPlayback: false, hasStarts: starts)])
+            let report = try #require(try await service(http).yearRecap(year: 2026))
+            #expect(report.empty == expected)
+            #expect(report.slides.isEmpty)
+        }
+    }
+
+    @Test func yearRecapCombinesViewingTimeAndSessionsInTheSameSlides() async throws {
+        let historical = #"{"sessions":3,"sessionsWithDuration":2,"reportedWatchMs":240000,"movies":1,"episodes":1}"#
+        let archiveOnly = StatisticsHTTPStub([try yearRecapJSON(serverID: profile.serverID, coverage: 0, hasPlayback: false,
+                                                               hasStarts: false, tracearr: historical)])
+        let archiveReport = try #require(try await service(archiveOnly).yearRecap(year: 2026))
+        #expect(archiveReport.slides == [.cover, .time])
+        #expect(archiveReport.recordedSessions == 3 && archiveReport.viewingMs == 240_000)
+        #expect(archiveReport.activeMs == 0 && archiveReport.coveredMs == 0)
+        #expect(archiveOnly.paths == ["/Mediaflow/v1/statistics/self/analytics/year"])
+
+        let mixed = StatisticsHTTPStub([try yearRecapJSON(serverID: profile.serverID, tracearr: historical)])
+        let mixedReport = try #require(try await service(mixed).yearRecap(year: 2026))
+        #expect(mixedReport.slides == [.cover, .time, .finale])
+        #expect(mixedReport.recordedSessions == 4 && mixedReport.viewingMs == 241_000)
+        #expect(mixedReport.activeMs == 1_000 && mixedReport.facts.sessions == 1 && mixedReport.facts.movies == 1)
+    }
+
+    @Test func yearRecapPreservesUnknownTracearrDurationAndRejectsAnInvalidAggregate() async throws {
+        let unknown = #"{"sessions":1,"sessionsWithDuration":0,"reportedWatchMs":null,"movies":0,"episodes":1}"#
+        let http = StatisticsHTTPStub([try yearRecapJSON(serverID: profile.serverID, tracearr: unknown)])
+        let report = try #require(try await service(http).yearRecap(year: 2026))
+        let archive = try #require(report.tracearr)
+        #expect(archive.reportedWatchMs == nil && archive.sessions == 1)
+
+        let invalid = #"{"sessions":1,"sessionsWithDuration":2,"reportedWatchMs":5000,"movies":0,"episodes":1}"#
+        let invalidResponse = StatisticsHTTPStub([try yearRecapJSON(serverID: profile.serverID, tracearr: invalid)])
+        await #expect(throws: StatisticsServiceError.self) { try await service(invalidResponse).yearRecap(year: 2026) }
+    }
+
+    @Test func yearRecapFallsBackToAnUnavailableScreenOnOlderServers() async {
+        let http = StatisticsHTTPStub([""], statusCodes: [404])
+        let model = YearRecapViewModel(source: service(http), isCurrent: { true })
+        await model.refresh(year: 2026)
+        #expect(model.state == .unavailable)
+        #expect(http.paths.count == 1)
+    }
+
+    @Test func yearRecapClearsAVisibleReportOnAnAccessFailure() async throws {
+        for status in [401, 403, 409] {
+            let http = StatisticsHTTPStub([try yearRecapJSON(serverID: profile.serverID), ""], statusCodes: [200, status])
+            let model = YearRecapViewModel(source: service(http), isCurrent: { true })
+            #expect(await model.refresh(year: 2026))
+            #expect(!(await model.refresh(year: 2026)))
+            #expect(model.state == .denied)
+        }
+    }
+
+    @Test func yearRecapDiscardsAnInFlightRefreshAcrossProfiles() async throws {
+        let http = StatisticsHTTPStub([try yearRecapJSON(serverID: profile.serverID), try yearRecapJSON(serverID: profile.serverID)])
+        let model = YearRecapViewModel(source: service(http), isCurrent: { true })
+        #expect(await model.refresh(year: 2026))
+        http.didRespond = { _ in model.clear() }
+        #expect(!(await model.refresh(year: 2026)))
+        #expect(model.state == .loading)
+    }
+
+    @Test func yearRecapDemoAndLeapYearBoundariesUseUtc() throws {
+        let report = YearRecapReport.demo(year: 2024)
+        #expect(report.isValid(for: 2024))
+        #expect(report.hasCompleteCollection && !report.isInProgress)
+        #expect(report.untilUtcMs - report.fromUtcMs == 366 * 86_400_000)
+        #expect(report.slides == [.cover, .time, .genres, .rewatch, .rhythm, .marathon, .finale])
+        #expect(report.peakMonth?.month == 10)
+        let nearMidnight = try #require(ISODateParser.parse("2026-01-01T00:15:00+03:00"))
+        #expect(YearRecapCalendar.year(at: nearMidnight) == 2025)
+        #expect(YearRecapCalendar.ms(year: 2024, month: 13) == YearRecapCalendar.ms(year: 2025))
+    }
+
+    @Test func yearRecapCountsRetainedSeerrRequestsInsideTheReportWindow() async throws {
+        let http = StatisticsHTTPStub([
+            seerrPage(total: 5,
+                #"{"id":5,"requestedBy":{"id":7},"createdAt":"2026-07-01T00:00:00.000Z","type":"movie","status":1}"#,
+                #"{"id":4,"requestedBy":{"id":7},"createdAt":"2026-06-02T00:00:00Z","type":"tv","status":3,"seasons":[{"id":1,"seasonNumber":1},{"id":2,"seasonNumber":2}]}"#),
+            seerrPage(total: 5,
+                #"{"id":3,"requestedBy":{"id":7},"createdAt":"2026-01-01T00:00:00Z","type":"movie","status":1}"#,
+                #"{"id":2,"requestedBy":{"id":7},"createdAt":"2026-01-01T00:15:00+03:00","type":"movie","status":2}"#)
+        ])
+        let service = SeerrRequestService(client: seerrClient(http))
+        let start = YearRecapCalendar.date(YearRecapCalendar.ms(year: 2026))
+        let cutoff = YearRecapCalendar.date(YearRecapCalendar.ms(year: 2026, month: 7))
+        let result = try await service.yearRecapRequestCount(userID: 7, from: start, until: cutoff, sessionIsCurrent: { true })
+        #expect(result == 2)
+        #expect(http.paths == ["/api/v1/request", "/api/v1/request"])
+        #expect(http.freshRequests == [true, true])
+        #expect(http.queries.map { $0.first { $0.name == "skip" }?.value } == ["0", "2"])
+        for query in http.queries {
+            #expect(query.contains(URLQueryItem(name: "requestedBy", value: "7")))
+            #expect(query.contains(URLQueryItem(name: "sort", value: "added")))
+            #expect(query.contains(URLQueryItem(name: "filter", value: "all")))
+        }
+    }
+
+    @Test func yearRecapSeparatesAnEmptySeerrYearFromAnUnreliableResponse() async throws {
+        let valid = #"{"id":1,"requestedBy":{"id":7},"createdAt":"2026-03-01T00:00:00Z","type":"movie","status":1}"#
+        let otherUser = #"{"id":1,"requestedBy":{"id":8},"createdAt":"2026-03-01T00:00:00Z","type":"movie","status":1}"#
+        let noDate = #"{"id":1,"requestedBy":{"id":7},"type":"movie","status":1}"#
+        let cases: [([String], Int?)] = [
+            ([seerrPage(total: 0)], 0),
+            ([seerrPage(total: 1, otherUser)], nil),
+            ([seerrPage(total: 1, noDate)], nil),
+            ([seerrPage(total: 2, valid), seerrPage(total: 2, valid)], nil),
+            ([seerrPage(total: 2, valid), seerrPage(total: 1)], nil)
+        ]
+        for (pages, expected) in cases {
+            let service = SeerrRequestService(client: seerrClient(StatisticsHTTPStub(pages)))
+            let count = try await service.yearRecapRequestCount(userID: 7, from: seerrYear.start, until: seerrYear.end,
+                                                                sessionIsCurrent: { true })
+            #expect(count == expected)
+        }
+    }
+
+    @Test func yearRecapCancelsSeerrAfterSessionChanges() async {
+        for changesDuringRouteAdmission in [false, true] {
+            let http = StatisticsHTTPStub([seerrPage(total: 0)])
+            let client = seerrClient(http)
+            let generation = client.sessionGeneration
+            if changesDuringRouteAdmission {
+                client.baseURL = URL(string: "http://192.168.1.10")
+                client.routeHold = { current in
+                    client.sessionCookie = "connect.sid=changed-fixture"
+                    return try #require(current())
+                }
+            } else {
+                http.didRespond = { _ in client.sessionCookie = "connect.sid=changed-fixture" }
+            }
+            let service = SeerrRequestService(client: client)
+            await #expect(throws: CancellationError.self) {
+                try await service.yearRecapRequestCount(userID: 7, from: seerrYear.start, until: seerrYear.end,
+                                                         sessionIsCurrent: { client.sessionGeneration == generation })
+            }
+            #expect(http.paths.count == (changesDuringRouteAdmission ? 0 : 1))
+            client.routeHold = nil
+            http.didRespond = nil
+        }
+    }
+
+    private var seerrYear: DateInterval {
+        DateInterval(start: YearRecapCalendar.date(YearRecapCalendar.ms(year: 2026)),
+                     end: YearRecapCalendar.date(YearRecapCalendar.ms(year: 2027)))
+    }
+
+    private func seerrClient(_ http: StatisticsHTTPStub) -> SeerrClient {
+        let client = SeerrClient(httpClient: http)
+        client.baseURL = URL(string: "https://seerr.example")
+        client.sessionCookie = "connect.sid=fixture"
+        return client
+    }
+
+    private func seerrPage(total: Int, _ rows: String...) -> String {
+        """
+        {"pageInfo":{"pages":1,"pageSize":100,"results":\(total),"page":1},"results":[\(rows.joined(separator: ","))]}
+        """
+    }
+
+    private func yearRecapJSON(serverID: String, coverage: Double = 1, hasPlayback: Bool = true,
+                               hasStarts: Bool = true, tracearr: String? = nil) throws -> String {
+        let from = YearRecapCalendar.ms(year: 2026), end = from + 86_400_000
+        let coveredMs = Int64(Double(end - from) * coverage)
+        let first = coveredMs > 0 ? end - coveredMs : nil
+        let last = coveredMs > 0 ? end : nil
+        let views = hasStarts ? 1 : 0
+        let confirmed = hasPlayback ? 1 : 0
+        let history = tracearr.map { #","tracearr": "# + $0 } ?? ""
+        return """
+            {"serverId":"\(serverID)","year":2026,"timeZone":"UTC","rulesVersion":1,"fromUtcMs":\(from),"untilUtcMs":\(end),
+             "coverage":{"coveredFromUtcMs":\(first.map(String.init) ?? "null"),"coveredUntilUtcMs":\(last.map(String.init) ?? "null")},
+             "facts":{"observedViews":\(views),"sessions":\(views),"confirmedViews":\(confirmed),
+                 "completedViews":0,"movies":\(confirmed),"episodes":0},
+             "months":[{"month":1,"activeMs":\(confirmed * 1000),"activeDays":\(confirmed),"unknownMs":0,"coveredMs":\(coveredMs)}],
+             "genres":[],"rewatch":null,"marathon":null\(history)}
+            """
+    }
+}
+
+@MainActor
 private final class StatisticsHTTPStub: HTTPClientProtocol, @unchecked Sendable {
     let responses: [String]
     let statusCodes: [Int]
     var paths: [String] = []
     var queries: [[URLQueryItem]] = []
     var freshRequests: [Bool] = []
+    var liveCommands: [Data] = []
     var sql: [String] = []
     var database: StatisticsSQLiteFixture?
     var didRespond: ((Int) -> Void)?
@@ -834,6 +1148,10 @@ private final class StatisticsHTTPStub: HTTPClientProtocol, @unchecked Sendable 
         paths.append(endpoint.path)
         queries.append(endpoint.queryItems ?? [])
         freshRequests.append(endpoint.bypassesResponseCache)
+        if endpoint.path == "/Mediaflow/v1/statistics/admin/live/command", let body = endpoint.body {
+            #expect(endpoint.method == .post)
+            liveCommands.append(try JSONEncoder().encode(body))
+        }
         if delay > .zero { try? await Task.sleep(for: delay) }
         let data: Data
         var status = 200

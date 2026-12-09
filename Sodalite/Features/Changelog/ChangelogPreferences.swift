@@ -13,6 +13,10 @@ enum ChangelogPreferences {
         UserDefaults.standard.string(forKey: storeKey) ?? ""
     }
 
+    static func hasSeenVersion(in defaults: UserDefaults) -> Bool {
+        defaults.string(forKey: storeKey)?.isEmpty == false
+    }
+
     /// Should WhatsNewView fire on this launch?
     /// - Parameter isExistingUser: authenticated when checked; discriminates empty `lastSeenVersion` as "first install" vs "pre-Changelog upgrade".
     static func shouldShowOnLaunch(isExistingUser: Bool) -> Bool {

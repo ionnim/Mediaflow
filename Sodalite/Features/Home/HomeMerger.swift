@@ -38,6 +38,23 @@ nonisolated enum HomeMerger {
         type != .collections && type != .playlists
     }
 
+    /// Alternate Jellyfin's recommendation categories and keep one copy of each unwatched movie.
+    @MainActor
+    static func recommendations(_ groups: [[JellyfinItem]], limit: Int) -> [JellyfinItem] {
+        var items: [JellyfinItem] = []
+        var seen = Set<String>()
+        for position in 0..<limit {
+            for group in groups where group.indices.contains(position) {
+                let item = group[position]
+                guard item.type == .movie, !item.isVirtual, item.userData?.played != true,
+                      seen.insert(dedupeKey(item) ?? item.originKey).inserted else { continue }
+                items.append(item)
+                if items.count == limit { return items }
+            }
+        }
+        return items
+    }
+
     /// Same title on two servers: type plus the first provider id it carries.
     static func dedupeKey(_ item: JellyfinItem) -> String? {
         for provider in ["Tmdb", "Imdb", "Tvdb"] {

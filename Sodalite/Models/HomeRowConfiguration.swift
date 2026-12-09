@@ -100,6 +100,32 @@ enum HomeRowType: String, Codable, Sendable, CaseIterable, Identifiable {
         }
     }
 
+    var subtitle: LocalizedStringKey {
+        switch self {
+        case .continueWatching: "home.mobile.continue.subtitle"
+        case .watchlist: "watchlist.subtitle"
+        case .nextUp: "home.row.subtitle.nextUp"
+        case .upcoming: "home.row.subtitle.upcoming"
+        case .myMedia: "home.row.subtitle.myMedia"
+        case .favorites: "home.row.subtitle.favorites"
+        case .favoriteEpisodes: "home.row.subtitle.favoriteEpisodes"
+        case .latestMovies: "home.row.subtitle.latestMovies"
+        case .latestShows: "home.row.subtitle.latestShows"
+        case .recentlyReleasedMovies: "home.row.subtitle.recentlyReleasedMovies"
+        case .recentlyReleasedShows: "home.row.subtitle.recentlyReleasedShows"
+        case .discoverProviders: "home.row.subtitle.discoverProviders"
+        case .collections: "home.row.subtitle.collections"
+        case .playlists: "home.row.subtitle.playlists"
+        case .genres: "search.mobile.genres.subtitle"
+        case .recentlyAdded: "home.mobile.added.subtitle"
+        case .topRatedMovies: "home.row.subtitle.topRatedMovies"
+        case .topRatedShows: "home.row.subtitle.topRatedShows"
+        case .allMovies: "home.row.subtitle.allMovies"
+        case .allSeries: "home.row.subtitle.allSeries"
+        case .libraryLatest: "home.row.subtitle.libraryLatest"
+        }
+    }
+
     var systemImage: String {
         switch self {
         case .continueWatching: "play.circle"

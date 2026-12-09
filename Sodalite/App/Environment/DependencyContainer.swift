@@ -75,6 +75,7 @@ final class DependencyContainer {
     /// AE#579. The detail page's HDR10+ answer, which no Jellyfin field carries.
     let hdr10PlusProbeStore: HDR10PlusProbeStore
     let authPreferences: AuthPreferences
+    let firstRunOnboarding: FirstRunOnboarding
     let parentalControlsPreferences: ParentalControlsPreferences
     let parentalGate: ParentalGate
     /// Sodalite#81. The on-disk truth of the downloads; empty on tvOS, where nothing downloads.
@@ -110,7 +111,7 @@ final class DependencyContainer {
     var seerrAuthService: SeerrAuthServiceProtocol
     let seerrDiscoverService: SeerrDiscoverServiceProtocol
     let seerrMediaService: SeerrMediaServiceProtocol
-    let seerrRequestService: SeerrRequestServiceProtocol
+    let seerrRequestService: SeerrRequestService
     let seerrServiceConfigService: SeerrServiceConfigServiceProtocol
     let seerrSearchService: SeerrSearchServiceProtocol
 
@@ -189,6 +190,8 @@ final class DependencyContainer {
     /// Moves whenever the live client changes session, so a route pass that started for the
     /// previous one writes nothing (audit SHELL-201).
     var routeGeneration: UInt64 = 0
+    /// Lets presented content drop a previous session even when the profile ID is reused.
+    private(set) var jellyfinCredentialGeneration: UInt64 = 0
     /// The address the Top Shelf mirror was last written with for this session, so a pass that
     /// changes nothing does not rewrite the shared keychain item.
     var mirroredSessionURL: URL?
@@ -228,6 +231,12 @@ final class DependencyContainer {
         self.serverActivation = ServerActivationStore(defaults: defaults)
         self.combinedServers = CombinedServersPreferences(defaults: defaults)
         self.keychainService = keychainService
+        // Classify the install before migrations stamp defaults or iCloud imports a profile.
+        self.firstRunOnboarding = FirstRunOnboarding(
+            defaults: defaults,
+            hasServerHistory: (try? keychainService.loadData(for: KeychainKeys.knownServers)) != nil
+                || (try? keychainService.loadString(for: KeychainKeys.activeServerID)) != nil
+        )
         self.httpClient = httpClient
         // A test double reaches no network, so it has no address to prove (audit NET-201).
         let verifiesServerIdentity = httpClient is HTTPClient
@@ -385,6 +394,9 @@ final class DependencyContainer {
         // Every credential the session holds is named to both log redactors as it arrives, so a line
         // carrying it in an encoding no key matcher knows still loses it (audit DIAG-1).
         jellyfinClient.onAccessTokenSet = { LogSecrets.register($0) }
+        jellyfinClient.onAccessTokenChange = { [weak self] in
+            self?.jellyfinCredentialGeneration &+= 1
+        }
         seerrClient.onSessionCookieSet = { LogSecrets.registerCookie($0) }
         musicPlaybackCoordinator.bindActiveReporter = { [weak self] in self?.boundPlaybackReporter() ?? { nil } }
 

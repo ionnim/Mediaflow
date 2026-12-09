@@ -7,5 +7,6 @@ WITH ranges AS (
     SELECT a,b,max(b) OVER (PARTITION BY viewer ORDER BY a,b
         ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) prev FROM ranges
 )
-SELECT (SELECT count(*) FROM mf_history_page),coalesce(sum(max(0,b-max(a,coalesce(prev,a)))),0)
+SELECT (SELECT count(*) FROM mf_history_page),coalesce(sum(max(0,b-max(a,coalesce(prev,a)))),0),
+       (SELECT sum(reported_ms) FROM mf_history_page),(SELECT count(*) FROM mf_history_page WHERE id>0)
 FROM previous

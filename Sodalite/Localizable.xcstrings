@@ -14116,6 +14116,60 @@
         }
       }
     },
+    "catalog.browse.availability" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Availability" } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Доступность" } }
+      }
+    },
+    "catalog.browse.defaultOrder" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Section order" } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Порядок раздела" } }
+      }
+    },
+    "catalog.browse.inLibrary" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "In library" } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Есть в медиатеке" } }
+      }
+    },
+    "catalog.browse.loadMore" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Load more" } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Загрузить ещё" } }
+      }
+    },
+    "catalog.browse.mediaType" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Media type" } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Тип контента" } }
+      }
+    },
+    "catalog.browse.noMatchesYet" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "No matches in loaded results yet" } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "В загруженных результатах пока нет совпадений" } }
+      }
+    },
+    "catalog.browse.outsideLibrary" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Outside library" } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Нет в медиатеке" } }
+      }
+    },
+    "catalog.browse.searchMore" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Keep searching" } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Искать дальше" } }
+      }
+    },
+    "catalog.browse.unavailable" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Section unavailable" } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Раздел недоступен" } }
+      }
+    },
     "catalog.empty.noRequests" : {
       "comment" : "Empty state, no requests",
       "extractionState" : "manual",
@@ -99481,6 +99535,834 @@
         }
       }
     },
+    "firstRun.appearance.title" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Darstellung und Karten"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Appearance and Cards"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Оформление и карточки"
+          }
+        }
+      }
+    },
+    "firstRun.channels.subtitle" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Erstelle aus Filmen, Folgen oder Favoriten eigene Sender und schau nach Programm."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Turn films, episodes or favorites from your library into channels you can watch on a schedule."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Соберите каналы из фильмов, эпизодов или избранного и смотрите их по программе."
+          }
+        }
+      }
+    },
+    "firstRun.channels.title" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deine eigenen TV-Sender"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your Own TV Channels"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Собственные ТВ-каналы"
+          }
+        }
+      }
+    },
+    "firstRun.next" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Weiter"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Next"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Далее"
+          }
+        }
+      }
+    },
+    "firstRun.playback.audioVideo.title" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ton und Bild"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sound and Picture"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Звук и видео"
+          }
+        }
+      }
+    },
+    "firstRun.playback.title" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ton, Bild und Haptik"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sound, Picture and Haptics"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Звук, видео и вибрация"
+          }
+        }
+      }
+    },
+    "firstRun.preview.lighthouse" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das letzte Licht"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The Last Light"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Последний свет"
+          }
+        }
+      }
+    },
+    "firstRun.preview.mountain" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unter Kiefern"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Into the Pines"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Среди сосен"
+          }
+        }
+      }
+    },
+    "firstRun.preview.onAir" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auf Sendung"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On Air"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "В эфире"
+          }
+        }
+      }
+    },
+    "firstRun.preview.prompt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Etwas Atmosphärisches"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Something atmospheric"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Что-нибудь атмосферное"
+          }
+        }
+      }
+    },
+    "firstRun.preview.reviewer" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alex"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alex"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Алекс"
+          }
+        }
+      }
+    },
+    "firstRun.preview.review" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die letzte Einstellung ging mir lange nicht aus dem Kopf."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "I kept thinking about that final shot."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Последний кадр долго не выходил из головы."
+          }
+        }
+      }
+    },
+    "firstRun.preview.train" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nachtzug"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Night Train"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ночной поезд"
+          }
+        }
+      }
+    },
+    "firstRun.progress %lld %lld" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Schritt %1$lld von %2$lld"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Step %1$lld of %2$lld"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Шаг %1$lld из %2$lld"
+          }
+        }
+      }
+    },
+    "firstRun.recommendations.mac.subtitle" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Entdecke Filme in deinen Jellyfin-Empfehlungen und frage fehlende Titel über einen verbundenen Seerr an."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Find something to watch in your Jellyfin recommendations, and request missing films through a connected Seerr."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Находите фильмы в рекомендациях Jellyfin и запрашивайте недостающие через подключённый Seerr."
+          }
+        }
+      }
+    },
+    "firstRun.recommendations.subtitle" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der KI-Assistent findet Filme aus deiner Mediathek für deine Anfrage und Stimmung. Fehlende Filme kannst du über einen verbundenen Seerr anfragen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The AI assistant picks films from your library for a request or mood. You can request missing films through a connected Seerr."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ИИ-помощник подбирает фильмы из медиатеки по запросу и настроению, а недостающие можно запросить через подключённый Seerr."
+          }
+        }
+      }
+    },
+    "firstRun.recommendations.title" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Was schauen wir?"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "What to Watch"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Что посмотреть"
+          }
+        }
+      }
+    },
+    "firstRun.replay" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Einführung erneut ansehen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Replay First-Time Tour"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Повторить первое знакомство"
+          }
+        }
+      }
+    },
+    "firstRun.reviews.subtitle" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bewerte Filme und lies oder verfasse Rezensionen, wenn dein Server Jellyfin Enhanced unterstützt und den Zugriff erlaubt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rate films and read or write reviews when your server supports Jellyfin Enhanced reviews and grants access."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Оценивайте фильмы, пишите и читайте отзывы, если сервер поддерживает отзывы Jellyfin Enhanced и разрешает доступ."
+          }
+        }
+      }
+    },
+    "firstRun.reviews.title" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bewertungen und Rezensionen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ratings and Reviews"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Оценки и отзывы"
+          }
+        }
+      }
+    },
+    "firstRun.setting.autoSkipIntro.subtitle" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Überspringt den Vorspann, wenn die Folge passende Markierungen hat."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Skip the intro when the episode has intro markers."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Пропускает заставку, если в эпизоде есть метки."
+          }
+        }
+      }
+    },
+    "firstRun.setting.haptics.subtitle" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lässt dich Stöße und andere Ereignisse in unterstützten Videos auf diesem iPhone spüren."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Feel impacts and other events in supported videos on this iPhone."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Передаёт удары и другие события вибрацией в поддерживаемых видео на этом iPhone."
+          }
+        }
+      }
+    },
+    "firstRun.setting.lossless.subtitle" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verwendet verlustfreies FLAC für geeignete Tonspuren. Raumklang erfordert eine Mehrkanal-PCM-Ausgabe."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uses lossless FLAC for compatible tracks. Surround needs a multichannel PCM output."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Включает FLAC без потерь для подходящих дорожек. Для объёмного звука нужен выход с многоканальным PCM."
+          }
+        }
+      }
+    },
+    "firstRun.setting.spoiler.subtitle" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Blendet Details ungesehener Folgen und Filme gemäß deinen Spoiler-Einstellungen aus."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hide details of unwatched episodes and films according to your spoiler settings."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Скрывает детали непросмотренных эпизодов и фильмов по правилам защиты от спойлеров."
+          }
+        }
+      }
+    },
+    "firstRun.setting.systemTheme.subtitle" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Folgt der Systemdarstellung. Beim Ausschalten bleibt das aktuelle helle oder dunkle Design."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Follow the system theme. Turn off to keep the current light or dark appearance."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Следует теме системы. При отключении сохраняется текущая светлая или тёмная тема."
+          }
+        }
+      }
+    },
+    "firstRun.setting.systemTheme" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Systemdarstellung übernehmen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Match System Appearance"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Тема как в системе"
+          }
+        }
+      }
+    },
+    "firstRun.setting.themeSongs.subtitle" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Spielt die Titelmusik auf Film- und Serienseiten ab, wenn der Server sie bereitstellt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Play theme music on film and series pages when the server provides it."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Воспроизводит музыкальную тему на странице фильма или сериала, если она есть на сервере."
+          }
+        }
+      }
+    },
+    "firstRun.setting.upscaling.subtitle" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Schärft kompatible SDR-Videos in SD und 720p auf diesem Gerät."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sharpen compatible SD and 720p SDR video on this device."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Повышает чёткость совместимого SDR-видео в SD и 720p на этом устройстве."
+          }
+        }
+      }
+    },
+    "firstRun.settings.device" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese Einstellungen gelten für dieses Gerät."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "These choices apply to this device."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Этот выбор действует на этом устройстве."
+          }
+        }
+      }
+    },
+    "firstRun.settings.profile" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese Einstellungen werden in deinem Profil gespeichert."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "These choices are saved to your profile."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Этот выбор сохраняется в вашем профиле."
+          }
+        }
+      }
+    },
+    "firstRun.skip" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Überspringen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Skip"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Пропустить"
+          }
+        }
+      }
+    },
+    "firstRun.sound.phone.subtitle" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Spüre Ereignisse in unterstützten Videos auf einem kompatiblen iPhone. Verlustfreier Ton und Höhenkanäle in TrueHD Atmos oder DTS:X hängen von Tonspur und Audioausgabe ab."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Feel events in supported videos on a compatible iPhone. Lossless audio and TrueHD Atmos or DTS:X heights depend on the track and audio output."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Почувствуйте события совместимого видео на поддерживаемом iPhone. Звук без потерь и высотные каналы TrueHD Atmos или DTS:X зависят от дорожки и аудиовыхода."
+          }
+        }
+      }
+    },
+    "firstRun.sound.phone.title" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ton und haptische Effekte"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sound and Haptics"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Звук и тактильные эффекты"
+          }
+        }
+      }
+    },
+    "firstRun.sound.subtitle" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verlustfreier Ton braucht eine passende Tonspur und Audioausgabe. Höhenkanäle aus TrueHD Atmos oder DTS:X brauchen kompatible Lautsprecher."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lossless audio needs a compatible track and output. TrueHD Atmos or DTS:X heights need compatible speakers."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Звук без потерь требует подходящей дорожки и выхода. Для высотных каналов TrueHD Atmos или DTS:X нужна совместимая акустика."
+          }
+        }
+      }
+    },
+    "firstRun.sound.title" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verlustfreier Ton"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lossless Audio"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Звук без потерь"
+          }
+        }
+      }
+    },
+    "firstRun.viewing.title" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wiedergabegewohnheiten"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Viewing Habits"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Привычки просмотра"
+          }
+        }
+      }
+    },
     "home.allMovies" : {
       "comment" : "Section title for all movies",
       "extractionState" : "manual",
@@ -100161,6 +101043,38 @@
         }
       }
     },
+    "home.customize.carousel.randomMovie" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Random Movie"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Случайный фильм"
+          }
+        }
+      }
+    },
+    "home.customize.carousel.recommendations" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recommendations"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Рекомендации"
+          }
+        }
+      }
+    },
     "home.customize.carousel.subtitle" : {
       "localizations" : {
         "en" : {
@@ -100173,6 +101087,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Выберите, что показывать в карусели вверху Главной."
+          }
+        }
+      }
+    },
+    "home.customize.carousel.topUnwatched" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Top Unwatched"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Лучшее непросмотренное"
           }
         }
       }
@@ -106707,7 +107637,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Подбираем вам фильм"
+            "value" : "Подбираем фильм для Вас"
           }
         }
       }
@@ -109099,6 +110029,278 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "重試"
+          }
+        }
+      }
+    },
+    "home.row.subtitle.allMovies" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "All movies in your library."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Все фильмы из вашей медиатеки."
+          }
+        }
+      }
+    },
+    "home.row.subtitle.allSeries" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "All series in your library."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Все сериалы из вашей медиатеки."
+          }
+        }
+      }
+    },
+    "home.row.subtitle.collections" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Related movies and series grouped together."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Фильмы и сериалы, собранные в подборки."
+          }
+        }
+      }
+    },
+    "home.row.subtitle.discoverProviders" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Browse by streaming service or TV network."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Фильмы и сериалы по стримингам и телеканалам."
+          }
+        }
+      }
+    },
+    "home.row.subtitle.favoriteEpisodes" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Episodes you marked as favorites."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Эпизоды, которые вы добавили в избранное."
+          }
+        }
+      }
+    },
+    "home.row.subtitle.favorites" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Movies and series you marked as favorites."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Фильмы и сериалы, которые вы добавили в избранное."
+          }
+        }
+      }
+    },
+    "home.row.subtitle.latestMovies" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Movies recently added to your library."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Фильмы, недавно добавленные в медиатеку."
+          }
+        }
+      }
+    },
+    "home.row.subtitle.latestShows" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Series with recently added episodes."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сериалы, в которых недавно появились новые серии."
+          }
+        }
+      }
+    },
+    "home.row.subtitle.libraryLatest" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recent additions to this library."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Что недавно добавилось в эту библиотеку."
+          }
+        }
+      }
+    },
+    "home.row.subtitle.myMedia" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Browse the libraries on your servers."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Библиотеки, доступные на ваших серверах."
+          }
+        }
+      }
+    },
+    "home.row.subtitle.nextUp" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The next episodes of series you are watching."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Следующие серии сериалов, которые вы смотрите."
+          }
+        }
+      }
+    },
+    "home.row.subtitle.playlists" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saved lists of titles in playback order."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сохранённые списки в порядке воспроизведения."
+          }
+        }
+      }
+    },
+    "home.row.subtitle.recentlyReleasedMovies" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recent releases available in your library."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Недавние кинопремьеры, доступные в медиатеке."
+          }
+        }
+      }
+    },
+    "home.row.subtitle.recentlyReleasedShows" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "New series and seasons available in your library."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Новые сериалы и сезоны, доступные в медиатеке."
+          }
+        }
+      }
+    },
+    "home.row.subtitle.topRatedMovies" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Movies with the highest ratings in your library."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Фильмы с самыми высокими оценками в медиатеке."
+          }
+        }
+      }
+    },
+    "home.row.subtitle.topRatedShows" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Series with the highest ratings in your library."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сериалы с самыми высокими оценками в медиатеке."
+          }
+        }
+      }
+    },
+    "home.row.subtitle.upcoming" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Upcoming episodes of series you follow."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ближайшие серии сериалов, которые вы смотрите."
           }
         }
       }
@@ -144066,7 +145268,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Фильмы и сериалы, включая работы вне медиатеки."
+            "value" : "Фильмы и телешоу, включая работы вне медиатеки."
           }
         }
       }
@@ -144693,7 +145895,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Сериалы в твоей библиотеке"
+            "value" : "Телешоу в твоей библиотеке"
           }
         },
         "sk" : {
@@ -144734,6 +145936,22 @@
         }
       }
     },
+    "person.library.series.short" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Series"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Телешоу"
+          }
+        }
+      }
+    },
     "person.library.series.subtitle" : {
       "localizations" : {
         "en" : {
@@ -144745,7 +145963,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Работы в сериалах, доступные в вашей медиатеке."
+            "value" : "Работы в телешоу, доступные в вашей медиатеке."
           }
         }
       }
@@ -154178,6 +155396,295 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在「%@」上播放"
+          }
+        }
+      }
+    },
+    "player.haptics" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Feel the Sound"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Чувство звука"
+          }
+        }
+      }
+    },
+    "player.haptics.analysisUnavailable" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sound analysis is temporarily unavailable"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Анализ звука временно недоступен"
+          }
+        }
+      }
+    },
+    "player.haptics.audioInterrupted" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vibration paused during an audio interruption"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вибрация приостановлена из-за прерывания звука"
+          }
+        }
+      }
+    },
+    "player.haptics.buffering" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vibration will resume after buffering"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вибрация возобновится после буферизации"
+          }
+        }
+      }
+    },
+    "player.haptics.carPlay" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vibration paused while CarPlay is connected"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вибрация приостановлена при подключении CarPlay"
+          }
+        }
+      }
+    },
+    "player.haptics.externalVideo" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vibration paused while video plays on another screen"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вибрация приостановлена, пока видео идёт на другом экране"
+          }
+        }
+      }
+    },
+    "player.haptics.inactive" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vibration is available while Mediaflow is active"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вибрация доступна, когда Mediaflow открыт на экране"
+          }
+        }
+      }
+    },
+    "player.haptics.lowPower" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vibration paused in Low Power Mode"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вибрация приостановлена в режиме энергосбережения"
+          }
+        }
+      }
+    },
+    "player.haptics.motorUnavailable" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The haptic engine is temporarily unavailable"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Тактильный мотор временно недоступен"
+          }
+        }
+      }
+    },
+    "player.haptics.noAudio" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No audio is available for vibration"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Нет аудиоданных для вибрации"
+          }
+        }
+      }
+    },
+    "player.haptics.paused" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vibration will resume when you play the video"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вибрация возобновится при продолжении просмотра"
+          }
+        }
+      }
+    },
+    "player.haptics.pictureInPicture" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vibration paused in Picture in Picture"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вибрация приостановлена в режиме «Картинка в картинке»"
+          }
+        }
+      }
+    },
+    "player.haptics.preparing" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Waiting for audio"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ожидание звука"
+          }
+        }
+      }
+    },
+    "player.haptics.remoteAudio" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+          "value" : "Vibration during transcoding requires iOS 27 or later"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+          "value" : "Для вибрации при перекодировании нужна iOS 27 или новее"
+          }
+        }
+      }
+    },
+    "player.haptics.seeking" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vibration paused while seeking"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вибрация приостановлена во время перемотки"
+          }
+        }
+      }
+    },
+    "player.haptics.thermal" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vibration paused until your iPhone cools down"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вибрация возобновится, когда iPhone остынет"
+          }
+        }
+      }
+    },
+    "player.haptics.unsupportedHardware" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vibration during playback is unavailable on this iPhone"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вибрация при просмотре недоступна на этом iPhone"
           }
         }
       }
@@ -194258,6 +195765,630 @@
         }
       }
     },
+    "settings.kinopoisk.added" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ratings added"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Добавлено оценок"
+          }
+        }
+      }
+    },
+    "settings.kinopoisk.already" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Already watched"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Уже просмотрено"
+          }
+        }
+      }
+    },
+    "settings.kinopoisk.ambiguous" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ambiguous matches or conflicting scores"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Неоднозначные совпадения или оценки"
+          }
+        }
+      }
+    },
+    "settings.kinopoisk.busy" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "An import is running or the source was requested recently. Try again in two minutes."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Уже идёт перенос или сервер недавно обращался к Кинопоиску. Повторите через две минуты."
+          }
+        }
+      }
+    },
+    "settings.kinopoisk.csvReady" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CSV ready to import"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CSV готов к переносу"
+          }
+        }
+      }
+    },
+    "settings.kinopoisk.denied" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The Jellyfin session has expired or access was denied. Check the active profile."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сессия Jellyfin завершена или доступ запрещён. Проверьте текущий профиль."
+          }
+        }
+      }
+    },
+    "settings.kinopoisk.destination" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jellyfin profile and server"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Профиль и сервер Jellyfin"
+          }
+        }
+      }
+    },
+    "settings.kinopoisk.duplicates" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Repeated source rows"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Повторы в выгрузке"
+          }
+        }
+      }
+    },
+    "settings.kinopoisk.empty" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The export contains no ratings."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "В выгрузке нет оценок."
+          }
+        }
+      }
+    },
+    "settings.kinopoisk.errors" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unresolved errors"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Нерешённых ошибок"
+          }
+        }
+      }
+    },
+    "settings.kinopoisk.fileError" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose a UTF-8 CSV from Kinopoisk Rates Exporter, up to 2 MB, with its original seven columns."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Выберите CSV из Kinopoisk Rates Exporter в UTF-8, до 2 МБ, с семью исходными столбцами."
+          }
+        }
+      }
+    },
+    "settings.kinopoisk.file" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose an exported CSV…"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Выбрать готовый CSV…"
+          }
+        }
+      }
+    },
+    "settings.kinopoisk.finished" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Import complete"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Перенос завершён"
+          }
+        }
+      }
+    },
+    "settings.kinopoisk.hint" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open your Kinopoisk profile. In kinopoisk.ru/user/123456789/ your ID is 123456789. A custom public username cannot be used here."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Откройте свой профиль Кинопоиска. В ссылке kinopoisk.ru/user/123456789/ ваш ID — 123456789. Именной публичный адрес для импорта не подходит."
+          }
+        }
+      }
+    },
+    "settings.kinopoisk.id" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Numeric Kinopoisk ID"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Числовой ID Кинопоиска"
+          }
+        }
+      }
+    },
+    "settings.kinopoisk.invalid" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Invalid rows"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Некорректные строки"
+          }
+        }
+      }
+    },
+    "settings.kinopoisk.kept" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Previous ratings kept"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сохранено прежних оценок"
+          }
+        }
+      }
+    },
+    "settings.kinopoisk.limit" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This export exceeds the import limit. A CSV must be at most 2 MB and 10,000 rows."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Выгрузка превышает лимит переноса. Для CSV допустимы до 2 МБ и 10 000 строк."
+          }
+        }
+      }
+    },
+    "settings.kinopoisk.marked" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "New watched marks"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Новых отметок просмотра"
+          }
+        }
+      }
+    },
+    "settings.kinopoisk.mode" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Import"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Перенести"
+          }
+        }
+      }
+    },
+    "settings.kinopoisk.partial" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Import finished with outstanding errors"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Перенос завершён с ошибками"
+          }
+        }
+      }
+    },
+    "settings.kinopoisk.plugin" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This Jellyfin server needs the Mediaflow plugin with Kinopoisk import support (0.6.1 or later)."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "На этом сервере Jellyfin нужен плагин Mediaflow с поддержкой переноса с Кинопоиска (0.6.1 или новее)."
+          }
+        }
+      }
+    },
+    "settings.kinopoisk.privacy" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mediaflow uses the Kinopoisk ID for this import only. The server discards the ID and the export when it finishes. Only the applied watched marks and ratings remain in your Jellyfin profile."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mediaflow использует ID Кинопоиска только для разового импорта. ID и файл выгрузки не сохраняются после завершения. В вашем профиле Jellyfin останутся только применённые отметки и оценки."
+          }
+        }
+      }
+    },
+    "settings.kinopoisk.progress" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Movies with playback history kept"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Фильмов с сохранённым прогрессом"
+          }
+        }
+      }
+    },
+    "settings.kinopoisk.ratings" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Watched and ratings"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Просмотренное и оценки"
+          }
+        }
+      }
+    },
+    "settings.kinopoisk.scope" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Only rated titles are included. Rated movies are marked as watched. Movies with playback history keep their progress. Series can receive a rating. Episode progress and existing ratings are preserved."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "В выгрузке есть только тайтлы с оценками. Оценённые фильмы будут отмечены как просмотренные. У фильмов с историей воспроизведения сохранится прогресс. Для сериала можно перенести оценку. Просмотренность серий и прежние личные оценки сохранятся."
+          }
+        }
+      }
+    },
+    "settings.kinopoisk.series" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Series with unchanged episodes"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сериалов без изменения эпизодов"
+          }
+        }
+      }
+    },
+    "settings.kinopoisk.skipped" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Skipped source rows"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Пропущено строк выгрузки"
+          }
+        }
+      }
+    },
+    "settings.kinopoisk.subtitle" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Watched titles and personal ratings"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Просмотренные тайтлы и личные оценки"
+          }
+        }
+      }
+    },
+    "settings.kinopoisk.sync" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Synchronize"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Синхронизировать"
+          }
+        }
+      }
+    },
+    "settings.kinopoisk.title" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Import from Kinopoisk"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Перенос данных с Кинопоиска"
+          }
+        }
+      }
+    },
+    "settings.kinopoisk.tvFile" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "To use an exported CSV, open this page on iPhone, iPad or Mac with the same Jellyfin profile."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Для переноса из CSV откройте этот экран на iPhone, iPad или Mac в том же профиле Jellyfin."
+          }
+        }
+      }
+    },
+    "settings.kinopoisk.unavailable" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The server could not read this profile. It may be private, unavailable, blocked by CAPTCHA, or the page format may have changed. You can import an existing CSV on iPhone, iPad or Mac."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сервер не смог прочитать профиль. Он может быть закрыт, недоступен или защищён CAPTCHA. Возможна смена формата страницы. Готовый CSV можно перенести на iPhone, iPad или Mac."
+          }
+        }
+      }
+    },
+    "settings.kinopoisk.uncertain" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The server did not confirm the result. Some changes may already be applied. It is safe to repeat the import."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сервер не подтвердил результат. Часть изменений уже могла примениться. Перенос можно безопасно повторить."
+          }
+        }
+      }
+    },
+    "settings.kinopoisk.unmatched" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Missing from the accessible library"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не найдены в доступной медиатеке"
+          }
+        }
+      }
+    },
+    "settings.kinopoisk.useID" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use profile ID"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Использовать ID профиля"
+          }
+        }
+      }
+    },
+    "settings.kinopoisk.watched" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Watched only"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Только просмотренное"
+          }
+        }
+      }
+    },
+    "settings.kinopoisk.withSkips" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Import finished with skips"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Перенос завершён с пропусками"
+          }
+        }
+      }
+    },
+    "settings.kinopoisk.working" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Processing…"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Обработка…"
+          }
+        }
+      }
+    },
     "settings.licenses.footer" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -208004,6 +210135,91 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "使用 Lanczos 將 1080p 影片放大到顯示器解析度，比系統內建的縮放更清晰。這些影片會使用軟體播放器播放。"
+          }
+        }
+      }
+    },
+    "settings.playback.haptics.strength" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vibration Strength"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Уровень вибрации"
+          }
+        }
+      }
+    },
+    "settings.playback.haptics.strength.medium" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Medium"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Средний"
+          }
+        }
+      }
+    },
+    "settings.playback.haptics.strength.strong" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Strong"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сильный"
+          }
+        }
+      }
+    },
+    "settings.playback.haptics.strength.weak" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Weak"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Слабый"
+          }
+        }
+      }
+    },
+    "settings.playback.haptics.subtitle" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vibrate in sync with sound effects while watching on iPhone"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вибрация в такт звуковым эффектам фильма на iPhone"
           }
         }
       }
@@ -244330,6 +246546,23 @@
         }
       }
     },
+    "stats.activity.quality" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reported video quality"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Записанное качество видео"
+          }
+        }
+      }
+    },
     "stats.activity.weekdays" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -244815,6 +247048,23 @@
         }
       }
     },
+    "stats.dashboard.historyUpgrade" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A newer Mediaflow plugin is needed to show the full playback history in this report."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Чтобы увидеть всю историю просмотров в этом отчёте, обновите плагин Mediaflow."
+          }
+        }
+      }
+    },
     "stats.dashboard.importedDuration" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -245036,6 +247286,40 @@
         }
       }
     },
+    "stats.dashboard.sessionClock" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Activity uses UTC. Session starts are counted on their calendar date."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Активность показана по UTC. Сеанс учитывается в день его начала."
+          }
+        }
+      }
+    },
+    "stats.dashboard.sessionsWithoutDate %lld" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sessions without a date · %lld"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сеансы без даты · %lld"
+          }
+        }
+      }
+    },
     "stats.dashboard.streamTime" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -245219,6 +247503,57 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Запросы на скачивание"
+          }
+        }
+      }
+    },
+    "stats.downloads.historyNote" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Coverage depends on which download requests the clients and server saved. A request can appear without a recorded transfer size or confirmation of completion."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "История зависит от того, какие запросы на скачивание сохранили клиенты и сервер. Размер передачи и её завершение могут быть неизвестны."
+          }
+        }
+      }
+    },
+    "stats.downloads.recordedRequests %lld" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Requests · %lld"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Запросы · %lld"
+          }
+        }
+      }
+    },
+    "stats.downloads.reportedDelivery" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recorded delivery"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Записанный объём передачи"
           }
         }
       }
@@ -245956,6 +248291,40 @@
         }
       }
     },
+    "stats.history.combinedDurationNote" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Viewing time uses saved durations and confirmed intervals. Confirmed intervals for the same viewer are counted once. Saved durations can overlap."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Время просмотра складывается из сохранённых длительностей и подтверждённых интервалов. Пересекающиеся подтверждённые интервалы одного зрителя учитываются один раз. Сохранённые длительности могут перекрываться."
+          }
+        }
+      }
+    },
+    "stats.history.completionReported" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Marked as watched"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Отмечено как просмотренное"
+          }
+        }
+      }
+    },
     "stats.history.content" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -246279,6 +248648,40 @@
         }
       }
     },
+    "stats.history.moreFailed" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Some sessions could not be loaded."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Часть сеансов не удалось загрузить."
+          }
+        }
+      }
+    },
+    "stats.history.pausedTime %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Paused for %@"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Время на паузе · %@"
+          }
+        }
+      }
+    },
     "stats.history.progress" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -246292,6 +248695,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Прогресс"
+          }
+        }
+      }
+    },
+    "stats.history.progressiveTotals" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On this server, the totals are updated as more history is loaded."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "На этом сервере итоги обновляются по мере загрузки истории."
           }
         }
       }
@@ -246496,6 +248916,125 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Зрители в записанных сессиях"
+          }
+        }
+      }
+    },
+    "stats.history.viewingTime" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Viewing time"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Время просмотра"
+          }
+        }
+      }
+    },
+    "stats.leaderboard.accessibleHours %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ hours"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ ч"
+          }
+        }
+      }
+    },
+    "stats.leaderboard.coverage" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The ranking uses recorded durations for content available to this profile. Coverage can vary across the period."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Рейтинг учитывает сохранённое время по контенту, доступному этому профилю. Полнота записей может меняться в течение периода."
+          }
+        }
+      }
+    },
+    "stats.leaderboard.empty" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No recorded viewing time in this period."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "За этот период нет записей о времени просмотра."
+          }
+        }
+      }
+    },
+    "stats.leaderboard.rank %lld" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Place %lld"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld-е место"
+          }
+        }
+      }
+    },
+    "stats.leaderboard.ties" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hours are shown in descending order. Equal viewing times rounded down to whole minutes share a place."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Часы показаны по убыванию. Зрители с одинаковым временем после округления вниз до минуты занимают одно место."
+          }
+        }
+      }
+    },
+    "stats.leaderboard.you" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вы"
           }
         }
       }
@@ -246874,6 +249413,40 @@
         }
       }
     },
+    "stats.library.snapshotHistory" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Library history"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "История библиотеки"
+          }
+        }
+      }
+    },
+    "stats.library.snapshotHistoryNote" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Each point is a saved size for this library. Days without a recorded size have no point. Snapshot coverage and counting rules can vary over time."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Каждая точка показывает сохранённый размер библиотеки. Дни без записанного размера пропущены. Полнота снимков и правила подсчёта могут меняться со временем."
+          }
+        }
+      }
+    },
     "stats.library.type" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -246993,6 +249566,57 @@
         }
       }
     },
+    "stats.live.activeTime" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Confirmed watch time"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Подтверждённое время просмотра"
+          }
+        }
+      }
+    },
+    "stats.live.audio" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Audio"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Аудио"
+          }
+        }
+      }
+    },
+    "stats.live.bitDepth %lld" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld-bit"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld бит"
+          }
+        }
+      }
+    },
     "stats.live.client" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -247010,6 +249634,210 @@
         }
       }
     },
+    "stats.live.clientVersion" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Client version"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Версия клиента"
+          }
+        }
+      }
+    },
+    "stats.live.color" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Color"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Цвет"
+          }
+        }
+      }
+    },
+    "stats.live.commandChanged" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The session changed before the command could be sent."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сеанс изменился до отправки команды."
+          }
+        }
+      }
+    },
+    "stats.live.commandDenied" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jellyfin denied control of this device."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jellyfin отклонил управление этим устройством."
+          }
+        }
+      }
+    },
+    "stats.live.commandFailed" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The command could not be confirmed. Check the session before trying again."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Подтвердить отправку команды не удалось. Проверьте состояние сеанса перед повтором."
+          }
+        }
+      }
+    },
+    "stats.live.commandSent" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jellyfin accepted the command."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jellyfin принял команду."
+          }
+        }
+      }
+    },
+    "stats.live.confirmStop" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stop playback?"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Остановить воспроизведение?"
+          }
+        }
+      }
+    },
+    "stats.live.connection" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Server and device"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сервер и устройство"
+          }
+        }
+      }
+    },
+    "stats.live.container" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Container"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Контейнер"
+          }
+        }
+      }
+    },
+    "stats.live.controls" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remote controls"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Удалённое управление"
+          }
+        }
+      }
+    },
+    "stats.live.controlsLimited" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Available controls depend on the target client and Jellyfin permissions."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Доступные команды зависят от клиента и прав в Jellyfin."
+          }
+        }
+      }
+    },
+    "stats.live.controlsNeedServer" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remote controls require a compatible Mediaflow server plugin and access to this title."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Для управления нужен совместимый серверный плагин Mediaflow и доступ к этому контенту."
+          }
+        }
+      }
+    },
     "stats.live.device" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -247023,6 +249851,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Устройство"
+          }
+        }
+      }
+    },
+    "stats.live.deviceType" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Device type"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Тип устройства"
+          }
+        }
+      }
+    },
+    "stats.live.dynamicRange" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dynamic range"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Динамический диапазон"
           }
         }
       }
@@ -247078,6 +249940,23 @@
         }
       }
     },
+    "stats.live.location" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Location"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Местоположение"
+          }
+        }
+      }
+    },
     "stats.live.map" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -247129,6 +250008,74 @@
         }
       }
     },
+    "stats.live.mediaDuration" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Media duration"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Длительность медиа"
+          }
+        }
+      }
+    },
+    "stats.live.mediaPosition" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Playback position"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Позиция воспроизведения"
+          }
+        }
+      }
+    },
+    "stats.live.message" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Send a message"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Отправить сообщение"
+          }
+        }
+      }
+    },
+    "stats.live.messagePlaceholder" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Message for this device"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Текст для этого устройства"
+          }
+        }
+      }
+    },
     "stats.live.noProgress" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -247142,6 +250089,74 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Позиция или длительность не передана"
+          }
+        }
+      }
+    },
+    "stats.live.observedSince" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Observed since"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Наблюдается с"
+          }
+        }
+      }
+    },
+    "stats.live.openSession" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Opens details for this session"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Открывает детали сеанса"
+          }
+        }
+      }
+    },
+    "stats.live.outputTrack" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stream"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Поток"
+          }
+        }
+      }
+    },
+    "stats.live.pause" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pause"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Пауза"
           }
         }
       }
@@ -247163,6 +250178,23 @@
         }
       }
     },
+    "stats.live.playback" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Playback"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Воспроизведение"
+          }
+        }
+      }
+    },
     "stats.live.playing" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -247180,6 +250212,23 @@
         }
       }
     },
+    "stats.live.profile" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Profile"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Профиль"
+          }
+        }
+      }
+    },
     "stats.live.refreshInterval" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -247193,6 +250242,142 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Обновление каждые 15 секунд"
+          }
+        }
+      }
+    },
+    "stats.live.resume" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Resume"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Продолжить"
+          }
+        }
+      }
+    },
+    "stats.live.sampleRate" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sample rate"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Частота дискретизации"
+          }
+        }
+      }
+    },
+    "stats.live.send" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Send"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Отправить"
+          }
+        }
+      }
+    },
+    "stats.live.server" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Server"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сервер"
+          }
+        }
+      }
+    },
+    "stats.live.sessionDenied" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Access to this session was denied"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Доступ к сеансу закрыт"
+          }
+        }
+      }
+    },
+    "stats.live.sessionDetails" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Session details"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Детали сеанса"
+          }
+        }
+      }
+    },
+    "stats.live.sessionEnded" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This playback session has ended"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Этот сеанс просмотра завершён"
+          }
+        }
+      }
+    },
+    "stats.live.sessionStale" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not refresh the session"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удалось обновить сеанс"
           }
         }
       }
@@ -247231,6 +250416,23 @@
         }
       }
     },
+    "stats.live.sourceTrack" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Source"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Источник"
+          }
+        }
+      }
+    },
     "stats.live.stale" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -247244,6 +250446,57 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Не удалось обновить снимок"
+          }
+        }
+      }
+    },
+    "stats.live.startedAt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Started"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Начало"
+          }
+        }
+      }
+    },
+    "stats.live.stop" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stop"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Остановить"
+          }
+        }
+      }
+    },
+    "stats.live.stopNote" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The selected device will receive a request to stop playback."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Выбранному устройству будет отправлена команда остановки просмотра."
           }
         }
       }
@@ -247265,6 +250518,23 @@
         }
       }
     },
+    "stats.live.streamDetails" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stream details"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Детали потока"
+          }
+        }
+      }
+    },
     "stats.live.streams" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -247282,6 +250552,57 @@
         }
       }
     },
+    "stats.live.subtitles" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Subtitles"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Субтитры"
+          }
+        }
+      }
+    },
+    "stats.live.subtitlesOff" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Off"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Выключены"
+          }
+        }
+      }
+    },
+    "stats.live.trackLanguage" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Language"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Язык"
+          }
+        }
+      }
+    },
     "stats.live.updated %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -247295,6 +250616,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Обновлено: %@"
+          }
+        }
+      }
+    },
+    "stats.live.video" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Video"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Видео"
           }
         }
       }
@@ -248231,6 +251569,1113 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Jellyfin не передаёт объём ваших сетевых данных. Для измеренного трафика или явно обозначенной оценки по битрейту нужен серверный источник."
+          }
+        }
+      }
+    },
+    "stats.recap.calendarYear" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Calendar year · UTC"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Календарный год · UTC"
+          }
+        }
+      }
+    },
+    "stats.recap.coverage.noWindow" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Collector coverage is unknown."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Покрытие сбора неизвестно."
+          }
+        }
+      }
+    },
+    "stats.recap.coverage.playbackGaps" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Playback reports have gaps."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "В отчётах о воспроизведении есть пропуски."
+          }
+        }
+      }
+    },
+    "stats.recap.coverage.share %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Collector coverage %@"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Покрытие сбора %@"
+          }
+        }
+      }
+    },
+    "stats.recap.coverage.window %@ %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Collection window %1$@ – %2$@"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Период сбора с %1$@ по %2$@"
+          }
+        }
+      }
+    },
+    "stats.recap.cutoff %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "As of %@ · UTC"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "На %@ · UTC"
+          }
+        }
+      }
+    },
+    "stats.recap.demo" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Demo"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Демо-версия"
+          }
+        }
+      }
+    },
+    "stats.recap.demo.genre.adventure" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Adventure"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Приключения"
+          }
+        }
+      }
+    },
+    "stats.recap.demo.genre.drama" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Drama"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Драма"
+          }
+        }
+      }
+    },
+    "stats.recap.demo.genre.scifi" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Science fiction"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Фантастика"
+          }
+        }
+      }
+    },
+    "stats.recap.demo.movie" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quiet Orbit"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Тихая орбита"
+          }
+        }
+      }
+    },
+    "stats.recap.demo.series" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "After the Polar Night"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "После полярной ночи"
+          }
+        }
+      }
+    },
+    "stats.recap.denied.message" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Check that your session and viewing permissions are still active."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Проверьте вход и права просмотра для этого профиля."
+          }
+        }
+      }
+    },
+    "stats.recap.denied.title" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Access unavailable"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Доступ закрыт"
+          }
+        }
+      }
+    },
+    "stats.recap.done" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Back to Statistics"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "В статистику"
+          }
+        }
+      }
+    },
+    "stats.recap.earlierYears" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Earlier years"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Более ранние годы"
+          }
+        }
+      }
+    },
+    "stats.recap.empty.noHistory" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "There is no recorded history for this year."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "За этот год история наблюдений недоступна."
+          }
+        }
+      }
+    },
+    "stats.recap.empty.partial" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No confirmed views in the recorded period. Coverage for this year is incomplete."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "За период наблюдения просмотров не подтверждено. История за год неполная."
+          }
+        }
+      }
+    },
+    "stats.recap.empty.title" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your viewing history"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ваша история просмотров"
+          }
+        }
+      }
+    },
+    "stats.recap.empty.unconfirmed" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "There are playback reports, but too little confirmed activity to make a story."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Есть отчёты о воспроизведении, но подтверждённых данных пока мало для итогов."
+          }
+        }
+      }
+    },
+    "stats.recap.empty.zero" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "There were no recorded views in the covered period."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "За покрытый период зарегистрировано 0 просмотров."
+          }
+        }
+      }
+    },
+    "stats.recap.failed.message" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Check the connection to Jellyfin and try again."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Проверьте подключение к Jellyfin и повторите попытку."
+          }
+        }
+      }
+    },
+    "stats.recap.failed.title" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn’t load your year"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удалось загрузить итоги"
+          }
+        }
+      }
+    },
+    "stats.recap.finale.caption" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Based on recorded playback from your profile."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "По зарегистрированным просмотрам вашего профиля."
+          }
+        }
+      }
+    },
+    "stats.recap.finale.completed" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Confirmed completions"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Подтверждённые досмотры"
+          }
+        }
+      }
+    },
+    "stats.recap.finale.days" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Active days"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Активные дни"
+          }
+        }
+      }
+    },
+    "stats.recap.finale.time" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Confirmed watch time"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Подтверждённое время"
+          }
+        }
+      }
+    },
+    "stats.recap.finale.title" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your year in numbers"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ваш год в цифрах"
+          }
+        }
+      }
+    },
+    "stats.recap.finale.withRequests" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Based on playback records and requests retained in your Seerr account."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "По записям просмотра и заявкам, сохранённым в вашем профиле Seerr."
+          }
+        }
+      }
+    },
+    "stats.recap.genres.caption" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "By distinct films and series with confirmed viewing."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "По числу разных фильмов и сериалов с подтверждённым просмотром."
+          }
+        }
+      }
+    },
+    "stats.recap.genres.title" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your favorite genres"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Любимые жанры"
+          }
+        }
+      }
+    },
+    "stats.recap.loading" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Loading your year…"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Загружаем итоги…"
+          }
+        }
+      }
+    },
+    "stats.recap.marathon.caption" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Consecutive completed episodes of one season, with breaks of up to 30 minutes."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Соседние эпизоды одного сезона с подтверждённым досмотром и паузами до 30 минут."
+          }
+        }
+      }
+    },
+    "stats.recap.marathon.episodes %lld" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld episode in a row"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld episodes in a row"
+                }
+              }
+            }
+          }
+        },
+        "ru" : {
+          "variations" : {
+            "plural" : {
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld эпизода подряд"
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld эпизодов подряд"
+                }
+              },
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld эпизод подряд"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld эпизодов подряд"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "stats.recap.marathon.title" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "One more episode"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ещё одну серию"
+          }
+        }
+      }
+    },
+    "stats.recap.next" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Next"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Далее"
+          }
+        }
+      }
+    },
+    "stats.recap.progress %lld %lld" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Slide %1$lld of %2$lld"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Слайд %1$lld из %2$lld"
+          }
+        }
+      }
+    },
+    "stats.recap.requests" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seerr requests"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Заявки в Seerr"
+          }
+        }
+      }
+    },
+    "stats.recap.rewatch.caption" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Separate viewings with at least 90% observed."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Отдельные просмотры с подтверждённым покрытием от 90%."
+          }
+        }
+      }
+    },
+    "stats.recap.rewatch.completions %lld" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld confirmed completion"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld confirmed completions"
+                }
+              }
+            }
+          }
+        },
+        "ru" : {
+          "variations" : {
+            "plural" : {
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld подтверждённых досмотра"
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld подтверждённых досмотров"
+                }
+              },
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld подтверждённый досмотр"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld подтверждённых досмотров"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "stats.recap.rewatch.title" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A film worth a rewatch"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Фильм, к которому возвращались"
+          }
+        }
+      }
+    },
+    "stats.recap.rhythm.caption" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Among completed months with at least 95% collector coverage and no substantial playback gaps."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Среди завершившихся месяцев с покрытием от 95% и без существенных пропусков воспроизведения."
+          }
+        }
+      }
+    },
+    "stats.recap.rhythm.title" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your busiest month"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Месяц с самым активным просмотром"
+          }
+        }
+      }
+    },
+    "stats.recap.selectYear %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose year, current selection %@"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Выбрать год, сейчас выбран %@"
+          }
+        }
+      }
+    },
+    "stats.recap.time.combinedNote" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Viewing time includes confirmed intervals and saved session durations. Saved durations can overlap."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Время просмотра включает подтверждённые интервалы и сохранённые длительности сеансов. Сохранённые длительности могут перекрываться."
+          }
+        }
+      }
+    },
+    "stats.recap.time.episodes %lld" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld episode"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld episodes"
+                }
+              }
+            }
+          }
+        },
+        "ru" : {
+          "variations" : {
+            "plural" : {
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld эпизода"
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld эпизодов"
+                }
+              },
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld эпизод"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld эпизодов"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "stats.recap.time.missingDuration" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Some sessions have no known duration."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Длительность некоторых сеансов неизвестна."
+          }
+        }
+      }
+    },
+    "stats.recap.time.movies %lld" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld film"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld films"
+                }
+              }
+            }
+          }
+        },
+        "ru" : {
+          "variations" : {
+            "plural" : {
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld фильма"
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld фильмов"
+                }
+              },
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld фильм"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld фильмов"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "stats.recap.time.sessions %lld" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recorded sessions · %lld"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Записанные сеансы · %lld"
+          }
+        }
+      }
+    },
+    "stats.recap.time.title" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Time spent watching"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Время за просмотром"
+          }
+        }
+      }
+    },
+    "stats.recap.time.underSecond" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Less than a second"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Меньше секунды"
+          }
+        }
+      }
+    },
+    "stats.recap.title" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Year in Review"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Итоги года"
+          }
+        }
+      }
+    },
+    "stats.recap.tracearr.caption" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sum of recorded session durations. Simultaneous streams may overlap."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сумма сохранённых длительностей сеансов. Одновременные просмотры могут пересекаться."
+          }
+        }
+      }
+    },
+    "stats.recap.tracearr.coverage %lld %lld" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Duration known for %1$lld of %2$lld sessions."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Длительность известна для %1$lld из %2$lld сеансов."
+          }
+        }
+      }
+    },
+    "stats.recap.tracearr.missingTime" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The archived sessions have no recorded duration."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "В архиве сохранены сеансы без длительности."
+          }
+        }
+      }
+    },
+    "stats.recap.tracearr.reportedTime" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reported time"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Время по данным Tracearr"
+          }
+        }
+      }
+    },
+    "stats.recap.tracearr.sessions" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Archived sessions"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сеансы в архиве"
+          }
+        }
+      }
+    },
+    "stats.recap.tracearr.title" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tracearr archive"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Архив Tracearr"
+          }
+        }
+      }
+    },
+    "stats.recap.unavailable.message" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The server needs a Mediaflow plugin that supports Year in Review."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "На сервере нужен плагин Mediaflow с поддержкой «Итогов года»."
+          }
+        }
+      }
+    },
+    "stats.recap.unavailable.title" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Year in Review is unavailable"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Итоги года недоступны"
           }
         }
       }
@@ -249645,6 +254090,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Трафик по пользователям"
+          }
+        }
+      }
+    },
+    "stats.traffic.combinedEstimate" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Estimated traffic"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Оценка трафика"
+          }
+        }
+      }
+    },
+    "stats.traffic.combinedNote" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Traffic estimates use available bitrates and playback time. When only a session total is available, it is assigned to its UTC start date."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Трафик оценивается по известному битрейту и времени воспроизведения. Если сохранён только итог сеанса, он относится к дате начала по UTC."
           }
         }
       }

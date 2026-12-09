@@ -9,8 +9,9 @@ enum SeerrEndpoint: APIEndpoint {
     case authLogout
 
     case discoverTrending(page: Int)
-    case discoverMovies(page: Int)
-    case discoverTV(page: Int)
+    case discoverSorted(source: SeerrCatalogSource, sort: LibrarySort, page: Int)
+    case discoverMovies(page: Int, primaryReleaseDateGte: String? = nil)
+    case discoverTV(page: Int, firstAirDateGte: String? = nil)
     case discoverUpcomingMovies(page: Int, language: String? = nil)
     case discoverUpcomingTV(page: Int)
     case discoverHiddenGems(page: Int)
@@ -46,7 +47,7 @@ enum SeerrEndpoint: APIEndpoint {
     case discoverTVByWatchProvider(providerID: Int, region: String, page: Int)
 
     case createRequest(body: SeerrCreateRequestBody)
-    case myRequests(userID: Int, take: Int, skip: Int, sort: SeerrRequestSort)
+    case myRequests(userID: Int, take: Int, skip: Int, sort: SeerrRequestSort, fresh: Bool = false)
 
     /// GET /api/v1/request, all users' requests; needs MANAGE_REQUESTS or ADMIN.
     case allRequests(filter: SeerrRequestFilter, take: Int, skip: Int)
@@ -78,6 +79,7 @@ enum SeerrEndpoint: APIEndpoint {
         case .authMe: "/api/v1/auth/me"
         case .authLogout: "/api/v1/auth/logout"
         case .discoverTrending: "/api/v1/discover/trending"
+        case .discoverSorted(let source, _, _): source.path
         case .discoverMovies, .discoverHiddenGems: "/api/v1/discover/movies"
         case .discoverTV, .discoverAudienceFavoritesTV: "/api/v1/discover/tv"
         case .discoverUpcomingMovies: "/api/v1/discover/movies/upcoming"
@@ -136,11 +138,18 @@ enum SeerrEndpoint: APIEndpoint {
     var queryItems: [URLQueryItem]? {
         switch self {
         case .discoverTrending(let page),
-             .discoverMovies(let page),
-             .discoverTV(let page),
              .discoverUpcomingTV(let page),
              .discoverWatchlist(let page):
             return [URLQueryItem(name: "page", value: String(page))]
+
+        case .discoverSorted(let source, let sort, let page):
+            return source.queryItems(page: page, sort: sort)
+
+        case .discoverMovies(let page, let date):
+            return discoverPage(page, date: date, dateKey: "primaryReleaseDateGte")
+
+        case .discoverTV(let page, let date):
+            return discoverPage(page, date: date, dateKey: "firstAirDateGte")
 
         case .discoverUpcomingMovies(let page, let language):
             var items = [URLQueryItem(name: "page", value: String(page))]
@@ -150,13 +159,8 @@ enum SeerrEndpoint: APIEndpoint {
             return items
 
         case .discoverHiddenGems(let page):
-            return [
-                URLQueryItem(name: "page", value: String(page)),
-                URLQueryItem(name: "sortBy", value: "vote_average.desc"),
-                URLQueryItem(name: "voteAverageGte", value: "7.2"),
-                URLQueryItem(name: "voteCountGte", value: "100"),
-                URLQueryItem(name: "voteCountLte", value: "1000")
-            ]
+            return SeerrCatalogSource(type: .movie, scope: .hiddenGems)
+                .queryItems(page: page, sort: LibrarySort(key: .rating, descending: true))
 
         case .discoverAudienceFavoritesTV(let page):
             return [
@@ -187,7 +191,7 @@ enum SeerrEndpoint: APIEndpoint {
                 URLQueryItem(name: "page", value: String(page)),
             ]
 
-        case .myRequests(let userID, let take, let skip, let sort):
+        case .myRequests(let userID, let take, let skip, let sort, _):
             return [
                 URLQueryItem(name: "take", value: String(take)),
                 URLQueryItem(name: "skip", value: String(skip)),
@@ -220,6 +224,12 @@ enum SeerrEndpoint: APIEndpoint {
         }
     }
 
+    private func discoverPage(_ page: Int, date: String?, dateKey: String) -> [URLQueryItem] {
+        var items = [URLQueryItem(name: "page", value: String(page))]
+        if let date { items.append(URLQueryItem(name: dateKey, value: date)) }
+        return items
+    }
+
     var body: (any Encodable & Sendable)? {
         switch self {
         case .authJellyfin(let body): body
@@ -241,7 +251,40 @@ enum SeerrEndpoint: APIEndpoint {
     var bypassesResponseCache: Bool {
         switch self {
         case .publicSettings: true
+        case .myRequests(_, _, _, _, let fresh): fresh
         default: false
         }
+    }
+}
+
+struct SeerrCatalogSource: Sendable {
+    enum Scope: Sendable {
+        case all, upcoming, hiddenGems, genre(Int), studio(Int), network(Int), provider(Int, String)
+    }
+
+    let type: SeerrMediaType
+    var scope: Scope = .all
+
+    var path: String { type == .movie ? "/api/v1/discover/movies" : "/api/v1/discover/tv" }
+
+    static var premiereFloor: String {
+        Date.now.formatted(Date.ISO8601FormatStyle(timeZone: .current).year().month().day())
+    }
+
+    func queryItems(page: Int, sort: LibrarySort) -> [URLQueryItem] {
+        let premiere = type == .movie ? "primary_release_date" : "first_air_date"
+        let key = sort.key == .releaseDate ? premiere : "vote_average"
+        let direction = sort.descending ? "desc" : "asc"
+        let parameters: [(String, String)] = switch scope {
+        case .all: []
+        case .upcoming: [(type == .movie ? "primaryReleaseDateGte" : "firstAirDateGte", Self.premiereFloor)]
+        case .hiddenGems: [("voteAverageGte", "7.2"), ("voteCountGte", "100"), ("voteCountLte", "1000")]
+        case .genre(let id): [("genre", String(id))]
+        case .studio(let id): [("studio", String(id))]
+        case .network(let id): [("network", String(id))]
+        case .provider(let id, let region): [("watchProviders", String(id)), ("watchRegion", region)]
+        }
+        return ([("page", String(page)), ("sortBy", "\(key).\(direction)")] + parameters)
+            .map { URLQueryItem(name: $0.0, value: $0.1) }
     }
 }

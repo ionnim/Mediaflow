@@ -32,6 +32,12 @@ $pluginGuid = [guid]'61d43891-8aa9-4225-ba91-a091eace7262'
 $metaPath = Join-Path $PSScriptRoot 'meta.json'
 $dllPath = Join-Path $PSScriptRoot 'Mediaflow.Plugin.dll'
 $meta = Get-Content -LiteralPath $metaPath -Raw | ConvertFrom-Json
+$assemblyPaths = @($dllPath)
+if ($meta.assemblies -contains 'HtmlAgilityPack.dll') {
+    $parserPath = Join-Path $PSScriptRoot 'HtmlAgilityPack.dll'
+    if (-not (Test-Path -LiteralPath $parserPath -PathType Leaf)) { throw 'The packaged HTML parser is missing.' }
+    $assemblyPaths += $parserPath
+}
 if ([guid]$meta.guid -ne $pluginGuid -or $meta.targetAbi -ne '12.4.0.0' -or
     [version]$meta.version -lt [version]'0.4.2.0' -or -not (Test-Path -LiteralPath $dllPath -PathType Leaf)) {
     throw 'Use the Mediaflow Windows package for Jellyfin 12.4, version 0.4.2.0 or later.'
@@ -77,7 +83,7 @@ function Wait-ForMediaflow([bool]$CheckPlugin) {
             continue
         }
         if ($info.Version -ne '12.4.0') { throw 'The local Jellyfin endpoint is not version 12.4.0.' }
-        if (-not $CheckPlugin) { return }
+        if (-not $CheckPlugin) { return $info }
         try {
             $reply = Invoke-WebRequest -UseBasicParsing -Uri "$baseUrl/Mediaflow/v1/capabilities" -TimeoutSec 3
             if ($reply.StatusCode -eq 401) { return }
@@ -126,7 +132,10 @@ try {
     if (-not $locked) { throw 'A Mediaflow upgrade is already running.' }
     $service = Get-Service -Name 'JellyfinServer'
     if ($service.Status -ne 'Running') { throw 'Start JellyfinServer before running the update.' }
-    Wait-ForMediaflow $false
+    $instance = Wait-ForMediaflow $false
+    $serverId = [guid]$instance.Id
+    if ($serverId -eq [guid]::Empty) { throw 'Jellyfin returned an empty server ID.' }
+    $serverId = $serverId.ToString('N')
     $oldPackages = @(Get-ChildItem -LiteralPath $plugins -Directory | Where-Object {
         if ($_.Name -notlike 'Mediaflow*') { return $false }
         $manifest = Join-Path $_.FullName 'meta.json'
@@ -141,15 +150,15 @@ try {
     if (-not $PluginOnly) {
         if (-not $TracearrCsv) {
             $TracearrCsv = Join-Path $work 'tracearr-history.csv'
-            $export = @('--jellyfin-data', $Data, '--output', $TracearrCsv, '--container', $TracearrContainer)
+            $export = @('--jellyfin-data', $Data, '--server-id', $serverId, '--output', $TracearrCsv, '--container', $TracearrContainer)
             if ($TracearrBackup) { $export += @('--backup', (Resolve-Path -LiteralPath $TracearrBackup).Path) }
             if ($TracearrImage) { $export += @('--image', $TracearrImage) }
             Invoke-PythonTool 'export_tracearr_backup.py' $export
         } else {
             $TracearrCsv = (Resolve-Path -LiteralPath $TracearrCsv).Path
         }
-        $enrich = @('--jellyfin-data', $Data, '--source-csv', $TracearrCsv, '--existing-only')
-        Invoke-PythonTool 'transfer_tracearr.py' $enrich
+        $import = @('--jellyfin-data', $Data, '--server-id', $serverId, '--source-csv', $TracearrCsv)
+        Invoke-PythonTool 'transfer_tracearr.py' $import
     }
 
     $rollback = Join-Path $Backups ('before-mediaflow-' + $meta.version + '-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0,8))
@@ -166,16 +175,19 @@ try {
         (Get-Service -Name 'JellyfinServer').WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
         if (Test-Path -LiteralPath $config -PathType Leaf) { Copy-Item -LiteralPath $config -Destination $savedConfig }
         if ($PluginOnly) {
-            Invoke-PythonTool 'transfer_tracearr.py' @('--jellyfin-data', $Data, '--backup-only', '--backup-dir', $rollback)
+            Invoke-PythonTool 'transfer_tracearr.py' @('--jellyfin-data', $Data, '--server-id', $serverId, '--backup-only', '--backup-dir', $rollback)
         } else {
-            Invoke-PythonTool 'transfer_tracearr.py' ($enrich + @('--apply', '--backup-dir', $rollback))
+            Invoke-PythonTool 'transfer_tracearr.py' ($import + @('--apply', '--backup-dir', $rollback))
         }
         foreach ($old in $oldPackages) { Move-Item -LiteralPath $old.FullName -Destination $savedPlugins }
         [void](New-Item -ItemType Directory -Path $target)
         $placed = $true
-        Copy-Item -LiteralPath $dllPath,$metaPath -Destination $target
-        if ((Get-FileHash -LiteralPath (Join-Path $target 'Mediaflow.Plugin.dll')).Hash -ne (Get-FileHash -LiteralPath $dllPath).Hash) {
-            throw 'The installed Mediaflow DLL does not match the package.'
+        Copy-Item -LiteralPath ($assemblyPaths + $metaPath) -Destination $target
+        foreach ($assembly in $assemblyPaths) {
+            $installed = Join-Path $target ([IO.Path]::GetFileName($assembly))
+            if ((Get-FileHash -LiteralPath $installed).Hash -ne (Get-FileHash -LiteralPath $assembly).Hash) {
+                throw 'An installed DLL does not match the package.'
+            }
         }
         Set-MediaflowConfiguration $config $tempConfig
         $configChanged = $true

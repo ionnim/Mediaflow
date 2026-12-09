@@ -13,18 +13,15 @@ SELECT s.viewer,s.item,s.client,0 imported,
        CASE WHEN s.source='jellyfin.start' AND s.started >= $from THEN s.started END started,
        (SELECT max(e.stamp) FROM mf_events e
         WHERE e.session=s.id AND e.stamp >= $from AND e.stamp < $until) last_activity,
-       m.method,NULL video_decision,NULL reported_ms
+       m.method,NULL video_decision,NULL reported_ms,
+       (SELECT CAST(d.source_height AS TEXT) FROM mf_events e JOIN mf_playback_details d ON d.event=e.id
+        WHERE e.session=s.id AND e.stamp<$until AND d.source_height>0 ORDER BY e.id DESC LIMIT 1) quality
 FROM mf_pa_sessions s JOIN modes m ON m.id=s.id
 UNION ALL
-SELECT h.viewer,h.item,h.client,1,h.started_utc_ms,h.started_utc_ms,
-       CASE WHEN h.source='playbackReporting' THEN
-         CASE WHEN upper(h.method)='DIRECTPLAY' THEN 'DirectPlay'
-              WHEN upper(h.method)='DIRECTSTREAM' THEN 'DirectStream'
-              WHEN upper(h.method) LIKE 'TRANSCODE%' THEN 'Transcode' END
-       END,
-       CASE WHEN h.source='tracearr' THEN nullif(trim(h.method),'') END,
-       CASE WHEN h.duration_ms >= 0 THEN h.duration_ms END
-FROM mf_import_history h JOIN mf_visible v ON h.item=v.item
+SELECT h.viewer,h.item,h.client,1,h.started_utc_ms,h.last_seen_utc_ms,
+       h.method,CASE WHEN h.source='tracearr' THEN nullif(trim(h.video_decision),'') END,
+       CASE WHEN h.duration_ms >= 0 THEN h.duration_ms END,h.quality
+FROM mf_import_playback h JOIN mf_visible v ON h.item=v.item
 WHERE h.origin_server=$origin AND ($personal IS NULL OR h.viewer=$personal)
   AND ((h.started_utc_ms >= $from AND h.started_utc_ms < $until)
        OR ($undated AND h.started_utc_ms IS NULL));

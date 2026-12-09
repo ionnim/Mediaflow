@@ -4,7 +4,6 @@ struct SeerrEpisodeCard: View {
     let episode: SeerrEpisode
     let fallbackArtwork: URL?
     let isFocused: Bool
-    var isAvailable = true
 
     @Environment(\.dependencies) private var dependencies
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -67,7 +66,6 @@ struct SeerrEpisodeCard: View {
             .overlay {
                 AsyncCachedImage(url: url, fallbackURL: fallbackArtwork) { image in
                     image.resizable().scaledToFill()
-                        .saturation(isAvailable ? 1 : 0)
                 } placeholder: {
                     Image(systemName: "tv").font(.title2).foregroundStyle(.secondary)
                 }

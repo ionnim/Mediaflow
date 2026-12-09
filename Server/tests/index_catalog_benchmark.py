@@ -119,10 +119,11 @@ def exercise(args, root):
     make_movies(root, args.count)
     data, config = root / "data", root / "config"
     config.mkdir()
-    version = json.loads(args.plugin.with_name("meta.json").read_text())["version"]
+    metadata = json.loads(args.plugin.with_name("meta.json").read_text())
+    version = metadata["version"]
     target = data / "plugins" / f"Mediaflow_{version}"
     target.mkdir(parents=True)
-    for name in ("Mediaflow.Plugin.dll", "meta.json"):
+    for name in (*metadata["assemblies"], "meta.json"):
         shutil.copyfile(args.plugin.with_name(name), target / name)
     with contextlib.closing(socket.socket()) as sock:
         sock.bind(("127.0.0.1", 0))

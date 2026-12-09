@@ -104,7 +104,6 @@ final class MobilePlayerCoordinator {
         if wasKey { appWindow?.makeKey() }
         appWindow = nil
         PlayerModalPresence.notifyDidChange()
-        NotificationCenter.default.post(name: .mobilePlayerDidClose, object: nil)
     }
 
     func pipWillStart(_ player: PlayerHostController) {
@@ -114,6 +113,7 @@ final class MobilePlayerCoordinator {
         LogTap.shared.note("[MobilePlayer] PiP origin=\(presentation.mode) host=\(player.diagnosticID)")
         player.pipActive = true
         player.viewModel.player.pictureInPictureActive = true
+        player.viewModel.refreshPlaybackHaptics()
     }
 
     func pipDidStart(_ player: PlayerHostController) {
@@ -142,6 +142,7 @@ final class MobilePlayerCoordinator {
         if failed { presentation.failedToStartPiP() } else { presentation.didStopPiP() }
         player.pipActive = false
         player.viewModel.player.pictureInPictureActive = false
+        player.viewModel.refreshPlaybackHaptics()
         player.syncNativeSubtitleRendering()
         if !presentation.isEnded {
             player.rearmMobilePictureInPicture()
@@ -420,8 +421,4 @@ private final class MobilePlayerContainer: UIViewController, UIGestureRecognizer
     }
     override var childForStatusBarHidden: UIViewController? { isMini ? nil : player }
     override var childForHomeIndicatorAutoHidden: UIViewController? { isMini ? nil : player }
-}
-
-extension Notification.Name {
-    static let mobilePlayerDidClose = Notification.Name("mobilePlayerDidClose")
 }

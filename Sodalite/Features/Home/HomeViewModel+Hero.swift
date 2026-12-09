@@ -2,13 +2,14 @@ import Foundation
 
 extension HomeViewModel {
     /// Runs with every Home load, so a changed mode in Customize Home lands with the row reload it
-    /// already triggers. Discover keeps its picks across reloads of the same mode: a reshuffle on
+    /// already triggers. Random selections keep their picks within a session: a reshuffle on
     /// every return to the tab would swap the banner out from under someone about to tap it.
     func reloadHero() {
         let selection = currentHeroSelection
-        recallHero(selection)
-        if selection.mode == .discover, heroLoaded == selection, !heroItems.isEmpty { return }
         heroTask?.cancel()
+        recallHero(selection)
+        if (selection.mode == .discover || selection.mode == .randomMovie),
+           heroLoaded == selection, !heroItems.isEmpty { return }
         guard selection.mode != .off else {
             heroItems = []
             heroLoaded = selection
@@ -51,7 +52,7 @@ extension HomeViewModel {
 
     /// Puts the remembered titles up before any request, the banner's half of `hydrateFeedFromCache`:
     /// this run's own first, else what the last run stored on disk. The disk copy is painted but not
-    /// counted as loaded, so the request still goes out; that is what keeps Discover reshuffling on
+    /// counted as loaded, so the request still goes out; that is what keeps random choices fresh on
     /// every launch, and a changed list then crossfades in rather than the banner popping in late and
     /// pushing the rows down.
     func recallHero(_ selection: HeroSelection? = nil) {
@@ -86,26 +87,17 @@ extension HomeViewModel {
         // Secondaries are raced like every other fan-out, so a dead one cannot hold the banner for
         // the full request timeout (BRW-R202).
         let outcomes = await SourceFanOut.collect(sources, deadline: secondaryDeadline) { source in
-            await Self.heroItems(source: source, query: query, excluded: excluded)
-                .map { $0.stamped(serverID: source.serverID) }
+            await Self.heroGroups(source: source, mode: mode, query: query, excluded: excluded)
+                .map { group in group.map { $0.stamped(serverID: source.serverID) } }
         }
-        let perSource: [[JellyfinItem]] = outcomes.compactMap {
+        let groups: [[[JellyfinItem]]] = outcomes.compactMap {
             if case .value(let items) = $0 { return items }
             return nil
         }
-        guard !Task.isCancelled else { return }
-        let candidates = perSource.joined().filter { !($0.backdropImageTags ?? []).isEmpty }
-        let ordered: [JellyfinItem] = switch mode {
-        // ISO 8601 strings sort chronologically as text.
-        case .recentlyAdded: candidates.sorted { ($0.dateCreated ?? "") > ($1.dateCreated ?? "") }
-        // Each server shuffled its own; shuffling again mixes the servers of a combined Home.
-        case .discover, .favorites: candidates.shuffled()
-        case .off: []
-        }
-        // A reload of a mode already on screen keeps its shuffled picks: Favorites runs this with
-        // every Home load, and each new order sent the banner back to its first page.
-        let keepsPicks = heroLoaded == selection && mode != .recentlyAdded
-        let fresh = keepsPicks
+        guard !Task.isCancelled, selection == currentHeroSelection else { return }
+        let candidates = groups.joined().map { $0.filter { !($0.backdropImageTags ?? []).isEmpty } }
+        let ordered = Self.orderHeroCandidates(candidates, mode: mode)
+        let fresh = heroLoaded == selection && mode == .favorites
             ? Self.keepingPicks(heroItems, from: ordered, limit: Self.heroLimit)
             : Array(ordered.prefix(Self.heroLimit))
         // The same titles again leave the banner alone: a new array of the same pages would only
@@ -118,6 +110,20 @@ extension HomeViewModel {
         Self.heroMemory[heroMemoryKey(selection)] = fresh
         // On the main actor, like the precompute's writes: eight items of JSON.
         FilterCache.shared.setHomeFilterItems(fresh, filterKey: selection.cacheKey, identity: feedIdentity)
+    }
+
+    static func orderHeroCandidates(_ groups: [[JellyfinItem]], mode: HomeHeroMode) -> [JellyfinItem] {
+        switch mode {
+        // ISO 8601 strings sort chronologically as text.
+        case .recentlyAdded: groups.joined().sorted { ($0.dateCreated ?? "") > ($1.dateCreated ?? "") }
+        // Each server shuffled its own; shuffling again mixes the servers of a combined Home.
+        case .discover, .favorites: groups.joined().shuffled()
+        case .recommendations: HomeMerger.recommendations(groups, limit: heroLimit)
+        case .topUnwatched:
+            HomeMerger.merge(groups, type: .topRatedMovies, mergedContinueWatching: false, limit: heroLimit)
+        case .randomMovie: groups.joined().randomElement().map { [$0] } ?? []
+        case .off: []
+        }
     }
 
     /// The titles already shown that are still candidates, in their order and with the fresh data,
@@ -135,30 +141,45 @@ extension HomeViewModel {
 
     /// One server's candidates. When its library list does not arrive, the server contributes
     /// nothing rather than an unscoped answer that would bring the left-out libraries back.
-    nonisolated private static func heroItems(source: HomeSource, query: ItemQuery, excluded: Set<String>) async -> [JellyfinItem] {
+    nonisolated private static func heroGroups(
+        source: HomeSource, mode: HomeHeroMode, query: ItemQuery, excluded: Set<String>
+    ) async -> [[JellyfinItem]] {
         let service = source.libraryService
         let user = source.userID
+
+        @Sendable func fetch(_ query: ItemQuery) async -> [[JellyfinItem]] {
+            if mode == .recommendations {
+                guard let limit = query.limit else { return [] }
+                return (try? await service.getMovieRecommendations(
+                    userID: user, parentID: query.parentID, limit: limit, fields: query.fields
+                )) ?? []
+            }
+            guard let items = try? await service.getItems(userID: user, query: query).items else { return [] }
+            return [items]
+        }
+
         guard excluded.contains(where: { HomeHeroLibraries.key($0, belongsTo: source.serverID) }) else {
-            return (try? await service.getItems(userID: user, query: query))?.items ?? []
+            return await fetch(query)
         }
         guard let libraries = try? await service.getLibraries(userID: user) else { return [] }
         let included = HomeHeroLibraries.included(libraries, serverID: source.serverID, excluded: excluded)
-        return await withTaskGroup(of: [JellyfinItem].self) { group in
+        return await withTaskGroup(of: [[JellyfinItem]].self) { group in
             for library in included {
                 var scoped = query
                 scoped.parentID = library.id
-                group.addTask { (try? await service.getItems(userID: user, query: scoped))?.items ?? [] }
+                group.addTask { await fetch(scoped) }
             }
-            var all: [JellyfinItem] = []
+            var all: [[JellyfinItem]] = []
             for await items in group { all += items }
             return all
         }
     }
 
     static func heroQuery(_ mode: HomeHeroMode, mobile: Bool = false) -> ItemQuery {
+        let moviesOnly = mode == .recommendations || mode == .randomMovie || (mobile && mode == .recentlyAdded)
         var query = ItemQuery(
-            includeItemTypes: mobile && mode == .recentlyAdded ? [.movie] : [.movie, .series],
-            limit: heroLimit * 2,
+            includeItemTypes: moviesOnly ? [.movie] : [.movie, .series],
+            limit: mode == .randomMovie ? 1 : heroLimit * 2,
             fields: JellyfinEndpoint.homeRowFields + ",Overview,Genres,OfficialRating,ProductionYear"
         )
         if mobile { query.fields += ",LocalTrailerCount" }
@@ -176,7 +197,17 @@ extension HomeViewModel {
         case .favorites:
             query.sortBy = "Random"
             query.isFavorite = true
-        case .off:
+        case .topUnwatched:
+            query.sortBy = "CommunityRating"
+            query.sortOrder = "Descending"
+            query.filters = ["IsUnplayed"]
+            query.imageTypes = [.backdrop]
+            query.isVirtualItem = false
+        case .randomMovie:
+            query.sortBy = "Random"
+            query.imageTypes = [.backdrop]
+            query.isVirtualItem = false
+        case .recommendations, .off:
             break
         }
         return query

@@ -557,7 +557,7 @@ struct CatalogDetailView: View {
                     NavigationLink {
                         MobileBrowsePage(title: Text(verbatim: seasonLabel(selected.seasonNumber))) {
                             LazyVStack(spacing: 14) {
-                                ForEach(episodes) { mobileEpisode($0, seasonNumber: selected.seasonNumber) }
+                                ForEach(episodes) { mobileEpisode($0) }
                             }
                             .frame(maxWidth: .infinity)
                         }
@@ -625,12 +625,16 @@ struct CatalogDetailView: View {
                         cardScale: dependencies.appearancePreferences.cardScale
                     ).height + (hSizeClass == .compact ? 58 : 40))
             } else if let episodes, !episodes.isEmpty {
+                #if !os(iOS)
                 let fallbackArtwork = titleCardArtwork
+                #endif
+                #if os(tvOS)
                 let status = seasonStatus(number: n)
+                #endif
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: hSizeClass == .compact ? metrics.itemSpacing : 24) {
                         #if os(iOS)
-                        ForEach(episodes.prefix(MobileBrowse.widePreviewLimit)) { mobileEpisode($0, seasonNumber: n) }
+                        ForEach(episodes.prefix(MobileBrowse.widePreviewLimit)) { mobileEpisode($0) }
                         #else
                         ForEach(episodes) { episode in
                             #if os(tvOS)
@@ -638,8 +642,7 @@ struct CatalogDetailView: View {
                                 selectedEpisode = episode
                             } label: {
                                 SeerrEpisodeCard(episode: episode, fallbackArtwork: fallbackArtwork,
-                                                 isFocused: focusedField == .episode(episode.id),
-                                                 isAvailable: status == .available)
+                                                 isFocused: focusedField == .episode(episode.id))
                             }
                             .buttonStyle(EpisodeCardButtonStyle())
                             .accessibilityIdentifier("catalog.title.episode.\(episode.episodeNumber)")
@@ -651,7 +654,7 @@ struct CatalogDetailView: View {
                             #else
                             FocusableCard(action: { selectedEpisode = episode }, exposesButtonSemantics: true) { focused in
                                 SeerrEpisodeCard(episode: episode, fallbackArtwork: fallbackArtwork,
-                                                 isFocused: focused, isAvailable: status == .available)
+                                                 isFocused: focused)
                             }
                             #endif
                         }
@@ -689,7 +692,7 @@ struct CatalogDetailView: View {
     #endif
 
     #if os(iOS)
-    private func mobileEpisode(_ episode: SeerrEpisode, seasonNumber: Int) -> some View {
+    private func mobileEpisode(_ episode: SeerrEpisode) -> some View {
         let select = { selectedEpisode = episode }
         return MobileEpisodeTile(number: episode.episodeNumber, title: episode.name ?? episodeLabel(episode.episodeNumber),
                                  synopsis: episode.overview,
@@ -697,7 +700,6 @@ struct CatalogDetailView: View {
                                  fallbackURL: titleCardArtwork,
                                  airDate: TechFacts.premiereText(episode.airDate),
                                  runtime: episode.runtime.flatMap(durationLabel),
-                                 artworkSaturation: seasonStatus(number: seasonNumber) == .available ? 1 : 0,
                                  onSelect: select) {
             Button(action: select) { MobileEpisodeMoreIcon() }
                 .buttonStyle(.plain)

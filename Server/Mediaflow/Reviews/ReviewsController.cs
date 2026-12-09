@@ -16,10 +16,11 @@ public sealed record RatingEntry(double Average, int Count, double? Personal);
 [ApiController, Authorize, Route("Mediaflow/v1/reviews")]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 public sealed class ReviewsController(ReviewStore store, ViewerAccess access, ILibraryManager library,
-    IUserManager users) : ControllerBase
+    IUserManager users, EnhancedReviewSync sync) : ControllerBase
 {
     private readonly Dictionary<Guid, JUser?> _authors = new();
-    private readonly ReviewAuthorVisibility _enhancedVisibility = store.EnhancedVisibility;
+    private EnhancedReviewVisibility? _enhancedVisibility;
+    private EnhancedReviewVisibility EnhancedVisibility => _enhancedVisibility ??= sync.VisibilityForRead();
 
     private JUser? Author(Guid id)
     {
@@ -31,13 +32,32 @@ public sealed class ReviewsController(ReviewStore store, ViewerAccess access, IL
     {
         if (viewer.Id == id || ViewerAccess.IsAdmin(viewer)) return true;
         if (!shared || Author(id) is not { } author) return false;
-        var rules = source == ReviewStore.EnhancedSource ? _enhancedVisibility : ReviewAuthorVisibility.Restricted;
+        bool enhanced = source == ReviewStore.EnhancedSource;
+        if (enhanced && !EnhancedVisibility.Shared) return false;
+        var rules = enhanced ? EnhancedVisibility.Authors : ReviewAuthorVisibility.Restricted;
         return (!rules.HideHidden || !author.HasPermission(PermissionKind.IsHidden))
             && (!rules.HideDisabled || !author.HasPermission(PermissionKind.IsDisabled));
     }
 
     private bool VisibleTitle(JUser viewer, Guid id) =>
         access.VisibleIds(viewer, [id]).Contains(id) && library.GetItemById(id) is Movie or Series;
+
+    private IActionResult Snapshot(object data)
+    {
+        Response.OnCompleted(() =>
+        {
+            sync.RequestRefresh();
+            return Task.CompletedTask;
+        });
+        return Ok(data);
+    }
+
+    private IActionResult Mutate(Guid id, Guid author, ReviewInput? input, string? revision)
+    {
+        if (!store.Mutate(id, author, input, revision)) return Conflict();
+        sync.RequestRefresh();
+        return Ok(new { success = true });
+    }
 
     [HttpGet("items/{id:guid}")]
     public IActionResult Item(Guid id, [FromQuery] int limit = 100, [FromQuery] string? cursor = null)
@@ -67,7 +87,7 @@ public sealed class ReviewsController(ReviewStore store, ViewerAccess access, IL
             }
             if (page.Count < 100) break;
         }
-        return Ok(new { reviews, nextCursor });
+        return Snapshot(new { reviews, nextCursor });
     }
 
     [HttpGet("ratings")]
@@ -88,7 +108,7 @@ public sealed class ReviewsController(ReviewStore store, ViewerAccess access, IL
         }
         foreach (var (id, total) in totals)
             ratings[id.ToString("N")] = new(total.Sum / total.Count, total.Count, total.Own);
-        return Ok(new { ratings, source = "serverReviews", scale = 5 });
+        return Snapshot(new { ratings, source = "serverReviews", scale = 5 });
     }
 
     [HttpPut("items/{id:guid}"), RequestSizeLimit(24576)]
@@ -101,7 +121,7 @@ public sealed class ReviewsController(ReviewStore store, ViewerAccess access, IL
             (input.Rating == null && string.IsNullOrWhiteSpace(input.Content)) ||
             (input.Rating is double stars && (!(stars >= 0.5 && stars <= 5) || stars * 2 != Math.Truncate(stars * 2))))
             return BadRequest();
-        return store.Mutate(id, viewer.Id, input, input.ExpectedRevision) ? Ok(new { success = true }) : Conflict();
+        return Mutate(id, viewer.Id, input, input.ExpectedRevision);
     }
 
     [HttpDelete("items/{id:guid}")]
@@ -110,7 +130,7 @@ public sealed class ReviewsController(ReviewStore store, ViewerAccess access, IL
         var viewer = access.Current(User);
         if (viewer == null) return Forbid();
         if (!VisibleTitle(viewer, id)) return NotFound();
-        return store.Mutate(id, viewer.Id, null, expectedRevision) ? Ok(new { success = true }) : Conflict();
+        return Mutate(id, viewer.Id, null, expectedRevision);
     }
 
     [HttpDelete("items/{id:guid}/authors/{author:guid}"), Authorize(Policy = "RequiresElevation")]
@@ -119,7 +139,7 @@ public sealed class ReviewsController(ReviewStore store, ViewerAccess access, IL
         var viewer = access.Current(User);
         if (viewer == null || !ViewerAccess.IsAdmin(viewer)) return Forbid();
         if (!VisibleTitle(viewer, id)) return NotFound();
-        return store.Mutate(id, author, null, expectedRevision) ? Ok(new { success = true }) : Conflict();
+        return Mutate(id, author, null, expectedRevision);
     }
 
     [HttpGet("activity")]
@@ -147,7 +167,8 @@ public sealed class ReviewsController(ReviewStore store, ViewerAccess access, IL
             {
                 ms = row.UpdatedMs;
                 ordinal = row.Ordinal;
-                if (!visible.Contains(row.ItemId) || !VisibleAuthor(viewer, row.AuthorId, row.Shared, row.Source)) continue;
+                if (!visible.Contains(row.ItemId) || (!personal && row.Source == ReviewStore.EnhancedSource && !EnhancedVisibility.InFeed)
+                    || !VisibleAuthor(viewer, row.AuthorId, row.Shared, row.Source)) continue;
                 var item = library.GetItemById(row.ItemId);
                 if (item is not (Movie or Series)) continue;
                 var id = row.ItemId.ToString("N");
@@ -172,7 +193,7 @@ public sealed class ReviewsController(ReviewStore store, ViewerAccess access, IL
             }
             if (page.Count < 100) break;
         }
-        return Ok(new { items, nextCursor });
+        return Snapshot(new { items, nextCursor });
     }
 
     private static bool ParseCursor(string? cursor, out long ms, out long ordinal)

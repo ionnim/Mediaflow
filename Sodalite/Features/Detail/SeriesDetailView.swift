@@ -9,6 +9,7 @@ struct SeriesDetailView: View {
     private var session: ServerSession { .forDetail(serverSessionOverride, dependencies) }
     private var sessionUserID: String? { session.detailUserID(appState: appState) }
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.locale) private var locale
     @Environment(\.horizontalSizeClass) private var hSizeClass
     @Environment(\.verticalSizeClass) private var vSizeClass
     @State private var popAfterSheetDismiss = false
@@ -882,13 +883,16 @@ struct SeriesDetailView: View {
     // MARK: - Action Buttons
 
     private func primaryActionButton(vm: DetailViewModel) -> some View {
-        GlassActionButton(
-            title: playTitle(vm: vm),
+        let target = playTarget(vm: vm)
+        let position = target.map { vm.effectiveState(of: $0).positionTicks }
+        return GlassActionButton(
+            title: playTitle(for: target, vm: vm),
             systemImage: "play.fill",
             isProminent: true,
-            subtitle: playButtonSubtitle(vm: vm),
+            subtitle: playButtonSizingSubtitle(for: target, vm: vm),
             usesNeutralFill: true,
             artworkGlass: .play,
+            replacementLabel: PlayActionState.buttonLabel(for: target, positionTicks: position, locale: locale),
             action: {
                 let ep = playTarget(vm: vm)
                 if let ep {
@@ -1230,7 +1234,8 @@ struct SeriesDetailView: View {
         return detail
     }
 
-    /// Single source of truth for which episode the play button acts on (playTitle/subtitle/progress + action all read this). Order: tapped selectedEpisode, currentEpisodeID match, getNextUp (lands before the full list), first loaded episode.
+    /// The episode both described and started by the play button. A selected episode takes priority
+    /// over the current episode, the Next Up result, and the first episode in the list.
     private func playTarget(vm: DetailViewModel) -> JellyfinItem? {
         if let selectedEpisode { return selectedEpisode }
         if let id = vm.currentEpisodeID,
@@ -1241,11 +1246,9 @@ struct SeriesDetailView: View {
         return vm.episodes.first
     }
 
-    /// Sodalite#146: the label is the state, and on a fresh target it also names the episode, which
-    /// is the one thing the show hero has to say before the press. A special with no index numbers
-    /// has no shorthand to name, and then the plain label stands.
-    private func playTitle(vm: DetailViewModel) -> LocalizedStringKey {
-        guard let target = playTarget(vm: vm) else { return "detail.play" }
+    /// VoiceOver announces the action for the current episode's watch state.
+    private func playTitle(for target: JellyfinItem?, vm: DetailViewModel) -> LocalizedStringKey {
+        guard let target else { return "detail.play" }
         switch playState(for: target, vm: vm) {
         case .resume: return "detail.resume"
         case .again: return "detail.playAgain"
@@ -1255,11 +1258,9 @@ struct SeriesDetailView: View {
         }
     }
 
-    /// Play-button subtitle: "S1, E5 · 42 min" when resuming, "S1, E5" on a re-watch, and nothing at
-    /// all when fresh, because the title already named the episode. Time LEFT rather than the
-    /// position reached, the same thing the bar above it and every card in the app say.
-    private func playButtonSubtitle(vm: DetailViewModel) -> String? {
-        guard let target = playTarget(vm: vm) else { return nil }
+    /// Preserves the space previously occupied by the inline episode and remaining time.
+    private func playButtonSizingSubtitle(for target: JellyfinItem?, vm: DetailViewModel) -> String? {
+        guard let target else { return nil }
         guard playState(for: target, vm: vm) != .fresh || episodeShorthand(for: target).isEmpty else { return nil }
 
         var parts: [String] = []

@@ -1,9 +1,14 @@
-"""Upgrade a disposable Jellyfin with historical reviews and Tracearr traffic."""
+"""Exercise event-driven review updates and upgrades on a disposable Jellyfin."""
 
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import csv
 import json
 from pathlib import Path
+import re
+import sqlite3
 import sys
+import time
 import uuid
 import xml.etree.ElementTree as ET
 from urllib.parse import urlencode
@@ -54,44 +59,43 @@ def run(client, admin, viewer, movies, series, data, server, allow, restart, upg
         call("PUT", BASE + "/items/" + item_id, viewer,
              {"rating": rating, "content": content, "expectedRevision": revision})
 
-    def delete_review(item_id):
-        review, = item(item_id)
-        call("DELETE", BASE + "/items/" + item_id + "?expectedRevision=" + review["revision"], viewer)
+    def delete_review(item_id, revision=None):
+        if revision is None:
+            review, = item(item_id)
+            revision = review["revision"]
+        call("DELETE", BASE + "/items/" + item_id + "?expectedRevision=" + revision, viewer)
 
-    def run_sync(expect="Completed"):
-        tasks = "/ScheduledTasks"
-        task = lambda: next(t for t in call("GET", tasks, admin) if t.get("Key") == "MediaflowEnhancedReviewsV1")
-        def idle():
-            value = task()
-            return value if value["State"] == "Idle" else None
-        ready = wait(idle, timeout=15)
-        assert {t["Type"] for t in ready["Triggers"]} >= {"IntervalTrigger", "StartupTrigger"}
-        previous = (ready.get("LastExecutionResult") or {}).get("EndTimeUtc")
-        call("POST", f"{tasks}/Running/{ready['Id']}", viewer, expected=403)
-        call("POST", f"{tasks}/Running/{ready['Id']}", admin, expected=204)
+    def stored(item_id, author=author_viewer):
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as connection:
+            if not connection.execute("SELECT 1 FROM sqlite_master WHERE name='mf_reviews'").fetchone():
+                return None
+            return connection.execute("SELECT content,rating,revision,shared,source FROM mf_reviews "
+                                      "WHERE item_id=? AND author_id=?", (item_id, author)).fetchone()
 
-        def ended():
-            finished = task()
-            result = finished.get("LastExecutionResult") or {}
-            return result.get("Status") if finished["State"] == "Idle" and result.get("EndTimeUtc") != previous else None
-
-        assert wait(ended, timeout=15) == expect
+    def set_fixture_source(kind, tmdb, title, rating):
+        content = json.loads(source.read_text())
+        key, record = row(author_viewer, kind, tmdb, title, rating)
+        content["Reviews"][key] = record
+        temporary = source.with_suffix(".tmp")
+        temporary.write_text(json.dumps(content))
+        temporary.replace(source)
 
     def set_source(kind, tmdb, title, rating):
         if enhanced:
             call("POST", f"/JellyfinEnhanced/reviews/{kind}/{tmdb}", viewer, {"content": title, "rating": rating})
         else:
-            content = json.loads(source.read_text())
-            key, record = row(author_viewer, kind, tmdb, title, rating)
-            content["Reviews"][key] = record
-            source.write_text(json.dumps(content))
+            set_fixture_source(kind, tmdb, title, rating)
 
-    save_policy(True, hide_hidden=False)
     old = dict([row(author_viewer, "movie", "1000", "", 3.5),
                 row(author_admin, "tv", "2000", "  Старый отзыв\n  ", None),
                 row(author_viewer, "movie", "1004", "Deleted locally before upgrading", 4)])
     if upgrading:
         # Existing rows were imported by the old offline tool. Moderation must survive the upgrade.
+        previous_task = next((t for t in call("GET", "/ScheduledTasks", admin)
+                              if t.get("Key") == "MediaflowEnhancedReviewsV1"), None)
+        if previous_task:
+            triggers = [{"Type": "StartupTrigger"}, {"Type": "IntervalTrigger", "IntervalTicks": 3_000_000_000}]
+            call("POST", f"/ScheduledTasks/{previous_task['Id']}/Triggers", admin, triggers, expected=204)
         assert item(movies[0]) == []
         initial = data / "reviews-before.json"
         initial.write_text(json.dumps({"Reviews": old}))
@@ -105,7 +109,6 @@ def run(client, admin, viewer, movies, series, data, server, allow, restart, upg
         old.pop(f"{author_viewer}:movie:1004")
     never_imported = row(author_admin, "movie", "1002", "Present only in Enhanced before upgrade", 4)
     missing = row(author_admin, "movie", "999999999", "Unavailable fixture", 4)
-    source.write_text(json.dumps({"Reviews": {**old, **dict([never_imported, missing])}}))
 
     history = data / "tracearr-old.csv"
     projection = "source_server_id record_id user_id item_id started_at stopped_at duration_ms client method".split()
@@ -119,9 +122,33 @@ def run(client, admin, viewer, movies, series, data, server, allow, restart, upg
     def offline():
         assert migrate("tracearr", history, database, origin, existing_only=True) == (0, 1, 1)
         assert migrate("tracearr", history, database, origin, existing_only=True) == (0, 1, 0)
+        save_policy(True, hide_hidden=False)
+        source.write_text(json.dumps({"Reviews": {**old, **dict([never_imported, missing])}}))
 
     restart(offline)
-    wait(lambda: item(movies[2]), timeout=20)  # Startup trigger, without an administrative request.
+    assert not any(t.get("Key") == "MediaflowEnhancedReviewsV1" for t in call("GET", "/ScheduledTasks", admin))
+    call("GET", BASE + "/items/" + movies[2], expected=401)
+    call("GET", BASE + "/ratings?ids=invalid", viewer, expected=400)
+    call("PUT", BASE + "/items/" + movies[2], viewer, {"rating": 0}, expected=400)
+    call("DELETE", BASE + "/items/" + movies[2] + "?expectedRevision=unrelated", viewer, expected=409)
+    time.sleep(0.5)
+    assert stored(movies[2], author_admin) is None, "Startup or a rejected request imported Enhanced reviews"
+
+    # Hold the only SQLite writer slot. A synchronous reconcile would wait for the busy timeout,
+    # while WAL readers can still return their current response. Wait for the worker using SQLite
+    # afterwards so a second HTTP request cannot hide a missing trigger on the first read.
+    with closing(sqlite3.connect(database)) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        started = time.monotonic()
+        assert item(movies[2]) == []
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            assert list(pool.map(item, [movies[2]] * 8)) == [[]] * 8
+        elapsed = time.monotonic() - started
+        assert elapsed < 4, "Review reads waited for the SQLite writer"
+        connection.rollback()
+    print(f"Reviews: cold read and 8 concurrent reads returned the cached snapshot in {elapsed * 1000:.0f} ms total with SQLite writer held.", flush=True)
+    wait(lambda: stored(movies[2], author_admin), timeout=20)
+    assert item(movies[2])[0]["content"] == "Present only in Enhanced before upgrade"
     original, = item(movies[0])
     assert original["rating"] == 3.5 and original["content"] == "" and original["source"] == "jellyfinEnhanced"
     old_series, = item(series)
@@ -154,17 +181,35 @@ def run(client, admin, viewer, movies, series, data, server, allow, restart, upg
     call("GET", BASE + "/items/" + movies[2], viewer, expected=404)
     assert movies[2] not in call("GET", scope, viewer)["ratings"]
     allow(["movies", "shows"])
-    save_policy(True)
-    run_sync()
+    with closing(sqlite3.connect(database)) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        save_policy(True)
+        assert item(movies[2]) == [], "A newly restricted author leaked from the previous snapshot"
+        assert item(movies[2], admin)[0]["content"] == "Present only in Enhanced before upgrade"
+        connection.rollback()
     author_visibility(False)
     call("POST", f"/Users/{author_admin}/Policy", admin, {**admin_policy, "IsHidden": False}, 204)
 
-    # Import new Enhanced data, acknowledge upstream edits, and preserve writes made in Mediaflow.
+    # Stage a disk change while Jellyfin is stopped. The native write should commit its own
+    # review immediately and ask for Enhanced reconciliation without a read from Mediaflow.
+    restart(lambda: set_fixture_source("movie", "1005", "Discovered after native save", 3))
+    assert stored(movies[5]) is None
     store_review(movies[1], 5, "Created in Mediaflow")
+    assert stored(movies[1])[:2] == ("Created in Mediaflow", 5)
+    wait(lambda: stored(movies[5]), timeout=20)
+
+    # Actual writes through the running Enhanced API should wake Mediaflow without a review GET.
+    # Raw file changes in the synthetic fixture need an explicit request.
     set_source("movie", "1001", "Conflicting Enhanced review", 1)
     set_source("movie", "1000", "Edited in Enhanced", 4.5)
     set_source("tv", "2000", "New review from Enhanced", 4)
-    run_sync()
+    if not enhanced:
+        time.sleep(0.5)
+        assert stored(series) is None, "A raw source edit triggered unsolicited reconciliation"
+        scores = call("GET", BASE + "/ratings?" + urlencode({"ids": series}), viewer)["ratings"]
+        assert scores[series] is None
+    wait(lambda: (stored(series) or (None,))[0] == "New review from Enhanced"
+                 and (stored(movies[0]) or (None,))[0] == "Edited in Enhanced", timeout=20)
     imported, = item(movies[0])
     assert imported["rating"] == 4.5 and imported["content"] == "Edited in Enhanced" and imported["createdAt"] == STAMP
     native, = item(movies[1])
@@ -173,14 +218,21 @@ def run(client, admin, viewer, movies, series, data, server, allow, restart, upg
     assert batch[series] == {"count": 1, "average": 4, "personal": 4}
     assert {movies[0], movies[1], series} <= {record["item"]["id"] for record in call("GET", BASE + "/activity", viewer)["items"]}
     assert {movies[0], movies[1], series} <= {record["id"] for record in call("GET", BASE + "/personal", viewer)["items"]}
-    run_sync()
     assert item(movies[0]) == [imported]
 
     store_review(movies[0], 5, "My edit in Mediaflow", imported["revision"])
     set_source("movie", "1000", "Later Enhanced edit", 2.5)
-    run_sync()
-    assert item(movies[0])[0]["content"] == "My edit in Mediaflow"
-    delete_review(movies[0])
+    set_source("movie", "1005", "Edited in Enhanced after native save", 3.5)
+    if not enhanced:
+        call("GET", BASE + "/personal", viewer)
+    wait(lambda: (stored(movies[5]) or (None,))[0] == "Edited in Enhanced after native save", timeout=20)
+    assert stored(movies[0])[:2] == ("My edit in Mediaflow", 5)
+    revision = stored(movies[0])[2]
+    restart(lambda: set_fixture_source("movie", "1006", "Discovered after native delete", 3))
+    assert stored(movies[6]) is None
+    delete_review(movies[0], revision)
+    assert stored(movies[0]) is None
+    wait(lambda: stored(movies[6]), timeout=20)
 
     if enhanced:
         call("DELETE", "/JellyfinEnhanced/reviews/tv/2000", viewer)
@@ -188,21 +240,34 @@ def run(client, admin, viewer, movies, series, data, server, allow, restart, upg
         edited = json.loads(source.read_text())
         del edited["Reviews"][f"{author_viewer}:tv:2000"]
         source.write_text(json.dumps(edited))
-    run_sync()
+        call("GET", BASE + "/activity", viewer)
+    wait(lambda: stored(series) is None, timeout=20)
     assert item(movies[0]) == [] and item(series) == [old_series]
+    failure = re.compile(rb'Enhanced review snapshot \("?Json(?:Reader)?Exception')
+    def failed_json_reads():
+        return sum(len(failure.findall(log.read_bytes())) for log in (data.parent / "logs").glob("*.log"))
+    failures = failed_json_reads()
     original_bytes = source.read_bytes()
     source.write_bytes(b'{"Reviews":')
-    run_sync("Failed")
+    assert item(series) == [old_series]
+    wait(lambda: failed_json_reads() > failures, timeout=20)
+    assert stored(series, author_admin) is not None
     assert item(series) == [old_series]
     source.write_bytes(original_bytes)
-    save_policy(False)
-    run_sync()
+    with closing(sqlite3.connect(database)) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        save_policy(False)
+        assert item(series) == [], "A previously shared Enhanced review leaked after sharing was removed"
+        assert item(series, admin)[0]["content"] == old_series["content"]
+        activity = {record["item"]["id"] for record in call("GET", BASE + "/activity", viewer)["items"]}
+        assert series not in activity
+        connection.rollback()
+    wait(lambda: (stored(series, author_admin) or (None,) * 4)[3] == 0, timeout=20)
     assert item(series) == [] and item(series, admin)[0]["content"] == old_series["content"]
 
     allow(["shows"])
     call("GET", BASE + "/items/" + movies[1], viewer, expected=404)
     allow(["movies", "shows"])
     restart()
-    run_sync()
     assert item(movies[0]) == [] and item(movies[4]) == [] and item(movies[1]) == [native]
-    print("Reviews: startup backfill, Enhanced create/edit/delete, native writes, author visibility, library access, invalid snapshots and restart verified.", flush=True)
+    print("Reviews: no schedule, immediate first read, request and mutation triggers, author visibility, library access, invalid snapshots and restart verified.", flush=True)

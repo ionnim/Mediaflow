@@ -21,9 +21,8 @@ struct UpcomingRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            (verbatimTitle.map { Text(verbatim: $0) } ?? Text(HomeRowType.upcoming.localizedTitle))
-                .font(.title3)
-                .fontWeight(.semibold)
+            MediaRowHeading(title: verbatimTitle.map { Text(verbatim: $0) } ?? Text(HomeRowType.upcoming.localizedTitle),
+                            subtitle: HomeRowType.upcoming.subtitle)
                 .padding(.leading, leadingInset)
                 .padding(.trailing, metrics.rowInset)
 

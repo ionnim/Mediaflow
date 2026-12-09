@@ -39,6 +39,7 @@ struct AppRouter: View {
 
     /// Drives the WhatsNew fullScreenCover after the splash on a release-boundary launch; dismiss callback stamps the version seen.
     @State private var showWhatsNew = false
+    @State private var didCheckWhatsNew = false
 
     /// Last requestContentReload this view answered. `.task(id:)` re-fires with the same id on every
     /// reappear, and re-running the session refresh on each modal dismissal would be pointless traffic.
@@ -96,6 +97,25 @@ struct AppRouter: View {
         profileCover != nil || dependencies.parentalGate.activeRequest != nil
     }
 
+    private struct FirstRunContext: Equatable {
+        let profile: ProfileKey?
+        let canPresent: Bool
+    }
+
+    private var authenticatedProfile: ProfileKey? {
+        appState.isAuthenticated ? appState.profileKey : nil
+    }
+
+    private var launchPresentationAvailable: Bool {
+        !isShowingSplash && !profileLocked && appState.pendingInvitation == nil && !appState.isLocalNetworkDenied
+    }
+
+    private var firstRunContext: FirstRunContext {
+        FirstRunContext(profile: authenticatedProfile, canPresent: launchPresentationAvailable)
+    }
+
+    private var firstRun: FirstRunOnboarding { dependencies.firstRunOnboarding }
+
     /// Refresh the pending-approval count and, on iOS, keep the app-icon badge + notifications in sync.
     private func refreshPending() async {
         await AsyncSemaphore.Lane.$requestContext.withValue(.background) {
@@ -131,12 +151,7 @@ struct AppRouter: View {
         ZStack {
             Group {
                 if appState.isAuthenticated {
-                    #if os(iOS)
-                    TabRootView(isPresentingAppCover: appState.isLoading || appState.isResolvingDeepLink
-                                || showWhatsNew || profileCover != nil || deepLinkPresentation != nil || nowPlaying.isPresented)
-                    #else
-                    TabRootView()
-                    #endif
+                    authenticatedRoot
                 } else {
                     Group {
                         if let server = launchPickerServer {
@@ -173,7 +188,7 @@ struct AppRouter: View {
             }
 
             // Masks the stale detail view (~1-2s) between deep-link player dismiss and the new fullScreenCover sliding in.
-            if appState.isResolvingDeepLink {
+            if appState.isResolvingDeepLink && !firstRun.defersNavigation {
                 pageBackground
                     .ignoresSafeArea()
                     .transition(.opacity)
@@ -211,7 +226,7 @@ struct AppRouter: View {
                 dependencies.pendingRequestsMonitor.reset()
             }
         }
-        .myRequestsPresentation(profileLocked: profileLocked)
+        .myRequestsPresentation(profileLocked: profileLocked || firstRun.defersNavigation)
         #if os(iOS) || os(tvOS)
         .onChange(of: dependencies.watchlistRequestAccount, initial: true) { _, account in
             refreshWatchlistRequests(for: account)
@@ -286,10 +301,12 @@ struct AppRouter: View {
             }
             await refreshSessionAfterOutage()
         }
-        .task(id: appState.pendingDeepLinkItemID) {
+        .task(id: firstRun.defersNavigation ? nil : appState.pendingDeepLinkItemID) {
+            guard !firstRun.defersNavigation else { return }
             await resolvePendingDeepLink()
         }
-        .task(id: appState.requestContinueWatching) {
+        .task(id: appState.requestContinueWatching && !firstRun.defersNavigation) {
+            guard !firstRun.defersNavigation else { return }
             await resolveContinueWatchingRequest()
         }
         // A switch to a server this device holds no resumable session for (Sodalite#74). Nothing was
@@ -431,7 +448,7 @@ struct AppRouter: View {
         .onChange(of: appState.requestProfilePicker) { _, requested in
             guard requested else { return }
             appState.requestProfilePicker = false
-            guard profileCover == nil, deepLinkPresentation == nil, !showWhatsNew,
+            guard profileCover == nil, deepLinkPresentation == nil, !showWhatsNew, !firstRun.defersNavigation,
                   let server = appState.activeServer else { return }
             #if !os(tvOS)
             guard !nowPlaying.isPresented else { return }
@@ -439,14 +456,51 @@ struct AppRouter: View {
             profileCover = ProfileCoverRequest(server: server, context: .chooser)
         }
         .onChange(of: isShowingSplash) { _, isShowingSplash in
-            // Splash finished: fire What's-New on a release-boundary crossing. isAuthenticated lets the prefs layer tell a fresh install (don't pester) from a pre-Changelog upgrade (0.3.2 and earlier never wrote lastSeenVersion).
             guard !isShowingSplash else { return }
             LogTap.shared.note("[launch] splash dismissed")
+        }
+        .onChange(of: firstRunContext, initial: true) { _, context in
+            firstRun.update(profile: context.profile, canPresent: context.canPresent)
+        }
+        .onChange(of: launchPresentationAvailable, initial: true) { _, available in
+            guard available, !didCheckWhatsNew else { return }
+            didCheckWhatsNew = true
+            if firstRun.defersNavigation {
+                ChangelogPreferences.markCurrentSeen()
+                return
+            }
             if ChangelogPreferences.shouldShowOnLaunch(isExistingUser: appState.isAuthenticated) {
                 showWhatsNew = true
             } else {
                 ChangelogPreferences.bootstrapIfNeeded()
             }
+        }
+    }
+
+    @ViewBuilder
+    private var authenticatedRoot: some View {
+        if let profile = authenticatedProfile, firstRun.presentedProfile == profile {
+            let settings = dependencies.profileSettings.settings(for: profile)
+            FirstRunOnboardingView(settings: settings) { draft in
+                let ref = ProfileRef(serverID: profile.serverID, userID: profile.userID)
+                guard launchPresentationAvailable, dependencies.isActiveProfile(ref) else { return }
+                firstRun.finish(for: profile, activeProfile: authenticatedProfile) {
+                    draft?.apply(to: settings) { dependencies.themeSongPlayer.evaluate() }
+                }
+            }
+            .id(profile)
+            .disabled(!launchPresentationAvailable)
+            .accessibilityHidden(!launchPresentationAvailable)
+        } else if firstRun.awaitsFirstProfile {
+            // Hold the root while the splash, profile picker or PIN still owns the screen.
+            pageBackground.ignoresSafeArea()
+        } else {
+            #if os(iOS)
+            TabRootView(isPresentingAppCover: appState.isLoading || appState.isResolvingDeepLink
+                        || showWhatsNew || profileCover != nil || deepLinkPresentation != nil || nowPlaying.isPresented)
+            #else
+            TabRootView()
+            #endif
         }
     }
 

@@ -134,10 +134,10 @@ struct MediaCard: View {
         // up on one row and not the rest.
         .contentShape(RoundedRectangle(cornerRadius: presentation.cornerRadius(for: style)))
         .overlay(alignment: .bottomLeading) {
-            if showsContentLogo { contentLogo }
-        }
-        .overlay(alignment: .bottom) {
-            progressOverlay
+            VStack(alignment: .leading, spacing: 0) {
+                if showsContentLogo { MediaCardLogo(item: item, artworkSize: cardSize) }
+                progressOverlay.fixedSize(horizontal: false, vertical: true)
+            }
         }
         .overlay(alignment: .topLeading) {
             // Music cards are excluded: an album has no picture to describe (Sodalite#79).
@@ -160,25 +160,6 @@ struct MediaCard: View {
                 isFocused: isFocused
             )
         )
-    }
-
-    @ViewBuilder
-    private var contentLogo: some View {
-        if dependencies.appearancePreferences.showContentLogos, let tag = item.imageTags?.logo,
-           let url = dependencies.jellyfinImageService.imageURL(
-               itemID: item.id, serverID: item.serverID, imageType: .logo, tag: tag,
-               maxWidth: ImageWidth.wideCard
-           ) {
-            AsyncCachedImage(url: url, trimsTransparentMargin: true, sizedContent: { image, _ in
-                image.resizable().scaledToFit()
-                    .frame(width: cardWidth * 0.52, height: cardHeight * 0.38, alignment: .bottomLeading)
-                    .shadow(color: .black.opacity(0.85), radius: 5, y: 1)
-                    .shadow(color: .white.opacity(0.20), radius: 3)
-            }, placeholder: { EmptyView() })
-            .padding(max(4, min(14, cardHeight * 0.06)))
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-        }
     }
 
     private var itemInfo: some View {
@@ -260,6 +241,28 @@ struct MediaCard: View {
         case .video: "play.rectangle"
         case .folder: "folder"
         default: "photo"
+        }
+    }
+}
+
+struct MediaCardLogo: View {
+    let item: JellyfinItem
+    let artworkSize: CGSize
+
+    @Environment(\.dependencies) private var dependencies
+
+    var body: some View {
+        if dependencies.appearancePreferences.showContentLogos,
+           let url = dependencies.jellyfinImageService.contentLogoURL(for: item) {
+            AsyncCachedImage(url: url, trimsTransparentMargin: true, sizedContent: { image, _ in
+                image.resizable().scaledToFit()
+                    .frame(width: artworkSize.width * 0.52, height: artworkSize.height * 0.38, alignment: .bottomLeading)
+                    .shadow(color: .black.opacity(0.85), radius: 5, y: 1)
+                    .shadow(color: .white.opacity(0.20), radius: 3)
+            }, placeholder: { EmptyView() })
+            .padding(max(4, min(14, artworkSize.height * 0.06)))
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
         }
     }
 }

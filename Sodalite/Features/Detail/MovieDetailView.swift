@@ -12,6 +12,7 @@ struct MovieDetailView: View {
     private var session: ServerSession { .forDetail(serverSessionOverride, dependencies) }
     private var sessionUserID: String? { session.detailUserID(appState: appState) }
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.locale) private var locale
     @Environment(\.horizontalSizeClass) private var hSizeClass
     @Environment(\.verticalSizeClass) private var vSizeClass
     @State private var viewModel: DetailViewModel?
@@ -35,11 +36,9 @@ struct MovieDetailView: View {
     /// Audio and subtitles picked for Play (Sodalite#250), read against the version Play starts.
     @State private var trackPick = TrackPickSelection()
     @State private var trackChoice: TrackPickerChoice?
-    /// The film just played to its end unrated; the prompt goes up once the player has closed.
+    /// The completed movie waiting for the playback surface to close.
     @State private var ratingPromptAfterPlayer: RatingPrompt?
-    #if os(iOS) || os(tvOS)
     @State private var reviewPromptAfterPlayback: RatingPrompt?
-    #endif
     #if !os(iOS)
     @State private var ratingPrompt: RatingPrompt?
     #endif
@@ -161,7 +160,8 @@ struct MovieDetailView: View {
                     preferredMediaSourceID: versionSelection.preferredSourceID(for: viewModel?.item ?? item),
                     launchTrackPick: launchTrackPick,
                     localDownload: streamFromServer ? nil : dependencies.downloadStore.completedItem((viewModel?.item ?? item).id),
-                    downloadStore: dependencies.downloadStore
+                    downloadStore: dependencies.downloadStore,
+                    onFinishedMovie: ratingAfterPlayback(for: userID)
                 )
                 .allowsHitTesting(false)
             }
@@ -243,29 +243,17 @@ struct MovieDetailView: View {
             }
         }
         .onChange(of: showPlayer) { _, isPlaying in
-            if !isPlaying {
-                deferOnMain(by: 0.1) {
-                    playButtonFocused = true
-                }
+            if isPlaying {
+                ratingPromptAfterPlayer = nil
+            } else {
+                deferOnMain(by: 0.1) { playButtonFocused = true }
                 presentRatingAfterPlayback()
             }
         }
-        // Sodalite#48: a film played to its end, not stopped early, is the moment to ask.
-        .onReceive(NotificationCenter.default.publisher(for: .playbackDidReachEnd)) { note in
-            guard let itemID = note.userInfo?[PlaybackEndKey.itemID] as? String,
-                  let vm = viewModel, itemID == vm.item.id, vm.item.type == .movie,
-                  dependencies.playbackPreferences.askForRatingAfterMovie else { return }
-            #if !os(iOS)
-            guard vm.rating == nil else { return }
-            #endif
-            ratingPromptAfterPlayer = RatingPrompt(itemID: itemID, title: vm.item.name)
+        .onReceive(NotificationCenter.default.publisher(for: .playerModalPresenceDidChange)) { _ in
+            // UIKit can still be unwinding its presentation chain in viewDidDisappear.
+            Task { @MainActor in presentRatingAfterPlayback() }
         }
-        #if os(iOS)
-        // Mobile launch bindings are consumed at acceptance; a rating follows actual session end.
-        .onReceive(NotificationCenter.default.publisher(for: .mobilePlayerDidClose)) { _ in
-            presentRatingAfterPlayback()
-        }
-        #endif
         // The player continued on the item that replaced this one (a Radarr upgrade rewrote the file, so
         // the library minted a new id). Swap it in, else this screen keeps describing the file that is
         // gone and its Play button keeps launching into the dead id.
@@ -286,7 +274,13 @@ struct MovieDetailView: View {
         }
         // AppRouter bumps this on every deep-link arrival so a TopShelf tap on a different item tears down the active player session and surfaces the new detail sheet cleanly.
         .onChange(of: appState.requestPlayerDismissal) { _, _ in
+            ratingPromptAfterPlayer = nil
+            reviewPromptAfterPlayback = nil
             if showPlayer { showPlayer = false }
+        }
+        .onChange(of: appState.profileKey) { _, _ in
+            ratingPromptAfterPlayer = nil
+            reviewPromptAfterPlayback = nil
         }
         // Play is where a detail page opens, and HOW it gets there is the whole question
         // (Sodalite#146 round 2). It used to be a deferred `@FocusState` write once `isLoading`
@@ -461,7 +455,7 @@ struct MovieDetailView: View {
                 #if os(iOS)
                 DetailReviewsButton(item: vm.item, hasFullDetail: vm.hasFullDetail,
                                     afterPlayback: $reviewPromptAfterPlayback, artworkGlass: .icon)
-                #elseif os(tvOS)
+                #else
                 DetailReviewsButton(item: vm.item, hasFullDetail: vm.hasFullDetail,
                                     afterPlayback: $reviewPromptAfterPlayback, artworkGlass: .icon,
                                     onDismiss: { focusedAction = .review }, legacyRating: vm.rating,
@@ -538,9 +532,7 @@ struct MovieDetailView: View {
                              ), onOpen: { openMoreDetails(vm: vm) })
         }
         .modifier(TitleDetailLocalRating(item: vm.item, session: session))
-        #if os(iOS) || os(tvOS)
         .modifier(TitleDetailReviews(item: vm.hasFullDetail ? vm.item : nil, session: session))
-        #endif
     }
 
     private func containingCollectionsAction(count: Int) -> (() -> Void)? {
@@ -665,13 +657,15 @@ struct MovieDetailView: View {
     // MARK: - Action Buttons
 
     private func primaryActionButton(vm: DetailViewModel) -> some View {
-        GlassActionButton(
-            title: playButtonTitle(vm: vm),
+        let state = vm.effectiveState(of: vm.item)
+        return GlassActionButton(
+            title: playButtonTitle(state: state),
             systemImage: "play.fill",
             isProminent: true,
-            subtitle: resumeRemaining(vm: vm),
+            subtitle: state.positionTicks > 0 ? vm.item.resumeRemainingTicks?.ticksToDurationDisplay : nil,
             usesNeutralFill: true,
             artworkGlass: .play,
+            replacementLabel: PlayActionState.buttonLabel(for: vm.item, positionTicks: state.positionTicks, locale: locale),
             action: {
                 requestPlay(fromBeginning: false)
             }
@@ -794,8 +788,8 @@ struct MovieDetailView: View {
             .focused($focusedAction, equals: .watched)
 
             #if !os(iOS)
-            if showsBasicRating(for: vm.item) {
-                // Movies on tvOS use the dedicated rating action above, including its basic fallback.
+            if vm.item.type != .movie {
+                // Movies have a dedicated Reviews action, including its basic fallback.
                 GlassActionButton(
                     title: vm.rating == nil ? "detail.rate" : "detail.rating",
                     systemImage: vm.rating == nil ? "star" : "star.fill",
@@ -846,50 +840,38 @@ struct MovieDetailView: View {
 
     // MARK: - Helpers
 
-    private func presentRatingAfterPlayback() {
-        guard let prompt = ratingPromptAfterPlayer else { return }
-        ratingPromptAfterPlayer = nil
-        // Give the player dismissal time to uncover the detail before presenting the rating.
-        deferOnMain(by: 0.6) {
-            guard viewModel?.item.id == prompt.itemID else { return }
-            #if os(iOS) || os(tvOS)
-            reviewPromptAfterPlayback = prompt
-            #else
-            ratingPrompt = prompt
-            #endif
+    private func ratingAfterPlayback(for userID: String) -> ((JellyfinItem) -> Void)? {
+        guard item.type == .movie else { return nil }
+        let serverID = session.server?.id
+        let dismissal = appState.requestPlayerDismissal
+        return { finished in
+            guard session.server?.id == serverID, sessionUserID == userID,
+                  appState.requestPlayerDismissal == dismissal,
+                  dependencies.playbackPreferences.askForRatingAfterMovie else { return }
+            ratingPromptAfterPlayer = RatingPrompt(itemID: finished.id, title: finished.name)
+            presentRatingAfterPlayback()
         }
     }
 
-    #if !os(iOS)
-    private func showsBasicRating(for item: JellyfinItem) -> Bool {
-        #if os(tvOS)
-        item.type != .movie
-        #else
-        true
-        #endif
+    private func presentRatingAfterPlayback() {
+        guard !showPlayer, !PlayerModalPresence.isPlayerActive,
+              let prompt = ratingPromptAfterPlayer else { return }
+        ratingPromptAfterPlayer = nil
+        guard viewModel?.item.id == prompt.itemID else { return }
+        reviewPromptAfterPlayback = prompt
     }
-    #endif
 
     private func hasProgress(vm: DetailViewModel) -> Bool {
         vm.effectiveState(of: vm.item).positionTicks > 0
     }
 
-    /// Sodalite#146: the label is the state. A finished title used to read "Play", which is true and
-    /// says nothing; naming the replay is what tells the viewer they have seen this without their
-    /// having to find the watched check in the row below.
-    private func playButtonTitle(vm: DetailViewModel) -> LocalizedStringKey {
-        let state = vm.effectiveState(of: vm.item)
+    /// VoiceOver announces the action for the current watch state.
+    private func playButtonTitle(state: DetailViewModel.EffectiveState) -> LocalizedStringKey {
         switch PlayActionState.resolve(positionTicks: state.positionTicks, isPlayed: state.isPlayed) {
         case .fresh: return "detail.play"
         case .resume: return "detail.resume"
         case .again: return "detail.playAgain"
         }
-    }
-
-    /// Remaining runtime shown next to Continue, matching the resume card's label.
-    private func resumeRemaining(vm: DetailViewModel) -> String? {
-        guard vm.effectiveState(of: vm.item).positionTicks > 0 else { return nil }
-        return vm.item.resumeRemainingTicks?.ticksToDurationDisplay
     }
 
     private func episodeSubtitle(vm: DetailViewModel, seriesName: String) -> String {

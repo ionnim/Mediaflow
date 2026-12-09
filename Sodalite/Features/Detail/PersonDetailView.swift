@@ -50,7 +50,7 @@ struct PersonDetailView: View {
         case movies, series
 
         var id: Self { self }
-        var title: LocalizedStringKey { self == .movies ? "search.mobile.movies" : "search.mobile.shows" }
+        var title: LocalizedStringKey { self == .movies ? "search.mobile.movies" : "person.library.series.short" }
         var subtitle: LocalizedStringKey {
             self == .movies ? "person.library.movies.subtitle" : "person.library.series.subtitle"
         }

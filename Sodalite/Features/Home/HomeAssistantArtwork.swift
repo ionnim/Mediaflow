@@ -7,6 +7,42 @@ enum HomeAssistantPalette {
     static let blue = Color(red: 0.23, green: 0.66, blue: 0.87)
 }
 
+struct HomeAssistantLoadingLabel: View {
+    let paused: Bool
+    let buildingIndex: Bool
+    let animates: Bool
+
+    var body: some View {
+        if paused {
+            Text("home.mobile.assistant.background.waiting")
+        } else if buildingIndex {
+            Text("home.mobile.assistant.index.loading")
+        } else if animates {
+            TimelineView(.animation(minimumInterval: 1.0 / 24)) { context in
+                searchTitle.foregroundStyle(shimmer(at: context.date))
+            }
+        } else {
+            searchTitle.foregroundStyle(.white)
+        }
+    }
+
+    private var searchTitle: some View {
+        Text("home.mobile.assistant.loading")
+            .font(.title3.weight(.semibold))
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func shimmer(at date: Date) -> LinearGradient {
+        let period = 3.2
+        let time = date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: period)
+        let center = 0.5 - 0.72 * cos(2 * .pi * time / period)
+        let base = Color.white.opacity(0.78)
+        return LinearGradient(colors: [base, .white, base],
+                              startPoint: UnitPoint(x: center - 0.20, y: 0.5),
+                              endPoint: UnitPoint(x: center + 0.20, y: 0.5))
+    }
+}
+
 struct HomeAssistantArtwork: View {
     var animates: Bool
 

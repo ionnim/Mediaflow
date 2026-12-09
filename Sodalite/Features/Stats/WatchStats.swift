@@ -42,8 +42,9 @@ struct WatchTimeEstimate {
     private(set) var missingRuntimeItems = 0
 
     mutating func add(runtimeTicks: Int64?, playCount: Int?) {
+        guard (playCount ?? 1) > 0 else { return } // A played mark can be imported without any playback.
         guard let ticks = runtimeTicks, ticks > 0 else { missingRuntimeItems += 1; return }
-        let product = (ticks / 10_000_000).multipliedReportingOverflow(by: Int64(max(playCount ?? 1, 1)))
+        let product = (ticks / 10_000_000).multipliedReportingOverflow(by: Int64(playCount ?? 1))
         let sum = seconds.addingReportingOverflow(product.overflow ? .max : product.partialValue)
         seconds = sum.overflow ? .max : sum.partialValue
     }

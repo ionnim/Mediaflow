@@ -172,6 +172,45 @@ final class SeerrRequestService: SeerrRequestServiceProtocol {
         )
     }
 
+    @MainActor
+    func yearRecapRequestCount(
+        userID: Int, from: Date, until: Date, sessionIsCurrent: @escaping @MainActor () -> Bool
+    ) async throws -> Int? {
+        guard userID > 0, from < until else { return nil }
+        let pageSize = 100
+        var seen = Set<Int>()
+        var total: Int?
+        var oldest: Date?
+        var count = 0
+
+        // Pages are ordered by creation time. Bound the work for accounts with a large archive.
+        for _ in 0..<12 {
+            try Task.checkCancellation()
+            guard sessionIsCurrent() else { throw CancellationError() }
+            let page = try await client.request(
+                endpoint: SeerrEndpoint.myRequests(userID: userID, take: pageSize, skip: seen.count, sort: .added, fresh: true),
+                responseType: SeerrRequestsResult.self,
+                sessionIsCurrent: sessionIsCurrent
+            )
+            let currentTotal = page.pageInfo.results
+            guard total == nil || total == currentTotal,
+                  page.results.count <= pageSize, seen.count + page.results.count <= currentTotal else { return nil }
+            total = currentTotal
+
+            // A foreign author, missing date or overlapping page makes a precise count unavailable.
+            for request in page.results {
+                guard request.requestedBy?.id == userID, seen.insert(request.id).inserted,
+                      let date = request.createdAt.flatMap(SeerrDate.parse),
+                      oldest.map({ date <= $0 }) ?? true else { return nil }
+                oldest = date
+                if date >= from && date < until { count += 1 }
+            }
+            if seen.count == currentTotal || oldest.map({ $0 < from }) == true { return count }
+            guard !page.results.isEmpty else { return nil }
+        }
+        return nil
+    }
+
     func allRequests(
         filter: SeerrRequestFilter,
         take: Int = 50,

@@ -1,9 +1,6 @@
 import Foundation
 
-/// What the detail pages' primary action is actually doing, resolved from the item it will start
-/// (Sodalite#146). The label carries the watch state, so the label and the subtitle have to read one
-/// decision: they used to be two functions deriving it separately, and the version that names the
-/// episode in the label would otherwise keep repeating it underneath.
+/// What the detail pages' primary action does for the item it will start (Sodalite#146).
 enum PlayActionState: Equatable {
     /// Never started.
     case fresh
@@ -18,5 +15,26 @@ enum PlayActionState: Equatable {
     static func resolve(positionTicks: Int64?, isPlayed: Bool) -> PlayActionState {
         if (positionTicks ?? 0) > 0 { return .resume }
         return isPlayed ? .again : .fresh
+    }
+
+    static func buttonLabel(for item: JellyfinItem?, positionTicks: Int64? = nil, locale: Locale) -> String {
+        guard let item, item.type != .series else { return "" }
+        let position = max(0, positionTicks ?? item.userData?.playbackPositionTicks ?? 0)
+        let duration = item.runTimeTicks.flatMap { runtime in
+            runtime > position ? compactDuration((runtime - position).ticksToSeconds, locale: locale) : nil
+        }
+        let episode = item.type == .episode
+            ? EpisodeMetadataFormatter.seasonEpisode(season: item.parentIndexNumber,
+                                                     episode: item.indexNumber, compact: true)
+            : ""
+        return [duration, episode].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: EpisodeMetadataFormatter.separator)
+    }
+
+    private static func compactDuration(_ seconds: TimeInterval, locale: Locale) -> String {
+        guard locale.language.languageCode?.identifier == "ru" else { return seconds.durationDisplay(locale: locale) }
+        let totalMinutes = Int64((seconds / 60).rounded(.up))
+        let (hours, minutes) = totalMinutes.quotientAndRemainder(dividingBy: 60)
+        if hours == 0 { return "\(minutes)м" }
+        return minutes == 0 ? "\(hours)ч" : "\(hours)ч \(minutes)м"
     }
 }

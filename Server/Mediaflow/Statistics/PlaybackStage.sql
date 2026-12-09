@@ -4,7 +4,7 @@ CREATE TEMP TABLE mf_pa_sessions AS
   SELECT s.*, coalesce(v.view_id,s.id) view_id, v.series_id,v.season,v.episode,v.episode_end
   FROM mf_sessions s JOIN mf_visible ok ON ok.item=s.item
   LEFT JOIN mf_playback_views v ON v.session=s.id
-  WHERE s.last_seen >= $from AND s.started < $until AND ($personal IS NULL OR s.viewer=$personal)
+  WHERE $from<$until AND s.last_seen >= $from AND s.started < $until AND ($personal IS NULL OR s.viewer=$personal)
     AND (EXISTS (SELECT 1 FROM mf_events e WHERE e.session=s.id AND e.stamp >= $from AND e.stamp < $until)
          OR EXISTS (SELECT 1 FROM mf_intervals i WHERE i.session=s.id AND i.start<$until AND i.finish>$from
                      AND (i.kind='paused' OR (i.kind='active' AND i.position_end IS NOT NULL))));

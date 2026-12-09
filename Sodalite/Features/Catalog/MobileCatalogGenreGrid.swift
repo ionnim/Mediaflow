@@ -6,6 +6,7 @@ struct MobileCatalogGenreGrid: View {
     let posterPaths: (CatalogFilter) async -> [String]
     let onSelect: (CatalogFilter) -> Void
     var onOpenSection: (() -> Void)? = nil
+    var preservesInputOrder = false
 
     @Environment(\.dependencies) private var dependencies
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -36,6 +37,7 @@ struct MobileCatalogGenreGrid: View {
     }
 
     private var orderedGenres: [SeerrGenreSlide] {
+        guard !preservesInputOrder else { return genres }
         let featured = [28, 10759, 35, 18, 27, 878, 10765, 53, 10749, 16, 99, 14]
         return featured.compactMap { id in genres.first { $0.id == id } }
             + genres.filter { !featured.contains($0.id) }

@@ -508,10 +508,26 @@ struct HomeCustomizeView: View {
             if mobileEditMode.isEditing {
                 mobileRowLabel(option)
             } else {
-                Toggle(isOn: Binding(get: { option.isEnabled }, set: { setMobileRow(option.id, isEnabled: $0) })) {
-                    mobileRowLabel(option)
+                let isEnabled = Binding(get: { option.isEnabled }, set: { setMobileRow(option.id, isEnabled: $0) })
+                Button {
+                    isEnabled.wrappedValue = !option.isEnabled
+                } label: {
+                    HStack {
+                        mobileRowLabel(option)
+                        Spacer(minLength: 12)
+                        // The switch's thumb animation can outlive the row when it changes sections.
+                        Toggle(isOn: .constant(option.isEnabled)) { EmptyView() }
+                            .labelsHidden()
+                            .mobileSettingsSwitch()
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                    .contentShape(Rectangle())
                 }
-                .mobileSettingsSwitch()
+                .buttonStyle(.plain)
+                .accessibilityRepresentation {
+                    Toggle(isOn: isEnabled) { option.title }
+                }
             }
         }
         .mobileSettingsRow()
@@ -624,11 +640,14 @@ struct HomeCustomizeView: View {
     private func setMobileRow(_ id: String, isEnabled: Bool) {
         var options = mobileOptions
         guard let index = options.firstIndex(where: { $0.id == id }), options[index].isEnabled != isEnabled else { return }
-        movingID = nil
-        withAnimation(.easeInOut(duration: 0.25)) {
-            var updated = options.remove(at: index)
-            updated.isEnabled = isEnabled
-            options.append(updated)
+        var updated = options.remove(at: index)
+        updated.isEnabled = isEnabled
+        options.append(updated)
+        // Moving between list sections would animate two copies of the native switch.
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            movingID = nil
             mobileLayout.update(options)
         }
         saveMobileLayout()
@@ -868,7 +887,9 @@ struct HomeCustomizeView: View {
     private func toggle(id: String) {
         movingLibrary = nil
         guard let index = configs.firstIndex(where: { $0.id == id }) else { return }
-        withAnimation(.easeInOut(duration: 0.25)) {
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
             configs[index].isEnabled.toggle()
             if configs[index].isEnabled {
                 let maxOrder = configs.filter(\.isEnabled).map(\.sortOrder).max() ?? 0

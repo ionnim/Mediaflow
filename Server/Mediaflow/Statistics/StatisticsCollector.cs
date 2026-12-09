@@ -167,7 +167,6 @@ public sealed class StatisticsCollector(StatisticsStore store, ISessionManager s
     {
         bool breakIntervals = false;
         long gapAt = 0;
-        long nextPrune = 0;
         await foreach (var pending in _queue.Reader.ReadAllAsync(ct))
         {
             if (pending.GapAt != 0)
@@ -211,19 +210,6 @@ public sealed class StatisticsCollector(StatisticsStore store, ISessionManager s
                     gapAt = FirstGap(gapAt, pending.Work.At);
                     logger.LogWarning("Mediaflow statistics write failed ({Type})", ex.GetType().Name);
                     break;
-                }
-            }
-            if (pending.Work is Maintenance tick && tick.At >= nextPrune)
-            {
-                try
-                {
-                    store.Prune(tick.At);
-                    nextPrune = tick.At + (long)TimeSpan.FromHours(1).TotalMilliseconds;
-                }
-                catch (SqliteException)
-                {
-                    nextPrune = tick.At + (long)TimeSpan.FromMinutes(5).TotalMilliseconds;
-                    logger.LogWarning("Mediaflow statistics retention will retry");
                 }
             }
         }

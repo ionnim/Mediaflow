@@ -30,6 +30,7 @@ struct TVHomeAssistantSection: View {
     private var suggestion: JellyfinItem? { isCurrentProfile ? search.suggestion : nil }
     private var viewingRequest: AssistantViewingRequest { isCurrentProfile ? search.viewingRequest : .init() }
     private var canReset: Bool { isCurrentProfile && search.canReset && !isSearching }
+    private var animatesInvitation: Bool { isShown && isVisible && !reduceMotion && scenePhase == .active }
 
     var body: some View {
         section
@@ -39,7 +40,7 @@ struct TVHomeAssistantSection: View {
     private var section: some View {
         VStack(alignment: .leading, spacing: 22) {
             ZStack(alignment: .leading) {
-                MediaRowHeading(title: Text("home.mobile.assistant"))
+                MediaRowHeading(title: Text(MobileHomeSection.assistant.title), subtitle: MobileHomeSection.assistant.subtitle)
                 moodButton
                     .frame(maxWidth: 720)
                     .frame(maxWidth: .infinity)
@@ -122,7 +123,7 @@ struct TVHomeAssistantSection: View {
                 }
             }
             .background {
-                HomeAssistantArtwork(animates: suggestion == nil && isShown && isVisible && !reduceMotion && scenePhase == .active)
+                HomeAssistantArtwork(animates: suggestion == nil && animatesInvitation)
                     .clipShape(.rect(cornerRadius: 22))
             }
             .foregroundStyle(.white)
@@ -135,9 +136,11 @@ struct TVHomeAssistantSection: View {
                 .accessibilityHidden(true)
             Text("home.mobile.assistant.prompt")
                 .font(.title2.weight(.semibold))
-            Text(status)
-                .font(.subheadline)
-                .foregroundStyle(.white.opacity(0.82))
+            if let status {
+                Text(status)
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.82))
+            }
             Button {
                 guard !isSearching else { return }
                 if isCurrentProfile, search.messageKey == "home.mobile.assistant.feedback.empty" {
@@ -147,9 +150,14 @@ struct TVHomeAssistantSection: View {
                 }
             } label: {
                 HStack(spacing: 14) {
-                    if isSearching { ProgressView().tint(.white).accessibilityHidden(true) }
-                    Text(findTitle)
-                        .font(.subheadline.weight(.semibold))
+                    if isSearching {
+                        ProgressView().tint(.white).accessibilityHidden(true)
+                        HomeAssistantLoadingLabel(paused: search.paused, buildingIndex: search.buildingIndex,
+                                                  animates: animatesInvitation)
+                            .font(.subheadline.weight(.semibold))
+                    } else {
+                        Text(findTitle).font(.subheadline.weight(.semibold))
+                    }
                 }
                 .padding(.horizontal, 34)
                 .frame(minHeight: actionHeight)
@@ -166,18 +174,13 @@ struct TVHomeAssistantSection: View {
         .padding(.horizontal, 28)
     }
 
-    private var status: LocalizedStringKey {
-        guard isCurrentProfile else { return "home.mobile.assistant.subtitle" }
+    private var status: LocalizedStringKey? {
+        guard isCurrentProfile else { return nil }
         if search.buildingIndex { return "home.mobile.assistant.index.first" }
-        if let message = search.messageKey { return LocalizedStringKey(message) }
-        return "home.mobile.assistant.subtitle"
+        return search.messageKey.map { LocalizedStringKey($0) }
     }
 
     private var findTitle: LocalizedStringKey {
-        if isSearching {
-            if search.paused { return "home.mobile.assistant.background.waiting" }
-            return search.buildingIndex ? "home.mobile.assistant.index.loading" : "home.mobile.assistant.loading"
-        }
         return isCurrentProfile && search.messageKey == "home.mobile.assistant.feedback.empty"
             ? "home.mobile.assistant.feedback.reset" : "home.mobile.assistant.action"
     }

@@ -19,7 +19,10 @@ struct PersonalChannelTitlePicker: View {
         let visible = available.filter { title in
             title.type == kind.type && (search.isEmpty || title.name.localizedCaseInsensitiveContains(search))
         }
-        let picked = available.filter { selected.contains($0.id) }.map(\.id)
+        let picked = available.filter { selected.contains($0.id) }
+        let pickedHere = picked.filter { $0.type == kind.type }
+        let hasShows = available.contains { $0.type == .series }
+        let reviewsShowsNext = kind == .movies && hasShows
         VStack(spacing: 0) {
             Picker("Медиатека", selection: $kind) {
                 ForEach(Kind.allCases, id: \.self) { Text($0.rawValue).tag($0) }
@@ -32,8 +35,8 @@ struct PersonalChannelTitlePicker: View {
                 Button("Выбрать все") { selected.formUnion(visible.map(\.id)) }
                     .disabled(visible.isEmpty)
                     .accessibilityIdentifier("personalChannels.titles.selectAll")
-                Button("Отменить выбор") { selected.removeAll() }
-                    .disabled(selected.isEmpty)
+                Button("Отменить выбор") { selected.subtract(pickedHere.map(\.id)) }
+                    .disabled(pickedHere.isEmpty)
                     .accessibilityIdentifier("personalChannels.titles.clear")
                 Spacer(minLength: 0)
             }
@@ -53,12 +56,20 @@ struct PersonalChannelTitlePicker: View {
         }
         .safeAreaInset(edge: .bottom) {
             HStack {
-                Text("Выбрано \(picked.count)").font(.subheadline.monospacedDigit())
+                Text(kind == .shows && pickedHere.isEmpty ? "Сериалы не выбраны" : "Выбрано \(pickedHere.count)")
+                    .font(.subheadline.monospacedDigit())
                     .accessibilityIdentifier("personalChannels.titles.count")
                 Spacer()
-                PersonalChannelContinueButton { onContinue(picked) }
-                    .disabled(picked.isEmpty)
-                    .accessibilityIdentifier("personalChannels.titles.next")
+                PersonalChannelContinueButton {
+                    if reviewsShowsNext {
+                        search = ""
+                        kind = .shows
+                    } else {
+                        onContinue(picked.map(\.id))
+                    }
+                }
+                .disabled(picked.isEmpty && !reviewsShowsNext)
+                .accessibilityIdentifier("personalChannels.titles.next")
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 9)
@@ -70,7 +81,7 @@ struct PersonalChannelTitlePicker: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .onAppear {
-            if matchingIDs != nil && !available.contains(where: { $0.type == .movie }) { kind = .shows }
+            if hasShows && !available.contains(where: { $0.type == .movie }) { kind = .shows }
         }
     }
 
@@ -144,4 +155,3 @@ struct PersonalChannelPoster: View {
         .contentShape(Rectangle())
     }
 }
-

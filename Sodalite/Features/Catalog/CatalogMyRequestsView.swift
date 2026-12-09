@@ -11,7 +11,10 @@ struct CatalogMyRequestsView: View {
     var artworkTitle: LocalizedStringKey = "catalog.tab.myRequests"
     var offersAdministrativeQueue = false
     var opensLibraryDetail = false
+    var usesCatalogControls = true
     @State private var selectedMedia: SeerrMedia?
+    @State private var browsing = CatalogBrowseState()
+    @FocusState private var searchFocused: Bool
     #if os(iOS) || os(tvOS)
     @State private var showsAllRequests = false
     #endif
@@ -54,10 +57,30 @@ struct CatalogMyRequestsView: View {
 
     @ViewBuilder
     private var classicContent: some View {
-        if viewModel.myRequests.isEmpty {
-            requestStatus
-        } else {
-            requestList
+        let results = CatalogRequestSearch(viewModel: viewModel, browsing: browsing)
+        let requests = results.matches
+        VStack(spacing: 16) {
+            if usesCatalogControls {
+                HStack {
+                    Spacer()
+                    CatalogBrowseControls(state: $browsing, sortKeys: [.title], showsMediaType: true)
+                }
+                .padding(.horizontal, metrics.rowInset)
+                if browsing.showsSearch {
+                    TextField("tab.search", text: $browsing.searchText)
+                        .focused($searchFocused)
+                        .task { searchFocused = true }
+                        .frame(maxWidth: 420)
+                }
+            }
+            if viewModel.myRequests.isEmpty {
+                requestStatus
+            } else if requests.isEmpty {
+                results.emptyState
+            } else {
+                requestList(requests)
+            }
+            if browsing.narrowsResults { results.paginationControl }
         }
     }
 
@@ -76,28 +99,39 @@ struct CatalogMyRequestsView: View {
     @ViewBuilder
     private var mobileContent: some View {
         let title = Text(artworkTitle)
-        let action = offersAdministrativeQueue && appState.activeSeerrUser?.canManageRequests == true
-            ? MobileBrowseAction(title: "catalog.tab.allRequests", symbol: "tray.full", perform: { showsAllRequests = true })
-            : nil
+        let canOpenQueue = offersAdministrativeQueue && appState.activeSeerrUser?.canManageRequests == true
+        let action: MobileBrowseAction? = usesCatalogControls ? .control(AnyView(HStack(spacing: 8) {
+            CatalogBrowseControls(state: $browsing, sortKeys: [.title], showsMediaType: true)
+            if canOpenQueue {
+                Button("catalog.tab.allRequests", systemImage: "tray.full") { showsAllRequests = true }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.glass)
+                    .buttonBorderShape(.circle)
+                    .tint(.primary)
+            }
+        })) : nil
         if viewModel.myRequests.isEmpty && !viewModel.isLoadingRequests {
-            MobileBrowsePage(title: title, action: action) { requestStatus.padding(.top, 32) }
+            MobileBrowsePage(title: title, search: browsing.showsSearch ? $browsing.searchText : nil,
+                             action: action, searchFocus: $searchFocused) { requestStatus.padding(.top, 32) }
         } else {
-            MobileHomeRequestsGrid(viewModel: viewModel, title: title, action: action, onSelect: handleSelect)
+            MobileHomeRequestsGrid(viewModel: viewModel, title: title, action: action,
+                                   browsing: usesCatalogControls ? $browsing : nil,
+                                   searchFocus: usesCatalogControls ? $searchFocused : nil, onSelect: handleSelect)
         }
     }
     #endif
 
-    private var requestList: some View {
+    private func requestList(_ requests: [SeerrRequest]) -> some View {
         ScrollView {
             LazyVStack(spacing: 12) {
-                ForEach(Array(viewModel.myRequests.enumerated()), id: \.element.id) { index, request in
+                ForEach(Array(requests.enumerated()), id: \.element.id) { index, request in
                     SeerrRequestRow(
                         request: request, title: viewModel.title(for: request), year: viewModel.year(for: request),
                         posterURL: viewModel.posterURL(for: request, using: dependencies.seerrImageURLs),
                         onSelect: { handleSelect(request) }
                     )
                     .onAppear {
-                        if index >= viewModel.myRequests.count - 5 {
+                        if !browsing.narrowsResults, index >= requests.count - 5 {
                             Task { await viewModel.loadMoreMyRequests() }
                         }
                     }
@@ -151,6 +185,42 @@ struct CatalogMyRequestsView: View {
             .padding(.top, 8)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+struct CatalogRequestSearch {
+    let viewModel: CatalogViewModel
+    let browsing: CatalogBrowseState
+
+    var matches: [SeerrRequest] {
+        let mediaType = browsing.options.mediaType
+        return browsing.directoryEntries(viewModel.myRequests.filter { mediaType == nil || $0.type == mediaType }) {
+            viewModel.title(for: $0) ?? ""
+        }
+    }
+
+    @ViewBuilder
+    var emptyState: some View {
+        if viewModel.hasMoreMyRequests {
+            ContentUnavailableView("catalog.browse.noMatchesYet", systemImage: "magnifyingglass")
+        } else if !browsing.query.isEmpty {
+            ContentUnavailableView.search(text: browsing.query)
+        } else {
+            ContentUnavailableView("library.filter.noMatch", systemImage: "line.3.horizontal.decrease")
+        }
+    }
+
+    @ViewBuilder
+    var paginationControl: some View {
+        if viewModel.isLoadingMoreRequests {
+            ProgressView().frame(maxWidth: .infinity).padding(.vertical, 12)
+        } else if viewModel.hasMoreMyRequests {
+            Button("catalog.browse.searchMore") { Task { await viewModel.loadMoreMyRequests() } }
+                .buttonStyle(.glass)
+                .tint(.primary)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+        }
     }
 }
 

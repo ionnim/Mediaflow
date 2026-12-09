@@ -88,8 +88,7 @@ struct AppearanceSettingsView: View {
             Toggle("appearance.scheme.automatic", isOn: Binding(
                 get: { appearance.interfaceAppearance == .automatic },
                 set: { automatic in
-                    let current: InterfaceAppearance = colorScheme == .dark ? .dark : .light
-                    appearance.interfaceAppearance = automatic ? .automatic : current
+                    appearance.interfaceAppearance = automatic ? .automatic : InterfaceAppearance(fixed: colorScheme)
                 }
             ))
             .mobileSettingsSwitch()

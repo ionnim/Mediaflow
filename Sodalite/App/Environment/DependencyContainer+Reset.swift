@@ -44,6 +44,8 @@ extension DependencyContainer {
         if let bundleID = Bundle.main.bundleIdentifier {
             UserDefaults.standard.removePersistentDomain(forName: bundleID)
         }
+        // The introduction belongs to the installation and has already been handled.
+        firstRunOnboarding.markInstallationHandled()
         // The app group is its own domain: the TopShelf extension reads the accent out of it.
         UserDefaults(suiteName: TopShelfCachePolicy.appGroup)?
             .removePersistentDomain(forName: TopShelfCachePolicy.appGroup)

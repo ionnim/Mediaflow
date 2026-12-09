@@ -86,3 +86,141 @@ struct SeerrDecodingTests {
                 == [.init(id: "premiere", label: .key("detail.tech.premiere"), value: premiere)])
     }
 }
+
+@MainActor
+struct SeerrUpcomingDiscoverTests {
+    private final class HTTPStub: HTTPClientProtocol, @unchecked Sendable {
+        var responses: [(status: Int, body: String)]
+        private(set) var endpoints: [APIEndpoint] = []
+
+        init(_ responses: [(Int, String)]) { self.responses = responses }
+
+        func requestData(
+            baseURL: URL, endpoint: APIEndpoint, headers: [String: String]
+        ) async throws -> (Data, HTTPURLResponse) {
+            endpoints.append(endpoint)
+            guard !responses.isEmpty else { throw APIError.invalidResponse }
+            let reply = responses.removeFirst()
+            if reply.status == 401 { throw APIError.unauthorized(message: nil) }
+            let data = Data(reply.body.utf8)
+            guard reply.status == 200 else { throw APIError.httpError(statusCode: reply.status, data: data) }
+            let response = HTTPURLResponse(url: baseURL, statusCode: reply.status, httpVersion: nil, headerFields: nil)!
+            return (data, response)
+        }
+
+        func request<T: Decodable>(
+            baseURL: URL, endpoint: APIEndpoint, headers: [String: String], responseType: T.Type
+        ) async throws -> T {
+            let (data, _) = try await requestData(baseURL: baseURL, endpoint: endpoint, headers: headers)
+            return try JSONDecoder().decode(T.self, from: data)
+        }
+
+        func request(baseURL: URL, endpoint: APIEndpoint, headers: [String: String]) async throws {
+            _ = try await requestData(baseURL: baseURL, endpoint: endpoint, headers: headers)
+        }
+    }
+
+    private func service(using http: HTTPStub) -> SeerrDiscoverService {
+        let client = SeerrClient(httpClient: http)
+        client.baseURL = URL(string: "https://seerr.example")
+        return SeerrDiscoverService(client: client)
+    }
+
+    @Test(arguments: [CatalogBrowseSection.upcomingMovies, .upcomingTV])
+    func unavailableUpcomingRoutesUseTheDatedCatalog(_ section: CatalogBrowseSection) async throws {
+        let isMovie = section == .upcomingMovies
+        let type = isMovie ? "movie" : "tv"
+        let category = isMovie ? "movies" : "tv"
+        let dateKey = isMovie ? "primaryReleaseDateGte" : "firstAirDateGte"
+        let http = HTTPStub([(isMovie ? 404 : 500, "{}"), (200, """
+            {"page":2,"totalPages":3,"totalResults":23,"results":[
+              {"id":9,"mediaType":"\(type)","title":"Premiere","posterPath":"/poster.jpg"}
+            ]}
+            """)])
+        let page = try await service(using: http).browse(section, page: 2)
+
+        #expect(http.endpoints.map(\.path) == ["/api/v1/discover/\(category)/upcoming", "/api/v1/discover/\(category)"])
+        let query = try #require(http.endpoints.last?.queryItems)
+        #expect(query.first(where: { $0.name == "page" })?.value == "2")
+        let today = Date.now.formatted(Date.ISO8601FormatStyle(timeZone: .current).year().month().day())
+        #expect(query.first(where: { $0.name == dateKey })?.value == today)
+        #expect(page.page == 2 && page.totalPages == 3)
+        #expect(page.results.first?.displayTitle == "Premiere")
+        #expect(page.results.first?.posterPath == "/poster.jpg")
+    }
+
+    @Test func anEmptyFirstPageCanRecoverAndARealEmptyPageStaysEmpty() async throws {
+        let empty = #"{"page":1,"totalPages":0,"totalResults":0,"results":[]}"#
+        let movie = #"{"page":1,"totalPages":1,"totalResults":1,"results":[{"id":9,"media_type":"movie","title":"A film","poster_path":"/poster.jpg"}]}"#
+        let recovery = HTTPStub([(200, empty), (200, movie)])
+        let unavailable = HTTPStub([(200, empty), (404, "{}")])
+
+        #expect(try await service(using: recovery).browse(.upcomingMovies, page: 1).results.first?.posterPath == "/poster.jpg")
+        #expect(try await service(using: unavailable).browse(.upcomingMovies, page: 1).results.isEmpty)
+        #expect(recovery.endpoints.count == 2 && unavailable.endpoints.count == 2)
+    }
+
+    @Test func explicitLanguageAndAuthorizationStayOnTheOriginalRoute() async throws {
+        let movie = #"{"page":1,"totalPages":1,"totalResults":1,"results":[{"id":9,"mediaType":"movie"}]}"#
+        let success = HTTPStub([(200, movie)])
+        #expect(try await service(using: success).upcomingMovies(page: 1, language: "ru").results.count == 1)
+        #expect(success.endpoints.count == 1)
+        #expect(success.endpoints.first?.queryItems?.first(where: { $0.name == "language" })?.value == "ru")
+
+        let denied = HTTPStub([(401, "{}")])
+        do {
+            _ = try await service(using: denied).browse(.upcomingTV, page: 1)
+            Issue.record("Expected rejection to propagate")
+        } catch let error as APIError {
+            #expect(error.isUnauthorized)
+        }
+        #expect(denied.endpoints.map(\.path) == ["/api/v1/discover/tv/upcoming"])
+    }
+}
+
+@MainActor
+struct CatalogBrowseTests {
+    @Test func sortedPagesKeepTheSectionConstraints() throws {
+        let genre = CatalogFilter.tvGenre(id: 18, name: "Drama")
+        let source = try #require(genre.sortableSources.first)
+        let premiere = LibrarySort(key: .releaseDate, descending: false)
+        let episodeOrder = SeerrEndpoint.discoverSorted(source: source, sort: premiere, page: 2)
+
+        #expect(episodeOrder.path == "/api/v1/discover/tv")
+        #expect(episodeOrder.queryItems == [
+            URLQueryItem(name: "page", value: "2"),
+            URLQueryItem(name: "sortBy", value: "first_air_date.asc"),
+            URLQueryItem(name: "genre", value: "18")
+        ])
+
+        let upcoming = try #require(CatalogFilter.browse(.upcomingMovies).sortableSources.first)
+        let queries = upcoming.queryItems(page: 1, sort: premiere)
+        #expect(queries.first(where: { $0.name == "primaryReleaseDateGte" })?.value == SeerrCatalogSource.premiereFloor)
+        #expect(CatalogFilter.browse(.trending).sortableSources.isEmpty)
+    }
+
+    @Test func titleSearchCombinesWithMediaTypeAndLibraryAvailability() throws {
+        let items = try JSONDecoder().decode([SeerrMedia].self, from: Data("""
+            [{"id":1,"mediaType":"movie","title":"Другой фильм","originalTitle":"Café"},
+             {"id":1,"mediaType":"tv","name":"Кафе","originalName":"Café","mediaInfo":{"status":4}},
+             {"id":2,"mediaType":"tv","name":"Другой сериал","originalName":"Café"}]
+            """.utf8))
+        var options = CatalogBrowseOptions(mediaType: .tv, availability: .inLibrary)
+        #expect(items.filter { options.includes($0, matching: "cafe") }.map(\.stableKey) == ["tv-1"])
+        options.availability = .outsideLibrary
+        #expect(items.filter { options.includes($0, matching: "cafe") }.map(\.stableKey) == ["tv-2"])
+        #expect(items.filter { options.includes($0, matching: "другой") }.map(\.stableKey) == ["tv-2"])
+    }
+
+    @Test func localSortKeepsMissingPremieresAfterDatedItemsInEitherDirection() throws {
+        let items = try JSONDecoder().decode([SeerrMedia].self, from: Data("""
+            [{"id":1,"mediaType":"movie","title":"Unknown"},
+             {"id":2,"mediaType":"tv","name":"Earlier","firstAirDate":"2026-03-01"},
+             {"id":3,"mediaType":"movie","title":"Later","releaseDate":"2026-10-09"}]
+            """.utf8))
+        var options = CatalogBrowseOptions(sort: LibrarySort(key: .releaseDate, descending: true))
+        #expect(options.ordered(items).map(\.id) == [3, 2, 1])
+        options.sort = LibrarySort(key: .releaseDate, descending: false)
+        #expect(options.ordered(items).map(\.id) == [2, 3, 1])
+    }
+}

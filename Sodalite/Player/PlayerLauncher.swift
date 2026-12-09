@@ -39,6 +39,7 @@ struct PlayerLauncher: UIViewControllerRepresentable {
     var localDownload: DownloadedItem?
     /// Where a local session writes its progress, and where the next downloaded episode is looked up.
     var downloadStore: DownloadStore?
+    var onFinishedMovie: ((JellyfinItem) -> Void)?
     /// Read here, on the SwiftUI side, because a UIHostingController inside the UIKit modal starts
     /// from a BLANK environment: every `\.appearanceTheme` read below it silently falls back to
     /// `ResolvedAppearanceTheme.default` instead of receiving the current window's theme.
@@ -97,6 +98,7 @@ struct PlayerLauncher: UIViewControllerRepresentable {
                     localDownload: localDownload,
                     downloadStore: downloadStore
                 )
+                vm.onFinishedMovie = onFinishedMovie
                 let playerVC = PlayerHostController(
                     viewModel: vm,
                     theme: appearanceTheme,
@@ -202,7 +204,10 @@ final class PlayerLauncherHostVC: UIViewController {
         }
         #endif
         let presenter = player.presentingViewController ?? player
-        presenter.dismiss(animated: false, completion: completion)
+        presenter.dismiss(animated: false) {
+            PlayerModalPresence.notifyDidChange()
+            completion?()
+        }
     }
 
     private func attemptPresent(generation: Int, build: @escaping () -> UIViewController, attempts: Int) {

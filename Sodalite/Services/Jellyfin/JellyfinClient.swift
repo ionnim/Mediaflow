@@ -13,12 +13,17 @@ final class JellyfinClient {
     var baseURL: URL?
     var accessToken: String? {
         didSet {
-            if oldValue != accessToken { mediaflowCapabilities = nil }
+            if oldValue != accessToken {
+                mediaflowCapabilities = nil
+                onAccessTokenChange?()
+            }
             if let accessToken { onAccessTokenSet?(accessToken) }
         }
     }
-    /// Set by `DependencyContainer` on the live client only, so the token reaches the log redactors.
+    /// Registers credentials with the log redactors, on both live and bound clients.
     var onAccessTokenSet: ((String) -> Void)?
+    /// Observed by the active session owner, including when a credential is cleared.
+    var onAccessTokenChange: (() -> Void)?
     /// Holds requests back from a LAN address that has not proved it is this session's server
     /// (audit NET-201). nil on a sign-in client, whose route is resolved before it sends anything.
     var routeGate: RouteGate?
@@ -85,8 +90,9 @@ final class JellyfinClient {
         }
     }
 
-    func request(endpoint: APIEndpoint) async throws {
+    func request(endpoint: APIEndpoint, sessionIsCurrent: (() -> Bool)? = nil) async throws {
         let baseURL = try await admittedBaseURL()
+        if let sessionIsCurrent, !sessionIsCurrent() { throw CancellationError() }
         let headers = buildHeaders(requiresAuth: endpoint.requiresAuth)
         try await httpClient.request(
             baseURL: baseURL,

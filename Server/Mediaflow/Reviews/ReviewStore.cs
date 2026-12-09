@@ -1,11 +1,19 @@
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 
 namespace Mediaflow.Plugin.Reviews;
 
 public static class ReviewServices
 {
-    public static void AddReviews(IServiceCollection services) => services.AddSingleton<ReviewStore>();
+    public static void AddReviews(IServiceCollection services)
+    {
+        services.AddSingleton<ReviewStore>();
+        services.AddSingleton<EnhancedReviewSync>();
+        services.AddHostedService(sp => sp.GetRequiredService<EnhancedReviewSync>());
+        services.Configure<MvcOptions>(options => options.Filters.Add<EnhancedReviewWriteFilter>());
+    }
 }
 
 public sealed record ReviewRow(long Ordinal, Guid ItemId, Guid AuthorId, string Content,
@@ -17,14 +25,29 @@ internal sealed record ReviewAuthorVisibility(bool HideHidden, bool HideDisabled
     internal static ReviewAuthorVisibility Restricted { get; } = new(true, true);
 }
 
+internal readonly record struct EnhancedFileStamp(long Length, long WriteTicks)
+{
+    internal static EnhancedFileStamp Read(string path)
+    {
+        var file = new FileInfo(path);
+        return new(file.Length, file.LastWriteTimeUtc.Ticks);
+    }
+}
+
+internal sealed record EnhancedReviewVisibility(bool Shared, bool InFeed, ReviewAuthorVisibility Authors)
+{
+    internal static EnhancedReviewVisibility Restricted { get; } = new(false, false, ReviewAuthorVisibility.Restricted);
+    internal static EnhancedReviewVisibility Offline { get; } = new(true, true, ReviewAuthorVisibility.Restricted);
+}
+
+internal sealed record VerifiedEnhancedPolicy(EnhancedFileStamp Stamp, EnhancedReviewVisibility Visibility);
+
 public sealed partial class ReviewStore
 {
     private readonly PluginDatabase _database;
-    private ReviewAuthorVisibility _enhancedVisibility = ReviewAuthorVisibility.Restricted;
+    private VerifiedEnhancedPolicy? _enhancedPolicy;
 
-    internal ReviewAuthorVisibility EnhancedVisibility => Volatile.Read(ref _enhancedVisibility);
-
-    internal void SetEnhancedVisibility(ReviewAuthorVisibility visibility) => Volatile.Write(ref _enhancedVisibility, visibility);
+    internal VerifiedEnhancedPolicy? EnhancedPolicy => Volatile.Read(ref _enhancedPolicy);
 
     public ReviewStore(PluginDatabase database)
     {
@@ -36,9 +59,24 @@ public sealed partial class ReviewStore
         using var reader = new StreamReader(stream);
         command.CommandText = reader.ReadToEnd();
         command.ExecuteNonQuery();
+        command.CommandText = "SELECT file_length,file_write_ticks,shared,in_feed,hide_hidden,hide_disabled FROM mf_enhanced_review_policy WHERE id=1";
+        using var policy = command.ExecuteReader();
+        if (policy.Read())
+            _enhancedPolicy = new(new(policy.GetInt64(0), policy.GetInt64(1)),
+                new(policy.GetBoolean(2), policy.GetBoolean(3), new(policy.GetBoolean(4), policy.GetBoolean(5))));
     }
 
     private const string Columns = "ordinal,item_id,author_id,content,rating,created_at,updated_at,updated_ms,revision,shared,in_feed,source";
+
+    internal bool HasPersonalRating(Guid item, Guid viewer)
+    {
+        using var connection = _database.Open();
+        using var query = connection.CreateCommand();
+        query.CommandText = "SELECT 1 FROM mf_reviews WHERE item_id=$item AND author_id=$viewer AND rating IS NOT NULL";
+        query.Parameters.AddWithValue("$item", item.ToString("N"));
+        query.Parameters.AddWithValue("$viewer", viewer.ToString("N"));
+        return query.ExecuteScalar() != null;
+    }
 
     public IEnumerable<(Guid Item, Guid Author, bool Shared, double Rating, string Source)> Rated(IReadOnlyCollection<Guid> ids)
     {

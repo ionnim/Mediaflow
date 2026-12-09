@@ -173,6 +173,8 @@ extension LibraryChannelLogoColor {
 }
 
 extension PersonalChannelLogo {
+    nonisolated static let thumbnailMaxPixelSize = 160
+
     #if !os(tvOS)
     /// Make a small, orientation-correct copy while the selected security-scoped URL is valid.
     /// ImageIO downsamples the original and the destination carries no source metadata.
@@ -197,7 +199,7 @@ extension PersonalChannelLogo {
     }
 
     nonisolated static func thumbnail(_ source: CGImageSource) throws -> Data {
-        guard let image = thumbnailImage(source, maxPixelSize: 160)
+        guard let image = thumbnailImage(source, maxPixelSize: thumbnailMaxPixelSize)
         else { throw CocoaError(.fileReadCorruptFile) }
         let bytes = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(bytes, UTType.png.identifier as CFString, 1, nil)

@@ -123,8 +123,12 @@ final class ProfileSettingsRegistry {
 
     // MARK: Migration
 
+    static func hasMigrated(in defaults: UserDefaults) -> Bool {
+        defaults.bool(forKey: Keys.migrated)
+    }
+
     func migrateIfNeeded(profiles: [ProfileKey]) {
-        guard !defaults.bool(forKey: Keys.migrated) else { return }
+        guard !Self.hasMigrated(in: defaults) else { return }
         var seeded = 0
         for key in profiles where !hasValues(key) {
             seed(key, into: instance(for: key), from: legacySource(for: key), migration: true)

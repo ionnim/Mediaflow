@@ -1,0 +1,117 @@
+using System.Text.Json;
+using Jellyfin.Api.Helpers;
+using MediaBrowser.Common.Extensions;
+using MediaBrowser.Controller.Session;
+using MediaBrowser.Model.Session;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+
+namespace Mediaflow.Plugin.Statistics;
+
+public sealed partial class StatisticsController
+{
+    private static readonly JsonSerializerOptions LiveWireFormat = new(JsonSerializerDefaults.Web);
+
+    [HttpGet("admin/live/session"), Authorize(Policy = "RequiresElevation")]
+    public IActionResult LiveSession(string sessionId)
+    {
+        var viewer = access.Current(User);
+        if (viewer == null || !ViewerAccess.IsAdmin(viewer)) return Forbid();
+        var target = CurrentPlayback(sessionId);
+        if (target is null || KeyFor(target) is not { } key || !access.VisibleIds(viewer, [key.ItemId]).Any()) return NotFound();
+
+        var observation = ReadLiveObservation(key);
+        var mayControl = MayControl(viewer.Id, target);
+        if (access.Current(User) is not { } fresh || !ViewerAccess.IsAdmin(fresh)) return Forbid();
+        return new JsonResult(new
+        {
+            target = key,
+            observation,
+            canControlPlayback = mayControl && target.SupportsMediaControl,
+            canDisplayMessage = mayControl && target.SupportedCommands.Contains(GeneralCommandType.DisplayMessage)
+        }, LiveWireFormat);
+    }
+
+    [HttpPost("admin/live/command"), Authorize(Policy = "RequiresElevation")]
+    public async Task<IActionResult> LiveCommand([FromBody] LiveCommandRequest request)
+    {
+        var viewer = access.Current(User);
+        if (viewer == null || !ViewerAccess.IsAdmin(viewer)) return Forbid();
+        var playback = request.Command switch
+        {
+            "Pause" => PlaystateCommand.Pause,
+            "Unpause" => PlaystateCommand.Unpause,
+            "Stop" => PlaystateCommand.Stop,
+            _ => (PlaystateCommand?)null
+        };
+        var message = request.Command == "DisplayMessage" ? request.Text?.Trim() : null;
+        if (request.Target is not { } expected || string.IsNullOrWhiteSpace(expected.SessionId)
+            || (playback == null && string.IsNullOrEmpty(message))) return BadRequest();
+
+        var controller = await RequestHelpers.GetSession(sessionManager, userManager, HttpContext).ConfigureAwait(false);
+        if (access.Current(User) is not { } fresh || fresh.Id != viewer.Id || !ViewerAccess.IsAdmin(fresh)) return Forbid();
+        var target = CurrentPlayback(expected.SessionId);
+        if (target is null || KeyFor(target) != expected || ReadLiveObservation(expected)?.Id != request.ObservationId)
+            return Conflict();
+        if (!access.VisibleIds(fresh, [expected.ItemId]).Any() || !MayControl(fresh.Id, target)) return Forbid();
+        if (playback.HasValue ? !target.SupportsMediaControl : !target.SupportedCommands.Contains(GeneralCommandType.DisplayMessage))
+            return StatusCode(StatusCodes.Status422UnprocessableEntity);
+        if (!target.IsActive || KeyFor(target) != expected) return Conflict();
+
+        var ct = HttpContext.RequestAborted;
+        ct.ThrowIfCancellationRequested();
+        try
+        {
+            if (playback is { } command)
+                await sessionManager.SendPlaystateCommand(controller.Id, target.Id, new PlaystateRequest { Command = command }, ct).ConfigureAwait(false);
+            else
+                await sessionManager.SendMessageCommand(controller.Id, target.Id, new MessageCommand { Header = "Mediaflow", Text = message! }, ct).ConfigureAwait(false);
+        }
+        catch (ResourceNotFoundException)
+        {
+            return Conflict();
+        }
+        return NoContent();
+    }
+
+    private SessionInfo? CurrentPlayback(string id) =>
+        sessionManager.Sessions.FirstOrDefault(session => session.Id == id && session.IsActive && session.NowPlayingItem != null);
+
+    private bool MayControl(Guid viewer, SessionInfo target) =>
+        target.SupportsRemoteControl && sessionManager.GetSessions(viewer, target.DeviceId, null, viewer, false)
+            .Any(session => session.Id == target.Id);
+
+    private static LivePlaybackKey? KeyFor(SessionInfo session) =>
+        session.NowPlayingItem is { } item && item.Id != Guid.Empty && session.UserId != Guid.Empty
+            ? new(session.Id, session.UserId, item.Id, OptionalId(session.PlaylistItemId),
+                OptionalId(session.PlayState?.MediaSourceId), OptionalId(session.PlayState?.LiveStreamId))
+            : null;
+
+    private static string? OptionalId(string? value) => string.IsNullOrWhiteSpace(value) ? null : value;
+
+    private LiveObservation? ReadLiveObservation(LivePlaybackKey key)
+    {
+        _ = store;
+        using var c = db.Open();
+        using var command = c.Command("""
+            SELECT s.id,s.started,CASE WHEN s.source='jellyfin.start' THEN s.started END,
+                (SELECT sum(finish-start) FROM mf_intervals WHERE session=s.id AND kind='active'
+                    AND position_start IS NOT NULL AND position_end IS NOT NULL),e.bitrate,e.bitrate_source,e.method
+            FROM mf_sessions s
+            LEFT JOIN mf_events e ON e.id=(SELECT max(id) FROM mf_events WHERE session=s.id)
+            WHERE s.transport=$transport AND s.viewer=$viewer AND s.item=$item AND s.state IN ('playing','paused','observed')
+                AND ($source IS NULL OR e.source_id IS NULL OR e.source_id=$source)
+            """, ("transport", key.SessionId), ("viewer", key.UserId.ToString("N")), ("item", key.ItemId.ToString("N")),
+            ("source", Guid.TryParse(key.MediaSourceId, out var sourceId) ? sourceId.ToString("N") : key.MediaSourceId));
+        using var row = command.ExecuteReader();
+        return row.Read() ? new(row.GetInt64(0), row.GetInt64(1), row.IsDBNull(2) ? null : row.GetInt64(2),
+            row.IsDBNull(3) ? null : row.GetInt64(3), row.IsDBNull(4) ? null : row.GetInt32(4),
+            row.IsDBNull(5) ? null : row.GetString(5), row.IsDBNull(6) ? null : row.GetString(6)) : null;
+    }
+
+    public sealed record LivePlaybackKey(string SessionId, Guid UserId, Guid ItemId, string? PlaylistItemId, string? MediaSourceId, string? LiveStreamId);
+    public sealed record LiveCommandRequest(LivePlaybackKey? Target, long? ObservationId, string Command, string? Text);
+    private sealed record LiveObservation(long Id, long ObservedSinceUtcMs, long? StartedUtcMs, long? ActiveMs,
+        int? AdvertisedBitrate, string? BitrateSource, string? PlaybackMethod);
+}

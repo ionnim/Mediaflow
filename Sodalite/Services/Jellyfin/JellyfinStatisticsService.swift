@@ -5,9 +5,11 @@ enum StatisticsServiceError: Error {
 }
 
 @MainActor
-protocol JellyfinStatisticsProviding: AnyObject {
+protocol JellyfinStatisticsProviding: YearRecapProviding {
     func viewer() async throws -> JellyfinUser
     func liveStreams(for viewer: JellyfinUser?) async throws -> [StatisticsLiveStream]
+    func liveSession(_ target: StatisticsLivePlaybackTarget) async throws -> StatisticsLiveSessionDetails?
+    func sendLiveAction(_ action: StatisticsLiveAction, access: StatisticsLiveSessionAccess) async throws
     func history(range: StatisticsRange, before: StatisticsHistoryRow?) async throws -> StatisticsHistoryPage
     func observedCapabilities() async throws -> StatisticsObservedCapabilities?
     func observedHistory(_ request: StatisticsObservedHistoryRequest, cursor: String?) async throws -> StatisticsObservedHistoryPage
@@ -20,13 +22,22 @@ protocol JellyfinStatisticsProviding: AnyObject {
     func playbackReport(range: StatisticsRange) async throws -> StatisticsPlaybackReport
     func users() async throws -> [JellyfinUser]
     func downloads(startIndex: Int) async throws -> StatisticsDownloadPage
+    func savedDownloads(before: StatisticsSavedDownloads.Cursor?) async throws -> StatisticsSavedDownloads?
     func librarySnapshot() async throws -> StatisticsLibrarySnapshot
+    func libraryHistory() async throws -> StatisticsLibraryHistory?
+    func leaderboard(_ period: StatisticsLeaderboardPeriod, combined: Bool) async throws -> StatisticsLeaderboard?
 }
 
 extension JellyfinStatisticsProviding {
     func liveStreams() async throws -> [StatisticsLiveStream] {
         try await liveStreams(for: nil)
     }
+
+    func yearRecap(year: Int) async throws -> YearRecapReport? { nil }
+    func yearRecapPoster(itemID: String) async throws -> Data? { nil }
+    func savedDownloads(before: StatisticsSavedDownloads.Cursor?) async throws -> StatisticsSavedDownloads? { nil }
+    func libraryHistory() async throws -> StatisticsLibraryHistory? { nil }
+    func leaderboard(_ period: StatisticsLeaderboardPeriod, combined: Bool) async throws -> StatisticsLeaderboard? { nil }
 }
 
 struct StatisticsDownloadPage {
@@ -95,6 +106,53 @@ final class JellyfinStatisticsService: JellyfinStatisticsProviding {
             .sorted { ($0.userName ?? "", $0.id) < ($1.userName ?? "", $1.id) }
     }
 
+    func liveSession(_ target: StatisticsLivePlaybackTarget) async throws -> StatisticsLiveSessionDetails? {
+        let streams = try await liveStreams()
+        guard let stream = streams.first(where: { $0.target.matches(target) }) else { return nil }
+        guard target.itemId != nil, target.userId != nil else { return .init(stream: stream, access: nil) }
+        do {
+            let access = try await request(StatisticsEndpoint.liveSession(target.sessionId), as: StatisticsLiveSessionAccess.self)
+            guard target.matches(access.target) else { return nil }
+            return .init(stream: stream, access: access)
+        } catch let error as APIError where error.isNotFound {
+            // Stock Jellyfin and older plugins still provide the session and track details.
+            return .init(stream: stream, access: nil)
+        }
+    }
+
+    func sendLiveAction(_ action: StatisticsLiveAction, access: StatisticsLiveSessionAccess) async throws {
+        try await requireAdministrator()
+        let text: String?
+        if case .message(let body) = action {
+            guard access.canDisplayMessage else { throw StatisticsLiveCommandError.unsupported }
+            let message = body.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !message.isEmpty else { throw StatisticsLiveCommandError.emptyMessage }
+            text = message
+        } else {
+            guard access.canControlPlayback else { throw StatisticsLiveCommandError.unsupported }
+            text = nil
+        }
+        let body = StatisticsLiveCommandRequest(target: access.target, observationId: access.observation?.id,
+                                                command: action.command, text: text)
+        try checkContext()
+        do {
+            try await client.request(endpoint: FreshStatisticsEndpoint(base: StatisticsEndpoint.liveCommand(body)),
+                                     sessionIsCurrent: { [self] in client.accessToken == token && isCurrent() && !Task.isCancelled })
+            try checkContext()
+        } catch {
+            try checkContext()
+            if case APIError.httpError(let status, _) = error {
+                switch status {
+                case 404, 409: throw StatisticsLiveCommandError.sessionChanged
+                case 403: throw StatisticsLiveCommandError.forbidden
+                case 422: throw StatisticsLiveCommandError.unsupported
+                default: break
+                }
+            }
+            throw error
+        }
+    }
+
     func users() async throws -> [JellyfinUser] {
         try await requireAdministrator()
         return try await request(JellyfinEndpoint.allUsers, as: [JellyfinUser].self)
@@ -137,11 +195,42 @@ final class JellyfinStatisticsService: JellyfinStatisticsProviding {
         }
     }
 
+    func yearRecap(year: Int) async throws -> YearRecapReport? {
+        do {
+            let report = try await request(StatisticsEndpoint.yearRecap(year), as: YearRecapReport.self)
+            guard Self.sameID(report.serverId, profile.serverID) else { throw StatisticsServiceError.accessDenied }
+            guard report.isValid(for: year) else { throw StatisticsServiceError.invalidReport }
+            return report
+        } catch let error as APIError where error.isNotFound {
+            return nil
+        }
+    }
+
+    func yearRecapPoster(itemID: String) async throws -> Data? {
+        guard let id = Self.posterItemKey(itemID) else { return nil }
+        try checkContext()
+        do {
+            let baseURL = try await client.admittedBaseURL()
+            try checkContext()
+            let (data, response) = try await client.httpClient.requestData(baseURL: baseURL,
+                endpoint: FreshStatisticsEndpoint(base: StatisticsEndpoint.yearRecapPoster(id)),
+                headers: ["Authorization": client.buildAuthHeader(), "Accept": "image/*"])
+            try checkContext()
+            guard response.mimeType?.hasPrefix("image/") == true, data.count <= 3_000_000 else { return nil }
+            return data
+        } catch {
+            try checkContext()
+            throw error
+        }
+    }
+
     func observedHistory(_ selection: StatisticsObservedHistoryRequest, cursor: String?) async throws -> StatisticsObservedHistoryPage {
         if selection.scope == .admin { try await requireAdministrator() }
         do {
             let page = try await request(StatisticsEndpoint.observedHistory(selection, cursor: cursor), as: StatisticsObservedHistoryPage.self)
             guard page.totalSessions >= page.rows.count, page.activeSeconds >= 0, page.coverage.isValid,
+                  (page.historicalSeconds.map { $0 >= 0 } ?? true),
+                  selection.combined || page.rows.allSatisfy({ $0.activeSeconds != nil }),
                   page.rows.allSatisfy(\.isValid), page.nextCursor == nil || page.nextCursor != cursor,
                   selection.scope == .admin || page.rows.allSatisfy({ $0.userId == nil && $0.userName == nil }) else {
                 throw StatisticsServiceError.invalidReport
@@ -346,6 +435,30 @@ final class JellyfinStatisticsService: JellyfinStatisticsProviding {
                                       scannedCount: result.items.count, totalCount: result.totalRecordCount)
     }
 
+    func savedDownloads(before: StatisticsSavedDownloads.Cursor?) async throws -> StatisticsSavedDownloads? {
+        try await requireAdministrator()
+        if before == nil, try await observedCapabilities()?.supports("downloadHistory") != true { return nil }
+        let page = try await request(StatisticsEndpoint.savedDownloads(before), as: StatisticsSavedDownloads.self)
+        guard page.next == nil || page.next != before, page.rows.allSatisfy({ $0.stamp >= 0 && $0.id != 0 }) else {
+            throw StatisticsServiceError.invalidReport
+        }
+        return page
+    }
+
+    func libraryHistory() async throws -> StatisticsLibraryHistory? {
+        try await requireAdministrator()
+        guard try await observedCapabilities()?.supports("libraryHistory") == true else { return nil }
+        return try await request(StatisticsEndpoint.libraryHistory, as: StatisticsLibraryHistory.self)
+    }
+
+    func leaderboard(_ period: StatisticsLeaderboardPeriod, combined: Bool) async throws -> StatisticsLeaderboard? {
+        let board = try await request(StatisticsEndpoint.leaderboard(period, combined), as: StatisticsLeaderboard.self)
+        guard board.period == period, board.coverage == (combined ? "recordedViewingTime" : "observedActiveIntervals"),
+              board.rows.allSatisfy({ $0.rank > 0 && $0.hours.isFinite && $0.hours >= 0 }),
+              board.rows.count(where: { $0.isYou == true }) <= 1 else { throw StatisticsServiceError.invalidReport }
+        return board
+    }
+
     func librarySnapshot() async throws -> StatisticsLibrarySnapshot {
         try await requireAdministrator()
         let snapshot: StatisticsLibrarySnapshot
@@ -415,11 +528,23 @@ private struct FreshStatisticsEndpoint: APIEndpoint {
     var queryItems: [URLQueryItem]? { base.queryItems }
     var body: (any Encodable & Sendable)? { base.body }
     var bypassesResponseCache: Bool { true }
+    var timeoutInterval: TimeInterval? { base.timeoutInterval }
+}
+
+private struct StatisticsLiveCommandRequest: Encodable, Sendable {
+    let target: StatisticsLivePlaybackTarget
+    let observationId: Int64?
+    let command: String
+    let text: String?
 }
 
 private enum StatisticsEndpoint: APIEndpoint {
     case report(sql: String), activity(start: Int), libraryItems(userID: String, parent: String, start: Int, limit: Int)
     case observedCapabilities, observedHistory(StatisticsObservedHistoryRequest, cursor: String?)
+    case yearRecap(Int), yearRecapPoster(String)
+    case savedDownloads(StatisticsSavedDownloads.Cursor?), libraryHistory
+    case leaderboard(StatisticsLeaderboardPeriod, Bool)
+    case liveSession(String), liveCommand(StatisticsLiveCommandRequest)
     case archivedHistory(StatisticsArchiveQuery, before: Int64?)
     case dashboard(StatisticsObservedHistoryScope, String, StatisticsDashboardWindow, String?)
     case legacyTraffic(StatisticsObservedHistoryScope, String, StatisticsDashboardWindow, String?)
@@ -427,20 +552,49 @@ private enum StatisticsEndpoint: APIEndpoint {
         switch self {
         case .report: "/user_usage_stats/submit_custom_query"
         case .activity: "/System/ActivityLog/Entries"
+        case .savedDownloads: "/Mediaflow/v1/statistics/admin/downloads/history"
+        case .libraryHistory: "/Mediaflow/v1/statistics/admin/library/history"
+        case .leaderboard: "/Mediaflow/v1/statistics/self/leaderboard"
+        case .liveSession: "/Mediaflow/v1/statistics/admin/live/session"
+        case .liveCommand: "/Mediaflow/v1/statistics/admin/live/command"
         case .libraryItems: "/Items"
         case .observedCapabilities: "/Mediaflow/v1/statistics/capabilities"
+        case .yearRecap: "/Mediaflow/v1/statistics/self/analytics/year"
+        case .yearRecapPoster(let item): "/Mediaflow/v1/statistics/self/analytics/year/poster/\(item)"
         case .observedHistory(let selection, _): "/Mediaflow/v1/statistics/\(selection.scope.rawValue)/history/page"
         case .archivedHistory(let selection, _): "/Mediaflow/v1/statistics/\(selection.scope.rawValue)/imported"
         case .dashboard(let scope, let report, _, _): "/Mediaflow/v1/statistics/\(scope.rawValue)/dashboard/\(report)"
         case .legacyTraffic(let scope, let report, _, _): "/Mediaflow/v1/statistics/\(scope.rawValue)/\(report)"
         }
     }
-    var method: HTTPMethod { if case .report = self { .post } else { .get } }
+    var method: HTTPMethod {
+        switch self {
+        case .report, .liveCommand: .post
+        default: .get
+        }
+    }
+    var timeoutInterval: TimeInterval? {
+        switch self {
+        case .yearRecap, .yearRecapPoster, .liveSession, .liveCommand: 10
+        default: nil
+        }
+    }
     var body: (any Encodable & Sendable)? {
-        if case .report(let sql) = self { StatisticsQueryBody(CustomQueryString: sql, ReplaceUserId: false) } else { nil }
+        switch self {
+        case .report(let sql): StatisticsQueryBody(CustomQueryString: sql, ReplaceUserId: false)
+        case .liveCommand(let body): body
+        default: nil
+        }
     }
     var queryItems: [URLQueryItem]? {
         switch self {
+        case .liveSession(let id): return [.init(name: "sessionId", value: id)]
+        case .yearRecap(let year): return [.init(name: "year", value: String(year))]
+        case .leaderboard(let period, let combined):
+            let query = URLQueryItem(name: "period", value: period.rawValue)
+            return combined ? [query, .init(name: "combined", value: "true")] : [query]
+        case .savedDownloads(let cursor):
+            return cursor.map { [.init(name: "beforeStamp", value: String($0.stamp)), .init(name: "beforeId", value: String($0.id))] }
         case .dashboard(_, let report, let window, let after):
             var items = dashboardDates(window, after: after)
             if window.includeUndated && report != "traffic" { items.append(.init(name: "includeUndated", value: "true")) }
@@ -461,6 +615,7 @@ private enum StatisticsEndpoint: APIEndpoint {
             let filters = selection.filters
             let values: [(String, String?)] = [
                 ("from", selection.window.from.map(dates.format)),
+                ("combined", selection.combined ? "true" : nil),
                 ("to", dates.format(selection.window.to)),
                 ("limit", "100"),
                 ("cursor", cursor),
@@ -558,16 +713,22 @@ enum StatisticsQueryCell: Decodable {
 
 private struct StatisticsSessionDTO: Decodable {
     let id: String?
+    let userID: String?
     let userName: String?
     let client: String?
     let deviceName: String?
+    let deviceType: String?
+    let applicationVersion: String?
+    let playlistItemID: String?
+    let isActive: Bool?
     let remoteEndPoint: String?
     let lastPlaybackCheckIn: String?
     let nowPlayingItem: Item?
     let playState: State?
     let transcodingInfo: Transcode?
     enum CodingKeys: String, CodingKey {
-        case id = "Id", userName = "UserName", client = "Client", deviceName = "DeviceName"
+        case id = "Id", userID = "UserId", userName = "UserName", client = "Client", deviceName = "DeviceName"
+        case deviceType = "DeviceType", applicationVersion = "ApplicationVersion", playlistItemID = "PlaylistItemId", isActive = "IsActive"
         case remoteEndPoint = "RemoteEndPoint", lastPlaybackCheckIn = "LastPlaybackCheckIn"
         case nowPlayingItem = "NowPlayingItem", playState = "PlayState", transcodingInfo = "TranscodingInfo"
     }
@@ -577,8 +738,13 @@ private struct StatisticsSessionDTO: Decodable {
         let seriesName: String?
         let runTimeTicks: Int64?
         let mediaSources: [MediaSource]?
+        let mediaStreams: [MediaStream]?
+        let productionYear: Int?
+        let parentIndexNumber: Int?
+        let indexNumber: Int?
         enum CodingKeys: String, CodingKey {
             case id = "Id", name = "Name", seriesName = "SeriesName", runTimeTicks = "RunTimeTicks", mediaSources = "MediaSources"
+            case mediaStreams = "MediaStreams", productionYear = "ProductionYear", parentIndexNumber = "ParentIndexNumber", indexNumber = "IndexNumber"
         }
     }
     struct State: Decodable {
@@ -586,26 +752,86 @@ private struct StatisticsSessionDTO: Decodable {
         let positionTicks: Int64?
         let playMethod: String?
         let mediaSourceID: String?
+        let liveStreamID: String?
+        let audioStreamIndex: Int?
+        let subtitleStreamIndex: Int?
         enum CodingKeys: String, CodingKey {
             case isPaused = "IsPaused", positionTicks = "PositionTicks", playMethod = "PlayMethod", mediaSourceID = "MediaSourceId"
+            case liveStreamID = "LiveStreamId", audioStreamIndex = "AudioStreamIndex", subtitleStreamIndex = "SubtitleStreamIndex"
         }
     }
     struct Transcode: Decodable {
         let bitrate: Int?
-        enum CodingKeys: String, CodingKey { case bitrate = "Bitrate" }
+        let container: String?
+        let videoCodec: String?
+        let audioCodec: String?
+        let width: Int?
+        let height: Int?
+        let audioChannels: Int?
+        let isVideoDirect: Bool?
+        let isAudioDirect: Bool?
+
+        enum CodingKeys: String, CodingKey {
+            case bitrate = "Bitrate", container = "Container", videoCodec = "VideoCodec", audioCodec = "AudioCodec"
+            case width = "Width", height = "Height", audioChannels = "AudioChannels"
+            case isVideoDirect = "IsVideoDirect", isAudioDirect = "IsAudioDirect"
+        }
+
+        var video: StatisticsLiveMedia.Track? {
+            guard videoCodec != nil || width != nil || height != nil else { return nil }
+            return .init(codec: videoCodec, width: width, height: height)
+        }
+
+        var audio: StatisticsLiveMedia.Track? {
+            guard audioCodec != nil || audioChannels != nil else { return nil }
+            return .init(codec: audioCodec, channels: audioChannels)
+        }
     }
     var stream: StatisticsLiveStream? {
-        guard let item = nowPlayingItem, let id else { return nil }
+        guard let item = nowPlayingItem, let id, isActive != false else { return nil }
         let method = StatisticsPlaybackMethod(playState?.playMethod)
-        // Never substitute a movie's original bitrate for the bitrate of its transcode. A
-        // multi-version item needs an exact source match before its bitrate is usable.
-        let source = item.mediaSources?.first { $0.id == playState?.mediaSourceID }
-            ?? (item.mediaSources?.count == 1 ? item.mediaSources?.first : nil)
-        let bitrate = method == .transcode ? transcodingInfo?.bitrate : source?.bitrate
-        return StatisticsLiveStream(id: id, itemID: item.id, userName: userName, title: item.seriesName ?? item.name ?? "—",
+        let sourceID = nonempty(playState?.mediaSourceID)
+        let source: MediaSource?
+        if let sourceID {
+            source = item.mediaSources?.first { JellyfinStatisticsService.sameID($0.id, sourceID) }
+        } else {
+            source = item.mediaSources?.count == 1 ? item.mediaSources?.first : nil
+        }
+        let outputBitrate = method != .directPlay ? transcodingInfo?.bitrate.flatMap { $0 > 0 ? $0 : nil } : nil
+        let bitrate = outputBitrate ?? (method != .transcode ? source?.bitrate.flatMap { $0 > 0 ? $0 : nil } : nil)
+        let target = StatisticsLivePlaybackTarget(sessionId: id, userId: nonempty(userID), itemId: nonempty(item.id),
+            playlistItemId: nonempty(playlistItemID), mediaSourceId: sourceID, liveStreamId: nonempty(playState?.liveStreamID))
+        return StatisticsLiveStream(target: target, userName: userName, title: item.seriesName ?? item.name ?? "—",
             subtitle: item.seriesName == nil ? nil : item.name, client: client, device: deviceName,
             paused: playState?.isPaused, positionTicks: playState?.positionTicks, runtimeTicks: item.runTimeTicks,
-            method: method, bitrate: bitrate.flatMap { $0 > 0 ? $0 : nil }, bitrateIsSource: method != .transcode,
-            network: StatisticsNetwork.classify(remoteEndPoint), lastCheckIn: lastPlaybackCheckIn.flatMap(ISODateParser.parse))
+            method: method, bitrate: bitrate, bitrateIsSource: outputBitrate == nil && method != .transcode,
+            network: StatisticsNetwork.classify(remoteEndPoint), lastCheckIn: lastPlaybackCheckIn.flatMap(ISODateParser.parse),
+            deviceType: deviceType, clientVersion: applicationVersion, productionYear: item.productionYear,
+            seasonNumber: item.seriesName == nil ? nil : item.parentIndexNumber,
+            episodeNumber: item.seriesName == nil ? nil : item.indexNumber, media: media(item, source: source, method: method))
+    }
+
+    private func media(_ item: Item, source: MediaSource?, method: StatisticsPlaybackMethod) -> StatisticsLiveMedia {
+        // Jellyfin attaches MediaStreams from the current source to NowPlayingItem.
+        let tracks = source?.mediaStreams ?? item.mediaStreams ?? []
+        let video = track(.video, in: tracks)
+        let audio = track(.audio, index: playState?.audioStreamIndex, in: tracks)
+        let subtitle = playState?.subtitleStreamIndex.flatMap { track(.subtitle, index: $0, in: tracks) }
+        let direct = method == .directPlay
+        return StatisticsLiveMedia(sourceContainer: source?.container, outputContainer: direct ? source?.container : transcodingInfo?.container,
+            sourceVideo: video, outputVideo: direct || transcodingInfo?.isVideoDirect == true ? video ?? transcodingInfo?.video : transcodingInfo?.video,
+            sourceAudio: audio, outputAudio: direct || transcodingInfo?.isAudioDirect == true ? audio ?? transcodingInfo?.audio : transcodingInfo?.audio,
+            subtitle: subtitle, subtitlesOff: playState?.subtitleStreamIndex == -1)
+    }
+
+    private func track(_ type: MediaStreamType, index: Int? = nil, in tracks: [MediaStream]) -> StatisticsLiveMedia.Track? {
+        let candidates = tracks.filter { $0.type == type }
+        if let index { return candidates.first { $0.index == index }.map(StatisticsLiveMedia.Track.init) }
+        return (candidates.count == 1 ? candidates.first : nil).map(StatisticsLiveMedia.Track.init)
+    }
+
+    private func nonempty(_ value: String?) -> String? {
+        guard let value, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return value
     }
 }

@@ -282,6 +282,7 @@ targets:
     sources:
       - path: SodaliteMobileTests
         name: MediaflowMobileTests
+      - path: SodaliteTests/FirstRunOnboardingTests.swift
       - path: SodaliteTests/MobilePlayerPresentationStateTests.swift
       - path: SodaliteTests/PlayerTouchInputTests.swift
       - path: SodaliteTests/LibraryChannelTests.swift

@@ -1,5 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using Jellyfin.Data;
+using Jellyfin.Database.Implementations.Enums;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Session;
 using Microsoft.AspNetCore.Authorization;
@@ -16,6 +18,7 @@ public sealed partial class StatisticsController(PluginDatabase db, ViewerAccess
     ILibraryManager libraryManager, IUserManager userManager, ISessionManager sessionManager) : ControllerBase
 {
     private static readonly string Board = StatsSql.Read("Leaderboard");
+    private static readonly string CombinedBoard = StatsSql.Read("CombinedLeaderboard");
     private static readonly object LeaderboardBudgetLock = new();
     private const string HistoryCandidates = "SELECT DISTINCT item FROM mf_sessions WHERE last_seen >= $from AND started < $until AND ($personal IS NULL OR viewer=$personal)";
 
@@ -103,14 +106,15 @@ public sealed partial class StatisticsController(PluginDatabase db, ViewerAccess
     }
 
     [HttpGet("self/leaderboard")]
-    public IActionResult Leaderboard(string period = "7d")
+    public IActionResult Leaderboard(string period = "7d", bool combined = false)
     {
         var user = access.Current(User);
         if (user == null) return Forbid();
         // Only predefined windows are public. Custom cutoffs allow individual viewing events
         // to be inferred by differencing adjacent anonymous rankings.
-        if (Request.Query.Keys.Any(key => !key.Equals("period", StringComparison.OrdinalIgnoreCase))
-            || Request.Query["period"].Count > 1 || period is not ("7d" or "30d" or "365d" or "all"))
+        if (Request.Query.Keys.Any(key => !key.Equals("period", StringComparison.OrdinalIgnoreCase) &&
+                !key.Equals("combined", StringComparison.OrdinalIgnoreCase))
+            || Request.Query["period"].Count > 1 || Request.Query["combined"].Count > 1 || period is not ("7d" or "30d" or "365d" or "all"))
             return BadRequest();
         lock (LeaderboardBudgetLock)
         {
@@ -130,13 +134,21 @@ public sealed partial class StatisticsController(PluginDatabase db, ViewerAccess
             "365d" => tomorrow.AddDays(-365).ToUnixTimeMilliseconds(),
             _ => 0
         };
-        return Scoped(false, from, until, HistoryCandidates, (c, viewer, start, end, visibility) =>
+        var candidates = combined ? HistoryCandidates + " UNION " + ImportedCandidates : HistoryCandidates;
+        return Scoped(false, from, until, candidates, (c, viewer, start, end, visibility) =>
         {
-            var key = ("stats-board", viewer.Id, start, end, visibility);
+            var key = ("stats-board", viewer.Id, start, end, visibility, combined);
             var result = cache.GetOrCreate(key, e =>
             {
                 e.AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(15);
-                var rows = Rows(c, Board, ("from", start), ("until", end), ("viewer", viewer.Id.ToString("N")));
+                if (combined)
+                {
+                    c.Execute("DROP TABLE IF EXISTS temp.mf_rank_users; CREATE TEMP TABLE mf_rank_users(viewer TEXT PRIMARY KEY)");
+                    foreach (var profile in userManager.GetUsers().Where(u => !u.HasPermission(PermissionKind.IsDisabled)))
+                        c.Execute("INSERT INTO mf_rank_users VALUES($id)", ("id", profile.Id.ToString("N")));
+                }
+                var rows = Rows(c, combined ? CombinedBoard : Board, ("from", start), ("until", end),
+                    ("viewer", viewer.Id.ToString("N")), ("origin", Path.GetFileName(db.DirectoryPath)));
                 foreach (var row in rows)
                 {
                     if (Convert.ToInt32(row["own"]) == 1) row["isYou"] = true;
@@ -147,7 +159,8 @@ public sealed partial class StatisticsController(PluginDatabase db, ViewerAccess
                         (SELECT deleted_before FROM mf_retention WHERE id=1) deletedBeforeUtcMs
                     FROM mf_collection_windows
                     """).Single();
-                return new { period, fromUtcMs = start, untilUtcMs = end, coverage = "observedActiveIntervals", collection, rows };
+                return new { period, fromUtcMs = start, untilUtcMs = end,
+                    coverage = combined ? "recordedViewingTime" : "observedActiveIntervals", collection, rows };
             });
             return Ok(result);
         }, allParticipants: true);
@@ -218,14 +231,15 @@ public sealed partial class StatisticsController(PluginDatabase db, ViewerAccess
     {
         var period = includeUndated ? "(started_utc_ms IS NULL OR (started_utc_ms>=$from AND started_utc_ms<$until))"
             : "(started_utc_ms>=$from AND started_utc_ms<$until)";
-        var predicate = period + " AND ($personal IS NULL OR viewer=$personal)";
+        var predicate = period + " AND origin_server=$origin AND ($personal IS NULL OR viewer=$personal)";
         return Scoped(admin, from, until, "SELECT DISTINCT item FROM mf_import_history WHERE " + predicate,
             (c, viewer, start, end, _) => Ok(new { rows = Rows(c, """
                 SELECT h.rowid cursor,h.item itemId,viewer userId,source,started_raw sourceStart,stopped_raw sourceStop,
                        started_utc_ms startedUtcMs,duration_ms reportedDurationMs,client,method
                 FROM mf_import_history h JOIN mf_visible v ON h.item=v.item WHERE
                 """ + predicate + " AND h.rowid<$before ORDER BY h.rowid DESC LIMIT 100",
-                ("personal", admin ? null : viewer.Id.ToString("N")), ("from", start), ("until", end), ("before", before ?? long.MaxValue)) }));
+                ("personal", admin ? null : viewer.Id.ToString("N")), ("from", start), ("until", end), ("before", before ?? long.MaxValue),
+                ("origin", Path.GetFileName(db.DirectoryPath))) }));
     }
 
     [HttpGet("admin/downloads"), Authorize(Policy = "RequiresElevation")]
@@ -257,17 +271,14 @@ public sealed partial class StatisticsController(PluginDatabase db, ViewerAccess
     }
 
     private IActionResult Scoped(bool admin, long? from, long? until, string candidates,
-        Func<SqliteConnection, JUser, long, long, string, IActionResult> action, bool allParticipants = false,
-        bool allowLongWindow = false)
+        Func<SqliteConnection, JUser, long, long, string, IActionResult> action, bool allParticipants = false)
     {
         _ = store;
         var viewer = access.Current(User);
         if (viewer == null || (admin && !ViewerAccess.IsAdmin(viewer))) return Forbid();
         var end = until ?? (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 1);
         var start = from ?? end - (long)TimeSpan.FromDays(7).TotalMilliseconds;
-        if (start < 0 || start >= end || (!allowLongWindow && !(allParticipants && start == 0)
-            && end - start > (long)TimeSpan.FromDays(366).TotalMilliseconds))
-            return BadRequest();
+        if (start < 0 || start >= end) return BadRequest();
         var originalPolicy = JsonSerializer.Serialize(userManager.GetUserDto(viewer).Policy);
         using var c = db.Open();
         // A temporary table is connection-local. Pooled connections must discard their previous viewer.

@@ -4,6 +4,7 @@ struct TagRow: View {
     let title: LocalizedStringKey
     /// A heading the user typed, shown as is instead of `title`.
     var verbatimTitle: String? = nil
+    var subtitle: LocalizedStringKey? = nil
     let tags: [TagCardData]
     var onTagSelected: ((TagCardData) -> Void)?
 
@@ -12,9 +13,7 @@ struct TagRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            (verbatimTitle.map { Text(verbatim: $0) } ?? Text(title))
-                .font(.title3)
-                .fontWeight(.semibold)
+            MediaRowHeading(title: verbatimTitle.map { Text(verbatim: $0) } ?? Text(title), subtitle: subtitle)
                 .padding(.horizontal, metrics.rowInset)
 
             RowScrollView(leading: metrics.rowInset, trailing: metrics.rowInset,

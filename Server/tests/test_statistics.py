@@ -11,6 +11,9 @@ class StatisticsTest(unittest.TestCase):
         self.db = sqlite3.connect(":memory:")
         self.db.execute("PRAGMA foreign_keys=ON")
         self.db.executescript((SQL / "StatisticsSchema.sql").read_text())
+        self.db.executescript((SQL / "TracearrBitrateSchema.sql").read_text())
+        self.db.executescript((SQL / "TracearrHistorySchema.sql").read_text())
+        self.db.executescript((SQL / "PlaybackSchema.sql").read_text())
         self.db.execute("CREATE TEMP TABLE mf_visible(item TEXT PRIMARY KEY)")
         self.db.execute("INSERT INTO mf_visible VALUES ('public')")
 
@@ -93,13 +96,32 @@ class StatisticsTest(unittest.TestCase):
             self.db.execute("DROP TABLE IF EXISTS temp.mf_history_page")
             bounds = {"from": 5000, "until": 26000}
             self.db.execute(stage, bounds | {"personal": personal, "search": search,
-                                             "filterViewer": None, "filterClient": None, "filterMethod": None})
+                                             "filterViewer": None, "filterClient": None, "filterMethod": None,
+                                             "combined": False, "origin": "fixture", "undated": False})
             self.db.execute(index)
             return self.db.execute(aggregate, bounds).fetchone()
 
-        self.assertEqual(result(None, "ФИЛЬМ"), (3, 31000))
-        self.assertEqual(result("me", "ФИЛЬМ"), (2, 21000))
-        self.assertEqual(result("me", "ЧУЖАЯ ЗАПИСЬ"), (0, 0))
+        self.assertEqual(result(None, "ФИЛЬМ"), (3, 31000, None, 3))
+        self.assertEqual(result("me", "ФИЛЬМ"), (2, 21000, None, 2))
+        self.assertEqual(result("me", "ЧУЖАЯ ЗАПИСЬ"), (0, 0, None, 0))
+
+    def test_library_history_combines_days_and_respects_the_current_root_set(self):
+        self.db.executescript((SQL / "LibraryInventory.sql").read_text())
+        self.db.execute("CREATE TEMP TABLE mf_history_roots(library TEXT PRIMARY KEY,name TEXT)")
+        self.db.execute("INSERT INTO mf_history_roots VALUES('aabb','Public library')")
+        self.db.executemany("INSERT INTO mf_import_tracearr_library VALUES('fixture',?,?,?,?)", [
+            ('old', 'AA-BB', 100, '{"item_count":4,"total_size":1024}'),
+            ('recent', 'aabb', 200, '{"item_count":5,"total_size":4096}'),
+            ('closed', 'ccdd', 200, '{"item_count":999,"total_size":999}')])
+        native_stamp = 86_400_000 + 200
+        self.db.execute("INSERT INTO mf_snapshots VALUES(?,?,0)", (native_stamp, native_stamp+1))
+        self.db.execute("INSERT INTO mf_catalog_runs(snapshot) VALUES(?)", (native_stamp,))
+        self.db.execute("INSERT INTO mf_catalog_roots VALUES(?,'aabb','Public library','movies')", (native_stamp,))
+        self.db.execute("INSERT INTO mf_import_tracearr_library VALUES('fixture','same-day','aabb',?,'{\"item_count\":42}')",
+                        (native_stamp-1,))
+        result = self.db.execute((SQL / "LibraryHistory.sql").read_text(), {"origin":"fixture", "until":native_stamp+2})
+        self.assertEqual(list(result), [('aabb','Public library', 200,5,None,4096),
+                                       ('aabb','Public library', native_stamp,0,0,None)])
 
 
 if __name__ == "__main__":

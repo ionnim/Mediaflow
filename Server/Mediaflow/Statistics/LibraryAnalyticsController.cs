@@ -20,6 +20,7 @@ public sealed class LibraryAnalyticsController(PluginDatabase db, ViewerAccess a
     internal const long Day = 86_400_000;
     private static readonly string Stage = StatsSql.Read("LibraryScope");
     private static readonly string Trend = StatsSql.Read("LibraryTrend");
+    private static readonly string History = StatsSql.Read("LibraryHistory");
     private static readonly string Coverage = StatsSql.Read("LibraryCoverage");
     private static readonly string Genres = StatsSql.Read("LibraryGenres");
     private static readonly string Duplicates = StatsSql.Read("LibraryDuplicates");
@@ -27,6 +28,32 @@ public sealed class LibraryAnalyticsController(PluginDatabase db, ViewerAccess a
     [HttpGet("admin/library/analytics"), Authorize(Policy = "RequiresElevation")]
     public IActionResult Report(long? from = null, long? until = null, int staleDays = 30)
         => Read(admin: true, from, until, staleDays);
+
+    [HttpGet("admin/library/history"), Authorize(Policy = "RequiresElevation")]
+    public IActionResult HistoricalSnapshots()
+    {
+        _ = store;
+        var user = access.Current(User);
+        if (user == null || !ViewerAccess.IsAdmin(user)) return Forbid();
+        // Historical aggregate snapshots cannot apply per-item filters retroactively.
+        if (user.MaxParentalRatingScore.HasValue || user.GetPreference(PreferenceKind.BlockedTags).Length > 0
+            || user.GetPreference(PreferenceKind.AllowedTags).Length > 0 || user.GetPreference(PreferenceKind.BlockUnratedItems).Length > 0)
+            return Ok(new { points = Array.Empty<object>() });
+        var policy = System.Text.Json.JsonSerializer.Serialize(users.GetUserDto(user).Policy);
+        var roots = access.AvailableRoots(user);
+        using var c = db.Open();
+        using (var exists = c.Command("SELECT 1 FROM sqlite_master WHERE type='table' AND name='mf_catalog_runs'"))
+            if (exists.ExecuteScalar() == null) c.Execute(InventoryTask.Schema);
+        using var t = c.BeginTransaction(deferred: true);
+        t.Execute("DROP TABLE IF EXISTS temp.mf_history_roots; CREATE TEMP TABLE mf_history_roots(library TEXT PRIMARY KEY,name TEXT)");
+        foreach (var root in roots)
+            t.Execute("INSERT INTO mf_history_roots VALUES($id,$name)", ("id", root.Id.ToString("N")), ("name", root.Name ?? string.Empty));
+        var points = Rows(t, History, ("origin", Path.GetFileName(db.DirectoryPath)), ("until", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
+        var current = access.Current(User);
+        if (current == null || !ViewerAccess.IsAdmin(current)) return Forbid();
+        if (policy != System.Text.Json.JsonSerializer.Serialize(users.GetUserDto(current).Policy)) return Conflict();
+        return Ok(new { points });
+    }
 
     [HttpGet("admin/library/coverage"), Authorize(Policy = "RequiresElevation")]
     public IActionResult ServerCoverage() => Read(true, null, null, 30, allProfileCoverage: true);
@@ -42,8 +69,8 @@ public sealed class LibraryAnalyticsController(PluginDatabase db, ViewerAccess a
         var policy = users.GetUserDto(user).Policy;
         var expectedPolicy = System.Text.Json.JsonSerializer.Serialize(policy);
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        long end = until ?? now, start = from ?? end - 90 * Day;
-        if (start < 0 || end > now + 60_000 || end <= start || end - start > 366 * Day || staleDays is < 1 or > 90)
+        long end = until ?? now, start = from ?? 0;
+        if (start < 0 || end > now + 60_000 || end <= start || staleDays is < 1 or > 90)
             return BadRequest();
         using var c = db.Open();
         // Existing 0.1/0.2 databases have base snapshots without these dimensions.

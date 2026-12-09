@@ -16,8 +16,9 @@ extension HomeViewModel {
 
     func loadRecommendedMovies(limit: Int = HomeViewModel.recommendationLimit) async -> [JellyfinItem]? {
         let outcomes = await SourceFanOut.collect(sources, deadline: secondaryDeadline) { source in
-            try await source.libraryService.getMovieRecommendations(userID: source.userID, limit: limit)
-                .map { group in group.map { $0.stamped(serverID: source.serverID) } }
+            try await source.libraryService.getMovieRecommendations(
+                userID: source.userID, parentID: nil, limit: limit, fields: JellyfinEndpoint.homeRowFields
+            ).map { group in group.map { $0.stamped(serverID: source.serverID) } }
         }
         let groups = outcomes.compactMap { outcome -> [[JellyfinItem]]? in
             if case .value(let groups) = outcome { return groups }
@@ -25,19 +26,7 @@ extension HomeViewModel {
         }
         guard !Task.isCancelled, !groups.isEmpty else { return nil }
 
-        var items: [JellyfinItem] = []
-        var seen = Set<String>()
-        // Interleave Jellyfin's categories so the first one cannot fill the entire shelf.
-        for position in 0..<limit {
-            for group in groups.joined() where group.indices.contains(position) {
-                let item = group[position]
-                guard item.type == .movie, !item.isVirtual, item.userData?.played != true,
-                      seen.insert(HomeMerger.dedupeKey(item) ?? item.originKey).inserted else { continue }
-                items.append(item)
-                if items.count == limit { return items }
-            }
-        }
-        return items
+        return HomeMerger.recommendations(groups.flatMap { $0 }, limit: limit)
     }
 
     func recallRecentlyWatched() {
@@ -79,7 +68,7 @@ extension HomeViewModel {
         async let episodes = library.getItems(userID: userID, query: episodeQuery)
         let films = try await movies.items
         let watchedEpisodes = (try? await episodes.items) ?? []
-        var titles = films.filter { $0.userData?.played == true }.map {
+        var titles = films.filter { $0.userData?.played == true && ($0.userData?.playCount != 0 || $0.userData?.lastPlayedDate != nil) }.map {
             CompletedTitle(item: $0.stamped(serverID: source.serverID), playedAt: $0.userData?.lastPlayedDate)
         }
 

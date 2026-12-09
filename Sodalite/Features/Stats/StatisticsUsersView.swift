@@ -1,17 +1,15 @@
 import SwiftUI
 
 private enum StatisticsUserSort: String, CaseIterable, Identifiable {
-    case sessions, hours, importedHours, estimatedTraffic, tracearrTraffic, measuredTraffic, direct, transcode, lastActivity
+    case sessions, hours, estimatedTraffic, measuredTraffic, direct, transcode, lastActivity
     var id: String { rawValue }
     func title(legacy: Bool) -> String {
         switch self {
         case .sessions: String(localized: "stats.history.sessions", defaultValue: "Recorded sessions")
         case .hours: legacy ? String(localized: "stats.history.sourceHours", defaultValue: "Hours reported by source")
-            : String(localized: "stats.observed.activeTime", defaultValue: "Observed active time")
-        case .importedHours: String(localized: "stats.dashboard.importedDuration", defaultValue: "Reported time from imports")
+            : String(localized: "stats.history.viewingTime", defaultValue: "Viewing time")
         case .measuredTraffic: String(localized: "stats.traffic.measuredBytes", defaultValue: "Measured bytes")
-        case .estimatedTraffic: String(localized: "stats.traffic.estimatedBytes", defaultValue: "Jellyfin estimate")
-        case .tracearrTraffic: String(localized: "stats.traffic.tracearrEstimatedBytes", defaultValue: "Tracearr estimate")
+        case .estimatedTraffic: String(localized: "stats.traffic.combinedEstimate", defaultValue: "Estimated traffic")
         case .direct: "Direct Play"
         case .transcode: "Transcode"
         case .lastActivity: String(localized: "stats.users.lastActivity", defaultValue: "Last recorded activity")
@@ -69,8 +67,8 @@ struct StatisticsUsersView: View {
                     Button("stats.dashboard.moreUsers") { Task { await model.loadMoreDashboardUsers() } }
                         .foregroundStyle(.primary).disabled(model.isLoading)
                 }
-                StatisticsNotice(text: String(localized: "stats.dashboard.usersNote", defaultValue:
-                    "Observed time counts overlapping streams on a user's devices once. Imported time is reported by the original source. Playback method shares use sessions recorded by Mediaflow."))
+                StatisticsNotice(text: String(localized: "stats.history.combinedDurationNote", defaultValue:
+                    "Viewing time uses saved durations and confirmed intervals. Confirmed intervals for the same viewer are counted once. Saved durations can overlap."))
             }
         }
     }
@@ -95,12 +93,10 @@ struct StatisticsUsersView: View {
 
     private func sortValue(_ row: StatisticsDashboardUser) -> Double {
         switch sort {
-        case .sessions: Double(row.observedSessions + row.importedSessions)
-        case .hours: Double(row.activeProfileMs)
-        case .importedHours: Double(row.importedDurationMs ?? -1)
+        case .sessions: Double(row.sessions)
+        case .hours: Double(row.viewingMs ?? -1)
         case .measuredTraffic: Double(row.measuredBytes ?? -1)
-        case .estimatedTraffic: Double(row.estimatedBytes ?? -1)
-        case .tracearrTraffic: Double(row.tracearrEstimatedBytes ?? -1)
+        case .estimatedTraffic: Double(row.combinedEstimate ?? -1)
         case .direct: row.directRate ?? -1
         case .transcode: row.transcodeRate ?? -1
         case .lastActivity: Double(row.lastActivityUtcMs ?? 0)
@@ -112,20 +108,10 @@ struct StatisticsUsersView: View {
         if sizeClass != .compact {
             Table(rows) {
                 TableColumn("stats.history.user") { Text(name($0)) }
-                TableColumn("stats.observed.source") { Text($0.observedSessions.formatted()).monospacedDigit() }.width(min: 60, ideal: 90)
-                TableColumn("stats.dashboard.importedSessions") { Text($0.importedSessions.formatted()).monospacedDigit() }.width(min: 60, ideal: 90)
-                TableColumn("stats.observed.activeTime") { Text(StatisticsFormatting.duration($0.activeProfileMs / 1000)).monospacedDigit() }
-                TableColumn("stats.dashboard.importedDuration") { Text(StatisticsFormatting.duration($0.importedDurationMs.map { $0 / 1000 })).monospacedDigit() }
+                TableColumn("stats.history.sessions") { Text($0.sessions.formatted()).monospacedDigit() }.width(min: 60, ideal: 90)
+                TableColumn("stats.history.viewingTime") { Text(StatisticsFormatting.duration($0.viewingMs.map { $0 / 1000 })).monospacedDigit() }
                 TableColumn("stats.traffic.measuredBytes") { Text(StatisticsFormatting.bytes($0.measuredBytes)).monospacedDigit() }
-                TableColumn("stats.traffic.estimates") { row in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(verbatim: "Jellyfin · \(StatisticsFormatting.bytes(row.estimatedBytes))")
-                        if let estimate = row.tracearrEstimatedBytes {
-                            Text(verbatim: "Tracearr · \(StatisticsFormatting.bytes(estimate))").foregroundStyle(.secondary)
-                        }
-                    }
-                    .monospacedDigit()
-                }
+                TableColumn("stats.traffic.combinedEstimate") { Text(StatisticsFormatting.bytes($0.combinedEstimate)).monospacedDigit() }
                 TableColumn("Direct Play") { Text(StatisticsFormatting.percent($0.directRate)) }
                 TableColumn("Transcode") { Text(StatisticsFormatting.percent($0.transcodeRate)) }
                 TableColumn("stats.users.lastActivity") { Text(StatisticsFormatting.dateTime(milliseconds: $0.lastActivityUtcMs)) }
@@ -144,17 +130,12 @@ struct StatisticsUsersView: View {
             ForEach(rows) { user in
                 VStack(alignment: .leading, spacing: 10) {
                     Text(name(user)).font(.headline)
-                    LabeledContent("stats.observed.sessionCount", value: user.observedSessions.formatted())
-                    LabeledContent("stats.dashboard.importedSessions", value: user.importedSessions.formatted())
-                    LabeledContent("stats.observed.activeTime", value: StatisticsFormatting.duration(user.activeProfileMs / 1000))
-                    LabeledContent("stats.dashboard.importedDuration", value: StatisticsFormatting.duration(user.importedDurationMs.map { $0 / 1000 }))
+                    LabeledContent("stats.history.sessions", value: user.sessions.formatted())
+                    LabeledContent("stats.history.viewingTime", value: StatisticsFormatting.duration(user.viewingMs.map { $0 / 1000 }))
                     LabeledContent("Direct Play", value: StatisticsFormatting.percent(user.directRate))
                     LabeledContent("Transcode", value: StatisticsFormatting.percent(user.transcodeRate))
                     LabeledContent("stats.traffic.measuredBytes", value: StatisticsFormatting.bytes(user.measuredBytes))
-                    LabeledContent("stats.traffic.estimatedBytes", value: StatisticsFormatting.bytes(user.estimatedBytes))
-                    if let estimate = user.tracearrEstimatedBytes {
-                        LabeledContent("stats.traffic.tracearrEstimatedBytes", value: StatisticsFormatting.bytes(estimate))
-                    }
+                    LabeledContent("stats.traffic.combinedEstimate", value: StatisticsFormatting.bytes(user.combinedEstimate))
                     LabeledContent("stats.users.lastActivity", value: StatisticsFormatting.dateTime(milliseconds: user.lastActivityUtcMs))
                 }
                 .font(.subheadline)
@@ -180,7 +161,7 @@ struct StatisticsUsersView: View {
             let aValue: Double, bValue: Double
             switch sort {
             case .sessions: aValue = Double(a.sessions); bValue = Double(b.sessions)
-            case .hours, .importedHours, .estimatedTraffic, .tracearrTraffic, .measuredTraffic:
+            case .hours, .estimatedTraffic, .measuredTraffic:
                 aValue = Double(a.seconds); bValue = Double(b.seconds)
             case .direct: aValue = a.directRate ?? -1; bValue = b.directRate ?? -1
             case .transcode:
@@ -247,8 +228,6 @@ struct StatisticsDownloadsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
             StatisticsPanel(title: String(localized: "stats.downloads.events", defaultValue: "Download requests"), symbol: "arrow.down.circle") {
-                StatisticsNotice(text: String(localized: "stats.downloads.source", defaultValue:
-                    "Source: Jellyfin activity log, UserDownloadingContent events. Confirms user, item, request time and a client/device description when supplied. This is a request to download, not proof of completion or transferred bytes."))
                 TextField("stats.history.search", text: $search)
                 let events = model.downloadEvents.filter {
                     search.isEmpty || [$0.name ?? "", $0.shortOverview ?? "", model.userName($0.userID ?? "")]
@@ -264,6 +243,13 @@ struct StatisticsDownloadsView: View {
                         Text(model.userName(event.userID ?? "")).font(.subheadline)
                         if let description = event.shortOverview { Text(description).font(.subheadline).foregroundStyle(.secondary) }
                         Text(event.date.flatMapDateDescription).font(.caption).foregroundStyle(.secondary)
+                        if let count = event.requestCount {
+                            Text("stats.downloads.recordedRequests \(count)").font(.caption).foregroundStyle(.secondary)
+                        }
+                        if let bytes = event.deliveredBytes {
+                            LabeledContent("stats.downloads.reportedDelivery", value: StatisticsFormatting.bytes(bytes))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, 8)
@@ -273,15 +259,13 @@ struct StatisticsDownloadsView: View {
                     #endif
                     Divider()
                 }
-                Text("stats.downloads.scanned \(model.downloadsScanned) \(model.downloadsTotal)")
-                    .font(.footnote).foregroundStyle(.secondary)
-                if model.downloadsScanned < model.downloadsTotal {
+                if model.downloadsHaveMore {
                     Button("stats.history.loadMore") { Task { await model.loadMoreDownloads() } }
                         .foregroundStyle(.primary).disabled(model.isLoading)
                 }
             }
-            StatisticsNotice(text: String(localized: "stats.downloads.coverage", defaultValue:
-                "Only retained log events are available. Older Jellyfin versions may paginate the complete log before filtering downloads. Mediaflow original-file downloads use the logged route; transcode, stream and offline routes in other clients may bypass it. No universal download audit is claimed."))
+            StatisticsNotice(text: String(localized: "stats.downloads.historyNote", defaultValue:
+                "Coverage depends on which download requests the clients and server saved. A request can appear without a recorded transfer size or confirmation of completion."))
         }
     }
 }

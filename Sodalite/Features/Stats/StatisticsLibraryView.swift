@@ -1,14 +1,17 @@
 import SwiftUI
+import Charts
 
 struct StatisticsLibraryView: View {
     let snapshot: StatisticsLibrarySnapshot?
+    var history: StatisticsLibraryHistory?
     @Environment(\.dependencies) private var dependencies
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.colorScheme) private var colorScheme
     @State private var selectedItem: JellyfinItem?
+    @State private var historyLibrary: String?
 
     var body: some View {
-        Group {
+        VStack(alignment: .leading, spacing: 24) {
             if let snapshot, snapshot.libraries.isEmpty {
                 ContentUnavailableView("stats.library.empty", systemImage: "externaldrive")
             } else if let snapshot {
@@ -33,8 +36,56 @@ struct StatisticsLibraryView: View {
                     libraryDetails(snapshot)
                 }
             }
+            if let history, !history.points.isEmpty { historyChart(history.points) }
         }
         .detailDestination(item: $selectedItem) { DetailRouterView(item: $0) }
+    }
+
+    private func historyChart(_ points: [StatisticsLibraryHistory.Point]) -> some View {
+        let libraries = Dictionary(grouping: points, by: \.libraryId).values.compactMap(\.last).sorted {
+            ($0.name, $0.libraryId) < ($1.name, $1.libraryId)
+        }
+        let selected = libraries.first(where: { $0.libraryId == historyLibrary }) ?? libraries.first
+        let samples = points.filter { $0.libraryId == selected?.libraryId }
+        let picker = Binding(get: { selected?.libraryId ?? "" }, set: { historyLibrary = $0 })
+        let pointsWithSize = samples.filter { $0.bytes != nil }
+        return StatisticsPanel(title: String(localized: "stats.library.snapshotHistory", defaultValue: "Library history"),
+                               symbol: "chart.line.uptrend.xyaxis", tint: .blue) {
+            if libraries.count > 1 {
+                Picker("stats.server.library", selection: picker) {
+                    ForEach(libraries) { library in Text(library.name).tag(library.libraryId) }
+                }
+            } else if let selected {
+                Text(selected.name).font(.headline)
+            }
+            if !pointsWithSize.isEmpty {
+                Chart(pointsWithSize) { point in
+                    if let bytes = point.bytes {
+                        LineMark(x: .value("stats.history.date", point.date), y: .value("stats.traffic.bytes", Double(bytes)))
+                            .foregroundStyle(StatisticsTint.blue.color(in: colorScheme))
+                            .symbol(Circle())
+                            .accessibilityValue(StatisticsFormatting.bytes(bytes))
+                    }
+                }
+                .chartYAxis {
+                    AxisMarks(position: .leading) { value in
+                        AxisGridLine()
+                        AxisValueLabel {
+                            if let bytes = value.as(Double.self) { Text(StatisticsFormatting.bytes(Int64(exactly: bytes))) }
+                        }
+                    }
+                }
+                .frame(height: 190)
+            }
+            if let first = samples.first, let last = samples.last {
+                LabeledContent("stats.history.firstRecord", value: first.date.formatted(date: .abbreviated, time: .omitted))
+                LabeledContent("stats.history.lastRecord", value: last.date.formatted(date: .abbreviated, time: .omitted))
+                if let items = last.items { LabeledContent("stats.library.itemCount", value: items.formatted()) }
+                if let versions = last.versions { LabeledContent("stats.library.versions", value: versions.formatted()) }
+            }
+            StatisticsNotice(text: String(localized: "stats.library.snapshotHistoryNote", defaultValue:
+                "Each point is a saved size for this library. Days without a recorded size have no point. Snapshot coverage and counting rules can vary over time."))
+        }
     }
 
     @ViewBuilder private func libraryRows(_ snapshot: StatisticsLibrarySnapshot) -> some View {
@@ -154,6 +205,7 @@ struct StatisticsLibraryView: View {
 struct StatisticsPersonalSourceNotice: View {
     let traffic: StatisticsDashboardPage<StatisticsDashboardTraffic>?
     let trafficFailed: Bool
+    let statistics: StatisticsViewModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
@@ -171,7 +223,74 @@ struct StatisticsPersonalSourceNotice: View {
                 }
             }
             StatisticsPanel(title: String(localized: "stats.personal.ranking", defaultValue: "Hours leaderboard"), symbol: "trophy") {
-                Text("stats.personal.rankingMissing").font(.subheadline).foregroundStyle(.secondary)
+                if let combined = statistics.leaderboardCombined {
+                    StatisticsLeaderboardContent(model: statistics, combined: combined)
+                } else {
+                    Text("stats.personal.rankingMissing").font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+}
+
+private struct StatisticsLeaderboardContent: View {
+    let model: StatisticsViewModel
+    let combined: Bool
+    @State private var period: StatisticsLeaderboardPeriod = .all
+    @State private var board: StatisticsLeaderboard?
+    @State private var failed = false
+    @State private var reload = UUID()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Picker("stats.period.title", selection: $period) {
+                ForEach(StatisticsLeaderboardPeriod.allCases) { Text($0.title).tag($0) }
+            }
+            if let board, board.period == period {
+                if board.rows.isEmpty {
+                    Text("stats.leaderboard.empty").foregroundStyle(.secondary)
+                }
+                ForEach(Array(board.rows.enumerated()), id: \.offset) { _, row in
+                    HStack {
+                        if row.rank <= 3 {
+                            Image(systemName: row.rank == 1 ? "trophy.fill" : "medal.fill")
+                                .foregroundStyle(row.rank == 1 ? Color.yellow : row.rank == 2 ? Color.gray : Color.orange)
+                                .accessibilityHidden(true)
+                        }
+                        Text("stats.leaderboard.rank \(row.rank)")
+                        if row.isYou == true { Text("stats.leaderboard.you").fontWeight(.semibold) }
+                        Spacer()
+                        Text(row.hours.formatted(.number.precision(.fractionLength(0...2))))
+                            .monospacedDigit()
+                            .accessibilityLabel(Text("stats.leaderboard.accessibleHours \(row.hours.formatted(.number.precision(.fractionLength(0...2))))"))
+                    }
+                    .padding(10)
+                    .background(.primary.opacity(row.isYou == true ? 0.10 : 0), in: .rect(cornerRadius: 10))
+                    .accessibilityElement(children: .combine)
+                }
+                StatisticsNotice(text: String(localized: "stats.leaderboard.ties", defaultValue:
+                    "Hours are shown in descending order. Equal viewing times rounded down to whole minutes share a place."))
+                if combined {
+                    StatisticsNotice(text: String(localized: "stats.leaderboard.coverage", defaultValue:
+                        "The ranking uses recorded durations for content available to this profile. Coverage can vary across the period."))
+                }
+            } else if failed {
+                StatisticsNotice(text: StatisticsFailure.connection.message)
+                Button("stats.error.retry") { reload = UUID() }
+            } else {
+                ProgressView()
+            }
+        }
+        .task(id: "\(period.rawValue):\(combined):\(reload)") {
+            failed = false
+            board = nil
+            do {
+                board = try await model.leaderboard(period)
+                if board == nil, !Task.isCancelled { failed = true }
+            } catch is CancellationError {
+                // Changing profile or period cancels the previous view's request.
+            } catch {
+                if !Task.isCancelled { failed = true }
             }
         }
     }

@@ -2,6 +2,26 @@ import Foundation
 import Observation
 import AetherEngine
 
+nonisolated enum PlaybackHapticStrength: String, CaseIterable, Sendable {
+    case weak, medium, strong
+
+    var title: LocalizedStringResource {
+        switch self {
+        case .weak: "settings.playback.haptics.strength.weak"
+        case .medium: "settings.playback.haptics.strength.medium"
+        case .strong: "settings.playback.haptics.strength.strong"
+        }
+    }
+
+    func intensity(for base: Float) -> Float {
+        switch self {
+        case .weak: base * 0.55
+        case .medium: base
+        case .strong: min(1, base * 1.35)
+        }
+    }
+}
+
 /// Values that describe this box, its display, its remote or its network, not the person watching.
 /// Shared by every profile on the device and stored under the keys they always had. Written into the
 /// legacy `settings-playback` / `settings-appearance` records for builds that still read them there,
@@ -18,6 +38,8 @@ final class DevicePreferences {
         static let trueHDAtmosHeights = "playback.trueHDAtmosHeights"
         static let objectAudioLayout = "playback.objectAudioLayout"
         static let playerRotationLocked = "playback.playerRotationLocked"
+        static let playbackHapticsEnabled = "playback.hapticsEnabled"
+        static let playbackHapticsStrength = "playback.hapticsStrength"
         static let networkBufferDepth = "playback.networkBufferDepth"
         static let liveBufferDepth = "playback.liveBufferDepth"
         static let liveDelay = "playback.liveDelay"
@@ -76,6 +98,14 @@ final class DevicePreferences {
     /// iPad ignores it (never locked).
     var playerRotationLocked: Bool {
         didSet { store.set(playerRotationLocked, forKey: Keys.playerRotationLocked) }
+    }
+
+    var playbackHapticsEnabled: Bool {
+        didSet { store.set(playbackHapticsEnabled, forKey: Keys.playbackHapticsEnabled) }
+    }
+
+    var playbackHapticsStrength: PlaybackHapticStrength {
+        didSet { store.set(playbackHapticsStrength.rawValue, forKey: Keys.playbackHapticsStrength) }
     }
 
     /// Default forward-buffer depth for new VOD sessions (Issue #33); read into LoadOptions at load.
@@ -235,6 +265,9 @@ final class DevicePreferences {
         #else
         self.playerRotationLocked = store.object(forKey: Keys.playerRotationLocked) as? Bool ?? true
         #endif
+        self.playbackHapticsEnabled = store.object(forKey: Keys.playbackHapticsEnabled) as? Bool ?? false
+        self.playbackHapticsStrength = store.string(forKey: Keys.playbackHapticsStrength)
+            .flatMap(PlaybackHapticStrength.init(rawValue:)) ?? .medium
         self.networkBufferDepth = store.string(forKey: Keys.networkBufferDepth)
             .flatMap(PlaybackPreferences.NetworkBufferDepth.init(rawValue:)) ?? .system
         self.liveBufferDepth = store.string(forKey: Keys.liveBufferDepth)
@@ -282,6 +315,8 @@ final class DevicePreferences {
         update(\.trueHDAtmosHeights)
         update(\.objectAudioLayout)
         update(\.playerRotationLocked)
+        update(\.playbackHapticsEnabled)
+        update(\.playbackHapticsStrength)
         update(\.networkBufferDepth)
         update(\.liveBufferDepth)
         update(\.liveDelay)

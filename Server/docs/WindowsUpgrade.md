@@ -1,5 +1,36 @@
 # Обновление Mediaflow на Jellyfin 12.4 под Windows
 
+## Mediaflow 0.6.0.0, вся история Tracearr и Итоги года
+
+Скопируйте ZIP в `J:\Jellyfin`. Для полного повторного импорта возьмите самый свежий архив Tracearr с нужного Jellyfin и сохраните его в `J:\Jellyfin\Backups\tracearr-backup.zip`. Запустите PowerShell от имени администратора.
+
+```powershell
+$work = Join-Path $env:TEMP ('Mediaflow-0600-' + [guid]::NewGuid().ToString('N'))
+Expand-Archive -LiteralPath 'J:\Jellyfin\Mediaflow-0.6.0.0-jellyfin-12.4-windows.zip' -DestinationPath $work
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $work 'Update-Mediaflow.ps1') `
+    -JellyfinData 'J:\Jellyfin\Data' -BackupRoot 'J:\Jellyfin\Backups' `
+    -TracearrBackup 'J:\Jellyfin\Backups\tracearr-backup.zip'
+```
+
+Если база `tracearr-db` уже работает и содержит наиболее свежую историю, уберите параметр `-TracearrBackup` и перенос строки перед ним. Установщик прочитает её снимок с правами только на чтение. В режиме с архивом используется отдельный контейнер. Для выбора совместимого локального образа PostgreSQL с TimescaleDB есть параметр `-TracearrImage`.
+
+Установщик проверяет перенос на копии и создаёт резервную копию Mediaflow. Повторный запуск сопоставляет уже импортированные записи по исходному UUID, добавляет отсутствующие записи и заполняет доступные поля. Выгрузка относится к этому Jellyfin и охватывает все даты, имеющиеся в выбранном источнике. Для уже подготовленного CSV доступен `-TracearrCsv`. Режим `-PluginOnly` устанавливает версию с итогами и бессрочным хранением без повторного импорта.
+
+После строки `Installed Mediaflow 0.6.0.0` откройте «Профиль → Статистика → Итоги года» в клиенте с соответствующим экраном. Наблюдавшееся время и архивные длительности Tracearr показаны отдельно. Уже очищенные записи Mediaflow можно получить из сохранившейся копии или из истории Tracearr в пределах полей источника. Установщик работает через локальный Jellyfin и подходит для текущей конфигурации Caddy.
+
+## Mediaflow 0.5.3.0 и отзывы по запросу
+
+Скопируйте `Mediaflow-0.5.3.0-jellyfin-12.4-windows.zip` в `J:\Jellyfin` и запустите PowerShell от имени администратора. Установщик сохранит копию SQLite и старого плагина, затем перезапустит `JellyfinServer`.
+
+```powershell
+$work = Join-Path $env:TEMP ('Mediaflow-0530-' + [guid]::NewGuid().ToString('N'))
+Expand-Archive -LiteralPath 'J:\Jellyfin\Mediaflow-0.5.3.0-jellyfin-12.4-windows.zip' -DestinationPath $work
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $work 'Update-Mediaflow.ps1') `
+    -JellyfinData 'J:\Jellyfin\Data' -BackupRoot 'J:\Jellyfin\Backups' -PluginOnly
+```
+
+После строки `Installed Mediaflow 0.5.3.0` откройте отзывы к фильму в Mediaflow. Первый запрос покажет сохранённые данные с действующими ограничениями видимости и запустит сверку, а следующий запрос после завершения получит импортированные изменения. Новый отзыв или оценка из Mediaflow сохраняются сразу. Для обновления достаточно локальной службы Jellyfin и Python 3.
+
 ## Mediaflow 0.5.2.0 и зеркало моделей
 
 Скопируйте `Mediaflow-0.5.2.0-jellyfin-12.4-windows.zip` в `J:\Jellyfin`. Откройте PowerShell от имени администратора и выполните команды. Установщик сохранит прежний плагин и SQLite в `J:\Jellyfin\Backups`, обновит DLL, включит зеркало и перезапустит `JellyfinServer`.
@@ -89,8 +120,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $work 'Update
 
 ## Отзывы и оценки
 
-Установщик включает задачу **Mediaflow Enhanced reviews sync**. Она запускается при старте Jellyfin и по умолчанию проверяет изменения раз в минуту. Задачу можно запустить сразу через **Панель управления → Планировщик задач → Mediaflow**. Подтверждённые отзывы и оценки импортируются в Mediaflow. Записи из Enhanced продолжают обновляться. Правки и удаления, сделанные в Mediaflow, имеют приоритет для этой записи. Новые записи из Mediaflow сразу видны через его API.
+Установщик включает синхронизацию Enhanced. В 0.5.3.0 её запускают открытие отзывов или оценок в приложении и успешная запись отзыва или оценки в Mediaflow или Enhanced. Правки и удаления, сделанные в Mediaflow, имеют приоритет для этой записи. Новые записи из Mediaflow сразу видны через его API.
 
 Сопоставление использует ID автора, тип тайтла и однозначный TMDB ID. Задача учитывает настройки видимости Enhanced и текущие права Jellyfin. Записи без однозначного соответствия учитываются в счётчике `unresolved` в журнале Jellyfin. Сохраните исходный `reviews.json`, чтобы их можно было сопоставить после восстановления метаданных или профиля.
 
-После строки `Installed Mediaflow 0.4.2.0` проверьте завершение задачи и обновите «Рейтинги и отзывы» в приложении. Историческая оценка появляется в «Статистика → Трафик» за период старых сеансов.
+После обновления откройте «Рейтинги и отзывы» в приложении. Историческая оценка трафика появляется в «Статистика → Трафик» за период старых сеансов.

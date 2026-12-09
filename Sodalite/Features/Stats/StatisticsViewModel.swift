@@ -26,22 +26,25 @@ final class StatisticsViewModel {
     private(set) var downloadEvents: [StatisticsDownloadEvent] = []
     private(set) var downloadsScanned = 0
     private(set) var downloadsTotal = 0
+    private var nextSavedDownload: StatisticsSavedDownloads.Cursor?
+    var downloadsHaveMore: Bool { downloadsScanned < downloadsTotal || nextSavedDownload != nil }
     private(set) var isLoading = false
     private(set) var failure: StatisticsFailure?
     private(set) var library: StatisticsLibrarySnapshot?
+    private(set) var libraryHistory: StatisticsLibraryHistory?
     private(set) var activityDashboard: StatisticsDashboardPage<StatisticsDashboardActivity>?
     private(set) var usersDashboard: StatisticsDashboardPage<StatisticsDashboardUsers>?
     private(set) var trafficDashboard: StatisticsDashboardPage<StatisticsDashboardTraffic>?
     private(set) var personalTraffic: StatisticsDashboardPage<StatisticsDashboardTraffic>?
     private(set) var personalTrafficFailed = false
+    private(set) var leaderboardCombined: Bool?
     private(set) var dashboardNeedsUpdate = false
     private var dashboardWindow: StatisticsDashboardWindow?
     private var usesLegacyTraffic = false
 
     var section: StatisticsSection = .live
-    var range = StatisticsRange()
-    var personalRange = StatisticsRange()
-    var historySource: StatisticsHistorySource = .observed
+    var range = StatisticsRange(period: .all)
+    var personalRange = StatisticsRange(period: .all)
     var historyFilters = StatisticsObservedHistoryFilters()
     var personalFilters = StatisticsObservedHistoryFilters()
     private(set) var observedAvailable: Bool?
@@ -60,7 +63,7 @@ final class StatisticsViewModel {
         if personal {
             guard selection.scope == .personal, selection.range == personalRange, selection.filters == personalFilters else { return nil }
         } else {
-            guard role == .administrator, section == .history, historySource == .observed,
+            guard role == .administrator, section == .history,
                   selection.scope == .admin, selection.range == range, selection.filters == historyFilters else { return nil }
         }
         return observedHistory.page
@@ -85,7 +88,7 @@ final class StatisticsViewModel {
                 return StatisticsSessionHistoryRow(row, title: title, viewer: viewer)
             }
         } ?? []
-        return (recorded + imported).sorted { $0.sortedBefore($1, by: filters.sort) }
+        return selection.combined ? recorded : (recorded + imported).sorted { $0.sortedBefore($1, by: filters.sort) }
     }
 
     var sessionHistoryHasMore: Bool {
@@ -102,8 +105,18 @@ final class StatisticsViewModel {
 
     init(service: any JellyfinStatisticsProviding) { self.service = service }
 
+    var yearRecapSource: any YearRecapProviding { service }
+
     func sessionPosters(itemIDs: [String]) async throws -> [String: URL] {
         try await service.sessionPosters(itemIDs: itemIDs)
+    }
+
+    func liveSession(_ target: StatisticsLivePlaybackTarget) async throws -> StatisticsLiveSessionDetails? {
+        try await service.liveSession(target)
+    }
+
+    func sendLiveAction(_ action: StatisticsLiveAction, access: StatisticsLiveSessionAccess) async throws {
+        try await service.sendLiveAction(action, access: access)
     }
 
     func loadSelection() async {
@@ -111,7 +124,7 @@ final class StatisticsViewModel {
         let request = UUID()
         generation = request
         let section = section, range = range, personalRange = personalRange
-        let historySource = historySource, historyFilters = historyFilters, personalFilters = personalFilters
+        let historyFilters = historyFilters, personalFilters = personalFilters
         isLoading = true
         failure = nil
         observedHistory = nil
@@ -122,6 +135,7 @@ final class StatisticsViewModel {
         trafficDashboard = nil
         personalTraffic = nil
         personalTrafficFailed = false
+        leaderboardCombined = nil
         dashboardNeedsUpdate = false
         dashboardWindow = nil
         if [.history, .activity, .users].contains(section) {
@@ -147,8 +161,7 @@ final class StatisticsViewModel {
                 streams = result
                 updatedAt = .now
             case .history:
-                if historySource == .observed,
-                   try await loadObservedHistory(scope: .admin, range: range, filters: historyFilters, generation: request) {
+                if try await loadObservedHistory(scope: .admin, range: range, filters: historyFilters, generation: request) {
                     if users.isEmpty {
                         let names = try await service.users()
                         try check(request)
@@ -170,13 +183,21 @@ final class StatisticsViewModel {
                 downloadEvents = []
                 downloadsScanned = 0
                 downloadsTotal = 0
+                nextSavedDownload = nil
                 let names = try await service.users()
                 let page = try await service.downloads(startIndex: 0)
                 try check(request)
                 users = names
                 applyDownloads(page)
+                let saved = try await service.savedDownloads(before: nil)
+                try check(request)
+                applySavedDownloads(saved)
             case .library:
                 library = nil
+                libraryHistory = nil
+                let history = try await service.libraryHistory()
+                try check(request)
+                libraryHistory = history
                 let result = try await service.librarySnapshot()
                 try check(request)
                 library = result
@@ -198,7 +219,7 @@ final class StatisticsViewModel {
         observedAvailable = capabilities != nil
         guard let capabilities, let asOf = capabilities.coverage.snapshotDate else { return false }
         let selection = StatisticsObservedHistoryRequest(scope: scope, range: range, filters: filters,
-            window: StatisticsObservedHistoryWindow(range: range, asOf: asOf))
+            window: StatisticsObservedHistoryWindow(range: range, asOf: asOf), combined: capabilities.supports("combinedHistory"))
         if let from = selection.window.from, from >= selection.window.to {
             failure = .futurePeriod
             return true
@@ -206,7 +227,8 @@ final class StatisticsViewModel {
         let page = try await service.observedHistory(selection, cursor: nil)
         try check(generation)
         observedHistory = .init(request: selection, page: page)
-        if (capabilities.statisticsVersion ?? 0) >= 3 {
+        if scope == .personal, capabilities.supports("leaderboard") { leaderboardCombined = selection.combined }
+        if !selection.combined, (capabilities.statisticsVersion ?? 0) >= 3 {
             await updateArchive(StatisticsArchiveHistory(query: .init(selection)), generation: generation)
         }
         if scope == .personal, role != .denied,
@@ -409,15 +431,22 @@ final class StatisticsViewModel {
     }
 
     func loadMoreDownloads() async {
-        guard !isLoading, downloadsScanned < downloadsTotal else { return }
+        guard !isLoading, downloadsHaveMore else { return }
         let request = generation
         isLoading = true
         failure = nil
         defer { if generation == request { isLoading = false } }
         do {
-            let page = try await service.downloads(startIndex: downloadsScanned)
-            try check(request)
-            applyDownloads(page)
+            if downloadsScanned < downloadsTotal {
+                let page = try await service.downloads(startIndex: downloadsScanned)
+                try check(request)
+                applyDownloads(page)
+            }
+            if let nextSavedDownload {
+                let page = try await service.savedDownloads(before: nextSavedDownload)
+                try check(request)
+                applySavedDownloads(page)
+            }
         } catch is CancellationError { } catch {
             guard generation == request, !Task.isCancelled else { return }
             handle(error)
@@ -434,6 +463,7 @@ final class StatisticsViewModel {
         observedAvailable = nil
         personalTraffic = nil
         personalTrafficFailed = false
+        leaderboardCombined = nil
         failure = nil
         isLoading = false
     }
@@ -441,6 +471,14 @@ final class StatisticsViewModel {
     func userName(_ id: String) -> String {
         users.first { JellyfinStatisticsService.sameID($0.id, id) }?.name
             ?? String(localized: "stats.user.unknown", defaultValue: "Unknown user")
+    }
+
+    func leaderboard(_ period: StatisticsLeaderboardPeriod) async throws -> StatisticsLeaderboard? {
+        guard let combined = leaderboardCombined else { return nil }
+        let request = generation
+        let result = try await service.leaderboard(period, combined: combined)
+        try check(request)
+        return result
     }
 
     private func check(_ request: UUID) throws {
@@ -456,6 +494,7 @@ final class StatisticsViewModel {
             archive = nil
             observedAvailable = nil
             personalTraffic = nil
+            leaderboardCombined = nil
             failure = .access
         } else if let api = error as? APIError, api.isUnauthorized {
             role = .denied
@@ -464,6 +503,7 @@ final class StatisticsViewModel {
             archive = nil
             observedAvailable = nil
             personalTraffic = nil
+            leaderboardCombined = nil
             failure = .access
         } else if case StatisticsServiceError.libraryAccessDenied = error {
             failure = .libraryAccess
@@ -490,7 +530,9 @@ final class StatisticsViewModel {
         downloadEvents = []
         downloadsScanned = 0
         downloadsTotal = 0
+        nextSavedDownload = nil
         library = nil
+        libraryHistory = nil
         activityDashboard = nil
         usersDashboard = nil
         trafficDashboard = nil
@@ -499,9 +541,30 @@ final class StatisticsViewModel {
     }
 
     private func applyDownloads(_ page: StatisticsDownloadPage) {
-        let known = Set(downloadEvents.map(\.id))
-        downloadEvents.append(contentsOf: page.events.filter { !known.contains($0.id) })
+        mergeDownloads(page.events)
         downloadsScanned += page.scannedCount
         downloadsTotal = page.scannedCount == 0 ? downloadsScanned : page.totalCount
+    }
+
+    private func applySavedDownloads(_ page: StatisticsSavedDownloads?) {
+        nextSavedDownload = page?.next
+        if let page { mergeDownloads(page.rows.map(\.event)) }
+    }
+
+    private func mergeDownloads(_ incoming: [StatisticsDownloadEvent]) {
+        var merged = Dictionary(uniqueKeysWithValues: downloadEvents.map { ($0.id, $0) })
+        for event in incoming {
+            guard let existing = merged[event.id] else {
+                merged[event.id] = event
+                continue
+            }
+            merged[event.id] = StatisticsDownloadEvent(id: event.id, name: existing.name ?? event.name,
+                shortOverview: existing.shortOverview ?? event.shortOverview, type: event.type,
+                date: existing.date, userID: existing.userID ?? event.userID, itemID: existing.itemID ?? event.itemID,
+                requestCount: existing.requestCount ?? event.requestCount, deliveredBytes: existing.deliveredBytes ?? event.deliveredBytes)
+        }
+        downloadEvents = merged.values.sorted {
+            ($0.sortDate ?? .distantPast, $0.id) > ($1.sortDate ?? .distantPast, $1.id)
+        }
     }
 }

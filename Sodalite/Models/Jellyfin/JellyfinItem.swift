@@ -32,6 +32,8 @@ struct JellyfinItem: Codable, Sendable, Identifiable, Equatable, Hashable {
     let imageTags: ImageTags?
     let backdropImageTags: [String]?
     let parentBackdropImageTags: [String]?
+    var parentLogoItemID: String?
+    var parentLogoImageTag: String?
     // `var` so detail views patch the in-memory resume position from the playback-stop payload (issue #24), no re-fetch.
     var userData: UserItemData?
     /// Item-level video geometry (`Fields=Width,Height`): two ints read straight off the BaseItem
@@ -195,6 +197,8 @@ struct JellyfinItem: Codable, Sendable, Identifiable, Equatable, Hashable {
         case imageTags = "ImageTags"
         case backdropImageTags = "BackdropImageTags"
         case parentBackdropImageTags = "ParentBackdropImageTags"
+        case parentLogoItemID = "ParentLogoItemId"
+        case parentLogoImageTag = "ParentLogoImageTag"
         case userData = "UserData"
         case width = "Width"
         case height = "Height"
@@ -605,6 +609,9 @@ struct MediaStream: Codable, Sendable, Equatable, Identifiable {
     /// Jellyfin 10.9+: the SDH flag. Handed to the engine so a sidecar's native rendition is marked
     /// SDH in AVKit's menu (PiP, AirPlay).
     var isHearingImpaired: Bool? = nil
+    var bitDepth: Int? = nil
+    var colorSpace: String? = nil
+    var sampleRate: Int? = nil
 
     var id: Int { index }
 
@@ -630,6 +637,9 @@ struct MediaStream: Codable, Sendable, Equatable, Identifiable {
         case dvProfile = "DvProfile"
         case isInterlaced = "IsInterlaced"
         case isHearingImpaired = "IsHearingImpaired"
+        case bitDepth = "BitDepth"
+        case colorSpace = "ColorSpace"
+        case sampleRate = "SampleRate"
     }
 }
 

@@ -21,6 +21,7 @@ public sealed class StatisticsHistoryController(
     private static readonly string AggregateHistory = StatsSql.Read("AggregateHistory");
     private const int PageMaximum = 100;
     private const int GapMaximum = 256;
+    private string Origin => Path.GetFileName(db.DirectoryPath);
 
     [HttpGet("capabilities")]
     public IActionResult Capabilities()
@@ -32,14 +33,20 @@ public sealed class StatisticsHistoryController(
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         using var transaction = c.BeginTransaction(deferred: true);
         var admin = ViewerAccess.IsAdmin(viewer);
+        var policy = JsonSerializer.Serialize(users.GetUserDto(viewer).Policy);
         ScopeItems(transaction, viewer, admin);
         List<string> features = ["history", "summary", "leaderboard", "activity", "patterns", "outcomes", "compatibility", "quality",
-            "titles", "marathons", "libraryCoverage", "delivery", "dashboardTraffic"];
-        if (admin) features.AddRange(["live", "liveMap", "libraryAnalytics", "serverLibraryCoverage", "users", "downloadRequests", "dashboardHistory"]);
+            "titles", "marathons", "libraryCoverage", "delivery", "dashboardTraffic", "yearRecap", "combinedHistory"];
+        if (admin) features.AddRange(["live", "liveMap", "libraryAnalytics", "serverLibraryCoverage", "users", "downloadRequests", "dashboardHistory",
+            "downloadHistory", "libraryHistory"]);
+        var coverage = ReadCoverage(transaction, now, admin ? null : viewer.Id.ToString("N"));
+        var current = access.Current(User);
+        if (current == null || (admin && !ViewerAccess.IsAdmin(current))) return Forbid();
+        if (policy != JsonSerializer.Serialize(users.GetUserDto(current).Policy)) return Conflict();
         return Reply(new { apiVersion = 1, serverId = host.SystemId,
             statisticsVersion = 4, features, leaderboardPeriods = new[] { "7d", "30d", "365d", "all" },
             deliveryMeterEnabled = DeliveryServices.Enabled, localGeoConfigured = admin && GeoDirectory.Configured,
-            coverage = ReadCoverage(transaction, now, admin ? null : viewer.Id.ToString("N")) });
+            coverage });
     }
 
     [HttpGet("self/history/page")]
@@ -56,6 +63,7 @@ public sealed class StatisticsHistoryController(
         var from = query.From?.ToUnixTimeMilliseconds() ?? 0;
         var until = Math.Min(query.To?.ToUnixTimeMilliseconds() ?? now, now);
         var limit = query.Limit ?? PageMaximum;
+        var undated = query.Combined && query.From == null;
         var sort = query.Sort ?? "newest";
         var method = query.Method?.ToLowerInvariant();
         if (from < 0 || from >= until || limit < 1 || limit > PageMaximum
@@ -66,31 +74,41 @@ public sealed class StatisticsHistoryController(
             return BadRequest();
         var cursor = 0L;
         if (query.Cursor != null
-            && (!long.TryParse(query.Cursor, NumberStyles.None, CultureInfo.InvariantCulture, out cursor) || cursor <= 0))
+            && (!long.TryParse(query.Cursor, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out cursor)
+                || cursor == 0 || !query.Combined && cursor < 0))
             return BadRequest();
 
         using var c = db.Open();
         c.CreateFunction<string?, string>("mf_stats_fold", value => value?.ToUpperInvariant() ?? string.Empty, isDeterministic: true);
         using var transaction = c.BeginTransaction(deferred: true);
         var personal = admin ? null : viewer.Id.ToString("N");
-        ScopeItems(transaction, viewer, admin);
-        ScopeUserNames(transaction, personal, admin);
-        var coverage = ReadCoverage(transaction, now, personal);
+        var policy = JsonSerializer.Serialize(users.GetUserDto(viewer).Policy);
+        ScopeItems(transaction, viewer, admin, query.Combined);
+        ScopeUserNames(transaction, admin, query.Combined);
+        var coverage = ReadCoverage(transaction, now, personal, query.Combined);
         transaction.Execute("DROP TABLE IF EXISTS temp.mf_history_page");
         transaction.Execute(StageHistory, ("from", from), ("until", until), ("personal", personal),
             ("filterViewer", query.UserId?.ToString("N")), ("filterClient", query.Client?.ToUpperInvariant()),
-            ("filterMethod", method), ("search", query.Search?.Trim().ToUpperInvariant() ?? string.Empty));
+            ("filterMethod", method), ("search", query.Search?.Trim().ToUpperInvariant() ?? string.Empty),
+            ("origin", Origin), ("combined", query.Combined), ("undated", undated));
         var rows = ReadPage(transaction, sort, cursor, limit, admin);
         var hasMore = rows.Count > limit;
         if (hasMore) rows.RemoveAt(limit);
         using var total = transaction.Command(AggregateHistory, ("from", from), ("until", until));
         using var totals = total.ExecuteReader();
         totals.Read();
+        var current = access.Current(User);
+        if (current == null || (admin && !ViewerAccess.IsAdmin(current))) return Forbid();
+        if (policy != JsonSerializer.Serialize(users.GetUserDto(current).Policy)) return Conflict();
+        var activeMs = totals.GetInt64(1);
+        var reportedMs = IntOrNull(totals, 2);
         return Reply(new { rows, nextCursor = hasMore ? rows[^1].Id : null,
-            totalSessions = totals.GetInt64(0), activeSeconds = totals.GetInt64(1) / 1000, coverage });
+            totalSessions = totals.GetInt64(0), activeSeconds = activeMs / 1000,
+            historicalSeconds = query.Combined ? reportedMs / 1000 : null,
+            nativeSessions = query.Combined ? totals.GetInt64(3) : (long?)null, coverage });
     }
 
-    private void ScopeItems(SqliteTransaction t, User viewer, bool admin)
+    private void ScopeItems(SqliteTransaction t, User viewer, bool admin, bool combined = false)
     {
         // SQLite TEMP tables are per connection. Clear them on reuse so access changes cannot
         // reuse a previous user's visible item IDs or metadata.
@@ -98,8 +116,11 @@ public sealed class StatisticsHistoryController(
             DROP TABLE IF EXISTS temp.mf_history_items;
             CREATE TEMP TABLE mf_history_items(item TEXT PRIMARY KEY, title TEXT NOT NULL, item_type TEXT NOT NULL);
             """);
-        using var select = t.Command("SELECT DISTINCT item FROM mf_sessions WHERE $viewer IS NULL OR viewer=$viewer",
-            ("viewer", admin ? null : viewer.Id.ToString("N")));
+        using var select = t.Command("""
+            SELECT item FROM mf_sessions WHERE $viewer IS NULL OR viewer=$viewer
+            UNION SELECT item FROM mf_import_history WHERE $combined AND origin_server=$origin
+                AND ($viewer IS NULL OR viewer=$viewer)
+            """, ("viewer", admin ? null : viewer.Id.ToString("N")), ("combined", combined), ("origin", Origin));
         using var r = select.ExecuteReader();
         var batch = new List<Guid>(128);
         do
@@ -118,7 +139,7 @@ public sealed class StatisticsHistoryController(
         } while (batch.Count == 128);
     }
 
-    private void ScopeUserNames(SqliteTransaction t, string? personal, bool admin)
+    private void ScopeUserNames(SqliteTransaction t, bool admin, bool combined)
     {
         t.Execute("""
             DROP TABLE IF EXISTS temp.mf_history_users;
@@ -126,9 +147,10 @@ public sealed class StatisticsHistoryController(
             """);
         if (!admin) return;
         using var select = t.Command("""
-            SELECT DISTINCT viewer FROM mf_sessions s JOIN mf_history_items items ON items.item=s.item
-            WHERE $personal IS NULL OR viewer=$personal
-            """, ("personal", personal));
+            SELECT viewer FROM mf_sessions s JOIN mf_history_items items ON items.item=s.item
+            UNION SELECT viewer FROM mf_import_history h JOIN mf_history_items items ON items.item=h.item
+                WHERE $combined AND h.origin_server=$origin
+            """, ("combined", combined), ("origin", Origin));
         using var r = select.ExecuteReader();
         while (r.Read())
         {
@@ -143,16 +165,17 @@ public sealed class StatisticsHistoryController(
     {
         var (key, descending) = sort switch
         {
-            "oldest" => ("started", false),
-            "duration" => ("active_ms", true),
+            "oldest" => ("coalesce(started,9223372036854775807)", false),
+            "duration" => ("coalesce(reported_ms,active_ms,-1)", true),
             "title" => ("title_sort", false),
-            _ => ("started", true)
+            _ => ("coalesce(started,-1)", true)
         };
         var comparison = descending ? "<" : ">";
         var direction = descending ? "DESC" : "ASC";
         using var select = t.Command($"""
             SELECT id,viewer,user_name,item,title,item_type,client,device,method,started,ended,active_ms,
-                   position_ms,runtime_ms,incomplete
+                   position_ms,runtime_ms,incomplete,started_raw,stopped_raw,reported_ms,bitrate,paused_ms,
+                   platform,watched,quality,video,audio
             FROM mf_history_page
             WHERE $cursor=0 OR ({key},id) {comparison} (SELECT {key},id FROM mf_history_page WHERE id=$cursor)
             ORDER BY {key} {direction},id {direction} LIMIT $limit
@@ -165,21 +188,30 @@ public sealed class StatisticsHistoryController(
             rows.Add(new HistoryRow(r.GetInt64(0).ToString(CultureInfo.InvariantCulture),
                 admin ? r.GetString(1) : null, admin ? StringOrNull(r, 2) : null, r.GetString(3),
                 r.GetString(4), r.GetString(5), StringOrNull(r, 6), StringOrNull(r, 7), StringOrNull(r, 8),
-                Instant(r.GetInt64(9)), Instant(IntOrNull(r, 10)), r.GetInt64(11) / 1000,
-                ToTicks(IntOrNull(r, 12)), ToTicks(IntOrNull(r, 13)), r.GetBoolean(14)));
+                Instant(IntOrNull(r, 9)), Instant(IntOrNull(r, 10)) ?? ImportedStop(r, 16, IntOrNull(r, 9)),
+                IntOrNull(r, 11) / 1000, ToTicks(IntOrNull(r, 12)), ToTicks(IntOrNull(r, 13)), r.GetBoolean(14),
+                StringOrNull(r, 15), IntOrNull(r, 17) / 1000, IntOrNull(r, 18), IntOrNull(r, 19) / 1000,
+                StringOrNull(r, 20), r.IsDBNull(21) ? null : r.GetBoolean(21), StringOrNull(r, 22),
+                StringOrNull(r, 23), StringOrNull(r, 24)));
         }
         return rows;
     }
 
-    private static Coverage ReadCoverage(SqliteTransaction t, long now, string? personal)
+    private Coverage ReadCoverage(SqliteTransaction t, long now, string? personal, bool combined = false)
     {
         using var limits = t.Command("""
+            WITH records AS (
+              SELECT s.started a,s.last_seen b FROM mf_sessions s JOIN mf_history_items items ON items.item=s.item
+              WHERE $personal IS NULL OR viewer=$personal
+              UNION ALL
+              SELECT h.started_utc_ms,h.last_seen_utc_ms FROM mf_import_playback h JOIN mf_history_items items ON items.item=h.item
+              WHERE $combined AND h.origin_server=$origin AND ($personal IS NULL OR h.viewer=$personal)
+            )
             SELECT (SELECT min(started) FROM mf_collection_windows),
-                   (SELECT max(observed_until) FROM mf_collection_windows), min(s.started), max(s.last_seen),
+                   (SELECT max(observed_until) FROM mf_collection_windows), min(a), max(b),
                    (SELECT deleted_before FROM mf_retention WHERE id=1)
-            FROM mf_sessions s JOIN mf_history_items items ON items.item=s.item
-            WHERE $personal IS NULL OR viewer=$personal
-            """, ("personal", personal));
+            FROM records
+            """, ("personal", personal), ("combined", combined), ("origin", Origin));
         long? first, checkedIn, earliest, latest, retained;
         using (var r = limits.ExecuteReader())
         {
@@ -213,7 +245,16 @@ public sealed class StatisticsHistoryController(
     private static string? StringOrNull(SqliteDataReader reader, int column) => reader.IsDBNull(column) ? null : reader.GetString(column);
     private static DateTime Instant(long value) => DateTimeOffset.FromUnixTimeMilliseconds(value).UtcDateTime;
     private static DateTime? Instant(long? value) => value.HasValue ? Instant(value.Value) : null;
-    private static long? ToTicks(long? milliseconds) => milliseconds * TimeSpan.TicksPerMillisecond;
+    private static long? ToTicks(long? milliseconds) =>
+        milliseconds is >= 0 and <= long.MaxValue / TimeSpan.TicksPerMillisecond
+            ? milliseconds * TimeSpan.TicksPerMillisecond : null;
+
+    private static DateTime? ImportedStop(SqliteDataReader reader, int column, long? start)
+    {
+        var raw = StringOrNull(reader, column);
+        return raw != null && start is long lower && DateTimeOffset.TryParse(raw, CultureInfo.InvariantCulture,
+            DateTimeStyles.None, out var end) && end.ToUnixTimeMilliseconds() >= lower ? end.UtcDateTime : null;
+    }
 
     public sealed class PageQuery
     {
@@ -226,14 +267,16 @@ public sealed class StatisticsHistoryController(
         public string? Client { get; set; }
         public string? Method { get; set; }
         public string? Sort { get; set; }
+        public bool Combined { get; set; }
     }
 
     private sealed record HistoryRow(string Id,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? UserId,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? UserName,
         string ItemId, string Title, string ItemType, string? Client, string? Device, string? PlayMethod,
-        DateTime StartedAt, DateTime? EndedAt, long ActiveSeconds, long? PositionTicks, long? RuntimeTicks,
-        bool IsIncomplete);
+        DateTime? StartedAt, DateTime? EndedAt, long? ActiveSeconds, long? PositionTicks, long? RuntimeTicks,
+        bool IsIncomplete, string? OriginalDate, long? ReportedSeconds, long? Bitrate, long? PausedSeconds,
+        string? Platform, bool? ReportedComplete, string? Quality, string? VideoCodec, string? AudioCodec);
 
     private sealed record CoverageGap(DateTime Start, DateTime? End);
     private sealed record Coverage(DateTime? CollectionStartedAt, DateTime? EarliestRecordedAt,

@@ -58,6 +58,12 @@ struct PlayerTouchControls: View {
 
     private var tint: Color { tintColor }
     private var controls: PlayerControlsLayout { viewModel.preferences.playerControls }
+    private var showsHaptics: Bool { PlaybackHaptics.isPhone && !viewModel.isLiveSession }
+    private var hapticsEnabled: Bool { viewModel.preferences.device.playbackHapticsEnabled }
+    private var hapticsReason: LocalizedStringResource? {
+        if !PlaybackHaptics.isSupported { return PlaybackHapticStatus.unsupportedHardware.reason }
+        return hapticsEnabled ? viewModel.playbackHapticStatus.reason : nil
+    }
     @Environment(\.appearanceTheme) private var appearanceTheme
 
     /// Window-safe content width minus the given horizontal margin per side; UIKit truth, immune to
@@ -97,6 +103,9 @@ struct PlayerTouchControls: View {
         .foregroundStyle(.white)
         .environment(\.colorScheme, .dark)
         .accessibilityAction(.escape) { activePicker = nil }
+        .onChange(of: isLandscape) { _, landscape in
+            if landscape && activePicker == .mediaOptions { activePicker = nil }
+        }
         .onChange(of: activePicker) { _, newValue in
             viewModel.audioPanelOpen = newValue?.isAudioPicker == true
             if newValue == nil { viewModel.scheduleControlsHide() }
@@ -367,16 +376,26 @@ struct PlayerTouchControls: View {
 
     private var footer: some View {
         let media = mediaOptions
-        return GlassEffectContainer(spacing: 6) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
-                    HStack(spacing: 8) { informationButtons }
-                    Spacer(minLength: 8)
-                    HStack(spacing: 8) { transportButtons(media: media) }
-                }
-                FlowLayout(alignment: .leading, spacing: 8) {
-                    informationButtons
-                    transportButtons(media: media)
+        return VStack(alignment: .trailing, spacing: 5) {
+            if isLandscape && showsHaptics && hapticsEnabled && !viewModel.isPlayingPreroll,
+               let hapticsReason {
+                Text(hapticsReason)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.trailing)
+                    .accessibilityHidden(true)
+            }
+            GlassEffectContainer(spacing: 6) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        HStack(spacing: 8) { informationButtons }
+                        Spacer(minLength: 8)
+                        HStack(spacing: 8) { transportButtons(media: media) }
+                    }
+                    FlowLayout(alignment: .leading, spacing: 8) {
+                        informationButtons
+                        transportButtons(media: media)
+                    }
                 }
             }
         }
@@ -406,6 +425,7 @@ struct PlayerTouchControls: View {
             nextEpisodeButton(next)
         }
         if !viewModel.isPlayingPreroll {
+            if media.isEmpty && showsHaptics { mediaButtons(media) }
             ForEach(visibleTransportControls, id: \.self) { control in
                 if media.contains(control) {
                     if control == media.first { mediaButtons(media) }
@@ -442,12 +462,12 @@ struct PlayerTouchControls: View {
     @ViewBuilder
     private func mediaButtons(_ media: [PlayerControl]) -> some View {
         if isLandscape {
+            let lastTrackPicker = media.last { $0 == .audio || $0 == .subtitles }
             HStack(spacing: 2) {
+                if showsHaptics && lastTrackPicker == nil { hapticsButton }
                 ForEach(media, id: \.self) { control in
-                    glassIcon(PlayerControlsSettingsView.symbol(for: control),
-                              label: Text(PlayerControlsSettingsView.label(for: control)), grouped: true) {
-                        activePicker = mediaPicker(for: control)
-                    }
+                    mediaPickerButton(control)
+                    if showsHaptics && control == lastTrackPicker { hapticsButton }
                 }
             }
             .padding(.horizontal, 2)
@@ -455,6 +475,27 @@ struct PlayerTouchControls: View {
         } else {
             glassIcon("ellipsis", label: Text("player.moreOptions")) { activePicker = .mediaOptions }
         }
+    }
+
+    private func mediaPickerButton(_ control: PlayerControl) -> some View {
+        glassIcon(PlayerControlsSettingsView.symbol(for: control),
+                  label: Text(PlayerControlsSettingsView.label(for: control)), grouped: true) {
+            activePicker = mediaPicker(for: control)
+        }
+    }
+
+    private var hapticsButton: some View {
+        let value = String(localized: hapticsEnabled ? "common.on" : "common.off")
+        let accessibilityValue = hapticsReason.map { value + ". " + String(localized: $0) } ?? value
+        return glassIcon(PlaybackHaptics.symbol, label: Text("player.haptics"),
+                         active: hapticsEnabled, grouped: true) {
+            viewModel.setPlaybackHapticsEnabled(!hapticsEnabled)
+            viewModel.showControlsTemporarily()
+        }
+        .disabled(!PlaybackHaptics.isSupported)
+        .opacity(PlaybackHaptics.isSupported ? 1 : 0.5)
+        .accessibilityValue(Text(accessibilityValue))
+        .accessibilityIdentifier("playbackHaptics.landscape")
     }
 
     private func mediaPicker(for control: PlayerControl) -> PickerKind? {
@@ -807,6 +848,7 @@ struct PlayerTouchControls: View {
 
     private func pickerPanel(_ picker: PickerKind) -> some View {
         let panelRows = rows(for: picker)
+        let showsHapticsToggle = picker == .mediaOptions && showsHaptics
         let rowHeight: CGFloat = 44
         let parent = parentPicker(for: picker)
         let returnTo = picker.isAudioPicker && picker != .audio ? parent : nil
@@ -838,10 +880,12 @@ struct PlayerTouchControls: View {
                                           returnTo: returnTo)
                             }
                         }
+                        if showsHapticsToggle { hapticsToggle }
                     }
                 }
                 .id(picker)
-                .frame(maxHeight: min(CGFloat(panelRows.count) * (rowHeight + 3), isLandscape ? 240 : 312))
+                .frame(maxHeight: min(CGFloat(panelRows.count + (showsHapticsToggle ? 2 : 0))
+                    * (rowHeight + 3), isLandscape ? 240 : 312))
             }
         }
         .padding(6)
@@ -850,6 +894,31 @@ struct PlayerTouchControls: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: isLandscape ? .bottomTrailing : .bottom)
         .padding(.bottom, 56)
         .transition(.opacity)
+    }
+
+    private var hapticsToggle: some View {
+        Toggle(isOn: Binding(get: { hapticsEnabled }, set: viewModel.setPlaybackHapticsEnabled)) {
+            HStack(spacing: 10) {
+                Image(systemName: PlaybackHaptics.symbol)
+                    .frame(width: 24)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("player.haptics")
+                    if let hapticsReason {
+                        Text(hapticsReason)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .mobileSettingsSwitch()
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4)
+        .frame(minHeight: 44)
+        .disabled(!PlaybackHaptics.isSupported)
+        .accessibilityIdentifier("playbackHaptics.portrait")
     }
 
     private func parentPicker(for picker: PickerKind) -> PickerKind? {

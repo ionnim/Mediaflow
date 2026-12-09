@@ -15,7 +15,8 @@ public sealed partial class StatisticsController
         """;
     private const string TracearrTrafficCandidates = """
         SELECT DISTINCT item FROM mf_import_history WHERE source='tracearr' AND origin_server=$origin AND
-          ($personal IS NULL OR viewer=$personal) AND started_utc_ms >= $from AND started_utc_ms < $until
+          ($personal IS NULL OR viewer=$personal) AND
+          ((started_utc_ms >= $from AND started_utc_ms < $until) OR ($from=0 AND started_utc_ms IS NULL))
         """;
     private const string DashboardSessionMeasures = """
         count(*) FILTER(WHERE imported=0) observedSessions,
@@ -24,7 +25,9 @@ public sealed partial class StatisticsController
         sum(reported_ms) importedDurationMs,
         count(*) FILTER(WHERE imported=1 AND started IS NULL) undatedImportedSessions,
         count(*) FILTER(WHERE imported=0 AND method='DirectPlay') observedDirectPlay,
-        count(*) FILTER(WHERE imported=0 AND method='Transcode') observedTranscode
+        count(*) FILTER(WHERE imported=0 AND method='Transcode') observedTranscode,
+        count(*) FILTER(WHERE method='DirectPlay') directPlaySessions,
+        count(*) FILTER(WHERE method='Transcode') transcodeSessions
         """;
     private const string DashboardTrafficVolumes = """
         sum(measured_bytes) measuredBytes,cast(sum(active_ms*bitrate/8000.0) AS INTEGER) estimatedBytes,
@@ -34,12 +37,24 @@ public sealed partial class StatisticsController
         ,coalesce(sum(tracearr_session),0) tracearrSessions,count(tracearr_estimated_bytes) tracearrSessionsWithEstimate,
         coalesce(sum(active_ms),0) activeStreamMs,count(DISTINCT session) activeSessions,
         coalesce(sum(active_ms) FILTER(WHERE bitrate IS NOT NULL),0) bitrateCoveredMs,
-        sum(active_ms*1.0*bitrate)/nullif(sum(active_ms) FILTER(WHERE bitrate IS NOT NULL),0) weightedAdvertisedBps,
-        max(bitrate) peakAdvertisedBps,
+        sum(coalesce(active_ms*1.0*bitrate,reported_ms*1.0*reported_bitrate))/
+          nullif(sum(CASE WHEN bitrate IS NOT NULL THEN active_ms WHEN reported_bitrate IS NOT NULL THEN reported_ms END),0) weightedAdvertisedBps,
+        max(coalesce(bitrate,reported_bitrate)) peakAdvertisedBps,
         coalesce(sum(eligible),0) eligibleRequests,count(measured_bytes) measuredRequests
         """;
     private const string DashboardParticipants = """
         SELECT viewer FROM mf_dashboard_sessions UNION SELECT viewer FROM mf_dashboard_traffic
+        """;
+    private const string DashboardTotals = """
+        WITH spans AS (
+          SELECT a,b,max(b) OVER (PARTITION BY viewer ORDER BY a,b,event
+              ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) prev
+          FROM mf_pa_active
+        )
+        SELECT
+        """ + " " + DashboardSessionMeasures + """
+        ,(SELECT sum(max(0,b-max(a,coalesce(prev,a)))) FROM spans) activeProfileMs
+        FROM mf_dashboard_sessions
         """;
 
     [HttpGet("admin/dashboard/{report}"), Authorize(Policy = "RequiresElevation")]
@@ -90,13 +105,13 @@ public sealed partial class StatisticsController
             transaction.Commit();
             return Ok(new { fromUtcMs = start, untilUtcMs = stop, collectionCoveredMs = covered,
                 timeZone = "UTC", bucket = monthly ? "month" : "day", data });
-        }, allowLongWindow: true);
+        });
     }
 
     private object DashboardActivity(SqliteTransaction t, (string, object?)[] args)
     {
         t.Execute(PlaybackViews, args);
-        var sessionTotals = DashboardRows(t, "SELECT " + DashboardSessionMeasures + " FROM mf_dashboard_sessions", args).Single();
+        var sessionTotals = DashboardRows(t, DashboardTotals, args).Single();
         var starts = DashboardRows(t, """
             SELECT strftime($datePattern,started/1000,'unixepoch') key,
                 count(*) FILTER(WHERE imported=0) observed, count(*) FILTER(WHERE imported=1) imported
@@ -121,10 +136,22 @@ public sealed partial class StatisticsController
             SELECT video_decision key,count(*) imported FROM mf_dashboard_sessions WHERE video_decision IS NOT NULL
             GROUP BY video_decision ORDER BY count(*) DESC,video_decision LIMIT 20
             """, args);
+        var qualities = DashboardRows(t, """
+            SELECT quality key,count(*) FILTER(WHERE imported=0) observed,count(*) FILTER(WHERE imported=1) imported
+            FROM mf_dashboard_sessions WHERE quality IS NOT NULL GROUP BY quality ORDER BY count(*) DESC,quality
+            """, args);
         var titles = DashboardRows(t, """
-            SELECT item itemId,count(*) FILTER(WHERE imported=0) observed,count(*) FILTER(WHERE imported=1) imported,
-                count(DISTINCT viewer) viewers
-            FROM mf_dashboard_sessions GROUP BY item ORDER BY count(*) DESC,item LIMIT 20
+            WITH spans AS (
+                SELECT item,a,b,max(b) OVER (PARTITION BY viewer,item ORDER BY a,b,event
+                    ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) prev FROM mf_pa_active
+            ), durations AS (
+                SELECT item,sum(max(0,b-max(a,coalesce(prev,a)))) elapsed FROM spans GROUP BY item
+            )
+            SELECT s.item itemId,count(*) FILTER(WHERE imported=0) observed,count(*) FILTER(WHERE imported=1) imported,
+                count(DISTINCT viewer) viewers,coalesce(max(d.elapsed),sum(s.reported_ms))+
+                  CASE WHEN max(d.elapsed) IS NOT NULL THEN coalesce(sum(s.reported_ms),0) ELSE 0 END viewingMs
+            FROM mf_dashboard_sessions s LEFT JOIN durations d USING(item)
+            GROUP BY s.item ORDER BY count(*) DESC,s.item LIMIT 20
             """, args);
         foreach (var row in titles)
             row["name"] = libraryManager.GetItemById(Guid.Parse((string)row["itemId"]!))?.Name;
@@ -137,12 +164,12 @@ public sealed partial class StatisticsController
                 count(*) FILTER(WHERE outcome='completed') completedViews
             FROM mf_pa_views
             """, args).Single();
-        return new { sessionTotals, starts, patterns, clients, methods, videoDecisions = decisions, titles, playback };
+        return new { sessionTotals, starts, patterns, clients, methods, videoDecisions = decisions, qualities, titles, playback };
     }
 
     private object DashboardUsers(SqliteTransaction t, (string, object?)[] args)
     {
-        var totals = DashboardRows(t, "SELECT " + DashboardSessionMeasures + " FROM mf_dashboard_sessions", args).Single();
+        var totals = DashboardRows(t, DashboardTotals, args).Single();
         var rows = DashboardRows(t, """
             WITH page AS (
               SELECT viewer FROM (
@@ -170,6 +197,7 @@ public sealed partial class StatisticsController
               coalesce(s.importedWithDuration,0) importedWithDuration,s.importedDurationMs,
               coalesce(s.undatedImportedSessions,0) undatedImportedSessions,
               coalesce(s.observedDirectPlay,0) observedDirectPlay,coalesce(s.observedTranscode,0) observedTranscode,
+              coalesce(s.directPlaySessions,0) directPlaySessions,coalesce(s.transcodeSessions,0) transcodeSessions,
               coalesce(profile.elapsed,0) activeProfileMs,traffic.measuredBytes,traffic.estimatedBytes,traffic.tracearrEstimatedBytes
             FROM page LEFT JOIN sessions s ON page.viewer=s.viewer LEFT JOIN profile ON page.viewer=profile.viewer
             LEFT JOIN traffic ON page.viewer=traffic.viewer
@@ -183,7 +211,7 @@ public sealed partial class StatisticsController
     {
         var totals = DashboardRows(t, "SELECT " + DashboardTrafficMeasures + " FROM mf_dashboard_traffic", args).Single();
         var days = DashboardRows(t, "SELECT strftime($datePattern,stamp/1000,'unixepoch') key, " + DashboardTrafficMeasures +
-            " FROM mf_dashboard_traffic GROUP BY key ORDER BY key", args);
+            " FROM mf_dashboard_traffic WHERE stamp IS NOT NULL GROUP BY key ORDER BY key", args);
         var users = admin ? DashboardRows(t, "SELECT viewer userId, " + DashboardTrafficMeasures +
             " FROM mf_dashboard_traffic WHERE viewer>$afterUser GROUP BY viewer ORDER BY viewer LIMIT $pageLimit", args) : null;
         var nextUser = users == null ? null : AddDashboardUserNames(users);

@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Threading.Channels;
 using System.Xml;
 using System.Xml.Linq;
 using Jellyfin.Data.Enums;
@@ -10,7 +11,10 @@ using MediaBrowser.Model.Entities;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
-using MediaBrowser.Model.Tasks;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc.Controllers;
+using Microsoft.AspNetCore.Mvc.Filters;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 namespace Mediaflow.Plugin.Reviews;
@@ -18,89 +22,136 @@ namespace Mediaflow.Plugin.Reviews;
 internal sealed record EnhancedReview(string Key, string OriginalKey, string Kind, string TmdbId, Guid Author,
     string Content, double? Rating, string CreatedAt, string UpdatedAt, long UpdatedMs);
 
-public sealed class EnhancedReviewSyncTask(IApplicationPaths paths, ILibraryManager library, IUserManager users,
-    ReviewStore store, ILogger<EnhancedReviewSyncTask> log) : IScheduledTask
+internal sealed class EnhancedReviewWriteFilter(EnhancedReviewSync sync) : IResultFilter
+{
+    public void OnResultExecuting(ResultExecutingContext context) { }
+
+    public void OnResultExecuted(ResultExecutedContext context)
+    {
+        var http = context.HttpContext;
+        if (context.Canceled || context.Exception != null || http.Response.StatusCode is < 200 or >= 300
+            || http.User.Identity?.IsAuthenticated != true
+            || context.ActionDescriptor is not ControllerActionDescriptor action
+            || action.ControllerTypeInfo.FullName != "Jellyfin.Plugin.JellyfinEnhanced.Controllers.JellyfinEnhancedController"
+            || action.ControllerTypeInfo.Assembly.GetName().Name != "Jellyfin.Plugin.JellyfinEnhanced") return;
+
+        var name = action.MethodInfo.Name;
+        if ((HttpMethods.IsPost(http.Request.Method) && name is "UpsertReview" or "AdminUpsertReview")
+            || (HttpMethods.IsDelete(http.Request.Method) && name is "DeleteReview" or "AdminDeleteReview"))
+            sync.RequestRefresh();
+    }
+}
+
+public sealed class EnhancedReviewSync(IApplicationPaths paths, ILibraryManager library, IUserManager users,
+    ReviewStore store, ILogger<EnhancedReviewSync> log) : BackgroundService
 {
     private const string EnhancedName = "Jellyfin.Plugin.JellyfinEnhanced";
     private const int PageSize = 256;
     private const long MaxReviewFileSize = 64L * 1024 * 1024;
-    private (FileStamp Reviews, FileStamp Config)? _lastSnapshot;
-    private DateTimeOffset _nextReconcile;
+    private readonly string _configPath = Path.Combine(paths.PluginConfigurationsPath, EnhancedName + ".xml");
+    private readonly string _reviewsDirectory = Path.Combine(paths.PluginConfigurationsPath, EnhancedName);
+    private readonly Channel<byte> _requests = Channel.CreateBounded<byte>(new BoundedChannelOptions(1) { SingleReader = true });
+    private (EnhancedFileStamp Reviews, EnhancedFileStamp Config)? _lastSnapshot;
+    private DateTimeOffset _nextUnresolvedCheck;
 
-    public string Name => "Mediaflow Enhanced reviews sync";
-    public string Key => "MediaflowEnhancedReviewsV1";
-    public string Description => "Import and update Mediaflow reviews from the server's Jellyfin Enhanced store.";
-    public string Category => "Mediaflow";
+    private static bool Enabled => MediaflowPlugin.Instance.Configuration.EnableEnhancedReviewSync;
 
-    public IEnumerable<TaskTriggerInfo> GetDefaultTriggers() => [
-        new() { Type = TaskTriggerInfoType.StartupTrigger },
-        new() { Type = TaskTriggerInfoType.IntervalTrigger, IntervalTicks = TimeSpan.FromMinutes(1).Ticks }
-    ];
-
-    public async Task ExecuteAsync(IProgress<double> progress, CancellationToken token)
+    internal void RequestRefresh()
     {
-        var configPath = Path.Combine(paths.PluginConfigurationsPath, EnhancedName + ".xml");
-        var reviewsPath = Path.Combine(paths.PluginConfigurationsPath, EnhancedName, "reviews.json");
-        if (!MediaflowPlugin.Instance.Configuration.EnableEnhancedReviewSync || !File.Exists(reviewsPath) || !File.Exists(configPath))
-        {
-            ResetVisibility();
-            return;
-        }
+        if (Enabled) _requests.Writer.TryWrite(0);
+    }
 
+    internal EnhancedReviewVisibility VisibilityForRead()
+    {
+        if (!Enabled) return EnhancedReviewVisibility.Offline;
+        var policy = store.EnhancedPolicy;
         try
         {
-            var before = (Stamp(reviewsPath), Stamp(configPath));
+            if (policy != null && EnhancedFileStamp.Read(_configPath) == policy.Stamp) return policy.Visibility;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        return EnhancedReviewVisibility.Restricted;
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken token)
+    {
+        try
+        {
+            await foreach (var _ in _requests.Reader.ReadAllAsync(token))
+                if (Enabled) await Reconcile(token).ConfigureAwait(false);
+        }
+        finally
+        {
+            _requests.Writer.TryComplete();
+        }
+    }
+
+    private async Task Reconcile(CancellationToken token)
+    {
+        var reviewsPath = Path.Combine(_reviewsDirectory, "reviews.json");
+        if (!File.Exists(reviewsPath) || !File.Exists(_configPath))
+        {
+            _lastSnapshot = null;
+            return;
+        }
+        try
+        {
+            var before = (Reviews: EnhancedFileStamp.Read(reviewsPath), Config: EnhancedFileStamp.Read(_configPath));
             var now = DateTimeOffset.UtcNow;
-            if (before == _lastSnapshot && now < _nextReconcile) return;
-            var (shared, inFeed, authorVisibility) = ReadVisibility(configPath);
+            if (before == _lastSnapshot && now < _nextUnresolvedCheck) return;
+            var visibility = ReadVisibility(_configPath);
             var rows = await ReadReviews(reviewsPath, token).ConfigureAwait(false);
-            var resolved = ResolveTitles(rows, token);
-            var validAuthors = rows.Select(row => row.Author).Distinct().Where(id => users.GetUserById(id) != null).ToHashSet();
-            var mapped = rows.Where(row => resolved.GetValueOrDefault((row.Kind, row.TmdbId)) != Guid.Empty && validAuthors.Contains(row.Author))
+            var supported = rows.Where(row => (row.Kind is "movie" or "tv") && row.TmdbId.Length > 0 && row.TmdbId.All(char.IsAsciiDigit)).ToArray();
+            var resolved = ResolveTitles(supported, token);
+            var validAuthors = supported.Select(row => row.Author).Distinct().Where(id => users.GetUserById(id) != null).ToHashSet();
+            var mapped = supported.Where(row => resolved.GetValueOrDefault((row.Kind, row.TmdbId)) != Guid.Empty && validAuthors.Contains(row.Author))
                 .Select(row => (Id: resolved[(row.Kind, row.TmdbId)], Row: row)).ToList();
-            if (before != (Stamp(reviewsPath), Stamp(configPath)))
-            {
-                ResetVisibility();
-                return;
-            }
+            if (before != (EnhancedFileStamp.Read(reviewsPath), EnhancedFileStamp.Read(_configPath))) return;
 
             var changes = store.ApplyEnhancedSnapshot(rows.Select(row => row.Key).ToHashSet(StringComparer.Ordinal),
-                mapped, shared, inFeed, token);
-            store.SetEnhancedVisibility(authorVisibility);
+                mapped, new(before.Config, visibility), token);
             if (before != _lastSnapshot || changes.Added + changes.Updated + changes.Deleted > 0)
                 log.LogInformation("Mediaflow Enhanced reviews: {Total} source, {Unmapped} unresolved, {Added} added, {Updated} updated, {Deleted} removed, {Local} local choices preserved",
                     rows.Count, rows.Count - mapped.Count, changes.Added, changes.Updated, changes.Deleted, changes.Preserved);
             _lastSnapshot = before;
-            _nextReconcile = now.AddMinutes(5);
-            progress.Report(100);
+            _nextUnresolvedCheck = mapped.Count == supported.Length ? DateTimeOffset.MaxValue : now.AddMinutes(5);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or XmlException
                                    or FormatException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
         {
-            ResetVisibility();
-            // Report the failure without logging source paths or review payloads.
-            throw new InvalidOperationException($"Mediaflow could not reconcile the Enhanced review snapshot ({ex.GetType().Name}).");
+            _lastSnapshot = null;
+            log.LogWarning("Mediaflow could not reconcile the Enhanced review snapshot ({Type})", ex.GetType().Name);
         }
-    }
-
-    private void ResetVisibility()
-    {
-        store.SetEnhancedVisibility(ReviewAuthorVisibility.Restricted);
-        _lastSnapshot = null;
-    }
-
-    private readonly record struct FileStamp(long Length, DateTime WriteTimeUtc);
-
-    private static FileStamp Stamp(string path)
-    {
-        var file = new FileInfo(path);
-        return new(file.Length, file.LastWriteTimeUtc);
     }
 
     private static FileStream OpenSnapshot(string path) => new(path, FileMode.Open, FileAccess.Read,
         FileShare.ReadWrite | FileShare.Delete, 4096, FileOptions.Asynchronous | FileOptions.SequentialScan);
 
-    private static (bool Shared, bool InFeed, ReviewAuthorVisibility Authors) ReadVisibility(string path)
+    // The local review mirror may still be catching up with a write made in Jellyfin Enhanced.
+    // Only the current viewer's rated keys live in this request, and only while the file is unchanged.
+    internal async Task<Func<BaseItem, bool>> PersonalRatingCheck(Guid viewer, CancellationToken token)
+    {
+        var path = Path.Combine(_reviewsDirectory, "reviews.json");
+        EnhancedFileStamp? Stamp()
+        {
+            try { return EnhancedFileStamp.Read(path); }
+            catch (FileNotFoundException) { return null; }
+            catch (DirectoryNotFoundException) { return null; }
+        }
+        var stamp = Stamp();
+        var rated = new HashSet<(string, string)>();
+        if (stamp.HasValue)
+            foreach (var row in await ReadReviews(path, token))
+                if (row.Author == viewer && row.Rating.HasValue) rated.Add((row.Kind, row.TmdbId));
+        return item =>
+        {
+            if (stamp != Stamp()) throw new IOException("Enhanced snapshot changed");
+            return item.ProviderIds.TryGetValue("Tmdb", out var tmdb) &&
+                rated.Contains((item.GetBaseItemKind() == BaseItemKind.Movie ? "movie" : "tv", tmdb));
+        };
+    }
+
+    private static EnhancedReviewVisibility ReadVisibility(string path)
     {
         using var stream = OpenSnapshot(path);
         using var reader = XmlReader.Create(stream, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit,
@@ -113,7 +164,7 @@ public sealed class EnhancedReviewSyncTask(IApplicationPaths paths, ILibraryMana
         }
 
         bool shared = Read("ShowUserReviews");
-        return (shared, shared && Read("ActivityFeedEnabled") && Read("ActivityFeedShowReviewed", true)
+        return new(shared, shared && Read("ActivityFeedEnabled") && Read("ActivityFeedShowReviewed", true)
             && !Read("ActivityFeedOwnOnlyForNonAdmins"),
             new(Read("HideReviewsFromHiddenUsers", true), Read("HideReviewsFromDisabledUsers", true)));
     }
@@ -172,10 +223,9 @@ public sealed class EnhancedReviewSyncTask(IApplicationPaths paths, ILibraryMana
         throw new FormatException("Invalid Enhanced UTC timestamp.");
     }
 
-    private Dictionary<(string Kind, string Tmdb), Guid> ResolveTitles(List<EnhancedReview> rows, CancellationToken token)
+    private Dictionary<(string Kind, string Tmdb), Guid> ResolveTitles(EnhancedReview[] rows, CancellationToken token)
     {
-        var wanted = rows.Where(row => (row.Kind is "movie" or "tv") && row.TmdbId.Length > 0 && row.TmdbId.All(char.IsAsciiDigit))
-            .Select(row => (row.Kind, row.TmdbId)).ToHashSet();
+        var wanted = rows.Select(row => (row.Kind, row.TmdbId)).ToHashSet();
         var matches = new Dictionary<(string, string), Guid>();
         foreach (var item in MatchingTitles(wanted.Select(key => key.TmdbId).Distinct(), token))
         {

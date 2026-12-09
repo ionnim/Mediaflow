@@ -28,11 +28,6 @@ struct MobileHeroTrailer: View {
 
     private var isShowingVideo: Bool { posterHasPlayed && hasVideoFrame && !ended }
 
-    private static var shouldKeepPosterForOtherAudio: Bool {
-        if #available(iOS 27.0, *) { return false }
-        return AVAudioSession.sharedInstance().isOtherAudioPlaying
-    }
-
     var body: some View {
         GeometryReader { geometry in
             if let preview {
@@ -75,29 +70,22 @@ struct MobileHeroTrailer: View {
             }
         }
         .task {
-            guard !Self.shouldKeepPosterForOtherAudio else { return }
+            guard !SilentAutoplayAudio.requiresStillImage else { return }
             let start = ContinuousClock.now.advanced(by: HomeHeroTrailerStream.posterDelay)
             guard let prepared = await HomeHeroTrailerStream.resolve(for: item, dependencies: dependencies) else {
                 return
             }
 
             let player = AVPlayer()
-            player.isMuted = true
-            if #available(iOS 27.0, *) {
-                // Muting AVPlayer still lets it activate the shared audio session on play.
-                // Complete the disconnection before the surface attaches or plays the item.
-                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                    player.setDisconnectedFromSystemAudio(true) { continuation.resume() }
-                }
-            }
-            guard !Task.isCancelled, prepared.isCurrent(), !Self.shouldKeepPosterForOtherAudio else {
+            await SilentAutoplayAudio.prepare(player)
+            guard !Task.isCancelled, prepared.isCurrent(), !SilentAutoplayAudio.requiresStillImage else {
                 prepared.finish?()
                 return
             }
             preview = Preview(stream: prepared, player: player)
             try? await Task.sleep(until: start, clock: .continuous)
             guard !Task.isCancelled else { return }
-            guard prepared.isCurrent(), !Self.shouldKeepPosterForOtherAudio else {
+            guard prepared.isCurrent(), !SilentAutoplayAudio.requiresStillImage else {
                 preview?.stream.finish?()
                 preview = nil
                 return
@@ -133,6 +121,26 @@ struct MobileHeroTrailer: View {
         if hadVideo { onFinish() }
     }
 
+}
+
+@MainActor
+enum SilentAutoplayAudio {
+    static var requiresStillImage: Bool {
+        if #available(iOS 27.0, *) { return false }
+        let session = AVAudioSession.sharedInstance()
+        return session.isOtherAudioPlaying || session.secondaryAudioShouldBeSilencedHint
+    }
+
+    /// Muting alone still lets AVPlayer activate the shared session. Wait for disconnection before
+    /// attaching the item so autoplay never takes over another app's audio on iOS 27 and later.
+    static func prepare(_ player: AVPlayer) async {
+        player.isMuted = true
+        if #available(iOS 27.0, *), !player.disconnectedFromSystemAudio {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                player.setDisconnectedFromSystemAudio(true) { continuation.resume() }
+            }
+        }
+    }
 }
 
 @Observable

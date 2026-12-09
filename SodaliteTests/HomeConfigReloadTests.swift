@@ -42,7 +42,7 @@ struct HomeConfigReloadTests {
         func getLatestMedia(userID: String, parentID: String?, includeItemTypes: [ItemType]?, limit: Int) async throws -> [JellyfinItem] {
             []
         }
-        func getMovieRecommendations(userID: String, limit: Int) async throws -> [[JellyfinItem]] {
+        func getMovieRecommendations(userID: String, parentID: String?, limit: Int, fields: String) async throws -> [[JellyfinItem]] {
             movieRecommendations
         }
         func getGenres(userID: String) async throws -> [NamedItem] { [] }

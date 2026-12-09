@@ -84,8 +84,9 @@ enum StatisticsPlaybackMethod: String, CaseIterable, Identifiable {
 /// Only decoded by the administrator service. Remote addresses never leave this service's
 /// in-memory mapping; the UI receives a coarse network state, with no external geocoding.
 struct StatisticsLiveStream: Identifiable, Equatable {
-    let id: String
-    let itemID: String?
+    let target: StatisticsLivePlaybackTarget
+    var id: String { target.sessionId }
+    var itemID: String? { target.itemId }
     let userName: String?
     let title: String
     let subtitle: String?
@@ -99,11 +100,126 @@ struct StatisticsLiveStream: Identifiable, Equatable {
     let bitrateIsSource: Bool
     let network: StatisticsNetwork
     let lastCheckIn: Date?
+    let deviceType: String?
+    let clientVersion: String?
+    let productionYear: Int?
+    let seasonNumber: Int?
+    let episodeNumber: Int?
+    let media: StatisticsLiveMedia
 
     var progress: Double? {
         guard let positionTicks, let runtimeTicks, runtimeTicks > 0 else { return nil }
         return min(1, max(0, Double(positionTicks) / Double(runtimeTicks)))
     }
+}
+
+struct StatisticsLivePlaybackTarget: Codable, Hashable, Identifiable, Sendable {
+    let sessionId: String
+    let userId: String?
+    let itemId: String?
+    let playlistItemId: String?
+    let mediaSourceId: String?
+    let liveStreamId: String?
+
+    var id: String { sessionId }
+
+    func matches(_ target: Self) -> Bool {
+        func key(_ value: String?) -> String? {
+            guard let value else { return nil }
+            if let uuid = UUID(uuidString: value) { return uuid.uuidString.replacingOccurrences(of: "-", with: "").lowercased() }
+            return value.count == 32 && value.allSatisfy(\.isHexDigit) ? value.lowercased() : value
+        }
+        return sessionId == target.sessionId && key(userId) == key(target.userId) && key(itemId) == key(target.itemId)
+            && playlistItemId == target.playlistItemId && key(mediaSourceId) == key(target.mediaSourceId)
+            && liveStreamId == target.liveStreamId
+    }
+}
+
+struct StatisticsLiveMedia: Equatable {
+    struct Track: Equatable {
+        var codec: String?
+        var width: Int?
+        var height: Int?
+        var bitrate: Int?
+        var framesPerSecond: Double?
+        var range: String?
+        var profile: String?
+        var colorSpace: String?
+        var bitDepth: Int?
+        var channels: Int?
+        var language: String?
+        var sampleRate: Int?
+
+        init(codec: String?, width: Int? = nil, height: Int? = nil, channels: Int? = nil) {
+            self.codec = codec
+            self.width = width
+            self.height = height
+            self.channels = channels
+        }
+
+        init(_ stream: MediaStream) {
+            self.init(codec: stream.codec, width: stream.width, height: stream.height, channels: stream.channels)
+            bitrate = stream.bitRate
+            framesPerSecond = stream.averageFrameRate ?? stream.realFrameRate
+            range = stream.videoRangeType ?? stream.videoRange
+            profile = stream.profile
+            colorSpace = stream.colorSpace
+            bitDepth = stream.bitDepth
+            language = stream.language
+            sampleRate = stream.sampleRate
+        }
+    }
+
+    let sourceContainer: String?
+    let outputContainer: String?
+    let sourceVideo: Track?
+    let outputVideo: Track?
+    let sourceAudio: Track?
+    let outputAudio: Track?
+    let subtitle: Track?
+    let subtitlesOff: Bool
+}
+
+struct StatisticsLiveSessionDetails {
+    let stream: StatisticsLiveStream
+    let access: StatisticsLiveSessionAccess?
+}
+
+struct StatisticsLiveSessionAccess: Decodable {
+    struct Observation: Decodable {
+        let id: Int64
+        let observedSinceUtcMs: Int64
+        let startedUtcMs: Int64?
+        let activeMs: Int64?
+        let advertisedBitrate: Int?
+        let bitrateSource: String?
+        let playbackMethod: String?
+
+        var observedSince: Date { Date(timeIntervalSince1970: Double(observedSinceUtcMs) / 1000) }
+        var startedAt: Date? { startedUtcMs.map { Date(timeIntervalSince1970: Double($0) / 1000) } }
+    }
+
+    let target: StatisticsLivePlaybackTarget
+    let observation: Observation?
+    let canControlPlayback: Bool
+    let canDisplayMessage: Bool
+}
+
+enum StatisticsLiveAction: Equatable, Sendable {
+    case pause, resume, stop, message(String)
+
+    var command: String {
+        switch self {
+        case .pause: "Pause"
+        case .resume: "Unpause"
+        case .stop: "Stop"
+        case .message: "DisplayMessage"
+        }
+    }
+}
+
+enum StatisticsLiveCommandError: Error, Equatable {
+    case sessionChanged, unsupported, forbidden, emptyMessage
 }
 
 enum StatisticsNetwork: Equatable {
@@ -161,18 +277,6 @@ struct StatisticsHistoryRow: Identifiable, Equatable {
 struct StatisticsHistoryPage {
     var rows: [StatisticsHistoryRow]
     let hasMore: Bool
-}
-
-enum StatisticsHistorySource: String, CaseIterable, Identifiable {
-    case observed, playbackReporting
-
-    var id: String { rawValue }
-    var title: String {
-        switch self {
-        case .observed: String(localized: "stats.observed.source", defaultValue: "Mediaflow Statistics")
-        case .playbackReporting: "Playback Reporting"
-        }
-    }
 }
 
 enum StatisticsObservedHistoryScope: String {
@@ -285,12 +389,21 @@ struct StatisticsObservedHistoryRow: Decodable, Identifiable, Equatable {
     let client: String?
     let device: String?
     let playMethod: String?
-    let startedAt: String
+    let startedAt: String?
     let endedAt: String?
-    let activeSeconds: Int64
+    let activeSeconds: Int64?
+    let reportedSeconds: Int64?
+    let originalDate: String?
     let positionTicks: Int64?
     let runtimeTicks: Int64?
     let isIncomplete: Bool
+    let bitrate: Int?
+    let pausedSeconds: Int64?
+    let platform: String?
+    let reportedComplete: Bool?
+    let quality: String?
+    let videoCodec: String?
+    let audioCodec: String?
 
     var method: StatisticsPlaybackMethod { StatisticsPlaybackMethod(playMethod) }
     var progress: Double? {
@@ -299,9 +412,11 @@ struct StatisticsObservedHistoryRow: Decodable, Identifiable, Equatable {
     }
 
     var isValid: Bool {
-        guard activeSeconds >= 0, let start = ISODateParser.parse(startedAt) else { return false }
+        let start = startedAt.flatMap(ISODateParser.parse)
+        guard activeSeconds.map({ $0 >= 0 }) ?? true, reportedSeconds.map({ $0 >= 0 }) ?? true,
+              start != nil || (startedAt == nil && activeSeconds == nil) else { return false }
         guard let endedAt else { return true }
-        return ISODateParser.parse(endedAt).map { $0 >= start } ?? false
+        return ISODateParser.parse(endedAt).map { end in start.map { $0 <= end } ?? true } ?? false
     }
 }
 
@@ -310,6 +425,8 @@ struct StatisticsObservedHistoryPage: Decodable {
     let nextCursor: String?
     let totalSessions: Int
     let activeSeconds: Int64
+    let historicalSeconds: Int64?
+    let nativeSessions: Int?
     let coverage: StatisticsObservedCoverage
 }
 
@@ -318,6 +435,7 @@ struct StatisticsObservedHistoryRequest: Equatable {
     let range: StatisticsRange
     let filters: StatisticsObservedHistoryFilters
     let window: StatisticsObservedHistoryWindow
+    var combined = false
 }
 
 struct StatisticsObservedHistory {
@@ -360,6 +478,7 @@ struct StatisticsArchivedSession: Decodable, Equatable, Identifiable {
     let userId: String
     let source: String?
     let sourceStart: String?
+    let sourceStop: String?
     let startedUtcMs: Int64?
     let reportedDurationMs: Int64?
     let client: String?
@@ -399,7 +518,7 @@ struct StatisticsSessionHistoryRow: Identifiable {
     let duration: Int64?
     let progress: Double?
     let isIncomplete: Bool
-    let importedSource: String?
+    let detailValues: [String]
 
     init(_ row: StatisticsObservedHistoryRow) {
         id = "recorded:\(row.id)"
@@ -408,14 +527,20 @@ struct StatisticsSessionHistoryRow: Identifiable {
         viewer = row.userName
         client = row.client
         device = row.device
-        started = ISODateParser.parse(row.startedAt)
-        undatedStart = nil
+        started = row.startedAt.flatMap(ISODateParser.parse)
+        undatedStart = row.originalDate
         endedAt = row.endedAt
         method = row.method
-        duration = row.activeSeconds
+        duration = row.activeSeconds ?? row.reportedSeconds
         progress = row.progress
         isIncomplete = row.isIncomplete
-        importedSource = nil
+        let pause = row.pausedSeconds.map {
+            String(localized: "stats.history.pausedTime %@", defaultValue: "Paused for \(StatisticsFormatting.duration($0))")
+        }
+        let completed = row.reportedComplete == true
+            ? String(localized: "stats.history.completionReported", defaultValue: "Marked as watched") : nil
+        detailValues = [row.platform, row.quality.map(StatisticsFormatting.streamQuality), row.videoCodec, row.audioCodec,
+                        row.bitrate.map { StatisticsFormatting.bitrate($0) }, pause, completed].compactMap(\.self)
     }
 
     init(_ row: StatisticsArchivedSession, title: String?, viewer: String?) {
@@ -427,30 +552,16 @@ struct StatisticsSessionHistoryRow: Identifiable {
         device = nil
         started = row.date
         undatedStart = row.sourceStart
-        endedAt = nil
+        endedAt = row.sourceStop
         method = StatisticsPlaybackMethod(row.method)
         duration = row.reportedDurationMs.map { $0 / 1000 }
         progress = nil
         isIncomplete = false
-        importedSource = row.source ?? ""
+        detailValues = []
     }
 
     var startedLabel: String {
         started?.formatted(date: .abbreviated, time: .shortened) ?? undatedStart ?? "—"
-    }
-
-    var sourceLabel: String? {
-        switch importedSource {
-        case nil: nil
-        case "tracearr": "Tracearr"
-        case "playbackReporting": "Playback Reporting"
-        default: String(localized: "stats.history.imported", defaultValue: "Imported session")
-        }
-    }
-
-    var durationLabel: LocalizedStringResource {
-        importedSource != nil ? .init("stats.history.reportedDuration", defaultValue: "Reported duration")
-                              : .init("stats.observed.activeTime", defaultValue: "Observed active time")
     }
 
     func sortedBefore(_ other: Self, by sort: StatisticsHistorySort) -> Bool {
@@ -533,6 +644,9 @@ struct StatisticsDashboardSessionTotals: Decodable {
     let importedWithDuration: Int
     let importedDurationMs: Int64?
     let undatedImportedSessions: Int
+    let activeProfileMs: Int64?
+    var sessions: Int { observedSessions + importedSessions }
+    var viewingMs: Int64? { StatisticsFormatting.combine(activeProfileMs, importedDurationMs) }
 }
 
 struct StatisticsDashboardActivity: Decodable {
@@ -541,6 +655,7 @@ struct StatisticsDashboardActivity: Decodable {
         let observed: Int
         let imported: Int
         var id: String { key ?? "" }
+        var sessions: Int { observed + imported }
     }
 
     struct Pattern: Decodable {
@@ -556,6 +671,7 @@ struct StatisticsDashboardActivity: Decodable {
         let observed: Int
         let imported: Int
         let viewers: Int
+        let viewingMs: Int64?
         var id: String { itemId }
     }
 
@@ -579,6 +695,7 @@ struct StatisticsDashboardActivity: Decodable {
     let clients: [Count]
     let methods: [Count]
     let videoDecisions: [VideoDecision]
+    let qualities: [Count]?
     let titles: [Title]
     let playback: Playback
 }
@@ -594,16 +711,22 @@ struct StatisticsDashboardUser: Decodable, Identifiable {
     let activeProfileMs: Int64
     let observedDirectPlay: Int
     let observedTranscode: Int
+    var directPlaySessions: Int? = nil
+    var transcodeSessions: Int? = nil
     let measuredBytes: Int64?
     let estimatedBytes: Int64?
     let tracearrEstimatedBytes: Int64?
     var id: String { userId }
 
-    var directRate: Double? { rate(observedDirectPlay) }
-    var transcodeRate: Double? { rate(observedTranscode) }
+    var sessions: Int { observedSessions + importedSessions }
+    var viewingMs: Int64? { StatisticsFormatting.combine(observedSessions > 0 ? activeProfileMs : nil, importedDurationMs) }
+    var combinedEstimate: Int64? { StatisticsFormatting.combine(estimatedBytes, tracearrEstimatedBytes) }
+    var directRate: Double? { rate(directPlaySessions, observed: observedDirectPlay) }
+    var transcodeRate: Double? { rate(transcodeSessions, observed: observedTranscode) }
 
-    private func rate(_ count: Int) -> Double? {
-        observedSessions > 0 ? Double(count) / Double(observedSessions) : nil
+    private func rate(_ count: Int?, observed: Int) -> Double? {
+        let denominator = count == nil ? observedSessions : sessions
+        return denominator > 0 ? Double(count ?? observed) / Double(denominator) : nil
     }
 }
 
@@ -631,6 +754,7 @@ struct StatisticsTrafficSample: Decodable, Identifiable {
     let eligibleRequests: Int?
     let measuredRequests: Int?
     var id: String { key ?? utcDay ?? userId ?? "" }
+    var combinedEstimate: Int64? { StatisticsFormatting.combine(estimatedBytes, tracearrEstimatedBytes) }
 }
 
 struct StatisticsDashboardTraffic: Decodable {
@@ -649,13 +773,101 @@ struct StatisticsDownloadEvent: Decodable, Identifiable {
     let date: String
     let userID: String?
     let itemID: String?
+    var requestCount: Int? = nil
+    var deliveredBytes: Int64? = nil
+    var sortDate: Date? { ISODateParser.parse(date) }
     enum CodingKeys: String, CodingKey {
         case id = "Id", name = "Name", shortOverview = "ShortOverview", type = "Type", date = "Date"
         case userID = "UserId", itemID = "ItemId"
     }
 }
 
+struct StatisticsSavedDownloads: Decodable {
+    struct Cursor: Decodable, Equatable, Sendable {
+        let stamp: Int64
+        let id: Int
+    }
+
+    struct Row: Decodable {
+        let id: Int
+        let stamp: Int64
+        let userId: String?
+        let itemId: String
+        let title: String?
+        let client: String?
+        let device: String?
+        let requestCount: Int?
+        let deliveredBytes: Int64?
+
+        var event: StatisticsDownloadEvent {
+            let date = Date(timeIntervalSince1970: Double(stamp) / 1000)
+                .formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true))
+            let details = [client, device].compactMap { $0 }.joined(separator: " · ")
+            return StatisticsDownloadEvent(id: id, name: title, shortOverview: details.isEmpty ? nil : details,
+                type: "UserDownloadingContent", date: date, userID: userId, itemID: itemId,
+                requestCount: requestCount, deliveredBytes: deliveredBytes)
+        }
+    }
+
+    let rows: [Row]
+    let next: Cursor?
+}
+
+struct StatisticsLibraryHistory: Decodable {
+    struct Point: Decodable, Identifiable {
+        var id: String { "\(libraryId):\(stamp)" }
+        var date: Date { Date(timeIntervalSince1970: Double(stamp) / 1000) }
+        let libraryId: String
+        let name: String
+        let stamp: Int64
+        let items: Int?
+        let versions: Int?
+        let bytes: Int64?
+    }
+
+    let points: [Point]
+}
+
+enum StatisticsLeaderboardPeriod: String, CaseIterable, Identifiable, Decodable, Sendable {
+    case week = "7d", month = "30d", year = "365d", all
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .week: StatisticsPeriod.week.title
+        case .month: StatisticsPeriod.month.title
+        case .year: StatisticsPeriod.year.title
+        case .all: StatisticsPeriod.all.title
+        }
+    }
+}
+
+struct StatisticsLeaderboard: Decodable {
+    struct Row: Decodable {
+        let rank: Int
+        let hours: Double
+        let isYou: Bool?
+    }
+
+    let period: StatisticsLeaderboardPeriod
+    let coverage: String
+    let rows: [Row]
+}
+
 enum StatisticsFormatting {
+    nonisolated static func combine(_ first: Int64?, _ second: Int64?) -> Int64? {
+        guard first != nil || second != nil else { return nil }
+        let sum = (first ?? 0).addingReportingOverflow(second ?? 0)
+        return sum.overflow ? nil : sum.partialValue
+    }
+
+    static func streamQuality(_ label: String) -> String {
+        if let height = Int(label) {
+            if height >= 4320 { return "8K" }
+            return height >= 2160 ? "4K" : "\(height)p"
+        }
+        return ["4k", "8k"].contains(label.lowercased()) ? label.uppercased() : label
+    }
+
     static func dateTime(_ stamp: String?) -> String {
         stamp.flatMap(ISODateParser.parse)?.formatted(date: .abbreviated, time: .shortened) ?? "—"
     }

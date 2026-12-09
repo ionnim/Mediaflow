@@ -5,15 +5,21 @@ struct PersonalChannelContinueButton: View {
     let action: () -> Void
 
     @Environment(\.appearanceTheme) private var appearanceTheme
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         let palette = appearanceTheme.palette
         Button(action: action) {
             Text("Далее")
-                .foregroundStyle(palette.foreground.color)
+                .font(.body.weight(.semibold))
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .frame(minHeight: 44)
+                .contentShape(Capsule())
         }
-        .buttonStyle(.borderedProminent)
-        .tint(palette.control.color)
+        .buttonStyle(GlassButtonStyle(isProminent: true,
+                                      contentColor: isEnabled ? palette.foreground.color : .primary,
+                                      fillColor: isEnabled ? palette.control.color : .primary.opacity(0.32)))
     }
 }
 
@@ -126,7 +132,9 @@ struct PersonalChannelSettingsView: View {
             }
         }
         .tint(.primary)
-        #if os(tvOS)
+        #if os(iOS)
+        .interactiveDismissDisabled()
+        #elseif os(tvOS)
         .onExitCommand {
             if path.isEmpty {
                 dismiss()
@@ -369,7 +377,7 @@ struct PersonalChannelSettingsView: View {
                         .accessibilityIdentifier("personalChannels.name")
                 }
             }
-            Section("Логотип") {
+            Section {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: iconGridSize))], spacing: 12) {
                     ForEach(LibraryChannelLogoColor.allCases, id: \.self) { tint in
                         let selected = isSelectedLogoColor(tint)
@@ -405,9 +413,17 @@ struct PersonalChannelSettingsView: View {
                 Button {
                     importing = true
                 } label: {
-                    Label("Выбрать файл изображения…", systemImage: "photo")
+                    Label("Выбрать свой логотип", systemImage: "photo")
                 }
                 .accessibilityIdentifier("personalChannels.logo.import")
+                #endif
+            } header: {
+                Text("Логотип")
+            } footer: {
+                #if !os(tvOS)
+                let size = PersonalChannelLogo.thumbnailMaxPixelSize
+                Text("Подойдут PNG и JPEG. Рекомендуем квадратный PNG \(size) × \(size) пикселей с прозрачным фоном. Приложение сохраняет копию до \(size) пикселей по длинной стороне.")
+                    .accessibilityIdentifier("personalChannels.logo.requirements")
                 #endif
             }
             if case .titles = draft.source { preview }

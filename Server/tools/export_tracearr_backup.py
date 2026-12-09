@@ -1,6 +1,7 @@
 """Export Mediaflow's projection from a Tracearr backup or a read-only database snapshot."""
 
 import argparse
+from collections import Counter
 import csv
 import json
 from pathlib import Path
@@ -168,12 +169,13 @@ def run(args):
             # COPY reads one PostgreSQL statement snapshot and exports just the requested fields.
             export_history(args.container, args.pg_user, args.pg_database, origin, csv_copy)
         with csv_copy.open(encoding="utf-8", newline="") as handle:
-            count = sum(1 for _ in csv.DictReader(handle))
-        if not count:
-            raise TransferError("No Tracearr sessions in this backup match the Jellyfin server ID.")
+            counts = Counter(row.get("record_type", "session") for row in csv.DictReader(handle))
+        if not counts:
+            raise TransferError("No Tracearr records in this source match the Jellyfin server ID.")
         csv_copy.replace(output)
         source = "backup copy" if args.backup else "read-only snapshot"
-        print(f"Tracearr {source}: {count} completed sessions for this Jellyfin server.")
+        print(f"Tracearr {source}: {counts['session']} sessions, {counts['download']} downloads, "
+              f"{counts['library']} library snapshots for this Jellyfin server.")
 
 
 def main():

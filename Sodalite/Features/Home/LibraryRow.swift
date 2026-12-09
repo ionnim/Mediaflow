@@ -5,6 +5,7 @@ struct LibraryRow: View {
     let titleKey: LocalizedStringKey
     /// A heading the user typed, shown as is instead of `titleKey`.
     var verbatimTitle: String? = nil
+    var subtitle: LocalizedStringKey? = nil
     let libraries: [JellyfinLibrary]
     /// A suffix for the tile name, the server's when two servers share a library name (Sodalite#85).
     var label: (JellyfinLibrary) -> String? = { _ in nil }
@@ -16,9 +17,7 @@ struct LibraryRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            (verbatimTitle.map { Text(verbatim: $0) } ?? Text(titleKey))
-                .font(.title3)
-                .fontWeight(.semibold)
+            MediaRowHeading(title: verbatimTitle.map { Text(verbatim: $0) } ?? Text(titleKey), subtitle: subtitle)
                 .padding(.leading, metrics.rowLeading(shellPaysLeading: shellPaysLeading))
                 .padding(.trailing, metrics.rowInset)
 
