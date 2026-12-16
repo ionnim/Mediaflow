@@ -53,6 +53,17 @@ class YearRecapTests(unittest.TestCase):
         facts, = self.fixture.query("YearRecapFacts")
         self.assertEqual(facts, dict(observedViews=4, sessions=4, confirmedViews=4, completedViews=2, movies=2, episodes=1))
 
+    def test_midnights_leap_day_and_month_boundary(self):
+        march = utc(2024, 3)
+        self.visit("long", march - 2 * DAY - 1, q=2 * DAY + 1, runtime=2 * DAY + 1)
+        self.visit("overlap", march - 2000)
+        self.db.execute("INSERT INTO mf_collection_windows VALUES (?,?)", (march - 2 * DAY - 1, march))
+        self.stage()
+        months = self.fixture.query("YearRecapTimeline")
+        # The long gap counts as unknown. Only the ten-second visit contributes active time.
+        self.assertEqual([(m["activeMs"], m["activeDays"], m["unknownMs"], m["coveredMs"]) for m in months[1:3]],
+                         [(2000, 1, 2 * DAY + 1, 2 * DAY + 1), (8000, 1, 0, 0)])
+
     def test_jan_boundary_splits_watch_duration_between_calendar_years(self):
         self.visit("crosses", self.end - 4000)
         self.stage()
@@ -93,7 +104,56 @@ class YearRecapTests(unittest.TestCase):
         self.stage()
         self.assertEqual(self.fixture.query("YearRecapRewatch"), [dict(item="movie", viewings=2)])
 
-    def test_import_only_has_no_year_totals(self):
+    def test_tracearr_uses_viewing_dates_before_the_first_collection_window(self):
+        self.db.executescript(analytics.source("TracearrBitrateSchema") + analytics.source("TracearrHistorySchema"))
+        december = utc(2024, 12, 6)
+        self.args.update({"origin": "here", "from": december})
+        self.db.execute("INSERT INTO mf_collection_windows VALUES (?,?)", (december, self.end))
+        self.visit("movie", december)
+        self.db.execute("INSERT INTO mf_visible VALUES ('episode')")
+        self.db.execute("INSERT INTO mf_year_media VALUES ('episode','episode')")
+
+        def add(key, stamp, item="movie", viewer="mine", origin="here", source="tracearr", stop="stop"):
+            self.db.execute("INSERT INTO mf_import_history VALUES (?,?,?,?,?,NULL,?,?,60000,NULL,NULL)",
+                            (source, origin, key, viewer, item, stamp, stop))
+
+        add("jan", self.start)
+        add("may", utc(2024, 5))
+        add("nov", utc(2024, 11), "episode", stop=None)
+        add("same-playback", december)
+        self.db.execute("""INSERT INTO mf_import_tracearr_session VALUES
+                         ('tracearr','here','same-playback','{"session_key":"transport"}')""")
+        add("previous", self.start - 1)
+        add("next", self.end)
+        add("unknown", None)
+        add("missing", december, item="hidden")
+        add("other-user", december, viewer="someone-else")
+        add("other-server", december, origin="elsewhere")
+        add("other-source", december, source="playbackReporting")
+        self.stage()
+        self.assertEqual(self.fixture.query("YearRecapTracearr"), [
+            dict(sessions=3, sessionsWithDuration=2, reportedWatchMs=120000, movies=1, episodes=1)])
+        self.assertEqual(self.fixture.query("YearRecapFacts")[0]["sessions"], 1)
+        self.args["includeNative"] = True
+        starts = [tuple(row) for row in self.db.execute(analytics.source("YearRecapStarts"), self.args)]
+        self.assertEqual(starts, [(self.start // DAY, "movie", 1, 0), (utc(2024, 5) // DAY, "movie", 1, 0),
+                                  (utc(2024, 11) // DAY, "episode", 1, 0), (december // DAY, "movie", 1, 1)])
+
+    def test_native_starts_require_a_second_inside_the_year_and_a_visible_item(self):
+        self.db.executescript(analytics.source("TracearrBitrateSchema") + analytics.source("TracearrHistorySchema"))
+        self.args.update({"origin": "here", "includeNative": True})
+        self.visit("last-second", self.end - 1000)
+        self.visit("last-second", self.end - 2000)
+        self.visit("too-short", self.end - 999)
+        self.visit("started-last-year", self.start - 10)
+        self.visit("other-user", self.start, viewer="someone-else")
+        self.visit("missing", self.start, visible=False)
+        starts = [tuple(row) for row in self.db.execute(analytics.source("YearRecapStarts"), self.args)]
+        self.assertEqual(starts, [(self.end // DAY - 1, "last-second", 2, 2)])
+        self.args["includeNative"] = False
+        self.assertEqual(self.fixture.query("YearRecapStarts"), [])
+
+    def test_import_only_has_no_native_year_totals(self):
         self.db.execute("""
             INSERT INTO mf_import_history VALUES
             ('tracearr','fixture','one','mine','title',NULL,?,NULL,360000000,'client','DirectPlay')

@@ -2,7 +2,7 @@
   "name": "appstore-shots",
   "private": true,
   "type": "module",
-  "description": "Renders Sodalite App Store marketing screenshots from raw device shots.",
+  "description": "Renders Mediaflow App Store marketing screenshots from raw device shots.",
   "scripts": {
     "render": "node render.mjs"
   },

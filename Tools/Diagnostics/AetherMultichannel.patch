@@ -1,0 +1,290 @@
+--- a/Sources/AetherEngine/AetherEngine+AudioTap.swift
++++ b/Sources/AetherEngine/AetherEngine+AudioTap.swift
+@@ -5,7 +5,7 @@
+ extension AetherEngine {
+ 
+     /// Install the tap on the currently loaded item and return its buffer stream.
+-    /// Mono Float32 48 kHz (`AetherEngine.audioTapFormat`), source-PTS timestamps, lossy under
++    /// Float32 48 kHz (mono by default), source-PTS timestamps, lossy under
+     /// pressure, never stalls playback. A consumer that falls more than the stream's queue behind
+     /// loses buffers, and the first one it receives after such a gap carries `discontinuity`. One tap per engine: installing again finishes the
+     /// previous stream. `load()` and `stop()` finish it too (opt-in is per load). With no
+@@ -28,7 +28,8 @@
+     /// `channels` picks what the mono output is folded from (#908). `.downmix` sums every channel;
+     /// `.dialogue` takes the front-centre channel alone, which keeps a recognizer off the score
+     /// and effects of a 5.1 or 7.1 mix, and falls back to the downmix on a source without one.
+-    /// Each buffer's `channels` reports which it carries. The output format is the same either way.
++    /// Each buffer's `channels` reports which it carries. On loopback, `.discrete` preserves
++    /// known channel layouts. On other routes this request ends without installing a reader.
+     @MainActor
+     public func installAudioTap(channels: AudioTapChannels = .downmix) -> AsyncStream<AudioTapBuffer> {
+         removeAudioTap()
+@@ -41,6 +42,10 @@
+             hasLoopbackSession: nativeVideoSession != nil,
+             nativeRemoteHLS: loadedOptions.nativeRemoteHLS,
+             hasLoadedURL: loadedURL != nil)
++        if channels == .discrete, kind != .loopback {
++            controller.teardown()
++            return AsyncStream { $0.finish() }
++        }
+         switch kind {
+         case .loopback:
+             stream = controller.makeStream { onStop in
+--- a/Sources/AetherEngine/Audio/Tap/AudioTapDecoder.swift
++++ b/Sources/AetherEngine/Audio/Tap/AudioTapDecoder.swift
+@@ -1,5 +1,7 @@
+ import Foundation
+ import AVFAudio
++import AudioToolbox
++import Accelerate
+ import AetherLibavformat
+ import AetherLibavcodec
+ import AetherLibavutil
+@@ -13,7 +15,7 @@
+     var channels: AudioTapChannels = .downmix
+ }
+ 
+-/// FFmpeg decoder for the audio tap (#95): compressed packets to mono Float32 48 kHz
++/// FFmpeg decoder for the audio tap (#95): compressed packets to planar Float32 48 kHz
+ /// `AVAudioPCMBuffer`s. Mirrors `AudioDecoder`'s lazy-resampler + lock discipline but with a
+ /// fixed swr output and a running sample clock (anchor + emitted/48000) so chunks abut exactly.
+ final class AudioTapDecoder: @unchecked Sendable {
+@@ -28,11 +30,14 @@
+     private var anchorPTS: Double?
+     private var samplesSinceAnchor: Int64 = 0
+ 
++    // swr writes packed Float32. Count time and chunk size in frames, never scalar values.
++    private var outputFormat = AetherEngine.audioTapFormat
++    private var width: Int { Int(outputFormat.channelCount) }
+     private var pending: [Float] = []
+     private var pendingStartPTS: Double = 0
+ 
+     /// What the current `swrContext` reads (#452). The tap outlives a live splice the same way the
+-    /// SW path does, and its output side is pinned to mono 48 kHz, so only the input can move.
++    /// SW path does. A layout change flushes the old planes before this is replaced.
+     private var configuredInput = ResamplerInputParameters()
+ 
+     /// What the host asked for, and what the current `swrContext` delivers: `.dialogue` falls
+@@ -132,7 +137,7 @@
+                 if !initResampler(from: f) { continue }
+             }
+             ingest(frame: f)
+-            if pending.count >= AudioTapDefaults.minSamplesPerChunk,
++            if pending.count / width >= AudioTapDefaults.minSamplesPerChunk,
+                let chunk = emitPending(force: false) {
+                 chunks.append(chunk)
+             }
+@@ -140,9 +145,25 @@
+         return chunks
+     }
+ 
++    /// Name only layouts whose plane order we can prove. FFmpeg places the rear pair
++    /// before the side pair in native 7.1, as does WAVE_7_1 (unlike MPEG_7_1_C).
++    static func discreteFormat(_ layout: UnsafePointer<AVChannelLayout>) -> AVAudioFormat? {
++        guard layout.pointee.order == AV_CHANNEL_ORDER_NATIVE else { return nil }
++        let tag: AudioChannelLayoutTag
++        switch layout.pointee.u.mask {
++        case 0x003: tag = kAudioChannelLayoutTag_Stereo
++        case 0x03F: tag = kAudioChannelLayoutTag_WAVE_5_1_B
++        case 0x60F: tag = kAudioChannelLayoutTag_WAVE_5_1_A
++        case 0x63F: tag = kAudioChannelLayoutTag_WAVE_7_1
++        default: return nil
++        }
++        guard let channels = AVAudioChannelLayout(layoutTag: tag),
++              Int32(channels.channelCount) == layout.pointee.nb_channels else { return nil }
++        return AVAudioFormat(standardFormatWithSampleRate: AudioTapDefaults.sampleRate, channelLayout: channels)
++    }
++
+     private func initResampler(from frame: UnsafeMutablePointer<AVFrame>) -> Bool {
+         var outLayout = AVChannelLayout()
+-        av_channel_layout_default(&outLayout, 1)
+         var inLayout = AVChannelLayout()
+         if frame.pointee.ch_layout.nb_channels > 0 {
+             av_channel_layout_copy(&inLayout, &frame.pointee.ch_layout)
+@@ -153,6 +174,15 @@
+         defer {
+             av_channel_layout_uninit(&inLayout)
+             av_channel_layout_uninit(&outLayout)
++        }
++        if requestedChannels == .discrete, frame.pointee.ch_layout.nb_channels > 0,
++           let format = Self.discreteFormat(&inLayout), av_channel_layout_copy(&outLayout, &inLayout) >= 0 {
++            outputFormat = format
++            deliveredChannels = .discrete
++        } else {
++            av_channel_layout_default(&outLayout, 1)
++            outputFormat = AetherEngine.audioTapFormat
++            deliveredChannels = .downmix
+         }
+         let ret = swr_alloc_set_opts2(
+             &swrContext,
+@@ -164,7 +194,6 @@
+             if swrContext != nil { swr_free(&swrContext) }
+             return false
+         }
+-        deliveredChannels = .downmix
+         if requestedChannels == .dialogue, let centre = Self.centreIndex(of: &inLayout) {
+             // One output row: the centre at unity, every other input channel at zero.
+             var matrix = [Double](repeating: 0, count: Int(inLayout.nb_channels))
+@@ -213,7 +242,7 @@
+ 
+         let maxOut = Int(swr_get_out_samples(swr, f.pointee.nb_samples))
+         guard maxOut > 0 else { return }
+-        var out = [Float](repeating: 0, count: maxOut)
++        var out = [Float](repeating: 0, count: maxOut * width)
+         let converted: Int32 = out.withUnsafeMutableBytes { raw in
+             var outPtr: UnsafeMutablePointer<UInt8>? =
+                 raw.baseAddress!.assumingMemoryBound(to: UInt8.self)
+@@ -225,25 +254,33 @@
+             }
+         }
+         guard converted > 0 else { return }
+-        pending.append(contentsOf: out.prefix(Int(converted)))
++        pending.append(contentsOf: out.prefix(Int(converted) * width))
+         samplesSinceAnchor += Int64(converted)
+     }
+ 
+     private func emitPending(force: Bool) -> AudioTapChunk? {
+-        guard !pending.isEmpty, force || pending.count >= AudioTapDefaults.minSamplesPerChunk else {
++        let frames = pending.count / width
++        guard frames > 0, force || frames >= AudioTapDefaults.minSamplesPerChunk else {
+             return nil
+         }
+-        guard let buf = AVAudioPCMBuffer(pcmFormat: AetherEngine.audioTapFormat,
+-                                         frameCapacity: AVAudioFrameCount(pending.count)) else {
++        guard let buf = AVAudioPCMBuffer(pcmFormat: outputFormat,
++                                         frameCapacity: AVAudioFrameCount(frames)) else {
+             pending.removeAll(keepingCapacity: true)
+             return nil
+         }
+-        buf.frameLength = AVAudioFrameCount(pending.count)
++        buf.frameLength = AVAudioFrameCount(frames)
+         pending.withUnsafeBufferPointer { src in
+-            buf.floatChannelData![0].update(from: src.baseAddress!, count: src.count)
++            if width == 1 {
++                buf.floatChannelData![0].update(from: src.baseAddress!, count: frames)
++            } else {
++                for channel in 0..<width {
++                    vDSP_mmov(src.baseAddress! + channel, buf.floatChannelData![channel],
++                              1, vDSP_Length(frames), vDSP_Length(width), 1)
++                }
++            }
+         }
+         let chunk = AudioTapChunk(buffer: buf, ptsSeconds: pendingStartPTS, channels: deliveredChannels)
+-        pendingStartPTS += Double(pending.count) / AudioTapDefaults.sampleRate
++        pendingStartPTS += Double(frames) / AudioTapDefaults.sampleRate
+         pending.removeAll(keepingCapacity: true)
+         return chunk
+     }
+--- a/Sources/AetherEngine/Audio/Tap/AudioTapMonotonicGate.swift
++++ b/Sources/AetherEngine/Audio/Tap/AudioTapMonotonicGate.swift
+@@ -80,15 +80,18 @@
+         pendingDiscontinuity = !accepted
+     }
+ 
+-    /// Copy the trailing `frameLength - dropFrames` mono Float32 frames into a fresh buffer.
++    /// Keep all planes aligned when a segment overlaps its predecessor.
+     static func trimmedBuffer(_ buffer: AVAudioPCMBuffer, dropFrames: Int) -> AVAudioPCMBuffer? {
++        guard dropFrames >= 0, !buffer.format.isInterleaved else { return nil }
+         let remaining = Int(buffer.frameLength) - dropFrames
+         guard remaining > 0,
+               let src = buffer.floatChannelData,
+               let out = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: AVAudioFrameCount(remaining))
+         else { return nil }
+         out.frameLength = AVAudioFrameCount(remaining)
+-        out.floatChannelData![0].update(from: src[0] + dropFrames, count: remaining)
++        for channel in 0..<Int(buffer.format.channelCount) {
++            out.floatChannelData![channel].update(from: src[channel] + dropFrames, count: remaining)
++        }
+         return out
+     }
+ }
+--- a/Sources/AetherEngine/Audio/Tap/AudioTapTypes.swift
++++ b/Sources/AetherEngine/Audio/Tap/AudioTapTypes.swift
+@@ -1,7 +1,7 @@
+ import Foundation
+ import AVFAudio
+ 
+-/// Which part of the source's channels the tap folds into its mono output (#908).
++/// Which channels to deliver to this tap.
+ public enum AudioTapChannels: Sendable, Equatable {
+     /// Every channel summed to mono.
+     case downmix
+@@ -9,12 +9,15 @@
+     /// without one (mono, stereo, 2.1, an unlabelled layout) is delivered as `.downmix`, and each
+     /// buffer's `channels` says which it got. A mono track's only channel is not a centre.
+     case dialogue
++    /// Loopback only. Keep known stereo, 5.1 and 7.1 layouts as separate Float32
++    /// planes at 48 kHz. Inspect each buffer's format. Unknown layouts become mono.
++    case discrete
+ }
+ 
+ /// One decoded tap buffer (#95). Handed to exactly one consumer via `AsyncStream`; the engine
+ /// never touches `buffer` after yielding it, which is the invariant behind `@unchecked Sendable`.
+ public struct AudioTapBuffer: @unchecked Sendable {
+-    /// Mono Float32 48 kHz PCM (see `AetherEngine.audioTapFormat`).
++    /// Planar Float32 48 kHz PCM, mono unless `channels == .discrete`.
+     public let buffer: AVAudioPCMBuffer
+     /// Source-PTS seconds of the first sample, same axis as `AetherEngine.sourceTime`.
+     public let sourceTime: Double
+--- a/Tests/AetherEngineTests/AudioTapDecoderTests.swift
++++ b/Tests/AetherEngineTests/AudioTapDecoderTests.swift
+@@ -1,5 +1,6 @@
+ import XCTest
+ import AVFAudio
++import AudioToolbox
+ import AetherLibavcodec
+ import AetherLibavutil
+ @testable import AetherEngine
+@@ -118,6 +119,52 @@
+     /// FL FR FC LFE BL BR.
+     private static let fiveOneMask: UInt32 = 0x3F
+ 
++    func testDiscreteTapPreservesPlaneOrderFrameCountTimeAndTrim() throws {
++        let layouts: [(UInt32, Int, AudioChannelLayoutTag)] = [
++            (0x003, 2, kAudioChannelLayoutTag_Stereo),
++            (0x03F, 6, kAudioChannelLayoutTag_WAVE_5_1_B),
++            (0x60F, 6, kAudioChannelLayoutTag_WAVE_5_1_A),
++            (0x63F, 8, kAudioChannelLayoutTag_WAVE_7_1)
++        ]
++        func value(_ channel: Int, _ frame: Int) -> Double {
++            Double(channel + 1) / 10 + Double(frame % 127) / 2048
++        }
++        for (mask, width, tag) in layouts {
++            let wav = makeExtensibleWAV(channelMask: mask, channels: width, seconds: 0.25, sample: value)
++            let chunks = AudioTapSegmentDecoder(channels: .discrete).decode(selfContainedSegment: wav)
++            var frames = 0
++            for chunk in chunks {
++                let pcm = chunk.buffer
++                XCTAssertEqual(chunk.channels, .discrete)
++                XCTAssertEqual(pcm.format.channelLayout?.layoutTag, tag)
++                XCTAssertFalse(pcm.format.isInterleaved)
++                XCTAssertEqual(chunk.ptsSeconds, Double(frames) / 48_000, accuracy: 1e-6)
++                guard Int(pcm.format.channelCount) == width else { return XCTFail("wrong width") }
++                let trimmed = try XCTUnwrap(AudioTapMonotonicFilter.trimmedBuffer(pcm, dropFrames: 31))
++                XCTAssertEqual(trimmed.frameLength, pcm.frameLength - 31)
++                for plane in 0..<width {
++                    let samples = try XCTUnwrap(trimmed.floatChannelData)[plane]
++                    for i in [0, Int(trimmed.frameLength) - 1] {
++                        XCTAssertEqual(Double(samples[i]), value(plane, frames + 31 + i), accuracy: 1e-4)
++                    }
++                }
++                frames += Int(pcm.frameLength)
++            }
++            XCTAssertEqual(frames, 12_000)
++        }
++    }
++
++    func testDiscreteTapDoesNotGuessAnUnlabelledLayout() {
++        var layout = AVChannelLayout()
++        layout.order = AV_CHANNEL_ORDER_UNSPEC
++        layout.nb_channels = 6
++        XCTAssertNil(AudioTapDecoder.discreteFormat(&layout))
++        let wav = makeExtensibleWAV(channelMask: 0x7, channels: 3, seconds: 0.25) { _, _ in 0.25 }
++        let chunks = AudioTapSegmentDecoder(channels: .discrete).decode(selfContainedSegment: wav)
++        XCTAssertFalse(chunks.isEmpty)
++        XCTAssertTrue(chunks.allSatisfy { $0.channels == .downmix && $0.buffer.format.channelCount == 1 })
++    }
++
+     private func peak(_ chunks: [AudioTapChunk]) -> Float {
+         var p: Float = 0
+         for c in chunks {

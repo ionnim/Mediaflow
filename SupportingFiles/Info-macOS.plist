@@ -12,6 +12,8 @@
 	<string>Mediaflow reaches Jellyfin and AetherEngine media servers on your local network. Required for direct play of media from a server in your home.</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
+	<key>MediaflowShareHost</key>
+	<string>$(MEDIAFLOW_SHARE_HOST)</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
@@ -20,7 +22,7 @@
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>$(APP_URL_SCHEME)</string>
-				<string>sodalite</string>
+				<string>$(MEDIAFLOW_PREVIOUS_URL_SCHEME)</string>
 			</array>
 		</dict>
 	</array>

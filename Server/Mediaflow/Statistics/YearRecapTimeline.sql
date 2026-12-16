@@ -14,15 +14,22 @@ WITH RECURSIVE days(day) AS (
   FROM intervals WHERE a<b
 ), spans AS (
   SELECT max(a,coalesce(prev,a)) a,b,confirmed FROM preceding WHERE prev IS NULL OR prev<b
-), watches AS (
-  SELECT day,coalesce(sum(min(b,day+86400000)-max(a,day)) FILTER(WHERE confirmed=1),0) active_ms,
-             coalesce(sum(min(b,day+86400000)-max(a,day)) FILTER(WHERE confirmed=0),0) unknown_ms
-  FROM days LEFT JOIN spans ON a<day+86400000 AND b>day GROUP BY day
-), coverage AS (
-  SELECT day,coalesce(sum(min(b,day+86400000)-max(a,day)),0) covered_ms
-  FROM days LEFT JOIN mf_year_collection ON a<day+86400000 AND b>day GROUP BY day
+), all_spans AS (
+  SELECT a,b,confirmed AS kind FROM spans
+  UNION ALL SELECT a,b,2 FROM mf_year_collection
+), split(day,a,b,kind) AS (
+  -- Split only at crossed UTC midnights. Joining every day to every interval
+  -- would revisit even a short playback heartbeat up to 366 times.
+  SELECT a/86400000*86400000,a,b,kind FROM all_spans
+  UNION ALL
+  SELECT day+86400000,day+86400000,b,kind FROM split WHERE day+86400000<b
+), totals AS (
+  SELECT day,sum(min(b,day+86400000)-a) FILTER(WHERE kind=1) active_ms,
+             sum(min(b,day+86400000)-a) FILTER(WHERE kind=0) unknown_ms,
+             sum(min(b,day+86400000)-a) FILTER(WHERE kind=2) covered_ms
+  FROM split GROUP BY day
 )
 SELECT CAST(strftime('%m',day/1000,'unixepoch') AS INTEGER) month,
-       sum(active_ms) activeMs,count(*) FILTER(WHERE active_ms>0) activeDays,
-       sum(unknown_ms) unknownMs,sum(covered_ms) coveredMs
-FROM watches JOIN coverage USING(day) GROUP BY month ORDER BY month
+       coalesce(sum(active_ms),0) activeMs,count(*) FILTER(WHERE active_ms>0) activeDays,
+       coalesce(sum(unknown_ms),0) unknownMs,coalesce(sum(covered_ms),0) coveredMs
+FROM days LEFT JOIN totals USING(day) GROUP BY month ORDER BY month

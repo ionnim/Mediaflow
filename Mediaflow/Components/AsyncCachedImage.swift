@@ -1,0 +1,538 @@
+import SwiftUI
+
+/// Three passes, 250ms and then 500ms apart. Long enough to outlast the server finishing the resize
+/// it served half of, short enough that a caller's own fallback is not held back by much when the
+/// payload never does arrive whole (upstream #123). Passes two and three go to the server rather than
+/// to the HTTP cache, which is what makes them passes at all: the cache answers a refused payload
+/// with itself. File scope because a generic type cannot hold a static stored property.
+private let imageLoadAttemptLimit = 3
+private let imageLoadRetryDelayMilliseconds = 250
+
+/// Authenticated image loader. `ImageCache` keeps decoded images in memory and `ImageFetch` owns the HTTP artwork cache.
+struct AsyncCachedImage<Content: View, Placeholder: View>: View {
+    let url: URL?
+    /// Second URL tried when the primary is nil or fails, e.g. a series Thumb falling back to backdrop/episode still.
+    var fallbackURL: URL? = nil
+    private let searchGenrePoster: FilterCache.SearchGenrePosterKey?
+    var showsLoadingArtwork = false
+    /// Fires with the decoded image whenever one lands, cache hit included, so a caller can derive
+    /// artwork colours (ArtworkTint) without decoding the bytes a second time.
+    var onImageLoaded: ((PlatformImage) -> Void)? = nil
+    /// Fires false when a load starts and true once every candidate has failed. The placeholder is
+    /// also what shows WHILE loading, so a caller that deliberately blanks its placeholder (the
+    /// detail-page logo reserving its slot, upstream #97) can only tell "still coming" from "never
+    /// coming" here, and put its own fallback back.
+    var onLoadFailed: ((Bool) -> Void)? = nil
+    /// Crop the decoded image to its non-transparent pixels before it is cached, so the content
+    /// closure and its size see the visible mark and not the canvas around it. The title logo only
+    /// (upstream #192).
+    var trimsTransparentMargin = false
+    private struct ArtworkKey: Equatable {
+        let primary: URL?
+        let fallback: URL?
+    }
+    private let artworkKey: ArtworkKey
+    /// Built with the decoded image AND that image's own size, so a caller that has to size its
+    /// frame from the source's aspect ratio reads both out of the same state. Handing the size back
+    /// through `onImageLoaded` instead puts it in the CALLER's state, one view up, where the image
+    /// can render a pass before the aspect arrives: the detail-page logo drew every first open
+    /// square that way (upstream #97).
+    let content: (Image, CGSize) -> Content
+    let placeholder: () -> Placeholder
+
+    init(
+        url: URL?,
+        fallbackURL: URL? = nil,
+        searchGenrePoster: FilterCache.SearchGenrePosterKey? = nil,
+        showsLoadingArtwork: Bool = false,
+        onImageLoaded: ((PlatformImage) -> Void)? = nil,
+        onLoadFailed: ((Bool) -> Void)? = nil,
+        @ViewBuilder content: @escaping (Image) -> Content,
+        @ViewBuilder placeholder: @escaping () -> Placeholder
+    ) {
+        self.init(
+            url: url,
+            fallbackURL: fallbackURL,
+            searchGenrePoster: searchGenrePoster,
+            showsLoadingArtwork: showsLoadingArtwork,
+            onImageLoaded: onImageLoaded,
+            onLoadFailed: onLoadFailed,
+            sizedContent: { image, _ in content(image) },
+            placeholder: placeholder
+        )
+    }
+
+    init(
+        url: URL?,
+        fallbackURL: URL? = nil,
+        searchGenrePoster: FilterCache.SearchGenrePosterKey? = nil,
+        showsLoadingArtwork: Bool = false,
+        onImageLoaded: ((PlatformImage) -> Void)? = nil,
+        onLoadFailed: ((Bool) -> Void)? = nil,
+        trimsTransparentMargin: Bool = false,
+        @ViewBuilder sizedContent: @escaping (Image, CGSize) -> Content,
+        @ViewBuilder placeholder: @escaping () -> Placeholder
+    ) {
+        self.url = url
+        self.fallbackURL = fallbackURL
+        self.searchGenrePoster = searchGenrePoster
+        self.showsLoadingArtwork = showsLoadingArtwork
+        self.onImageLoaded = onImageLoaded
+        self.onLoadFailed = onLoadFailed
+        self.trimsTransparentMargin = trimsTransparentMargin
+        self.content = sizedContent
+        self.placeholder = placeholder
+        let posterURL = searchGenrePoster?.memoryURL
+        let key = ArtworkKey(primary: (posterURL ?? url).map { Self.cacheKey(for: $0, trimmed: trimsTransparentMargin) },
+                             fallback: posterURL == nil ? fallbackURL.map { Self.cacheKey(for: $0, trimmed: trimsTransparentMargin) } : nil)
+        artworkKey = key
+        // A card that scrolls back into a lazy row is a new view, and an empty first frame faded its
+        // cached artwork in again over the placeholder, a reload in all but the network (upstream #212).
+        _displayed = State(initialValue: key.primary.flatMap {
+            ImageCache.shared.image(for: $0).map { (key, $0) }
+        })
+    }
+
+    @Environment(\.dependencies) private var dependencies
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.appState) private var appState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var displayed: (key: ArtworkKey, image: PlatformImage)?
+    @State private var exhausted = false
+    /// Failures that heal on their own (offline blip, an iOS local-network permission prompt still
+    /// unanswered, a resize the server had not finished writing) must not latch the placeholder
+    /// forever.
+    ///
+    /// Two triggers, and the second one is why (upstream #126). Scene activation covers a dismissed
+    /// permission alert, but an Apple TV never leaves `.active` inside a session, so on that device
+    /// the only healing this view had could not fire at all: a profile picture that failed while the
+    /// server was down stayed initials until the app was force-quit, measured on Wohnzimmer,
+    /// tvOS 26.6. `requestContentReload` is the app's "an outside cause made your last failure
+    /// obsolete" signal, and an image that failed transiently is one of the things that gave up.
+    @State private var retryOnActivate = false
+    /// Bumped to ask for another load through `.task(id:)`, which cancels the one in flight. An
+    /// unstructured `Task { load() }` was never cancelled and could write an old URL's image (CMP-202).
+    @State private var retryToken = 0
+
+    private var loaded: PlatformImage? {
+        guard let displayed, displayed.key == artworkKey else { return nil }
+        return displayed.image
+    }
+
+    var body: some View {
+        ZStack {
+            if let loaded {
+                content(Image(platformImage: loaded), loaded.size)
+                    .transition(reduceMotion ? .identity : .opacity.animation(.easeIn(duration: 0.25)))
+                    // Above the placeholder for the length of the swap, which is what lets the
+                    // placeholder stay opaque underneath instead of having to fade in step.
+                    .zIndex(1)
+            } else {
+                placeholderContent
+                    // The image faded IN and the placeholder was removed with no transition at all,
+                    // so between the two there was a gap where neither was drawn: every artwork on
+                    // the page appeared to pop out and then fade back (upstream discussion #98,
+                    // point 3). It now holds full strength until the image above it is opaque, and
+                    // lets go behind it, so nothing ever uncovers what is behind them both.
+                    .transition(reduceMotion ? .identity : .opacity.animation(.easeOut(duration: 0.2).delay(0.25)))
+                    .zIndex(0)
+            }
+        }
+        .task(id: "\(artworkKey.primary?.absoluteString ?? "")|\(artworkKey.fallback?.absoluteString ?? "")|\(retryToken)") {
+            await load()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active, retryOnActivate, loaded == nil {
+                retryToken += 1
+            }
+        }
+        // The server came back, or a permission did. Only the loads that failed in a way that can
+        // heal ask again; a 404 and a body that is not an image read the same however often you try.
+        .onChange(of: appState.requestContentReload) { _, _ in
+            if retryOnActivate, loaded == nil {
+                retryToken += 1
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var placeholderContent: some View {
+        #if os(iOS)
+        if showsLoadingArtwork, !exhausted, url != nil || fallbackURL != nil {
+            MobileLoadingArtwork()
+        } else {
+            placeholder()
+        }
+        #else
+        placeholder()
+        #endif
+    }
+
+    @MainActor
+    private func load() async {
+        if let searchGenrePoster, searchGenrePoster.identity != appState.cacheIdentity { return }
+        // A lazy grid can restart this task for an unchanged card on scroll back. Its decoded
+        // artwork is still usable even if the shared cache has evicted it in the meantime.
+        let cached = artworkKey.primary.flatMap { ImageCache.shared.image(for: $0) }
+        if let image = cached ?? loaded {
+            retryOnActivate = false
+            onLoadFailed?(false)
+            displayed = (artworkKey, image)
+            onImageLoaded?(image)
+            return
+        }
+        displayed = nil
+        exhausted = false
+        retryOnActivate = false
+        onLoadFailed?(false)
+
+        let result = await loadFromDiskOrNetwork()
+        if let searchGenrePoster, Task.isCancelled || searchGenrePoster.identity != appState.cacheIdentity { return }
+        switch result {
+        case .image(let image):
+            if searchGenrePoster != nil, let key = artworkKey.primary {
+                ImageCache.shared.store(image, for: key)
+            }
+            #if os(iOS)
+            if showsLoadingArtwork && !reduceMotion {
+                withAnimation(.easeIn(duration: 0.25)) { displayed = (artworkKey, image) }
+            } else {
+                displayed = (artworkKey, image)
+            }
+            #else
+            displayed = (artworkKey, image)
+            #endif
+            onLoadFailed?(false)
+            onImageLoaded?(image)
+        case .exhausted(let armSceneRetry):
+            exhausted = true
+            retryOnActivate = armSceneRetry
+            onLoadFailed?(true)
+        case .cancelled:
+            // Nothing was decided, so nothing is reported: painting a failure here would put the
+            // text title up for a load that never finished being asked.
+            break
+        }
+    }
+
+    @MainActor
+    private func loadFromDiskOrNetwork() async -> ImageLadderResult {
+        if let searchGenrePoster,
+           let image = await CachedImageDecode.cachedSearchGenrePoster(searchGenrePoster, trimsTransparentMargin: trimsTransparentMargin) {
+            return .image(image)
+        }
+        return await ImageLoadLadder.run(
+            candidates: [url, fallbackURL],
+            attemptLimit: imageLoadAttemptLimit,
+            retryDelayMilliseconds: imageLoadRetryDelayMilliseconds,
+            perAttempt: { candidate, attempt in
+                await loadImage(from: candidate, attempt: attempt)
+            },
+            onOutcome: { attempt, candidate, outcome in
+                // Quiet by default, or the ring buffer is useless: a Home screen loads dozens of
+                // images, and most carry no fallback URL, so the ladder asks a nil candidate that
+                // always answers `noImage`. Worth a line only when something can actually be
+                // learned from it (upstream #123):
+                //   - a payload that stopped short, the bug being chased
+                //   - a dropped connection
+                //   - a refusal on a RETRY, which is the shape that decides whether the ladder
+                //     recovers; the same refusal on the first pass is just an item with no logo.
+                guard candidate != nil else { return }
+                switch outcome {
+                case .image: return
+                case .noImage where attempt == 0: return
+                case .incompletePayload, .transientFailure, .noImage: break
+                }
+                LogTap.shared.note(
+                    "[Image] attempt \(attempt + 1)/\(imageLoadAttemptLimit)"
+                        + " \(outcome.diagnosticName) \(CachedImageDecode.imageKind(candidate))"
+                        + " \(CachedImageDecode.itemTail(candidate))"
+                )
+            },
+            sleep: { milliseconds in
+                try await Task.sleep(for: .milliseconds(milliseconds))
+            }
+        )
+    }
+
+    nonisolated private static func cacheKey(for url: URL, trimmed: Bool) -> URL {
+        trimmed ? ImageCache.trimmedKey(for: url) : url
+    }
+
+    @MainActor
+    private func loadImage(from url: URL?, attempt: Int) async -> ImageLoadOutcome {
+        guard let url else { return .noImage }
+        let cacheKey = Self.cacheKey(for: url, trimmed: trimsTransparentMargin)
+
+        if searchGenrePoster == nil, let cached = ImageCache.shared.image(for: cacheKey) {
+            return .image(cached)
+        }
+
+        // Request built on MainActor to read the MainActor-isolated tokens; attach auth only for a participating Jellyfin server, matched by host and port, so external URLs (TMDB/CDN posters) don't see our token.
+        let request = ImageCache.request(for: url, auth: ImageAuth.snapshot(dependencies.sessionRegistry))
+
+        let outcome = await CachedImageDecode.fetchAndDecode(
+            request: request, attempt: attempt, trimsTransparentMargin: trimsTransparentMargin,
+            searchGenrePoster: searchGenrePoster)
+        guard case .image(let prepared) = outcome else { return outcome }
+        // Cache before the cancellation check: a `.task(id:)` invalidation may cancel between decode and @State write, but the bytes are already in memory, so skipping the store would re-pay bandwidth+decode on next mount. Only a WHOLE image ever gets here, so a payload that stopped in the middle cannot latch itself into the session (upstream #123).
+        if searchGenrePoster == nil { ImageCache.shared.store(prepared, for: cacheKey) }
+        guard !Task.isCancelled else { return .noImage }
+        return .image(prepared)
+    }
+}
+
+private enum CachedImageDecode {
+    @concurrent nonisolated static func cachedSearchGenrePoster(
+        _ key: FilterCache.SearchGenrePosterKey, trimsTransparentMargin: Bool
+    ) async -> PlatformImage? {
+        guard let data = FilterCache.shared.searchGenrePoster(for: key) else { return nil }
+        return prepare(data, trimsTransparentMargin: trimsTransparentMargin)
+    }
+
+    /// "Logo", "Backdrop", "Primary": the segment after /Images/, which is what a reader of the
+    /// diagnostic log is actually looking for.
+    nonisolated static func imageKind(_ url: URL?) -> String {
+        guard let parts = url?.pathComponents,
+              let index = parts.firstIndex(of: "Images"),
+              index + 1 < parts.count
+        else { return "?" }
+        return parts[index + 1]
+    }
+
+    /// Last six of the item id: enough to tell two logos apart in the log, short enough to read.
+    nonisolated static func itemTail(_ url: URL?) -> String {
+        guard let parts = url?.pathComponents,
+              let index = parts.firstIndex(of: "Items"),
+              index + 1 < parts.count
+        else { return "" }
+        return String(parts[index + 1].suffix(6))
+    }
+
+    /// Network + decode + force-decompress off the MainActor. `preparingForDisplay()` runs the pixel decode now so the first draw isn't a scroll frame-drop. Cancellation propagates from the enclosing `.task(id:)`.
+    ///
+    /// `@concurrent` is what puts it on the cooperative pool. Under approachable concurrency a plain
+    /// `nonisolated async` runs on the caller's actor, and the caller is MainActor, so every card on
+    /// Home decoded its JPEG on the main thread, one after the other, and scrolling stuttered while
+    /// they came in (upstream #212).
+    ///
+    /// `attempt` reaches `ImageFetch` rather than staying here: a 200 is not the same as a whole
+    /// image, and the retry that follows one has to ask the SERVER, not the HTTP cache that just
+    /// stored the half file (upstream #123).
+    ///
+    /// The trim runs here, after `ImageFetch` has refused a payload that stopped short, so a
+    /// half-written logo is never measured (upstream #123), and before the cache, so a hit costs
+    /// nothing (upstream #192).
+    @concurrent nonisolated static func fetchAndDecode(
+        request: URLRequest, attempt: Int, trimsTransparentMargin: Bool, searchGenrePoster: FilterCache.SearchGenrePosterKey?
+    ) async -> ImageLoadOutcome {
+        switch await ImageFetch.load(request, attempt: attempt) {
+        case .whole(let data):
+            guard let image = prepare(data, trimsTransparentMargin: trimsTransparentMargin, url: request.url) else {
+                return .noImage
+            }
+            if let searchGenrePoster, !Task.isCancelled {
+                FilterCache.shared.setSearchGenrePoster(data, for: searchGenrePoster)
+            }
+            return .image(image)
+        case .incomplete:
+            return .incompletePayload
+        case .noImage:
+            return .noImage
+        case .transientFailure:
+            return .transientFailure
+        }
+    }
+
+    nonisolated private static func prepare(_ data: Data, trimsTransparentMargin: Bool, url: URL? = nil) -> PlatformImage? {
+        guard var image = PlatformImage(data: data) else { return nil }
+        if trimsTransparentMargin {
+            let trimmed = image.trimmingTransparentMargin()
+            if trimmed !== image {
+                LogTap.shared.note(
+                    "[Image] trimmed \(imageKind(url)) \(itemTail(url))"
+                        + " \(Int(image.size.width))x\(Int(image.size.height))"
+                        + " -> \(Int(trimmed.size.width))x\(Int(trimmed.size.height))"
+                )
+                image = trimmed
+            }
+        }
+        return image.preparedForDisplay() ?? image
+    }
+}
+
+extension AsyncCachedImage where Placeholder == ProgressView<EmptyView, EmptyView> {
+    init(url: URL?, @ViewBuilder content: @escaping (Image) -> Content) {
+        self.init(url: url, content: content, placeholder: { ProgressView() })
+    }
+}
+
+// MARK: - Cache
+
+final class ImageCache: @unchecked Sendable {
+    // Plain `nonisolated` (not `(unsafe)`): Sendable constant reachable from background prefetch under the project's MainActor default isolation.
+    nonisolated static let shared = ImageCache()
+
+    /// Least recently USED goes first, so the rows just scrolled past outlive the ones far above
+    /// them (upstream #212, see `LRUCostCache`). Thread-safe, so prefetch stores from background tasks.
+    nonisolated private let cache: LRUCostCache<URL, PlatformImage>
+
+    /// The decoded bytes the cache may hold, from `costLimit(physicalMemory:)`.
+    nonisolated var costLimit: Int { cache.costLimit }
+
+    nonisolated private init() {
+        cache = LRUCostCache(costLimit: Self.costLimit(physicalMemory: ProcessInfo.processInfo.physicalMemory))
+        #if canImport(UIKit)
+        // Half, not all: the screen that is up keeps its newest cards.
+        let cache = cache
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: nil
+        ) { _ in
+            cache.trim(toFraction: 0.5)
+            LogTap.shared.note("[ImageCache] memory warning, trimmed to \(cache.totalCost / 1_000_000) MB")
+        }
+        #endif
+    }
+
+    /// 75 MB per GB of RAM, between 150 MB (Apple TV HD, 2 GB) and 300 MB (Apple TV 4K 2022, 4 GB).
+    ///
+    /// The budget is not a share of the RAM, it is a share of what jetsam allows the process, about
+    /// 2.1 GB on a 4 GB Apple TV (AE#104), and Home stays alive under the player: a 4K session put the
+    /// engine at some 900 MB on its own. A flat 150 MB held some 60 cards at the widths `ImageWidth`
+    /// asks for, under what one Home screen draws, so prefetching the lower rows evicted the ones on
+    /// screen (upstream #212). A memory warning trims the cache to half, the second line behind this one.
+    nonisolated static func costLimit(physicalMemory: UInt64) -> Int {
+        let gigabytes = (Double(physicalMemory) / Double(1 << 30)).rounded()
+        let budget = Int(gigabytes) * 75_000_000
+        return min(max(budget, 150_000_000), 300_000_000)
+    }
+
+    /// How many images a prefetch may warm: half the budget, counted in typical cards (a 640px
+    /// poster decodes to 2.46 MB, a 960px landscape card to 2.07 MB), so the screen keeps the other
+    /// half and a prefetch can never push out what it is drawing (upstream #212).
+    nonisolated static func prefetchLimit(costLimit: Int) -> Int {
+        costLimit / 2 / 2_500_000
+    }
+
+    /// Evictions since the last call, for the diagnostic line a prefetch writes.
+    nonisolated func takeEvictionCount() -> Int {
+        cache.takeEvictionCount()
+    }
+
+    /// Decoded bytes held now, for the diagnostic line.
+    nonisolated var residentBytes: Int { cache.totalCost }
+
+    // nonisolated so the prefetch hot path stores from off-actor tasks without a per-image MainActor hop (the LRU is lock-protected).
+    nonisolated func image(for url: URL) -> PlatformImage? {
+        cache.value(for: url)
+    }
+
+    nonisolated func store(_ image: PlatformImage, for url: URL) {
+        cache.store(image, for: url, cost: estimatedBytes(for: image))
+    }
+
+    /// A trimmed image is a different image from the one at its URL, so it is cached under its own
+    /// key: a surface that asks for the same URL untrimmed must not read the crop, nor the logo the
+    /// canvas. A fragment never reaches the server, so the request itself is unchanged.
+    nonisolated static func trimmedKey(for url: URL) -> URL {
+        var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        components?.fragment = "trimmed"
+        return components?.url ?? url
+    }
+
+    /// Wipe on profile switches: a poster cached with user A's token may be unfetchable under user B's permissions.
+    func clear() {
+        cache.removeAll()
+    }
+
+    /// Decoded size estimate: width × height × scale² × 4 bytes (RGBA8). Ignores HDR/wide-gamut backing, fine as a cost signal.
+    nonisolated private func estimatedBytes(for image: PlatformImage) -> Int {
+        let scale = image.pixelScale
+        let pixels = image.size.width * scale * image.size.height * scale
+        return Int(pixels) * 4
+    }
+}
+
+// MARK: - Prefetch
+
+extension ImageCache {
+    /// Background batch cache-warm: skips cached URLs, fans out the rest with bounded concurrency, drops failures silently. `auth` mirrors `load`: X-Emby-Token only for a participating Jellyfin server so external CDN URLs don't leak the token.
+    /// Returns how many images it decoded into the cache, for the caller's diagnostic line.
+    @discardableResult
+    static func prefetch(
+        _ urls: [URL],
+        auth: ImageAuth,
+        load: @escaping @Sendable (URL, ImageAuth) async -> Bool = { await prefetchOne(url: $0, auth: $1) }
+    ) async -> Int {
+        // Skip what another prefetch is already loading (audit BRW-203: three overlapping runs
+        // fetched and decoded every search poster three times).
+        let pending = PrefetchInFlight.claim(urls.filter { ImageCache.shared.image(for: $0) == nil })
+        guard !pending.isEmpty else { return 0 }
+        defer { PrefetchInFlight.release(pending) }
+
+        return await withTaskGroup(of: Bool.self) { group in
+            // Half of `ImageFetch.session`'s connections per host, so the cards on screen always find
+            // free ones: at six of six, a visible card queued behind the prefetch (upstream #212).
+            let maxConcurrent = ImageFetch.connectionsPerHost / 2
+            var iter = pending.makeIterator()
+
+            for _ in 0..<min(maxConcurrent, pending.count) {
+                guard let url = iter.next() else { break }
+                group.addTask {
+                    await load(url, auth)
+                }
+            }
+            var warmed = 0
+            for await stored in group {
+                if stored { warmed += 1 }
+                if let url = iter.next() {
+                    group.addTask {
+                        await load(url, auth)
+                    }
+                }
+            }
+            return warmed
+        }
+    }
+
+    /// The one place an artwork request is built: 15 s rather than the 60 s default (one hanging
+    /// poster otherwise holds a row in placeholder for a minute), and `X-Emby-Token` only for a
+    /// participating Jellyfin server, so an external CDN never sees the token (audit CMP-R202).
+    nonisolated static func request(for url: URL, auth: ImageAuth?, timeout: TimeInterval = 15) -> URLRequest {
+        var request = URLRequest(url: url)
+        request.timeoutInterval = timeout
+        if SeerrImageURL.isProxyURL(url) {
+            request.httpShouldHandleCookies = false
+        } else if let token = auth?.token(for: url) {
+            request.setValue(token, forHTTPHeaderField: "X-Emby-Token")
+        }
+        return request
+    }
+
+    nonisolated private static func prefetchOne(url: URL, auth: ImageAuth) async -> Bool {
+        let imageRequest = request(for: url, auth: auth)
+        // Same funnel as the foreground path: a prefetch must never be the thing that puts a
+        // half-written resize into either cache, and the HTTP entry it would leave behind is what
+        // the first focus would then read (upstream #123).
+        guard case .whole(let data) = await ImageFetch.load(imageRequest),
+              let image = PlatformImage(data: data)
+        else { return false }
+        ImageCache.shared.store(image.preparedForDisplay() ?? image, for: url)
+        return true
+    }
+}
+
+/// URLs a running `ImageCache.prefetch` has taken, so a second run does not load them again.
+nonisolated enum PrefetchInFlight {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var urls = Set<URL>()
+
+    /// The URLs nobody else holds, now held by the caller. Repeats within `urls` count once.
+    static func claim(_ candidates: [URL]) -> [URL] {
+        lock.withLock { candidates.filter { urls.insert($0).inserted } }
+    }
+
+    static func release(_ released: [URL]) {
+        lock.withLock { urls.subtract(released) }
+    }
+}

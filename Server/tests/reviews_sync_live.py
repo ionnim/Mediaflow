@@ -55,9 +55,11 @@ def run(client, admin, viewer, movies, series, data, server, allow, restart, upg
     def item(item_id, token=viewer):
         return call("GET", BASE + "/items/" + item_id, token)["reviews"]
 
-    def store_review(item_id, rating, content, revision=None):
-        call("PUT", BASE + "/items/" + item_id, viewer,
-             {"rating": rating, "content": content, "expectedRevision": revision})
+    def store_review(item_id, rating, content, revision=None, *, spoiler=None):
+        payload = {"rating": rating, "content": content, "expectedRevision": revision}
+        if spoiler is not None:
+            payload["isSpoiler"] = spoiler
+        call("PUT", BASE + "/items/" + item_id, viewer, payload)
 
     def delete_review(item_id, revision=None):
         if revision is None:
@@ -161,18 +163,18 @@ def run(client, admin, viewer, movies, series, data, server, allow, restart, upg
     print("Upgrade: existing Tracearr session gained 120,000,000 estimated bytes without Caddy or a duplicate.", flush=True)
 
     # Enhanced can show reviews by a hidden author even though Jellyfin omits that author from its login screen.
-    # A Mediaflow-native review by the same author still follows the Mediaflow rule.
+    # The same author's public Mediaflow review stays visible regardless of either setting.
     call("POST", f"/Users/{author_admin}/Policy", admin, {**admin_policy, "IsHidden": True}, 204)
     call("PUT", BASE + "/items/" + movies[3], admin,
          {"rating": 5, "content": "Native review by hidden author", "expectedRevision": None})
     scope = BASE + "/ratings?" + urlencode({"ids": ",".join([movies[2], movies[3]])})
     def author_visibility(show_enhanced):
-        assert bool(item(movies[2])) == show_enhanced and item(movies[3]) == []
+        assert bool(item(movies[2])) == show_enhanced and len(item(movies[3])) == 1
         scores = call("GET", scope, viewer)["ratings"]
         assert scores[movies[2]] == ({"count": 1, "average": 4, "personal": None} if show_enhanced else None)
-        assert scores[movies[3]] is None
+        assert scores[movies[3]] == {"count": 1, "average": 5, "personal": None}
         activity = {record["item"]["id"] for record in call("GET", BASE + "/activity", viewer)["items"]}
-        assert (movies[2] in activity) == show_enhanced and movies[3] not in activity
+        assert (movies[2] in activity) == show_enhanced and movies[3] in activity
 
     if enhanced:
         assert len(call("GET", "/JellyfinEnhanced/reviews/movie/1002", viewer)["reviews"]) == 1
@@ -194,7 +196,7 @@ def run(client, admin, viewer, movies, series, data, server, allow, restart, upg
     # review immediately and ask for Enhanced reconciliation without a read from Mediaflow.
     restart(lambda: set_fixture_source("movie", "1005", "Discovered after native save", 3))
     assert stored(movies[5]) is None
-    store_review(movies[1], 5, "Created in Mediaflow")
+    store_review(movies[1], 5, "Created in Mediaflow", spoiler=True)
     assert stored(movies[1])[:2] == ("Created in Mediaflow", 5)
     wait(lambda: stored(movies[5]), timeout=20)
 
@@ -212,8 +214,9 @@ def run(client, admin, viewer, movies, series, data, server, allow, restart, upg
                  and (stored(movies[0]) or (None,))[0] == "Edited in Enhanced", timeout=20)
     imported, = item(movies[0])
     assert imported["rating"] == 4.5 and imported["content"] == "Edited in Enhanced" and imported["createdAt"] == STAMP
+    assert imported["isSpoiler"] is False
     native, = item(movies[1])
-    assert native["source"] == "mediaflow" and native["rating"] == 5
+    assert native["source"] == "mediaflow" and native["rating"] == 5 and native["isSpoiler"] is True
     batch = call("GET", BASE + "/ratings?" + urlencode({"ids": ",".join([movies[0], movies[1], series])}), viewer)["ratings"]
     assert batch[series] == {"count": 1, "average": 4, "personal": 4}
     assert {movies[0], movies[1], series} <= {record["item"]["id"] for record in call("GET", BASE + "/activity", viewer)["items"]}

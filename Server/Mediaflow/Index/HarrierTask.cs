@@ -1,26 +1,65 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Security.Cryptography;
+using System.Text;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using static Mediaflow.Plugin.Index.LibraryIndexStore;
 
 namespace Mediaflow.Plugin.Index;
 
-internal sealed class HarrierTask(LibraryIndexStore store, ILogger<HarrierTask> log) : BackgroundService
+public sealed class HarrierTask(LibraryIndexStore store, Models.ModelMirror mirror, ILogger<HarrierTask> log) : BackgroundService
 {
+    private sealed record Runtime(string Worker, string Model);
+    private volatile Runtime? _runtime;
+    internal volatile string State = "checking";
+    private int _queryBusy;
+
+    internal async Task<byte[]?> QueryVector(string text, CancellationToken token)
+    {
+        var runtime = _runtime;
+        if (runtime == null || Interlocked.Exchange(ref _queryBusy, 1) != 0) return null;
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(4));
+            var result = await Encode(runtime.Worker, runtime.Model, [text], timeout.Token, query: true);
+            return result[0].Length > 0 ? result[0] : null;
+        }
+        catch (Exception ex) when (!token.IsCancellationRequested)
+        {
+            log.LogWarning("Harrier query failed ({Type})", ex.GetType().Name);
+            return null;
+        }
+        finally { Volatile.Write(ref _queryBusy, 0); }
+    }
+
     protected override async Task ExecuteAsync(CancellationToken token)
     {
         await Task.Yield();
         var exe = Environment.GetEnvironmentVariable("MEDIAFLOW_HARRIER_WORKER");
         var weights = Environment.GetEnvironmentVariable("MEDIAFLOW_HARRIER_MODEL");
-        if (string.IsNullOrEmpty(exe) || string.IsNullOrEmpty(weights)) return;
+        if (OperatingSystem.IsWindows())
+        {
+            var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Mediaflow", "Harrier");
+            exe ??= Path.Combine(root, "b12939-v1", "mediaflow-harrier.exe");
+            var installed = Path.Combine(root, MovieDocument.Harrier + ".gguf");
+            if (File.Exists(installed)) weights ??= installed;
+        }
+        weights ??= mirror.PathFor(MovieDocument.HarrierAsset);
+        if (string.IsNullOrEmpty(exe) || !Path.IsPathFullyQualified(exe) || !File.Exists(exe))
+        {
+            State = "missingWorker";
+            return;
+        }
+        State = "missingModel";
         try
         {
-            if (!Path.IsPathFullyQualified(exe) || !Path.IsPathFullyQualified(weights)) return;
+            if (!Path.IsPathFullyQualified(weights)) return;
             await using var model = File.OpenRead(weights);
             if (model.Length != MovieDocument.HarrierAsset.Bytes || Convert.ToHexStringLower(await SHA256.HashDataAsync(model, token)) != MovieDocument.Harrier)
             {
+                State = "invalidModel";
                 log.LogWarning("Harrier weights did not match the catalog");
                 return;
             }
@@ -31,21 +70,24 @@ internal sealed class HarrierTask(LibraryIndexStore store, ILogger<HarrierTask> 
             return;
         }
 
+        _runtime = new(exe, weights);
         while (!token.IsCancellationRequested)
         {
             try
             {
                 var documents = new List<(string Id, string Text)>();
                 using (var c = store.Open())
-                using (var cmd = Query(c, "SELECT id,document FROM idx_movie WHERE vector IS NULL ORDER BY id LIMIT 32"))
+                using (var cmd = Query(c, "SELECT id,document FROM idx_movie WHERE vector IS NULL ORDER BY stamp DESC,id LIMIT 32"))
                 using (var reader = cmd.ExecuteReader())
                     while (reader.Read()) documents.Add((reader.GetString(0), reader.GetString(1)));
                 if (documents.Count == 0)
                 {
-                    await Task.Delay(TimeSpan.FromSeconds(5), token);
+                    State = "ready";
+                    await store.WaitPending(token);
                     continue;
                 }
 
+                State = "encoding";
                 var vectors = await Encode(exe, weights, documents.Select(row => row.Text).ToArray(), token);
                 using var db = store.Open();
                 using var tx = db.BeginTransaction();
@@ -62,20 +104,27 @@ internal sealed class HarrierTask(LibraryIndexStore store, ILogger<HarrierTask> 
             }
             catch (Exception ex) when (!token.IsCancellationRequested)
             {
+                State = "retrying";
                 log.LogWarning("Harrier worker failed ({Type}), retrying", ex.GetType().Name);
                 await Task.Delay(TimeSpan.FromMinutes(1), token);
             }
         }
     }
 
-    private static async Task<byte[][]> Encode(string exe, string weights, string[] texts, CancellationToken token)
+    private static async Task<byte[][]> Encode(string exe, string weights, string[] texts, CancellationToken token, bool query = false)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(TimeSpan.FromMinutes(3));
         var ct = deadline.Token;
-        var start = new ProcessStartInfo(exe) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true };
+        var start = new ProcessStartInfo(exe) {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true,
+            StandardInputEncoding = new UTF8Encoding(false), RedirectStandardOutput = true,
+            WorkingDirectory = Path.GetDirectoryName(exe)!
+        };
         start.ArgumentList.Add(weights);
+        if (query) start.ArgumentList.Add("--query");
         using var worker = Process.Start(start) ?? throw new IOException("Worker startup failed");
+        worker.StandardInput.NewLine = "\n";
         using var kill = ct.Register(() => { try { worker.Kill(entireProcessTree: true); } catch (InvalidOperationException) { } });
         try
         {

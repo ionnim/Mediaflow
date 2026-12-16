@@ -36,7 +36,7 @@ public sealed class StatisticsHistoryController(
         var policy = JsonSerializer.Serialize(users.GetUserDto(viewer).Policy);
         ScopeItems(transaction, viewer, admin);
         List<string> features = ["history", "summary", "leaderboard", "activity", "patterns", "outcomes", "compatibility", "quality",
-            "titles", "marathons", "libraryCoverage", "delivery", "dashboardTraffic", "yearRecap", "combinedHistory"];
+            "titles", "marathons", "libraryCoverage", "delivery", "dashboardTraffic", "yearRecap", "yearRecapHighlights", "combinedHistory"];
         if (admin) features.AddRange(["live", "liveMap", "libraryAnalytics", "serverLibraryCoverage", "users", "downloadRequests", "dashboardHistory",
             "downloadHistory", "libraryHistory"]);
         var coverage = ReadCoverage(transaction, now, admin ? null : viewer.Id.ToString("N"));

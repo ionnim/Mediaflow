@@ -1,23 +1,10 @@
-# Roadmap
+# Mediaflow roadmap
 
-What is being built next, and nothing else. There are no dates on this page. Sodalite is built by
-one person in his spare time, and a date here would be a guess wearing the costume of a promise.
-
-The buckets, once they have content:
-
-- **Next**: being designed or built right now
-- **Later**: decided, not scheduled
-- **Considering**: still an open question, feedback welcome
-- **Not planned**: decided against, with the reason
-
-Only buckets that hold something appear below. Everything else lives in
-[Issues](https://github.com/superuser404notfound/Sodalite/issues) and
-[Discussions](https://github.com/superuser404notfound/Sodalite/discussions). A request that is
-not on this page has not been rejected, it has simply not been picked up yet.
+These proposals came from upstream. Issue numbers refer to the original project. Check the current implementation and [Mediaflow issues](https://github.com/ionnim/Mediaflow/issues) before starting work.
 
 ## Later
 
-### Something to browse before you type ([#107](https://github.com/superuser404notfound/Sodalite/issues/107))
+### Something to browse before you type (upstream #107)
 
 Search is the only tab that shows nothing at all until you start typing, which on a remote is the
 most expensive thing it could ask for. It gets the two things that belong on an empty search
@@ -29,7 +16,7 @@ The search field itself is settled. On Apple TV the tab runs on the system searc
 Store and the Apple TV app use), with dictation, the system keyboard and system focus handling, so
 the browse screen goes into the empty space under its keyboard.
 
-### Fill the screen on a wide film ([#118](https://github.com/superuser404notfound/Sodalite/issues/118))
+### Fill the screen on a wide film (upstream #118)
 
 Picture Size gets a real zoom: pick the film's ratio (1.85, 2.00, 2.35, 2.40, 4:3) and the picture
 scales up until the image fills the screen, with the sides running off the edges. Same thing the
@@ -44,14 +31,14 @@ picture already fills the screen, the setting is greyed out instead of pretendin
 Two things you give up on purpose: a 2.39:1 film loses about a quarter of its width, and any
 subtitles burned into the bar area go with it.
 
-### Emby, Plex and Silo servers ([#51](https://github.com/superuser404notfound/Sodalite/issues/51))
+### Emby, Plex and Silo servers (upstream #51)
 
-Sodalite gets a second kind of server next to Jellyfin: Emby first, then Plex, and Silo with its
+Mediaflow gets a second kind of server next to Jellyfin: Emby first, then Plex, and Silo with its
 own features rather than through the Jellyfin side door.
 
 Emby is closest. Adding an Emby server already works today, because discovery and the system
 endpoints still look the way Jellyfin's do. It falls over one step later, at the profile login:
-Sodalite signs in the Jellyfin way, and Emby moved its authentication somewhere else after the
+Mediaflow signs in the Jellyfin way, and Emby moved its authentication somewhere else after the
 fork.
 
 That one call is the small part. The moment a second backend exists, every screen that touches a
@@ -66,19 +53,12 @@ yet. A native Silo path would be about the things the compatibility layer leaves
 
 ## Considering
 
-### A Home that keeps up on its own ([#117](https://github.com/superuser404notfound/Sodalite/issues/117))
+### A Home that keeps up on its own (upstream #117)
 
-Jellyfin can say what changed instead of being asked. The server keeps a socket open and announces
-it, and Home could follow that live: a row moves while you are looking at it, and how old the shelf
-is stops being a question at all.
+Mediaflow now updates Continue Watching on an open, active Home when Jellyfin reports
+user data changes, including playback stops and watched marks. Next Up follows the user's
+layout. Home checks the affected rows again on reconnect and during socket outages.
+See the [verification notes](Tools/Diagnostics/2026-12-16-home-resume.md).
 
-Today Home refetches at moments Sodalite can recognise: coming back to the tab, the app coming back
-to the foreground, and anything you changed yourself. That covers what it can see, and it will
-always be a guess about what it cannot. Start a film on a laptop in another room and it appears in
-Continue Watching the next time one of those moments comes round, rather than the moment it
-happens.
-
-What is not settled is whether it earns its keep. It means a second live connection held open on a
-device that spends most of its life asleep, and reconnect handling for every way that connection
-can quietly die, to replace something that already refreshes when you come back. That is why it
-sits here rather than in Later. Thoughts welcome in the issue.
+Live library changes and continuous progress during playback on another device remain open.
+Jellyfin excludes routine playback progress reports from UserDataChanged.

@@ -2,13 +2,13 @@
 //
 // Sort the keys of a string catalog into the order Xcode writes them.
 //
-//   swift Scripts/xcstrings-sort.swift Sodalite/Localizable.xcstrings
-//   swift Scripts/xcstrings-sort.swift Sodalite/Localizable.xcstrings --check
+//   swift Scripts/xcstrings-sort.swift Mediaflow/Localizable.xcstrings
+//   swift Scripts/xcstrings-sort.swift Mediaflow/Localizable.xcstrings --check
 //
 // Why this exists: Xcode rewrites the whole catalog whenever it extracts strings, and it
 // writes the keys in sorted order. Keys spliced in at a convenient neighbour instead of at
 // their sorted position therefore buy a five-figure cosmetic diff on the next Xcode build.
-// Measured on 2026-09-21 against Sodalite/Localizable.xcstrings: 216 of 1224 keys sat out of
+// Measured on 2026-09-21 against Mediaflow/Localizable.xcstrings: 216 of 1224 keys sat out of
 // order and carried ~34k lines, which is the ~23k/23k diff that kept reappearing.
 //
 // The order is Foundation's localizedStandardCompare (case-insensitive, numeric, locale

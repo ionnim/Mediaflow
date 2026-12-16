@@ -12,14 +12,20 @@ from uuid import uuid4
 from statistics_v1_live import poll
 
 
+ROOT = "/Mediaflow/v1/statistics/admin/live"
+COMMANDS = ROOT + "/command"
+
+
 @contextmanager
 def receiver(client, token):
-    query = urlencode({"api_key": token, "deviceId": client.devices[token]})
+    device = client.devices[token]
+    auth = f'MediaBrowser Client="Fixture", Device="Fixture", DeviceId="{device}", Version="1", Token="{token}"'
     key = base64.b64encode(secrets.token_bytes(16)).decode()
     with socket.create_connection(("127.0.0.1", client.port), timeout=8) as sock, sock.makefile("rb") as stream:
-        sock.sendall(f"GET /socket?{query} HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+        sock.sendall(f"GET /socket HTTP/1.1\r\nHost: localhost\r\nAuthorization: {auth}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                      f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n".encode())
-        assert stream.readline().split()[1:2] == [b"101"], "Fixture WebSocket upgrade failed"
+        status = stream.readline().split()[1:2]
+        assert status == [b"101"], f"Fixture WebSocket upgrade failed with HTTP status {status}"
         for line in stream:
             if line == b"\r\n":
                 break
@@ -43,15 +49,17 @@ def receiver(client, token):
 def run(client, administrator, viewer, admin_id, movies):
     call = client.call
     official = "/Sessions"
-    root = "/Mediaflow/v1/statistics/admin/live"
     original_policy = call("GET", "/Users/Me", administrator)["Policy"]
     policy_path = f"/Users/{admin_id}/Policy"
     allowed_policy = {**original_policy, "EnableRemoteControlOfOtherUsers": True}
     call("POST", policy_path, administrator, allowed_policy, 204)
+    call("POST", "/Auth/Keys?app=statistics-session-fixture", administrator, expected=204)
+    api_key = next(entry["AccessToken"] for entry in call("GET", "/Auth/Keys", administrator)["Items"]
+                   if entry["AppName"] == "statistics-session-fixture")
 
-    def capabilities(commands):
+    def capabilities(commands, media_control=True):
         call("POST", official + "/Capabilities/Full", viewer, {
-            "PlayableMediaTypes": ["Video"], "SupportsMediaControl": True, "SupportedCommands": commands
+            "PlayableMediaTypes": ["Video"], "SupportsMediaControl": media_control, "SupportedCommands": commands
         }, 204)
 
     item = movies[0]
@@ -70,7 +78,7 @@ def run(client, administrator, viewer, admin_id, movies):
                          and row.get("SupportsMediaControl")), None)
 
         native = poll(target_from_jellyfin, "native session and WebSocket capabilities")
-        details_path = root + "/session?" + urlencode({"sessionId": native["Id"]})
+        details_path = ROOT + "/session?" + urlencode({"sessionId": native["Id"]})
 
         def details_with_observation():
             current = call("GET", details_path, administrator)
@@ -81,56 +89,85 @@ def run(client, administrator, viewer, admin_id, movies):
         assert initial["observation"]["startedUtcMs"] == initial["observation"]["observedSinceUtcMs"]
         assert initial["observation"]["activeMs"] is None
         assert "remoteEndpoint" not in initial and "deviceId" not in initial["target"]
-        time.sleep(2.1)
-        now_playing["PositionTicks"] = round((time.monotonic() - origin) * 10_000_000)
-        call("POST", official + "/Playing/Progress", viewer, now_playing, 204)
-
-        def active_time():
-            current = details_with_observation()
-            return current if current and (current["observation"]["activeMs"] or 0) > 0 else None
-
-        detail = poll(active_time, "confirmed active time")
+        # A player reports continually. A single delayed report may legitimately be
+        # recorded as an unknown interval by the 1x continuity rule.
+        for _ in range(5):
+            time.sleep(2.1)
+            now_playing["PositionTicks"] = round((time.monotonic() - origin) * 10_000_000)
+            call("POST", official + "/Playing/Progress", viewer, now_playing, 204)
+            detail = poll(details_with_observation, "current observation after client progress")
+            if (detail["observation"]["activeMs"] or 0) > 0:
+                break
+        else:
+            raise AssertionError("Repeated real-time reports did not produce confirmed active time")
         assert detail["observation"]["id"] == initial["observation"]["id"]
 
         def body(command, **overrides):
             return {"target": detail["target"], "observationId": detail["observation"]["id"], "command": command, **overrides}
 
-        commands = root + "/command"
         call("GET", details_path, expected=401)
         call("GET", details_path, viewer, expected=403)
-        call("POST", commands, None, body("Pause"), expected=401)
-        call("POST", commands, viewer, body("Pause"), expected=403)
-        call("POST", commands, administrator, body("Pause", observationId=detail["observation"]["id"] + 1), expected=409)
-        call("POST", commands, administrator, body("Stop", target={**detail["target"], "itemId": movies[1]}), expected=409)
-        call("POST", commands, administrator, body("DisplayMessage", text="  "), expected=400)
+        call("GET", details_path, api_key, expected=403)
+        call("POST", COMMANDS, None, body("Pause"), expected=401)
+        call("POST", COMMANDS, viewer, body("Pause"), expected=403)
+        call("POST", COMMANDS, api_key, body("Pause"), expected=403)
+        call("POST", COMMANDS, administrator, body("Pause", observationId=None), expected=409)
+        call("POST", COMMANDS, administrator, body("Pause", observationId=detail["observation"]["id"] + 1), expected=409)
+        call("POST", COMMANDS, administrator, body("Stop", target={**detail["target"], "itemId": movies[1]}), expected=409)
+        call("POST", COMMANDS, administrator, body("DisplayMessage", text="  "), expected=400)
+        call("POST", COMMANDS, administrator, body("DisplayMessage", text="a" * 1025), expected=400)
 
         try:
             call("POST", policy_path, administrator, {**allowed_policy, "EnableRemoteControlOfOtherUsers": False}, 204)
-            assert not call("GET", details_path, administrator)["canControlPlayback"]
-            call("POST", commands, administrator, body("Pause"), expected=403)
+            denied = call("GET", details_path, administrator)
+            assert not (denied["canControlPlayback"] or denied["canDisplayMessage"])
+            call("POST", COMMANDS, administrator, body("Pause"), expected=403)
+            call("POST", COMMANDS, administrator, body("DisplayMessage", text="Fixture message"), expected=403)
         finally:
             call("POST", policy_path, administrator, allowed_policy, 204)
 
+        capabilities(["DisplayMessage"], media_control=False)
+        unsupported = call("GET", details_path, administrator)
+        assert not (unsupported["canControlPlayback"] or unsupported["canDisplayMessage"])
+        call("POST", COMMANDS, administrator, body("Pause"), expected=422)
         capabilities([])
-        assert not call("GET", details_path, administrator)["canDisplayMessage"]
-        call("POST", commands, administrator, body("DisplayMessage", text="Fixture message"), expected=422)
+        playback_only = call("GET", details_path, administrator)
+        assert playback_only["canControlPlayback"] and not playback_only["canDisplayMessage"]
+        call("POST", COMMANDS, administrator, body("DisplayMessage", text="Fixture message"), expected=422)
         capabilities(["DisplayMessage"])
 
         for command, paused in [("Pause", True), ("Unpause", False)]:
-            call("POST", commands, administrator, body(command), expected=204)
+            call("POST", COMMANDS, administrator, body(command), expected=204)
             assert read_event("Playstate")["Command"] == command
             now_playing["IsPaused"] = paused
             call("POST", official + "/Playing/Progress", viewer, now_playing, 204)
             assert poll(target_from_jellyfin, "updated session")["PlayState"]["IsPaused"] == paused
+            updated = poll(details_with_observation, "current observation after client progress")
+            assert updated["observation"]["id"] == detail["observation"]["id"]
 
-        call("POST", commands, administrator, body("DisplayMessage", text="  Fixture message  "), expected=204)
+        message = "Сообщение для проверки ⏸️"
+        call("POST", COMMANDS, administrator, body("DisplayMessage", text=f"  {message}  "), expected=204)
         shown = read_event("GeneralCommand")
-        assert shown["Name"] == "DisplayMessage" and shown["Arguments"]["Text"] == "Fixture message"
+        assert shown["Name"] == "DisplayMessage" and shown["Arguments"]["Text"] == message
 
-        call("POST", commands, administrator, body("Stop"), expected=204)
+        call("POST", COMMANDS, administrator, body("Stop"), expected=204)
         assert read_event("Playstate")["Command"] == "Stop"
         call("POST", official + "/Playing/Stopped", viewer, now_playing, 204)
         call("GET", details_path, administrator, expected=404)
-        call("POST", commands, administrator, body("DisplayMessage", text="Fixture message"), expected=409)
+        call("POST", COMMANDS, administrator, body("DisplayMessage", text="Fixture message"), expected=409)
 
-    print("Active session: original start and active time, rights, changed target, capability checks, and all four WebSocket commands passed.", flush=True)
+        now_playing.update(PlaySessionId=uuid4().hex, PositionTicks=0)
+        call("POST", official + "/Playing", viewer, now_playing, 204)
+
+        def restarted_observation():
+            current = details_with_observation()
+            return current if current and current["observation"]["id"] != detail["observation"]["id"] else None
+
+        restarted = poll(restarted_observation, "new observation for the restarted item")
+        assert restarted["target"] == detail["target"]
+        call("POST", COMMANDS, administrator, body("Stop"), expected=409)
+        call("POST", COMMANDS, administrator, body("Pause", observationId=restarted["observation"]["id"]), expected=204)
+        assert read_event("Playstate")["Command"] == "Pause"
+        call("POST", official + "/Playing/Stopped", viewer, now_playing, 204)
+
+    print("Active session: original start and active time, rights, stale and restarted playback guards, capability checks, and all four WebSocket commands passed.", flush=True)

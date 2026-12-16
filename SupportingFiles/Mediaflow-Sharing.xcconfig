@@ -1,0 +1,18 @@
+// Preserve the installed signing identity, shared containers and previously issued links.
+MEDIAFLOW_SIGNED_BUNDLE_ID = de.superuser404.Sodalite
+MEDIAFLOW_PREVIOUS_URL_SCHEME = sodalite
+
+// Set the approved hostname in the local file to share Universal Links.
+MEDIAFLOW_SHARE_HOST =
+
+// Keep the existing entitlements as defaults. Opt a signed variant into Associated
+// Domains by pointing its setting to a copy containing applinks:$(MEDIAFLOW_SHARE_HOST).
+MEDIAFLOW_IOS_LOCAL_ENTITLEMENTS =
+MEDIAFLOW_IOS_RELEASE_ENTITLEMENTS = SupportingFiles/Mediaflow.entitlements
+MEDIAFLOW_MACOS_LOCAL_ENTITLEMENTS = SupportingFiles/Mediaflow-macOS-Debug.entitlements
+MEDIAFLOW_MACOS_SIGNED_ENTITLEMENTS = SupportingFiles/Mediaflow-macOS.entitlements
+MEDIAFLOW_MACOS_LOCAL_SIGN_IDENTITY = -
+MEDIAFLOW_MACOS_LOCAL_SIGN_STYLE = Manual
+MEDIAFLOW_MACOS_LOCAL_TEAM =
+
+#include? "Mediaflow-Sharing-Local.xcconfig"

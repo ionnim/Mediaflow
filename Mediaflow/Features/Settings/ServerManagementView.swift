@@ -1,0 +1,543 @@
+import SwiftUI
+
+/// Manages knownServers: switch (stableTap) + remove (contextMenu); add routes through ServerDiscoveryView.
+struct ServerManagementView: View {
+    @Environment(\.dependencies) private var dependencies
+    @Environment(\.appState) private var appState
+
+    @State private var servers: [JellyfinServer] = []
+    @State private var activeID: String?
+    @State private var defaultID: String?
+    @State private var showAddServerFlow = false
+    @State private var pendingRemoval: JellyfinServer?
+    /// Non-nil while the switch-failed alert is up: the reason, already run through ErrorText.
+    @State private var switchFailure: String?
+    /// Combine servers for the active profile, and a tick that redraws the per-server rows (upstream #85).
+    @State private var combining = false
+    @State private var combineTick = 0
+    #if os(iOS) || os(tvOS)
+    @State private var editingURLsFor: JellyfinServer?
+    #endif
+
+    var body: some View {
+        content
+        .onAppear(perform: load)
+        .fullScreenCoverCompat(isPresented: $showAddServerFlow) {
+            ServerDiscoveryView(addMode: true, onCompletion: {
+                showAddServerFlow = false
+                load()
+            })
+            .themedPresentationBackground()
+        }
+        #if os(iOS) || os(tvOS)
+        .menuPresentation(item: $editingURLsFor, panel: .plain) { server in
+            DualURLEditSheet(
+                title: "multiServer.urls.title",
+                internalPlaceholder: "multiServer.urls.internal.placeholder",
+                externalPlaceholder: "multiServer.urls.external.placeholder",
+                initialInternalURL: server.internalURL,
+                initialExternalURL: server.externalURL,
+                resolve: ServerAddressResolution.jellyfin(
+                    dependencies.serverDiscoveryService, expectedServerID: server.id),
+                onSave: { internalURL, externalURL in
+                    try? dependencies.updateServerURLs(
+                        serverID: server.id,
+                        internalURL: internalURL,
+                        externalURL: externalURL
+                    )
+                    load()
+                }
+            )
+        }
+        #endif
+        .alert(
+            Text("multiServer.remove.confirm.title", bundle: .main),
+            isPresented: Binding(
+                get: { pendingRemoval != nil },
+                set: { if !$0 { pendingRemoval = nil } }
+            ),
+            presenting: pendingRemoval
+        ) { server in
+            Button("multiServer.remove.confirm.action", role: .destructive) {
+                remove(server)
+            }
+            Button("common.cancel", role: .cancel) {}
+        } message: { server in
+            Text(verbatim: dependencies.messageWithDownloadWarning(
+                String(localized: "multiServer.remove.confirm.message \(server.name)"), scope: .server(server.id)))
+        }
+        // The reason, not a fixed line: ServerSwitchError already distinguishes "no longer saved on
+        // this device" from "no sign-in saved", and discarding that left the one screen that could
+        // explain a failed switch saying nothing (upstream #76).
+        .alert(
+            Text("multiServer.switch.failed.title", bundle: .main),
+            isPresented: Binding(
+                get: { switchFailure != nil },
+                set: { if !$0 { switchFailure = nil } }
+            ),
+            presenting: switchFailure
+        ) { _ in
+            Button("common.ok", role: .cancel) {}
+        } message: { message in
+            Text(message)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .cloudSyncDidApplyChanges)) { _ in
+            load()
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        #if os(iOS)
+        MobileSettingsForm(title: "multiServer.settings.entry.title") {
+            Section {
+                serverRows
+            } footer: {
+                Text("multiServer.settings.longPressHint")
+            }
+            if servers.count > 1 { combineSection }
+            Section {
+                Button("multiServer.settings.add", systemImage: "plus.circle") { showAddServerFlow = true }
+                    .mobileSettingsRow()
+            }
+        }
+        #elseif os(tvOS)
+        TVSettingsPage(title: Text("multiServer.settings.entry.title")) {
+            if !servers.isEmpty {
+                TVSettingsGroup { serverRows }
+                Text("multiServer.settings.longPressHint").font(.caption).foregroundStyle(.secondary).padding(.horizontal, 22)
+            }
+            if servers.count > 1 { combineSection }
+            Button("multiServer.settings.add", systemImage: "plus.circle") { showAddServerFlow = true }
+                .buttonStyle(.glass)
+                .tint(.primary)
+                .foregroundStyle(.primary)
+        }
+        #else
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("multiServer.settings.title", bundle: .main)
+                    .font(.largeTitle.bold())
+                    .frame(maxWidth: .infinity)
+                    .padding(.bottom, 8)
+
+                serverRows
+
+                Text("multiServer.settings.longPressHint", bundle: .main)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 4)
+
+                if servers.count > 1 {
+                    combineSection
+                }
+
+                AddServerSettingsRow(onTap: { showAddServerFlow = true })
+                    .padding(.top, 16)
+            }
+            .screenContentInset()
+        }
+        #endif
+    }
+
+    private var serverRows: some View {
+        ForEach(servers) { server in
+            let remembered = dependencies.listRememberedUsers(serverID: server.id)
+            ServerManagementRow(
+                server: server,
+                isActive: server.id == activeID,
+                isDefault: server.id == defaultID,
+                userCount: remembered.count,
+                rememberedUsers: remembered,
+                onSwitch: { switchTo(server) },
+                onRemove: { pendingRemoval = server },
+                onToggleDefault: { toggleDefault(server) },
+                onEditURLs: {
+                    #if os(iOS) || os(tvOS)
+                    editingURLsFor = server
+                    #endif
+                }
+            )
+            #if os(iOS)
+            .mobileSettingsRow()
+            #endif
+        }
+    }
+
+    @ViewBuilder
+    private var combineSection: some View {
+        #if os(iOS)
+        Section {
+            combineRows
+        } header: {
+            Text("settings.combineServers.section").textCase(nil)
+        } footer: {
+            if combining { Text("settings.combineServers.footer") }
+        }
+        #elseif os(tvOS)
+        TVSettingsGroup("settings.combineServers.section") { combineRows }
+        if combining {
+            Text("settings.combineServers.footer").font(.caption).foregroundStyle(.secondary).padding(.horizontal, 22)
+        }
+        #else
+        Text("settings.combineServers.section", bundle: .main)
+            .font(.title3)
+            .fontWeight(.semibold)
+            .foregroundStyle(.secondary)
+            .padding(.top, 24)
+            .padding(.bottom, 4)
+
+        combineRows
+        if combining {
+            Text("settings.combineServers.footer", bundle: .main)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.top, 4)
+        }
+        #endif
+    }
+
+    @ViewBuilder
+    private var combineRows: some View {
+        SettingsToggleRow(
+            icon: "square.stack.3d.up",
+            title: "settings.combineServers.title",
+            subtitle: "settings.combineServers.subtitle",
+            value: Binding(
+                get: { combining },
+                set: { newValue in
+                    dependencies.setCombiningServers(newValue)
+                    combining = newValue
+                }
+            ),
+            labels: SettingsToggleRow.commonLabel
+        )
+
+        if combining {
+            ForEach(servers.filter { $0.id != activeID }) { server in
+                combinedServerRow(server)
+            }
+            .id(combineTick)
+        }
+    }
+
+    @ViewBuilder
+    private func combinedServerRow(_ server: JellyfinServer) -> some View {
+        switch dependencies.combinedServerStatus(server) {
+        case .contributes(let name), .excluded(let name):
+            SettingsToggleRow(
+                icon: "server.rack",
+                title: LocalizedStringKey(server.name),
+                subtitle: LocalizedStringKey(String(
+                    format: String(localized: "settings.combineServers.server.as", defaultValue: "As %@"), name
+                )),
+                value: Binding(
+                    get: {
+                        if case .contributes = dependencies.combinedServerStatus(server) { return true }
+                        return false
+                    },
+                    set: { newValue in
+                        dependencies.setServer(server.id, combined: newValue)
+                        combineTick &+= 1
+                    }
+                ),
+                labels: SettingsToggleRow.commonLabel
+            )
+        case .noSession:
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: server.name)
+                    .font(.headline)
+                Text("settings.combineServers.server.noSession", bundle: .main)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 8)
+            #if os(iOS)
+            .mobileSettingsRow()
+            #endif
+        case .active:
+            EmptyView()
+        }
+    }
+
+    private func load() {
+        combining = dependencies.isCombiningServers()
+        servers = dependencies.listKnownServers()
+        activeID = dependencies.activeServer?.id
+        defaultID = dependencies.authPreferences.defaultServerID
+    }
+
+    private func switchTo(_ server: JellyfinServer) {
+        guard server.id != activeID else { return }
+        do {
+            try dependencies.switchServer(to: server.id)
+        } catch DependencyContainer.ServerSwitchError.missingToken {
+            // Normal for a server restored from iCloud, whose tokens ride the remembered profiles while
+            // the session slot stays device-local: raise that server's profile picker instead of a
+            // dead-end alert. Nothing was written, so the current session stands (upstream #74).
+            appState.pendingProfilePickerServerID = server.id
+        } catch {
+            dependencies.sessionNote("switch to \(server.name) failed: \(error)")
+            switchFailure = ErrorText.user(for: error)
+        }
+        load()
+    }
+
+    private func toggleDefault(_ server: JellyfinServer) {
+        // Through the container: the pin rides the server records, so both the newly pinned server
+        // and the one that lost the pin have to be republished (upstream #45).
+        let isDefault = dependencies.authPreferences.defaultServerID == server.id
+        dependencies.setDefaultServer(isDefault ? nil : server.id)
+        load()
+    }
+
+    private func remove(_ server: JellyfinServer) {
+        // Purge only once the removal worked (audit review R-W2-6).
+        guard (try? dependencies.removeServer(id: server.id)) != nil else { load(); return }
+        Task { await dependencies.purgeDownloads(.server(server.id)) }
+        load()
+    }
+}
+
+private struct ServerManagementRow: View {
+    let server: JellyfinServer
+    let isActive: Bool
+    let isDefault: Bool
+    let userCount: Int
+    let rememberedUsers: [RememberedUser]
+    let onSwitch: () -> Void
+    let onRemove: () -> Void
+    let onToggleDefault: () -> Void
+    let onEditURLs: () -> Void
+    @FocusState private var focused: Bool
+    @Environment(\.dependencies) private var dependencies
+    #if os(tvOS)
+    @Environment(\.usesGroupedTVSettingsTiles) private var usesGroupedTVSettingsTiles
+    #endif
+
+    var body: some View {
+        HStack(spacing: 24) {
+            VStack(alignment: .leading, spacing: 6) {
+                #if os(iOS)
+                // Phone width cannot fit name + pills + avatars + edit button in one line
+                // (the fixedSize pills forced the row past the screen edges); the name gets
+                // its own line and the pills a scroll-safe chip row.
+                Text(server.name)
+                    .font(.headline)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if isActive || isDefault {
+                    FlowLayout(alignment: .leading, spacing: 8) { badges }
+                }
+                #else
+                HStack(spacing: 8) {
+                    Text(server.name)
+                        .font(.headline)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    badges
+                }
+                #endif
+                address
+                Text("multiServer.row.userCount \(userCount)", bundle: .main)
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
+            Spacer(minLength: 12)
+            if !rememberedUsers.isEmpty {
+                HStack(spacing: -10) {
+                    ForEach(rememberedUsers.prefix(3)) { user in
+                        avatarCircle(for: user)
+                    }
+                    if rememberedUsers.count > 3 {
+                        ZStack {
+                            Circle()
+                                .fill(.regularMaterial)
+                                .frame(width: 40, height: 40)
+                            Text("+\(rememberedUsers.count - 3)")
+                                .font(.caption2)
+                                .fontWeight(.semibold)
+                                .foregroundStyle(.primary)
+                        }
+                    }
+                }
+            }
+            #if os(iOS)
+            Button {
+                onEditURLs()
+            } label: {
+                Image(systemName: "pencil")
+                    .font(.headline)
+                    .foregroundStyle(.tint)
+                    .padding(10)
+                    .background(.tint.opacity(0.12), in: Circle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(Text("multiServer.urls.edit", bundle: .main))
+            #endif
+        }
+        #if os(iOS)
+        .padding(.vertical, 8)
+        .contentShape(Rectangle())
+        #else
+        .padding(.horizontal, 24)
+        .padding(.vertical, 20)
+        .background(rowFill)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .focusStroke(RoundedRectangle(cornerRadius: 14, style: .continuous), isFocused: focused)
+        .focusResponse(.row, isFocused: focused)
+        #endif
+        #if os(tvOS)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("tv.settings.server.\(server.id)")
+        #endif
+        .focusableSurface(true)
+        .focused($focused)
+        // The hold belongs to the menu below: without this the row switched servers on the way into
+        // its own context menu, which is why an inactive row never showed one (upstream #75).
+        .stableTap(isFocused: focused, longPressOpensMenu: true) {
+            if !isActive { onSwitch() }
+        }
+        .contextMenu {
+            Button {
+                onToggleDefault()
+            } label: {
+                Label {
+                    Text(isDefault
+                         ? "multiServer.row.action.unsetDefault"
+                         : "multiServer.row.action.setDefault",
+                         bundle: .main)
+                } icon: {
+                    Image(systemName: isDefault ? "star.slash" : "star")
+                }
+            }
+            if !isActive {
+                Button {
+                    onSwitch()
+                } label: {
+                    Label {
+                        Text("multiServer.row.action.switch", bundle: .main)
+                    } icon: {
+                        Image(systemName: "arrow.left.arrow.right")
+                    }
+                }
+            }
+            #if os(iOS) || os(tvOS)
+            Button {
+                onEditURLs()
+            } label: {
+                Label {
+                    Text("multiServer.urls.edit", bundle: .main)
+                } icon: {
+                    Image(systemName: "link.badge.plus")
+                }
+            }
+            #endif
+            Button(role: .destructive) {
+                onRemove()
+            } label: {
+                Label {
+                    Text("multiServer.row.action.remove", bundle: .main)
+                } icon: {
+                    Image(systemName: "trash")
+                }
+            }
+        }
+    }
+
+    private var rowFill: Color {
+        #if os(tvOS)
+        if usesGroupedTVSettingsTiles { return focused ? .primary.opacity(0.13) : .clear }
+        #endif
+        return focused ? Color.Theme.focusFill : Color.Theme.restFillFaint
+    }
+
+    @ViewBuilder
+    private var badges: some View {
+        if isActive {
+            StatusPill("multiServer.row.active")
+        }
+        if isDefault {
+            StatusPill("multiServer.row.default")
+        }
+    }
+
+    /// The address the row names is the one in use: the live route for the active server, the
+    /// last-known route for the others. `server.url` is always the internal slot when one is set, so
+    /// a phone on cellular showed the home IP under an External tag (upstream #225).
+    private var shownRoute: ServerRoute? {
+        isActive ? dependencies.activeJellyfinRoute : nil
+    }
+
+    private var shownURL: URL {
+        if let shownRoute, let url = server.url(for: shownRoute) { return url }
+        return dependencies.preferredURL(for: server)
+    }
+
+    @ViewBuilder
+    private var address: some View {
+        HStack(spacing: 6) {
+            #if os(iOS)
+            // Labels the address itself rather than sitting among the pills, where a grey
+            // External next to Active and Default read as a switched-off state (upstream #225).
+            if let shownRoute {
+                Text(shownRoute == .internal ? "multiServer.route.internal" : "multiServer.route.external",
+                     bundle: .main)
+                    .fontWeight(.semibold)
+                    .fixedSize()
+                Text(verbatim: "·")
+                    .fixedSize()
+            }
+            #endif
+            // One line, cut in the middle: a long reverse-proxy host keeps its first label and its
+            // domain, which are the two parts that tell the addresses apart.
+            Text(verbatim: shownURL.host() ?? shownURL.absoluteString)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .font(.subheadline)
+        .foregroundStyle(.secondary)
+    }
+
+    private func avatarCircle(for user: RememberedUser) -> some View {
+        // Against THIS row's server, not the active one: the list draws every known server's
+        // profiles, and the shared image service answers for whichever is active (upstream #119).
+        ProfileAvatar(
+            name: user.name,
+            url: dependencies.profileAvatarURL(userID: user.id, tag: user.imageTag,
+                                               baseURL: dependencies.preferredURL(for: server)),
+            diameter: 40,
+            font: .caption.bold()
+        )
+        .overlay(
+            Circle()
+                .strokeBorder(Color.white.opacity(0.4), lineWidth: 2)
+        )
+    }
+}
+
+private struct AddServerSettingsRow: View {
+    let onTap: () -> Void
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 16) {
+            Image(systemName: "plus.circle.fill")
+                .font(.title2)
+                .foregroundStyle(.tint)
+            Text("multiServer.settings.add", bundle: .main)
+                .font(.headline)
+            Spacer()
+        }
+        .padding(.horizontal, 24)
+        .padding(.vertical, 18)
+        .background(focused ? Color.Theme.focusFill : Color.Theme.restFillFaint)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .focusStroke(RoundedRectangle(cornerRadius: 14, style: .continuous), isFocused: focused)
+        .focusResponse(.row, isFocused: focused)
+        .focusableSurface(true)
+        .focused($focused)
+        .stableTap(isFocused: focused, perform: onTap)
+    }
+}

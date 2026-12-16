@@ -15,7 +15,7 @@ using static Mediaflow.Plugin.Index.LibraryIndexStore;
 namespace Mediaflow.Plugin.Index;
 
 [Authorize, ApiController, Route("Mediaflow/v1/index")]
-public sealed class LibraryIndexController(LibraryIndexStore store, ViewerAccess access,
+public sealed class LibraryIndexController(LibraryIndexStore store, ViewerAccess access, HarrierTask harrier,
     IUserDataManager userData, IUserManager users, IServerApplicationHost host) : ControllerBase
 {
     [HttpGet]
@@ -125,6 +125,20 @@ public sealed class LibraryIndexController(LibraryIndexStore store, ViewerAccess
         Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
             new { generation, user.Id, users.GetUserDto(user).Policy })));
 
+    public sealed record Search(string? Text);
+
+    [HttpPost("query"), RequestSizeLimit(4096)]
+    public async Task<IActionResult> Embed([FromBody] Search search, CancellationToken token)
+    {
+        if (access.Current(User) == null) return Forbid();
+        if (string.IsNullOrWhiteSpace(search.Text) || search.Text.Length > 512 || search.Text.Any(char.IsControl))
+            return BadRequest();
+        var vector = await harrier.QueryVector(search.Text, token);
+        if (vector == null) return StatusCode(503);
+        Response.Headers.CacheControl = "no-store";
+        return Ok(new { vector, sha256 = MovieDocument.Harrier });
+    }
+
     [HttpGet("status"), Authorize(Policy = "RequiresElevation")]
     public IActionResult Status()
     {
@@ -138,7 +152,7 @@ public sealed class LibraryIndexController(LibraryIndexStore store, ViewerAccess
             """);
         using var reader = cmd.ExecuteReader();
         reader.Read();
-        return Ok(new { scan = store.Scan, movies = reader.GetInt64(0), encoded = reader.GetInt64(1),
+        return Ok(new { scan = store.Scan, worker = harrier.State, movies = reader.GetInt64(0), encoded = reader.GetInt64(1),
             pending = reader.GetInt64(2), overContext = reader.GetInt64(3), revision = reader.GetString(4) });
     }
 

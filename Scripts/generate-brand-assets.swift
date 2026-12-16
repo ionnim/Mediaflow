@@ -2,7 +2,7 @@ import AppKit
 
 // Render the checked-in Mediaflow artwork at the sizes required by Icon Composer and tvOS.
 let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-let app = repo.appendingPathComponent("Sodalite")
+let app = repo.appendingPathComponent("Mediaflow")
 let shared = app.appendingPathComponent("Assets.xcassets")
 let television = shared.appendingPathComponent("App Icon & Top Shelf Image.brandassets")
 let mobileIcon = app.appendingPathComponent("Platforms/iOS/Branding.xcassets/MediaflowAppIcon.appiconset/MediaflowAppIcon.png")

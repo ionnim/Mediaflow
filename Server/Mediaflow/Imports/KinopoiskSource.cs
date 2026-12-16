@@ -8,16 +8,18 @@ using Microsoft.VisualBasic.FileIO;
 namespace Mediaflow.Plugin.Imports;
 
 internal readonly record struct KinopoiskTitle(string Id, bool Series);
+internal sealed record KinopoiskTitleDetails(string? Title, string? OriginalTitle, int? Year);
 internal sealed class ImportSourceException(string code) : Exception(code);
 
 internal sealed class KinopoiskVotes
 {
     internal readonly Dictionary<KinopoiskTitle, int> Ratings = new();
+    internal readonly Dictionary<KinopoiskTitle, KinopoiskTitleDetails> Details = new();
     internal int Invalid { get; private set; }
     internal int Duplicates { get; private set; }
     internal int Rows { get; private set; }
 
-    internal void Add(string? url, string? id, string? score)
+    internal void Add(string? url, string? id, string? score, string? name = null, string? originalName = null, string? year = null)
     {
         if (++Rows > 10_000) throw new ImportSourceException("tooLarge");
         if (!Uri.TryCreate(KinopoiskSource.Origin, url, out var link) || !KinopoiskSource.IsTitleHost(link))
@@ -34,6 +36,12 @@ internal sealed class KinopoiskVotes
             return;
         }
         var title = new KinopoiskTitle(parts[1], parts[0] == "series");
+        var (displayName, releaseYear) = KinopoiskSource.ReadName(name, year);
+        var (original, originalYear) = KinopoiskSource.ReadName(originalName, null);
+        var details = new KinopoiskTitleDetails(displayName, original, releaseYear ?? originalYear);
+        if (Details.TryGetValue(title, out var saved))
+            details = new(saved.Title ?? details.Title, saved.OriginalTitle ?? details.OriginalTitle, saved.Year ?? details.Year);
+        Details[title] = details;
         if (!Ratings.TryAdd(title, rating))
         {
             Duplicates++;
@@ -67,7 +75,7 @@ internal static class KinopoiskSource
             while (!parser.EndOfData)
             {
                 if (parser.ReadFields() is not { Length: 7 } row) throw new ImportSourceException("invalidCsv");
-                votes.Add(row[5], row[6], row[3]);
+                votes.Add(row[5], row[6], row[3], row[0], row[1], row[2]);
             }
             return votes;
         }
@@ -135,7 +143,19 @@ internal static class KinopoiskSource
                     if (script != null) rating = Regex.Match(script.InnerText, @"\brating:\s*'([0-9]{1,2})'", RegexOptions.CultureInvariant).Groups[1].Value;
                 }
             }
-            votes.Add(link?.GetAttributeValue("href", ""), null, rating);
+            var original = Content(table == null ? WithClass(row, "div", "nameEng") :
+                WithClass(row, "span", "gray") ?? WithClass(row, "span", "nameEng"));
+            var year = Content(row.Descendants().FirstOrDefault(n => n.HasClass("year") || n.HasClass("releaseYear")));
+            if (table != null && original != null)
+            {
+                var extra = Regex.Match(original, @"\A(.*),\s*([0-9]{4})(?:\s*[-–—]\s*(?:[0-9]{4}|\.\.\.|…)?)?\z");
+                if (extra.Success)
+                {
+                    original = extra.Groups[1].Value;
+                    year ??= extra.Groups[2].Value;
+                }
+            }
+            votes.Add(link?.GetAttributeValue("href", ""), null, rating, Content(link), original, year);
         }
         var pager = root.Descendants("div").FirstOrDefault(n => n.HasClass("paginator") || n.HasClass("navigator"));
         if (pager == null) return null;
@@ -152,11 +172,30 @@ internal static class KinopoiskSource
         if (forward == null) return null;
         if (before == votes.Rows || !Uri.TryCreate(page, HtmlEntity.DeEntitize(forward.GetAttributeValue("href", "")), out var next)
             || next.GetLeftPart(UriPartial.Authority) != first.GetLeftPart(UriPartial.Authority)
-            || !next.AbsolutePath.StartsWith(first.AbsolutePath, StringComparison.Ordinal) || next.Fragment.Length > 0
+            || !next.AbsolutePath.StartsWith(first.AbsolutePath, StringComparison.Ordinal) || next.Fragment is not ("" or "#list")
             || !Regex.IsMatch(next.AbsolutePath[first.AbsolutePath.Length..], @"\A(?:[a-z0-9_-]+/)*\z")
             || (next.Query.Length > 0 && !Regex.IsMatch(next.Query, @"\A\?page=[1-9][0-9]{0,3}\z")))
             throw new ImportSourceException("sourceChanged");
-        return next;
+        // Kinopoisk's pager scrolls to the list after navigation. A fragment is not part of the HTTP resource.
+        return next.Fragment.Length == 0 ? next : new UriBuilder(next) { Fragment = "" }.Uri;
+    }
+
+    internal static (string? Name, int? Year) ReadName(string? value, string? year)
+    {
+        static int? ParseYear(string? text) => int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var n)
+            && n is >= 1870 and <= 2199 ? n : null;
+
+        var explicitYear = Regex.Match(year?.Trim() ?? "", @"\A([0-9]{4})(?:\s*[-–—]\s*(?:[0-9]{4}|\.\.\.|…)?)?\z").Groups[1].Value;
+        var releaseYear = ParseYear(explicitYear);
+        var name = Regex.Replace(value?.Trim() ?? "", @"\s+", " ");
+        var suffix = Regex.Match(name, @"\s+\((?:(?:сериал|фильм)\s*,?\s*)?([0-9]{4})(?:\s*[-–—]\s*(?:[0-9]{4}|\.\.\.|…)?)?\)\z",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        if (suffix.Success && ParseYear(suffix.Groups[1].Value) is { } inferred)
+        {
+            releaseYear ??= inferred;
+            name = name[..suffix.Index];
+        }
+        return (name.Length is > 0 and <= 200 && !name.Any(char.IsControl) ? name : null, releaseYear);
     }
 
     private static HtmlNode? WithClass(HtmlNode node, string tag, string css) => node.Descendants(tag).FirstOrDefault(n => n.HasClass(css));

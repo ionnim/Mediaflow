@@ -18,7 +18,7 @@ public static class ReviewServices
 
 public sealed record ReviewRow(long Ordinal, Guid ItemId, Guid AuthorId, string Content,
     double? Rating, string CreatedAt, string UpdatedAt, long UpdatedMs, string Revision,
-    bool Shared, bool InFeed, string Source);
+    bool Shared, bool InFeed, string Source, bool IsSpoiler);
 
 internal sealed record ReviewAuthorVisibility(bool HideHidden, bool HideDisabled)
 {
@@ -59,6 +59,19 @@ public sealed partial class ReviewStore
         using var reader = new StreamReader(stream);
         command.CommandText = reader.ReadToEnd();
         command.ExecuteNonQuery();
+        command.CommandText = "SELECT 1 FROM pragma_table_info('mf_reviews') WHERE name='is_spoiler'";
+        if (command.ExecuteScalar() == null)
+        {
+            using var migration = connection.BeginTransaction();
+            command.Transaction = migration;
+            if (command.ExecuteScalar() == null)
+            {
+                command.CommandText = "ALTER TABLE mf_reviews ADD COLUMN is_spoiler INTEGER NOT NULL DEFAULT 0";
+                command.ExecuteNonQuery();
+            }
+            migration.Commit();
+            command.Transaction = null;
+        }
         command.CommandText = "SELECT file_length,file_write_ticks,shared,in_feed,hide_hidden,hide_disabled FROM mf_enhanced_review_policy WHERE id=1";
         using var policy = command.ExecuteReader();
         if (policy.Read())
@@ -66,7 +79,7 @@ public sealed partial class ReviewStore
                 new(policy.GetBoolean(2), policy.GetBoolean(3), new(policy.GetBoolean(4), policy.GetBoolean(5))));
     }
 
-    private const string Columns = "ordinal,item_id,author_id,content,rating,created_at,updated_at,updated_ms,revision,shared,in_feed,source";
+    private const string Columns = "ordinal,item_id,author_id,content,rating,created_at,updated_at,updated_ms,revision,shared,in_feed,source,is_spoiler";
 
     internal bool HasPersonalRating(Guid item, Guid viewer)
     {
@@ -123,7 +136,7 @@ public sealed partial class ReviewStore
             rows.Add(new(reader.GetInt64(0), Guid.Parse(reader.GetString(1)), Guid.Parse(reader.GetString(2)),
                 reader.GetString(3), reader.IsDBNull(4) ? null : reader.GetDouble(4), reader.GetString(5),
                 reader.GetString(6), reader.GetInt64(7), reader.GetString(8), reader.GetBoolean(9),
-                reader.GetBoolean(10), reader.GetString(11)));
+                reader.GetBoolean(10), reader.GetString(11), reader.GetBoolean(12)));
         }
         return rows;
     }
@@ -145,17 +158,19 @@ public sealed partial class ReviewStore
             var now = DateTimeOffset.UtcNow;
             command.Parameters.AddWithValue("$text", input.Content?.Trim() ?? "");
             command.Parameters.AddWithValue("$rating", (object?)input.Rating ?? DBNull.Value);
+            command.Parameters.AddWithValue("$spoiler", (object?)input.IsSpoiler ?? DBNull.Value);
             command.Parameters.AddWithValue("$date", now.ToString("O"));
             command.Parameters.AddWithValue("$ms", now.ToUnixTimeMilliseconds());
             command.Parameters.AddWithValue("$revision", Guid.NewGuid().ToString("N"));
             command.CommandText = expectedRevision == null
                 ? """
-                    INSERT INTO mf_reviews (item_id,author_id,content,rating,created_at,updated_at,updated_ms,revision,shared,in_feed,source)
-                    VALUES ($item,$author,$text,$rating,$date,$date,$ms,$revision,1,1,'mediaflow')
+                    INSERT INTO mf_reviews (item_id,author_id,content,rating,created_at,updated_at,updated_ms,revision,shared,in_feed,source,is_spoiler)
+                    VALUES ($item,$author,$text,$rating,$date,$date,$ms,$revision,1,1,'mediaflow',COALESCE($spoiler,0))
                     ON CONFLICT(item_id,author_id) DO NOTHING
                     """
                 : """
-                    UPDATE mf_reviews SET content=$text,rating=$rating,updated_at=$date,updated_ms=$ms,revision=$revision
+                    UPDATE mf_reviews SET content=$text,rating=$rating,updated_at=$date,updated_ms=$ms,revision=$revision,
+                        is_spoiler=CASE WHEN $text='' THEN 0 ELSE COALESCE($spoiler,is_spoiler) END
                     WHERE item_id=$item AND author_id=$author AND revision=$expected
                     """;
         }

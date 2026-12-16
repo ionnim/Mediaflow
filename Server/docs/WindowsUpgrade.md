@@ -1,5 +1,114 @@
 # Обновление Mediaflow на Jellyfin 12.4 под Windows
 
+Для сборки **0.6.9.0 Harrier** используйте [инструкцию для серверного индекса](HarrierWindows.md). У неё отдельный архив с окончанием `-windows-harrier.zip` и параметр `-EnableServerIndex`. Команды ниже относятся к прежним пакетам.
+
+## Mediaflow 0.6.9.0 и видимость отзывов
+
+Обновление делает видимыми общие отзывы Mediaflow от авторов, скрытых на экране входа Jellyfin. Это касается и прежних публикаций. Доступ к библиотекам и ограничения импортированных отзывов Jellyfin Enhanced сохраняются. Повторный импорт и изменение видимости учётных записей не нужны.
+
+Для Jellyfin 12.4.0 скопируйте ZIP в `J:\Jellyfin`. Выберите время для перезапуска службы и откройте PowerShell от имени администратора. Установщик сохраняет резервную копию. Сверьте каталоги сервера и резервных копий с вашей установкой.
+
+```powershell
+$work = Join-Path $env:TEMP ('Mediaflow-0690-' + [guid]::NewGuid().ToString('N'))
+Expand-Archive -LiteralPath 'J:\Jellyfin\Mediaflow-0.6.9.0-jellyfin-12.4-windows.zip' -DestinationPath $work -ErrorAction Stop
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $work 'Update-Mediaflow.ps1') -JellyfinData 'J:\Jellyfin\Data' -BackupRoot 'J:\Jellyfin\Backups' -PluginOnly
+```
+
+После сообщения `Installed Mediaflow 0.6.9.0` откройте «Рейтинги и отзывы» под вторым зрителем с доступом к тому же фильму. Сверьте общую запись на странице фильма и в ленте. В обновлённом приложении автор может удержать карточку для правки или удаления. Администратор может удалить чужую запись. Сервер отклонит действие, если отзыв успел измениться.
+
+## Mediaflow 0.6.8.0 и быстрые «Итоги года»
+
+Скопируйте ZIP в `J:\Jellyfin` и откройте PowerShell от имени администратора. Установщик сохранит резервную копию и перезапустит службу JellyfinServer. Повторный перенос истории не нужен.
+
+```powershell
+$work = Join-Path $env:TEMP ('Mediaflow-0680-' + [guid]::NewGuid().ToString('N'))
+Expand-Archive -LiteralPath 'J:\Jellyfin\Mediaflow-0.6.8.0-jellyfin-12.4-windows.zip' -DestinationPath $work -ErrorAction Stop
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $work 'Update-Mediaflow.ps1') -JellyfinData 'J:\Jellyfin\Data' -BackupRoot 'J:\Jellyfin\Backups' -PluginOnly
+```
+
+Дождитесь строки `Installed Mediaflow 0.6.8.0`. Установленная версия приложения продолжит читать архив постранично. Обновлённое приложение получает показатели для слайдов вместе с годовой сводкой. Запросы Seerr и загрузка постеров идут отдельно.
+
+## Mediaflow 0.6.7.0 и сопоставление через Seerr
+
+В Windows-архиве `Mediaflow-0.6.7.0-jellyfin-12.4-windows.zip` установщик `Update-Mediaflow.ps1` находится в корне. Скопируйте ZIP в `J:\Jellyfin` и выполните команды в PowerShell от имени администратора.
+
+```powershell
+$work = Join-Path $env:TEMP ('Mediaflow-0670-' + [guid]::NewGuid().ToString('N'))
+Expand-Archive -LiteralPath 'J:\Jellyfin\Mediaflow-0.6.7.0-jellyfin-12.4-windows.zip' -DestinationPath $work -ErrorAction Stop
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $work 'Update-Mediaflow.ps1') -JellyfinData 'J:\Jellyfin\Data' -BackupRoot 'J:\Jellyfin\Backups' -PluginOnly
+```
+
+После строки `Installed Mediaflow 0.6.7.0` откройте новый предпросмотр переноса в обновлённом приложении. У пропущенного тайтла откройте карточку Seerr и выберите «Сопоставить для переноса». [Правила переноса](KinopoiskImport.md)
+
+## Mediaflow 0.6.5.0 и постеры истории переноса с Кинопоиска
+
+Скопируйте `Mediaflow-0.6.5.0-jellyfin-12.4-windows.zip` в `J:\Jellyfin` и запустите PowerShell от имени администратора. Установщик сохранит копию SQLite, предыдущего плагина и конфигурации, затем перезапустит `JellyfinServer`.
+
+```powershell
+$work = Join-Path $env:TEMP ('Mediaflow-0650-' + [guid]::NewGuid().ToString('N'))
+Expand-Archive -LiteralPath 'J:\Jellyfin\Mediaflow-0.6.5.0-jellyfin-12.4-windows.zip' -DestinationPath $work
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $work 'Update-Mediaflow.ps1') `
+    -JellyfinData 'J:\Jellyfin\Data' -BackupRoot 'J:\Jellyfin\Backups' -PluginOnly
+```
+
+После строки `Installed Mediaflow 0.6.5.0` откройте **Настройки → Перенос данных с Кинопоиска** в сборке Mediaflow с историей импорта. После переноса под отчётом появятся постеры тайтлов, для которых сохранилась новая отметка или оценка. Старые отчёты содержали только счётчики. Пометка спойлеров в отзывах тоже входит в эту сборку. [Правила переноса](KinopoiskImport.md) · [Контракт отзывов](Reviews.md)
+
+## Mediaflow 0.6.4.0 и пометка спойлеров в отзывах
+
+Скопируйте `Mediaflow-0.6.4.0-jellyfin-12.4-windows.zip` в `J:\Jellyfin` и запустите PowerShell от имени администратора. Установщик сохранит копию SQLite, предыдущего плагина и конфигурации, затем перезапустит `JellyfinServer`.
+
+```powershell
+$work = Join-Path $env:TEMP ('Mediaflow-0640-' + [guid]::NewGuid().ToString('N'))
+Expand-Archive -LiteralPath 'J:\Jellyfin\Mediaflow-0.6.4.0-jellyfin-12.4-windows.zip' -DestinationPath $work
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $work 'Update-Mediaflow.ps1') `
+    -JellyfinData 'J:\Jellyfin\Data' -BackupRoot 'J:\Jellyfin\Backups' -PluginOnly
+```
+
+После строки `Installed Mediaflow 0.6.4.0` откройте редактор письменного отзыва в сборке Mediaflow с кнопкой **«Пометить как спойлер»**. Пометка сохраняется вместе с отзывом. Для размытия в карточке и в ленте включите общую защиту и пункт **«Спойлеры в отзывах»** в **Настройки → Внешний вид → Спойлеры**. Приложение выполняет размытие на устройстве. [Контракт отзывов](Reviews.md)
+
+## Mediaflow 0.6.3.0 и автоподключение Seerr
+
+Скопируйте `Mediaflow-0.6.3.0-jellyfin-12.4-windows.zip` в `J:\Jellyfin` и откройте PowerShell от имени администратора. Установщик создаст резервную копию и перезапустит `JellyfinServer`. Для обновления текущей установки используйте `-PluginOnly`.
+
+```powershell
+$work = Join-Path $env:TEMP ('Mediaflow-0630-' + [guid]::NewGuid().ToString('N'))
+Expand-Archive -LiteralPath 'J:\Jellyfin\Mediaflow-0.6.3.0-jellyfin-12.4-windows.zip' -DestinationPath $work
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $work 'Update-Mediaflow.ps1') `
+    -JellyfinData 'J:\Jellyfin\Data' -BackupRoot 'J:\Jellyfin\Backups' -PluginOnly
+```
+
+После строки `Installed Mediaflow 0.6.3.0` откройте веб-панель Jellyfin → **Плагины → Мои плагины → Mediaflow**. Укажите в поле **Seerr URL** HTTPS-адрес, доступный устройствам. Если Seerr находится под префиксом, укажите и его. Сохраните настройки. Проверьте вход новым сеансом Mediaflow с логином и паролем тестового зрителя. Нужна сборка приложения с автоподключением. Сторона Jellyfin только передаёт адрес, поэтому используйте ваш действующий HTTPS-маршрут до Seerr.
+
+## Mediaflow 0.6.2.0, управление сеансами и перенос с Кинопоиска
+
+Скопируйте `Mediaflow-0.6.2.0-jellyfin-12.4-windows.zip` в `J:\Jellyfin` и откройте PowerShell от имени администратора. Установщик сохранит копию SQLite, предыдущий плагин и его настройки в `J:\Jellyfin\Backups`, затем перезапустит службу `JellyfinServer`. В режиме `-PluginOnly` используется уже перенесённая история Tracearr. Для обновления достаточно локальной службы и Python 3.
+
+```powershell
+$work = Join-Path $env:TEMP ('Mediaflow-0620-' + [guid]::NewGuid().ToString('N'))
+Expand-Archive -LiteralPath 'J:\Jellyfin\Mediaflow-0.6.2.0-jellyfin-12.4-windows.zip' -DestinationPath $work
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $work 'Update-Mediaflow.ps1') `
+    -JellyfinData 'J:\Jellyfin\Data' -BackupRoot 'J:\Jellyfin\Backups' -PluginOnly
+```
+
+После строки `Installed Mediaflow 0.6.2.0` администратор может открыть **Профиль → Статистика → Сейчас смотрят**, выбрать активный сеанс и выполнить доступное действие. Пауза, продолжение, остановка и сообщение работают при поддержке соответствующей команды клиентом зрителя. Проверьте сначала на своём тестовом сеансе.
+
+Для разового импорта откройте **Настройки → Перенос данных с Кинопоиска** в профиле назначения. Поддерживаются числовой ID публичного профиля и CSV экспортёра. Импорт применяет отметки и оценки к тайтлам, сопоставленным с доступной библиотекой Jellyfin. [Правила переноса](KinopoiskImport.md)
+
+## Mediaflow 0.6.1.0 и перенос с Кинопоиска
+
+Для обновления существующей службы Jellyfin 12.4.0 с Mediaflow и Jellyfin Enhanced скопируйте `Mediaflow-0.6.1.0-jellyfin-12.4-windows.zip` в `J:\Jellyfin`. Установщик использует Python 3, конфигурацию Enhanced и его `reviews.json`. Выберите время для перезапуска службы и откройте PowerShell от имени администратора. Подставьте свои каталоги данных и резервных копий.
+
+```powershell
+$work = Join-Path $env:TEMP ('Mediaflow-0610-' + [guid]::NewGuid().ToString('N'))
+Expand-Archive -LiteralPath 'J:\Jellyfin\Mediaflow-0.6.1.0-jellyfin-12.4-windows.zip' -DestinationPath $work
+& (Join-Path $work 'Update-Mediaflow.ps1') `
+    -JellyfinData 'J:\Jellyfin\Data' -BackupRoot 'J:\Jellyfin\Backups' -PluginOnly
+```
+
+Скрипт сохранит резервную копию, установит обе DLL, включит синхронизацию отзывов Enhanced и перезапустит Jellyfin. Для ручной установки на Jellyfin 12.4.0 используйте обычный архив `Mediaflow-0.6.1.0-jellyfin-12.4.zip` и распакуйте его целиком в `plugins\Mediaflow_0.6.1.0\` при остановленной службе, предварительно сохранив данные и вынеся старую версию плагина из `plugins`.
+
+Перенос запускает сам зритель в Mediaflow через **Настройки → Перенос данных с Кинопоиска**. Источником служат оценки публичного профиля по числовому ID или CSV экспортёра. Импорт применяет отметки к текущему профилю Jellyfin.
+
 ## Mediaflow 0.6.0.0, вся история Tracearr и Итоги года
 
 Скопируйте ZIP в `J:\Jellyfin`. Для полного повторного импорта возьмите самый свежий архив Tracearr с нужного Jellyfin и сохраните его в `J:\Jellyfin\Backups\tracearr-backup.zip`. Запустите PowerShell от имени администратора.
@@ -55,7 +164,7 @@ foreach ($model in 'qwen', 'bonsai', 'harrier') {
 
 При уже скачанном GGUF передайте его путь вместо `--download --download-dir 'J:\Jellyfin'`. Три файла занимают 2 947 088 864 байта и помещаются в стандартную квоту 3 ГБ. На диске также нужны место для временной загрузки и резерв 128 МиБ. Если в зеркале хранится Ministral, добавьте к команде установщика `-ModelQuotaBytes 6000000000`.
 
-Кнопка «Скачать» в Mediaflow использует зеркало подключённого Jellyfin, когда там есть выбранный проверенный файл. Qwen и Bonsai предназначены для генерации, Harrier — для индекса фильмов. Обработка обычно идёт на устройстве. Серверный воркер Harrier настраивается отдельно. Для этого обновления подходят текущие настройки Caddy.
+Кнопка «Скачать» в Mediaflow использует зеркало подключённого Jellyfin, когда там есть выбранный проверенный файл. Qwen и Bonsai работают на устройстве. Вариант плагина 0.6.9.0 Harrier использует модель индекса на сервере и может взять проверенный файл из зеркала.
 
 ## Обновление до Mediaflow 0.5.1.0
 

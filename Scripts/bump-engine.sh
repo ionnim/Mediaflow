@@ -4,7 +4,7 @@
 # to the latest RELEASE tag (semver, e.g. 5.0.6), regenerate the Xcode
 # project (Scripts/generate-project.sh), run
 # `xcodebuild -resolvePackageDependencies` so the new commit is actually
-# pulled, then commit + push the bump.
+# pulled, then commit the bump locally. Publishing is a separate manual step.
 #
 # The Xcode project is generated from project.yml (XcodeGen), so the pin
 # lives there, not in Package.resolved. This script rewrites project.yml,
@@ -93,11 +93,11 @@ sed -i '' "s/revision: $CURRENT_SHA/revision: $LATEST_SHA/" "$PROJECT_YML"
 
 # Cascade transitive deps. AetherEngine's own Package.resolved pins
 # FFmpegBuild to a specific commit; if the engine bumped that pin (new
-# muxer, new decoder, new option default) we need Sodalite to follow.
+# muxer, new decoder, new option default) we need Mediaflow to follow.
 # xcodebuild -resolvePackageDependencies alone won't pull a newer
 # transitive SHA because the existing pin is treated as authoritative.
 # Pull the engine's Package.resolved over raw.githubusercontent.com and
-# match each transitive's pin against Sodalite's; rewrite mismatches.
+# match each transitive's pin against Mediaflow's; rewrite mismatches.
 TRANSITIVE_DEPS=("ffmpegbuild")
 for DEP in "${TRANSITIVE_DEPS[@]}"; do
     ENGINE_DEP_SHA=$(curl -sf "https://raw.githubusercontent.com/superuser404notfound/AetherEngine/$LATEST_SHA/Package.resolved" 2>/dev/null | python3 -c "
@@ -113,7 +113,7 @@ except Exception:
 ")
     if [ -z "$ENGINE_DEP_SHA" ]; then continue; fi
 
-    SODALITE_DEP_SHA=$(python3 -c "
+    MEDIAFLOW_DEP_SHA=$(python3 -c "
 import json, sys
 with open('$RESOLVED') as f:
     data = json.load(f)
@@ -122,9 +122,9 @@ for pin in data['pins']:
         print(pin['state']['revision'])
         break
 ")
-    if [ "$ENGINE_DEP_SHA" != "$SODALITE_DEP_SHA" ] && [ -n "$SODALITE_DEP_SHA" ]; then
-        echo "  ↳ transitive bump: $DEP ${SODALITE_DEP_SHA:0:7} → ${ENGINE_DEP_SHA:0:7}"
-        sed -i '' "s/$SODALITE_DEP_SHA/$ENGINE_DEP_SHA/" "$RESOLVED"
+    if [ "$ENGINE_DEP_SHA" != "$MEDIAFLOW_DEP_SHA" ] && [ -n "$MEDIAFLOW_DEP_SHA" ]; then
+        echo "  ↳ transitive bump: $DEP ${MEDIAFLOW_DEP_SHA:0:7} → ${ENGINE_DEP_SHA:0:7}"
+        sed -i '' "s/$MEDIAFLOW_DEP_SHA/$ENGINE_DEP_SHA/" "$RESOLVED"
     fi
 done
 
@@ -142,6 +142,5 @@ xcodebuild -project Mediaflow.xcodeproj \
 # change. AetherPlayer's copy of this script has always staged explicitly.
 git add "$PROJECT_YML" "$RESOLVED" "$PBXPROJ"
 git commit -m "chore(deps): bump AetherEngine to $LATEST_TAG ($SHORT_SHA) - $HUMAN_SUBJECT"
-git push
 
-echo "✓ Bumped AetherEngine ${CURRENT_SHA:0:7} → $LATEST_TAG ($SHORT_SHA)"
+echo "✓ Bumped AetherEngine ${CURRENT_SHA:0:7} → $LATEST_TAG ($SHORT_SHA) locally"

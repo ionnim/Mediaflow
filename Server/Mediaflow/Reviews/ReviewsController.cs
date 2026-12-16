@@ -10,7 +10,7 @@ using JUser = Jellyfin.Database.Implementations.Entities.User;
 
 namespace Mediaflow.Plugin.Reviews;
 
-public sealed record ReviewInput(string? Content, double? Rating, string? ExpectedRevision);
+public sealed record ReviewInput(string? Content, double? Rating, string? ExpectedRevision, bool? IsSpoiler = null);
 public sealed record RatingEntry(double Average, int Count, double? Personal);
 
 [ApiController, Authorize, Route("Mediaflow/v1/reviews")]
@@ -32,6 +32,9 @@ public sealed class ReviewsController(ReviewStore store, ViewerAccess access, IL
     {
         if (viewer.Id == id || ViewerAccess.IsAdmin(viewer)) return true;
         if (!shared || Author(id) is not { } author) return false;
+        // Invited accounts are hidden on Jellyfin's sign-in screen. Their published
+        // reviews still belong to the community. Imports retain their source policy.
+        if (source == "mediaflow") return !author.HasPermission(PermissionKind.IsDisabled);
         bool enhanced = source == ReviewStore.EnhancedSource;
         if (enhanced && !EnhancedVisibility.Shared) return false;
         var rules = enhanced ? EnhancedVisibility.Authors : ReviewAuthorVisibility.Restricted;
@@ -78,7 +81,7 @@ public sealed class ReviewsController(ReviewStore store, ViewerAccess access, IL
                 ordinal = row.Ordinal;
                 if (!VisibleAuthor(viewer, row.AuthorId, row.Shared, row.Source)) continue;
                 reviews.Add(new { userId = row.AuthorId.ToString("N"), userName = Author(row.AuthorId)?.Username ?? "",
-                    row.Content, row.Rating, row.CreatedAt, row.UpdatedAt, row.Revision, row.Source });
+                    row.Content, row.Rating, row.CreatedAt, row.UpdatedAt, row.Revision, row.Source, row.IsSpoiler });
                 if (reviews.Count == limit)
                 {
                     nextCursor = $"{ms}.{ordinal}";
@@ -118,7 +121,7 @@ public sealed class ReviewsController(ReviewStore store, ViewerAccess access, IL
         if (viewer == null) return Forbid();
         if (!VisibleTitle(viewer, id)) return NotFound();
         if ((input.Content?.Trim().Length ?? 0) > 2000 ||
-            (input.Rating == null && string.IsNullOrWhiteSpace(input.Content)) ||
+            ((input.Rating == null || input.IsSpoiler == true) && string.IsNullOrWhiteSpace(input.Content)) ||
             (input.Rating is double stars && (!(stars >= 0.5 && stars <= 5) || stars * 2 != Math.Truncate(stars * 2))))
             return BadRequest();
         return Mutate(id, viewer.Id, input, input.ExpectedRevision);
@@ -183,7 +186,7 @@ public sealed class ReviewsController(ReviewStore store, ViewerAccess access, IL
                     var title = new { id, name = item.Name, type = item is Movie ? "Movie" : "Series",
                         hasPrimaryImage = item.HasImage(ImageType.Primary, 0), hasThumbImage = item.HasImage(ImageType.Thumb, 0) };
                     items.Add(new { item = title, userId = row.AuthorId.ToString("N"), userName = Author(row.AuthorId)?.Username ?? "",
-                        activityType = "reviewed", timestamp = row.UpdatedMs, row.Content, row.Rating });
+                        activityType = "reviewed", timestamp = row.UpdatedMs, row.Content, row.Rating, row.IsSpoiler, row.Revision });
                 }
                 if (items.Count == limit)
                 {

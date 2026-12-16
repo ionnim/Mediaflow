@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="Sodalite/Platforms/iOS/Branding.xcassets/MediaflowAppIcon.appiconset/MediaflowAppIcon.png" alt="Mediaflow" width="160">
+  <img src="Mediaflow/Platforms/iOS/Branding.xcassets/MediaflowAppIcon.appiconset/MediaflowAppIcon.png" alt="Mediaflow" width="160">
 </p>
 
 <h1 align="center">Mediaflow</h1>
@@ -15,8 +15,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ionnim/Mediaflow/issues">Mediaflow issues</a> ·
-  <a href="https://sodalite.superuser404.de">Upstream Sodalite</a>
+  <a href="https://github.com/ionnim/Mediaflow/issues">Mediaflow issues</a>
 </p>
 
 <p align="center">
@@ -33,7 +32,7 @@
 
 ## What it is
 
-Mediaflow is a fork of Sodalite for watching your [Jellyfin](https://jellyfin.org) library on Apple TV, iPhone, iPad and Mac.
+Mediaflow is a native app for watching your [Jellyfin](https://jellyfin.org) library on Apple TV, iPhone, iPad and Mac.
 
 It plays your files directly, in the quality they were made in, so your server rarely has to convert anything. And it has [Seerr](https://github.com/seerr-team/seerr) built in: when something is missing, you request it from inside the app.
 
@@ -268,17 +267,13 @@ Every feature is free. Settings are named as they appear in the app.
 
 ## Under the hood
 
-Mediaflow is a native SwiftUI app on top of **[AetherEngine](https://github.com/superuser404notfound/AetherEngine)**, the open source video engine from the Sodalite project. AetherEngine reads the files with FFmpeg, plays HEVC, H.264 and hardware AV1 through Apple's own player, decodes everything else in software, and does the audio work (Atmos, height channels, Dialogue Boost). Its [website](https://aetherengine.superuser404.de) and README explain how.
+Mediaflow is a native SwiftUI app on top of **[AetherEngine](https://github.com/superuser404notfound/AetherEngine)**, the open source video engine. AetherEngine reads the files with FFmpeg, plays HEVC, H.264 and hardware AV1 through Apple's own player, decodes everything else in software, and does the audio work (Atmos, height channels, Dialogue Boost). Its [website](https://aetherengine.superuser404.de) and README explain how.
 
 ## Report a bug or ask a question
 
-- **[Issues](https://github.com/superuser404notfound/Sodalite/issues/new/choose)**: bugs and concrete feature requests. A copy of the Diagnostic Log helps a lot.
-- **[Discussions](https://github.com/superuser404notfound/Sodalite/discussions)**: questions, ideas, show and tell.
-- **[Discord](https://discord.gg/P7NvpzNqnG)**: quick questions and release news.
+Use [Mediaflow issues](https://github.com/ionnim/Mediaflow/issues) for bug reports and feature requests. Remove credentials, private server addresses and personal information from logs and screenshots. See [SECURITY.md](SECURITY.md) for private reports.
 
-Discord is the fast lane, GitHub is the record: anything that should still be findable next year goes into an Issue or a Discussion. Not sure which? Start a Discussion.
-
-What is planned next is in [ROADMAP.md](ROADMAP.md).
+[ROADMAP.md](ROADMAP.md) records plans inherited from upstream.
 
 ## Build from source
 
@@ -297,7 +292,7 @@ Pick the `Mediaflow-iOS`, `Mediaflow-tvOS` or `Mediaflow-macOS` scheme and a mat
 
 ## Open source
 
-Mediaflow and upstream Sodalite are licensed under **GPL-3.0 with an Apple Store / DRM exception**. AetherEngine is **LGPL-3.0** with the same exception.
+Mediaflow is licensed under **GPL-3.0 with an Apple Store / DRM exception**. AetherEngine is **LGPL-3.0** with the same exception.
 
 Vincent Herbst built the original Sodalite with Claude (Anthropic). Upstream commits credit Claude with a `Co-Authored-By: Claude` trailer. [Vincent Herbst](https://github.com/superuser404notfound)
 

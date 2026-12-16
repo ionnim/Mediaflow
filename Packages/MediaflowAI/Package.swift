@@ -41,6 +41,7 @@ let package = Package(
             .target(name: "CLiteRTLM", condition: .when(platforms: [.iOS])),
             .target(name: "CLiteRTLM_mac", condition: .when(platforms: [.macOS]))
         ]),
-        .executableTarget(name: "AssistantModelBenchmark", dependencies: ["MediaflowAI"])
+        .executableTarget(name: "AssistantModelBenchmark", dependencies: ["MediaflowAI"]),
+        .testTarget(name: "MediaflowAITests", dependencies: ["MediaflowAI"])
     ]
 )

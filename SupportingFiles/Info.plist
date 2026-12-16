@@ -19,9 +19,11 @@
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Mediaflow reaches Jellyfin and AetherEngine media servers on your local network. Required for direct play of media from a server in your home.</string>
+	<key>NSMotionUsageDescription</key>
+	<string>Mediaflow uses the accelerometer during a short measurement of playback haptics.</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
-	<!-- Sodalite#232: lets AVKit use the full wide area when the Apple TV is set to a wide
+	<!-- upstream #232: lets AVKit use the full wide area when the Apple TV is set to a wide
 	     system aspect ratio (constant-image-height / anamorphic projectors) instead of a centered
 	     16:9 region. Undocumented key, no API or entitlement behind it; no effect on iOS. -->
 	<key>AVSupportsExtendedAspectRatiosForContentPlayback</key>
@@ -32,8 +34,7 @@
 	     remote-notification: CKSyncEngine receives remote changes through silent CloudKit
 	     pushes; without this mode they are never delivered and cloud sync only ever fetches
 	     when the app foregrounds.
-	     processing: Sodalite#81, the continued-processing task that shows download progress
-	     in the Dynamic Island (iOS). -->
+	     processing: continued processing for Assistant model downloads (iOS). -->
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>
@@ -45,9 +46,10 @@
 	<array>
 		<string>$(PRODUCT_BUNDLE_IDENTIFIER).pendingRequestsRefresh</string>
 		<string>$(PRODUCT_BUNDLE_IDENTIFIER).myRequestsRefresh</string>
-		<string>$(PRODUCT_BUNDLE_IDENTIFIER).downloads.progress</string>
 		<string>$(PRODUCT_BUNDLE_IDENTIFIER).assistant.downloads.progress</string>
 	</array>
+	<key>MediaflowShareHost</key>
+	<string>$(MEDIAFLOW_SHARE_HOST)</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
@@ -56,11 +58,11 @@
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>$(APP_URL_SCHEME)</string>
-				<string>sodalite</string>
+				<string>$(MEDIAFLOW_PREVIOUS_URL_SCHEME)</string>
 			</array>
 		</dict>
 	</array>
-	<!-- Sodalite#115: without this the Game Controller framework MERGES the physical Apple TV remote
+	<!-- upstream #115: without this the Game Controller framework MERGES the physical Apple TV remote
 	     with the virtual one from an iPhone's Control Center into a single device whose
 	     productCategory reads "Coalesced Remote", and the real remote's own category disappears.
 	     Measured on the living room Apple TV on 2026-09-05: opening the iPhone remote replaced
@@ -71,7 +73,7 @@
 	     Inert on iOS, where there is no remote to coalesce; this file is shared by both app targets. -->
 	<key>GCSupportsMultipleMicroGamepads</key>
 	<true/>
-	<!-- Sodalite#189: declares the wired external display role. Without it iPadOS 27 never connects a
+	<!-- upstream #189: declares the wired external display role. Without it iPadOS 27 never connects a
 	     windowExternalDisplayNonInteractive scene for the app on its own and mirrors the device screen;
 	     measured on an iPad mini 6, the scene only appeared once an AVPlayer was attached (AVKit asks for
 	     it), so the software path, which has no AVPlayer, stayed mirrored. Inert on tvOS. -->

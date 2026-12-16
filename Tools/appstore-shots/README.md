@@ -19,13 +19,13 @@ kopieren (der Detail-Shot heisst in der Quelle `detailview`):
     SRC="../../AppStore Bilder"; DST="input"
     mkdir -p "$DST/iphone" "$DST/ipad" "$DST/tvos"
     for s in home catalog livetv music search settings; do
-      cp "$SRC/sodalite ios /ios $s.png"      "$DST/iphone/$s.png"
-      cp "$SRC/sodalite ipados/ipados $s.png" "$DST/ipad/$s.png"
-      cp "$SRC/sodalite tvos/tvos $s.png"     "$DST/tvos/$s.png"
+      cp "$SRC/mediaflow ios /ios $s.png"      "$DST/iphone/$s.png"
+      cp "$SRC/mediaflow ipados/ipados $s.png" "$DST/ipad/$s.png"
+      cp "$SRC/mediaflow tvos/tvos $s.png"     "$DST/tvos/$s.png"
     done
-    cp "$SRC/sodalite ios /ios detailview.png"      "$DST/iphone/detail.png"
-    cp "$SRC/sodalite ipados/ipados detailview.png" "$DST/ipad/detail.png"
-    cp "$SRC/sodalite tvos/tvos detailview.png"     "$DST/tvos/detail.png"
+    cp "$SRC/mediaflow ios /ios detailview.png"      "$DST/iphone/detail.png"
+    cp "$SRC/mediaflow ipados/ipados detailview.png" "$DST/ipad/detail.png"
+    cp "$SRC/mediaflow tvos/tvos detailview.png"     "$DST/tvos/detail.png"
 
 ## Rendern
 

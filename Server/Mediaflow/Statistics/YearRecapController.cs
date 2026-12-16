@@ -32,7 +32,8 @@ public sealed partial class StatisticsController
     private const string DropYearStage = "DROP TABLE IF EXISTS temp.mf_year_media; DROP TABLE IF EXISTS temp.mf_year_collection;";
 
     [HttpGet("self/analytics/year")]
-    public IActionResult PersonalYearRecap([FromServices] IServerApplicationHost host, [FromQuery] int? year = null)
+    public IActionResult PersonalYearRecap([FromServices] IServerApplicationHost host, [FromQuery] int? year = null,
+        [FromQuery] bool includeHighlights = false)
     {
         var now = DateTimeOffset.UtcNow;
         var requested = year ?? now.Year;
@@ -40,6 +41,7 @@ public sealed partial class StatisticsController
         var yearStart = new DateTimeOffset(requested, 1, 1, 0, 0, 0, TimeSpan.Zero);
         var until = Math.Min(now.ToUnixTimeMilliseconds() + 1, yearStart.AddYears(1).ToUnixTimeMilliseconds());
 
+        var media = new Dictionary<string, BaseItem>(StringComparer.Ordinal);
         return Scoped(false, yearStart.ToUnixTimeMilliseconds(), until, YearMediaCandidates, (c, viewer, start, end, _) =>
         {
             using var transaction = c.BeginTransaction(deferred: true);
@@ -50,14 +52,15 @@ public sealed partial class StatisticsController
             transaction.Execute(DropYearStage);
             transaction.Execute("CREATE TEMP TABLE mf_year_media(item TEXT PRIMARY KEY,kind TEXT)");
             transaction.Execute("CREATE TEMP TABLE mf_year_collection AS " + PlaybackCollectionSpans + " SELECT * FROM collection_spans", args);
-            var media = StageYearMedia(transaction);
+            StageYearMedia(transaction, media);
             transaction.Execute(PlaybackStage, args);
             transaction.Execute(PlaybackViews, args);
             var months = ReadYearRows(transaction, YearTimeline, args);
             var facts = ReadYearRows(transaction, YearFacts, args).Single();
             var coverage = Rows(transaction, "SELECT min(a) coveredFromUtcMs,max(b) coveredUntilUtcMs FROM mf_year_collection").Single();
-            var tracearr = ReadYearRows(transaction, YearTracearr, [("yearStart", start), ("until", end),
-                ("personal", viewer.Id.ToString("N")), ("origin", Path.GetFileName(db.DirectoryPath))]).SingleOrDefault();
+            (string, object?)[] period = [("yearStart", start), ("until", end),
+                ("personal", viewer.Id.ToString("N")), ("origin", Path.GetFileName(db.DirectoryPath))];
+            var tracearr = ReadYearRows(transaction, YearTracearr, period).SingleOrDefault();
             var genres = YearGenres(transaction, viewer, media);
             var rewatch = ReadYearRows(transaction, YearRewatch, args).SingleOrDefault();
             var movie = rewatch is null ? null : media.GetValueOrDefault((string)rewatch["item"]!);
@@ -66,32 +69,35 @@ public sealed partial class StatisticsController
             var series = marathon is not null && Guid.TryParse((string?)marathon["seriesId"], out var seriesId)
                 ? libraryManager.GetItemById(seriesId) as Series : null;
 
+            var result = new Dictionary<string, object?>
+            {
+                ["serverId"] = host.SystemId, ["year"] = requested, ["timeZone"] = "UTC", ["rulesVersion"] = 1,
+                ["fromUtcMs"] = start, ["untilUtcMs"] = end, ["coverage"] = coverage, ["facts"] = facts,
+                ["months"] = months, ["genres"] = genres, ["tracearr"] = tracearr,
+                ["rewatch"] = RecapTitle(movie, (long?)rewatch?["viewings"]),
+                ["marathon"] = RecapTitle(series, (long?)marathon?["episodes"])
+            };
+            if (includeHighlights)
+                result["highlights"] = YearHighlights(transaction, viewer, media, period, facts, (long?)tracearr?["sessions"] ?? 0);
             transaction.Execute(DropPlaybackStage + DropYearStage);
             transaction.Commit();
-            return Ok(new
-            {
-                serverId = host.SystemId, year = requested, timeZone = "UTC", rulesVersion = 1,
-                fromUtcMs = start, untilUtcMs = end, coverage, facts, months, genres, tracearr,
-                rewatch = RecapTitle(movie, (long?)rewatch?["viewings"]),
-                marathon = RecapTitle(series, (long?)marathon?["episodes"])
-            });
+            return Ok(result);
+        }, onVisible: item =>
+        {
+            if (item is Movie or Episode) media[item.Id.ToString("N")] = item;
         });
     }
 
-    private Dictionary<string, BaseItem> StageYearMedia(SqliteTransaction transaction)
+    private void StageYearMedia(SqliteTransaction transaction, Dictionary<string, BaseItem> media)
     {
-        var media = new Dictionary<string, BaseItem>(StringComparer.Ordinal);
-        foreach (var row in ReadYearRows(transaction, "SELECT item FROM mf_visible", []))
+        using var insert = transaction.Command("INSERT INTO mf_year_media VALUES($id,$kind)", ("id", ""), ("kind", ""));
+        foreach (var (id, item) in media)
         {
             HttpContext.RequestAborted.ThrowIfCancellationRequested();
-            var id = (string)row["item"]!;
-            var item = libraryManager.GetItemById(Guid.Parse(id));
-            if (item is not (Movie or Episode)) continue;
-            media.Add(id, item);
-            transaction.Execute("INSERT INTO mf_year_media VALUES($id,$kind)", ("id", id),
-                ("kind", item is Movie ? "movie" : "episode"));
+            insert.Parameters["$id"].Value = id;
+            insert.Parameters["$kind"].Value = item is Movie ? "movie" : "episode";
+            insert.ExecuteNonQuery();
         }
-        return media;
     }
 
     private object YearGenres(SqliteTransaction transaction, JUser viewer, Dictionary<string, BaseItem> media)

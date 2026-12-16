@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Jellyfin.Data;
 using Jellyfin.Database.Implementations.Enums;
+using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Session;
 using Microsoft.AspNetCore.Authorization;
@@ -231,15 +232,43 @@ public sealed partial class StatisticsController(PluginDatabase db, ViewerAccess
     {
         var period = includeUndated ? "(started_utc_ms IS NULL OR (started_utc_ms>=$from AND started_utc_ms<$until))"
             : "(started_utc_ms>=$from AND started_utc_ms<$until)";
-        var predicate = period + " AND origin_server=$origin AND ($personal IS NULL OR viewer=$personal)";
-        return Scoped(admin, from, until, "SELECT DISTINCT item FROM mf_import_history WHERE " + predicate,
-            (c, viewer, start, end, _) => Ok(new { rows = Rows(c, """
+        var predicate = period + " AND origin_server=$origin" + (admin ? "" : " AND viewer=$personal");
+        return WithViewer(admin, from, until, (c, viewer, start, end) =>
+        {
+            // Check only candidates near this cursor. Hidden rows may span several full
+            // batches. A short page must still mean the end of the visible history.
+            var roots = access.AvailableRoots(viewer);
+            var rows = new List<Dictionary<string, object?>>(100);
+            var checkedIds = new HashSet<Guid>();
+            var allowed = new HashSet<string>(StringComparer.Ordinal);
+            var cursor = before ?? long.MaxValue;
+            using var transaction = c.BeginTransaction(deferred: true);
+            using var query = transaction.Command("""
                 SELECT h.rowid cursor,h.item itemId,viewer userId,source,started_raw sourceStart,stopped_raw sourceStop,
                        started_utc_ms startedUtcMs,duration_ms reportedDurationMs,client,method
-                FROM mf_import_history h JOIN mf_visible v ON h.item=v.item WHERE
-                """ + predicate + " AND h.rowid<$before ORDER BY h.rowid DESC LIMIT 100",
-                ("personal", admin ? null : viewer.Id.ToString("N")), ("from", start), ("until", end), ("before", before ?? long.MaxValue),
-                ("origin", Path.GetFileName(db.DirectoryPath))) }));
+                FROM mf_import_history h
+                """ + " WHERE " + predicate + " AND h.rowid<$before ORDER BY h.rowid DESC LIMIT 100",
+                ("personal", viewer.Id.ToString("N")), ("from", start), ("until", end), ("before", cursor),
+                ("origin", Path.GetFileName(db.DirectoryPath)));
+            using var abort = HttpContext.RequestAborted.Register(query.Cancel);
+            while (roots.Count > 0 && rows.Count < 100)
+            {
+                HttpContext.RequestAborted.ThrowIfCancellationRequested();
+                query.Parameters["$before"].Value = cursor;
+                var batch = ReadRows(query);
+                var ids = batch.Select(row => Guid.Parse((string)row["itemId"]!)).Where(checkedIds.Add);
+                foreach (var item in access.VisibleItems(viewer, ids, roots)) allowed.Add(item.Id.ToString("N"));
+                foreach (var row in batch)
+                {
+                    if (allowed.Contains((string)row["itemId"]!)) rows.Add(row);
+                    if (rows.Count == 100) break;
+                }
+                if (batch.Count < 100) break;
+                cursor = (long)batch[^1]["cursor"]!;
+            }
+            transaction.Commit();
+            return Ok(new { rows });
+        });
     }
 
     [HttpGet("admin/downloads"), Authorize(Policy = "RequiresElevation")]
@@ -270,8 +299,8 @@ public sealed partial class StatisticsController(PluginDatabase db, ViewerAccess
                 """, ("from", start), ("until", end)) }));
     }
 
-    private IActionResult Scoped(bool admin, long? from, long? until, string candidates,
-        Func<SqliteConnection, JUser, long, long, string, IActionResult> action, bool allParticipants = false)
+    private IActionResult WithViewer(bool admin, long? from, long? until,
+        Func<SqliteConnection, JUser, long, long, IActionResult> action)
     {
         _ = store;
         var viewer = access.Current(User);
@@ -281,9 +310,21 @@ public sealed partial class StatisticsController(PluginDatabase db, ViewerAccess
         if (start < 0 || start >= end) return BadRequest();
         var originalPolicy = JsonSerializer.Serialize(userManager.GetUserDto(viewer).Policy);
         using var c = db.Open();
+        var result = action(c, viewer, start, end);
+        var current = access.Current(User);
+        if (current == null || current.Id != viewer.Id || (admin && !ViewerAccess.IsAdmin(current))) return Forbid();
+        return JsonSerializer.Serialize(userManager.GetUserDto(current).Policy) == originalPolicy ? result : Conflict();
+    }
+
+    private IActionResult Scoped(bool admin, long? from, long? until, string candidates,
+        Func<SqliteConnection, JUser, long, long, string, IActionResult> action, bool allParticipants = false,
+        Action<BaseItem>? onVisible = null) => WithViewer(admin, from, until, (c, viewer, start, end) =>
+    {
         // A temporary table is connection-local. Pooled connections must discard their previous viewer.
         c.Execute("DROP TABLE IF EXISTS temp.mf_visible; CREATE TEMP TABLE mf_visible(item TEXT PRIMARY KEY)");
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        using var insert = c.Command("INSERT OR IGNORE INTO mf_visible VALUES($item)", ("item", ""));
+        var roots = access.AvailableRoots(viewer);
         using var query = c.Command(candidates + " ORDER BY item", ("from", start), ("until", end),
             ("personal", admin || allParticipants ? null : viewer.Id.ToString("N")), ("origin", Path.GetFileName(db.DirectoryPath)));
         using (var items = query.ExecuteReader())
@@ -294,18 +335,17 @@ public sealed partial class StatisticsController(PluginDatabase db, ViewerAccess
                 batch.Clear();
                 while (batch.Count < 128 && items.Read()) batch.Add(Guid.Parse(items.GetString(0)));
                 HttpContext.RequestAborted.ThrowIfCancellationRequested();
-                foreach (var id in access.VisibleIds(viewer, batch).Order())
+                foreach (var item in access.VisibleItems(viewer, batch, roots).DistinctBy(x => x.Id).OrderBy(x => x.Id))
                 {
-                    c.Execute("INSERT OR IGNORE INTO mf_visible VALUES($item)", ("item", id.ToString("N")));
-                    hash.AppendData(id.ToByteArray());
+                    insert.Parameters["$item"].Value = item.Id.ToString("N");
+                    insert.ExecuteNonQuery();
+                    hash.AppendData(item.Id.ToByteArray());
+                    onVisible?.Invoke(item);
                 }
             } while (batch.Count == 128);
         }
-        var result = action(c, viewer, start, end, Convert.ToHexString(hash.GetHashAndReset()));
-        var current = access.Current(User);
-        if (current == null || (admin && !ViewerAccess.IsAdmin(current))) return Forbid();
-        return JsonSerializer.Serialize(userManager.GetUserDto(current).Policy) == originalPolicy ? result : Conflict();
-    }
+        return action(c, viewer, start, end, Convert.ToHexString(hash.GetHashAndReset()));
+    });
 
     internal static List<Dictionary<string, object?>> Rows(SqliteConnection c, string sql, params (string, object?)[] args)
     {

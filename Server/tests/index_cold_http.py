@@ -3,6 +3,7 @@ import argparse
 import base64
 from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import hashlib
 import json
 from pathlib import Path
 import plistlib
@@ -26,6 +27,9 @@ def run(args):
         item = {"Id": f"{i+1:032x}", "Name": title, "Type":"Movie", "Genres":[genre.removeprefix("Main genre: ")],
                 "ProductionYear":int(year), "Overview":plot, "UserData":{"Played":False}}
         rows.append({"item": item, "moods": [], "vector": base64.b64encode(vectors[i*2560:(i+1)*2560]).decode()})
+    # This fixture has one viewer and one immutable generation. The app reuses
+    # its snapshot only after the server confirms the viewer's validation value.
+    validation = hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()
     bodies = Counter()
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *values):
@@ -44,10 +48,14 @@ def run(args):
             elif path == "/plugin/Mediaflow/v1/capabilities": body = {"apiVersion":1,"features":["index"]}
             elif path == "/plugin/Mediaflow/v1/index":
                 full = query.get("vectors") == ["true"]
+                unchanged = query.get("validation") == [validation]
                 body = {"schema":1,"moodSchema":2,"revision":"fixture1","serverId":"fixture-server","userId":"fixture-viewer",
                         "model":"harrier","sha256":expected,"dimensions":640,"normalization":"movie-text-v1/eos-last-causal/l2-f32le",
+                        "validation":validation, "unchanged":unchanged,
                         "rows":rows if full else [dict(r,vector=None) for r in rows]}
-                if not full: path = "/warm/index"
+                if unchanged:
+                    body["rows"] = []
+                    path = "/warm/index"
             else: status = 404
             data = json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode()
             bodies[path.split("/")[1]] += len(data)

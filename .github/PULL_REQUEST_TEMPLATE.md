@@ -1,4 +1,4 @@
-<!-- Thanks for contributing to Sodalite. Keep this short; the test plan is the part that matters most. -->
+<!-- Thanks for contributing to Mediaflow. Keep this short; the test plan is the part that matters most. -->
 
 ## Summary
 
@@ -25,6 +25,6 @@ Closes #
 
 - [ ] Commit messages follow Conventional Commits (`feat(player):`, `fix(...)`, `chore(deps):`) with the `Co-Authored-By` trailer
 - [ ] No em-dashes in code, commits, PRs, or docs
-- [ ] Any playback bug is fixed in AetherEngine, not worked around in Sodalite
+- [ ] Any playback bug is fixed in AetherEngine, not worked around in Mediaflow
 - [ ] User-visible changes have a `Changelog.swift` entry
 - [ ] Builds and runs on an Apple TV destination

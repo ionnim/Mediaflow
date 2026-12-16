@@ -79,6 +79,74 @@ def run(call, admin, viewer, movies):
     assert call("GET", prefix + "?limit=1", viewer)["rows"][0]["moodSource"] == "metadata-en-ru-es-v1"
 
 
+def incremental(root, call, admin, viewer):
+    """Only alter the disposable Jellyfin library, never call a plugin rebuild endpoint."""
+    route = "/Mediaflow/v1/index"
+    enabled = bool(os.getenv("MEDIAFLOW_HARRIER_WORKER"))
+    assert ("indexQuery" in call("GET", "/Mediaflow/v1/capabilities", viewer)["features"]) == enabled
+    status = call("GET", route + "/status", admin)
+    assert status["worker"] in (("ready", "encoding") if enabled else ("missingWorker",))
+    request = {"text": "весёлый боевик о двух друзьях"}
+    call("POST", route + "/query", None, request, expected=401)
+    for bad in ("", "a" * 513, "one\ntwo"):
+        call("POST", route + "/query", viewer, {"text": bad}, expected=400)
+    reply = call("POST", route + "/query", viewer, request, expected=200 if enabled else 503)
+    before = call("GET", route, viewer)
+    if enabled:
+        assert reply["sha256"] == before["sha256"]
+        values = struct.unpack("<640f", base64.b64decode(reply["vector"], validate=True))
+        assert math.isclose(sum(v*v for v in values), 1.0, abs_tol=.005)
+    old = {row["item"]["Id"]: row.get("vector") for row in before["rows"]}
+    folder = root / "movies" / "New Fixture (2026)"
+    folder.mkdir()
+    video = folder / "New Fixture (2026).mp4"
+    info = video.with_suffix(".nfo")
+    os.link(root / "pattern.mp4", video)
+    info.write_text("<movie><title>New Fixture</title><plot>Погоня за сокровищами.</plot>"
+                    '<genre>Adventure</genre><uniqueid type="Tmdb" default="true">97001</uniqueid></movie>', encoding="utf-8")
+    for adding in (True, False):
+        if not adding:
+            video.unlink()
+            info.unlink()
+        start = time.monotonic()
+        call("POST", "/Library/Refresh", admin, expected=204)
+        while time.monotonic() - start < 90:
+            page = call("GET", route, viewer)
+            rows = {r["item"]["Id"]: r for r in page["rows"]}
+            added = rows.keys() - old.keys()
+            if adding and len(added) == 1:
+                row = rows[next(iter(added))]
+                if row["item"].get("ProviderIds", {}).get("Tmdb") == "97001" and (not enabled or row.get("vector")):
+                    assert page["revision"] != before["revision"]
+                    break
+            elif not adding and old.keys() == rows.keys():
+                break
+            time.sleep(.1)
+        else:
+            raise AssertionError("Library change not reflected in viewer index")
+        assert all(rows[key].get("vector") == vector for key, vector in old.items())
+        print(f"Library refresh to visible {'addition' if adding else 'removal'} (Harrier={enabled}): "
+              f"{time.monotonic()-start:.2f}s, {len(old)} previous vectors unchanged.", flush=True)
+        if adding and enabled:
+            target = next(iter(added))
+            previous = rows[target]["vector"]
+            movie = call("GET", f"/Items/{target}", admin)
+            movie["Overview"] = "Два пилота спасают пассажиров самолёта в горах."
+            start = time.monotonic()
+            call("POST", f"/Items/{target}", admin, movie, 204)
+            while time.monotonic() - start < 60:
+                updated = {r["item"]["Id"]: r for r in call("GET", route, viewer)["rows"]}
+                entry = updated[target]
+                if entry["item"].get("Overview") == movie["Overview"] and entry.get("vector"):
+                    assert entry["vector"] != previous
+                    assert all(updated[key].get("vector") == vector for key, vector in old.items())
+                    print(f"Edited overview to updated vector: {time.monotonic()-start:.2f}s.", flush=True)
+                    break
+                time.sleep(.1)
+            else:
+                raise AssertionError("The edited film was not reindexed")
+
+
 def interrupt_fixture(data, movies):
     """Simulate the worker losing its process between committed batches in this stopped test server."""
     import sqlite3

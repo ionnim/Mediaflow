@@ -1,0 +1,228 @@
+import Foundation
+import Testing
+@testable import Mediaflow
+
+@MainActor
+struct SharedTitleLinkTests {
+    private let host = "share.mediaflow.test"
+    private let origin = "22222222222222222222222222222222"
+    private let otherServer = "33333333333333333333333333333333"
+    private let itemID = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    private let differentID = "dddddddddddddddddddddddddddddddd"
+
+    @Test(arguments: [ItemType.movie, .series])
+    func roundTrip(type: ItemType) throws {
+        let item = try item(id: itemID, type: type, providers: ["Tmdb": "42", "Imdb": "TT0000400", "Tvdb": "56"])
+        let link = try #require(SharedTitleLink(item: item, serverID: origin))
+        let url = try #require(link.url(host: host))
+        #expect(url.scheme == "https")
+        #expect(url.host == host)
+        #expect(url.path == (type == .movie ? "/share/v1/movie" : "/share/v1/series"))
+        #expect(SharedTitleLink.parse(url, host: host) == link)
+        #expect(SharedTitleLink.parse(url, host: nil) == nil)
+        #expect(SharedTitleLink.parse(url, host: "different.example") == nil)
+        #expect(!url.absoluteString.contains(origin))
+        #expect(!url.absoluteString.contains("Private"))
+    }
+
+    @Test(arguments: [ItemType.movie, .series])
+    func sharesViaAppSchemeWithoutAnHTTPSHost(type: ItemType) throws {
+        let item = try item(id: itemID, type: type, providers: ["Tmdb": "42"])
+        let link = try #require(SharedTitleLink(item: item, serverID: origin))
+        let url = try #require(link.url(host: nil))
+        #expect(url.scheme == AppBrand.urlScheme)
+        #expect(url.host == "share")
+        #expect(url.path == (type == .movie ? "/v1/movie" : "/v1/series"))
+        #expect(link.url(host: "https://invalid.example") == url)
+        #expect(SharedTitleLink.parse(url, host: nil) == link)
+        #expect(SharedTitleLink.parse(url, host: host) == link)
+        #expect(DeepLinkRequest.Destination.parse(url) == .sharedTitle(link))
+        #expect(DeepLinkRoute.parse(url) == nil)
+    }
+
+    @Test(arguments: [
+        "http://share.mediaflow.test/share/v1/movie?tmdb=42",
+        "https://share.mediaflow.test:443/share/v1/movie?tmdb=42",
+        "https://someone@share.mediaflow.test/share/v1/movie?tmdb=42",
+        "https://share.mediaflow.test.evil.test/share/v1/movie?tmdb=42",
+        "https://share.mediaflow.test/share/v1/movie?tmdb=42#fragment",
+        "https://share.mediaflow.test/share/v1/episode?tmdb=42",
+        "https://share.mediaflow.test/share/v1/movie/extra?tmdb=42",
+        "https://share.mediaflow.test/share/v1/%6dovie?tmdb=42",
+        "https://share.mediaflow.test/share/v1/movie",
+        "https://share.mediaflow.test/share/v1/movie?tmdb=42&tmdb=43",
+        "https://share.mediaflow.test/share/v1/movie?tmdb=42&autoplay=true",
+        "https://share.mediaflow.test/share/v1/movie?tmdb=0",
+        "https://share.mediaflow.test/share/v1/movie?tmdb=9223372036854775808",
+        "https://share.mediaflow.test/share/v1/movie?tmdb=%34%32",
+        "https://share.mediaflow.test/share/v1/movie?imdb=nm1234567",
+        "https://share.mediaflow.test/share/v1/series?item=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "https://share.mediaflow.test/share/v1/movie?scope=bad&tmdb=42",
+        "sodalite://share/v1/movie?tmdb=42",
+        "mediaflow://unrelated/v1/movie?tmdb=42",
+        "mediaflow://share:443/v1/movie?tmdb=42",
+        "mediaflow://someone@share/v1/movie?tmdb=42",
+        "mediaflow://share/v1/movie?tmdb=42#fragment",
+        "mediaflow://share/share/v1/movie?tmdb=42",
+        "mediaflow://share/v1/%6dovie?tmdb=42",
+        "mediaflow://share/v1/series?tmdb=0",
+        "mediaflow://share/v1/movie?tmdb=42&autoplay=true",
+        "mediaflow://share/v1/series?item=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    ])
+    func rejectsNoncanonicalURLs(raw: String) throws {
+        #expect(SharedTitleLink.parse(try #require(URL(string: raw)), host: host) == nil)
+    }
+
+    @Test
+    func exactMovieWithoutProviderIDsOnlyUsesItsOwnServer() async throws {
+        var movie = try item(id: itemID, type: .movie)
+        #expect(SharedTitleLink(item: movie, serverID: nil) == nil)
+        movie.serverID = origin
+        let link = try #require(SharedTitleLink(item: movie, serverID: otherServer))
+        let url = try #require(link.url(host: nil))
+        #expect(SharedTitleLink.parse(url, host: nil) == link)
+
+        let similarlyNamed = Catalog(items: [movie])
+        let ownCatalog = Catalog(items: [movie])
+        let result = try await SharedTitleResolver.resolve(link, sources: [
+            source(otherServer, similarlyNamed), source(origin, ownCatalog),
+        ])
+        #expect(result?.item.id == itemID)
+        #expect(result?.item.serverID == origin)
+        #expect(similarlyNamed.queries.isEmpty)
+        #expect(ownCatalog.queries.map(\.ids) == [[itemID]])
+        #expect(try await SharedTitleResolver.resolve(link, sources: [source(otherServer, similarlyNamed)]) == nil)
+    }
+
+    @Test
+    func alternateGUIDRequiresVerifiedProviderAndType() async throws {
+        let sender = try item(id: itemID, type: .series, providers: ["Tmdb": "42", "Imdb": "tt0000042"])
+        let link = try #require(SharedTitleLink(item: sender, serverID: origin))
+        let sameIDMovie = try item(id: itemID, type: .movie, providers: ["Tmdb": "42"])
+        let conflicting = try item(id: "12345678123456781234567812345678", type: .series,
+                                   providers: ["Tmdb": "42", "Imdb": "tt0000099"])
+        let series = try item(id: differentID, type: .series, providers: ["tmdb": "42"], name: "Translated")
+        let catalog = Catalog(items: [sameIDMovie, conflicting, series])
+        let result = try await SharedTitleResolver.resolve(link, sources: [source(otherServer, catalog)])
+        #expect(result?.item.id == differentID)
+        #expect(result?.item.serverID == otherServer)
+        #expect(catalog.queries.map(\.ids) == [nil, [differentID]])
+        #expect(catalog.queries.allSatisfy { $0.bypassesResponseCache && $0.includeItemTypes == [.series] })
+    }
+
+    @Test
+    func sharedMovieDoesNotChooseAnEditionOnAnotherServer() async throws {
+        let movie = try item(id: itemID, type: .movie, providers: ["Imdb": "tt0000042"])
+        let edition = try item(id: differentID, type: .movie, providers: ["Imdb": "tt0000042"])
+        let link = try #require(SharedTitleLink(item: movie, serverID: origin))
+        let other = source(otherServer, Catalog(items: [movie, edition]))
+        #expect(try await SharedTitleResolver.resolve(link, sources: [other]) == nil)
+        let exact = try await SharedTitleResolver.resolve(link, sources: [other, source(origin, Catalog(items: [movie, edition]))])
+        #expect(exact?.item.id == itemID)
+        #expect(exact?.item.serverID == origin)
+    }
+
+    @Test
+    func conflictingExactEntryDoesNotOpenAnotherTitle() async throws {
+        let sender = try item(id: itemID, type: .movie, providers: ["Tmdb": "42"])
+        let link = try #require(SharedTitleLink(item: sender, serverID: origin))
+        let original = try item(id: itemID, type: .movie, providers: ["Tmdb": "43"])
+        let another = try item(id: differentID, type: .movie, providers: ["Tmdb": "42"])
+        let catalog = Catalog(items: [original, another])
+        #expect(try await SharedTitleResolver.resolve(link, sources: [source(origin, catalog)]) == nil)
+        #expect(catalog.queries.map(\.ids) == [[itemID]])
+    }
+
+    @Test
+    func absentAndForbiddenBothLeaveTheTitleUnavailable() async throws {
+        let link = try #require(SharedTitleLink(kind: .movie, providers: .init(tmdb: 42, imdb: nil, tvdb: nil)))
+        let similar = try item(id: differentID, type: .movie, providers: ["Tmdb": "43"])
+        let absent = Catalog(items: [similar])
+        let denied = Catalog(items: [], error: .httpError(statusCode: 403, data: nil))
+        #expect(try await SharedTitleResolver.resolve(link, sources: [source(origin, absent)]) == nil)
+        #expect(try await SharedTitleResolver.resolve(link, sources: [source(origin, denied)]) == nil)
+        #expect(absent.queries.count == 1)
+    }
+
+    @Test
+    func inFlightQueryCannotReturnAfterProfileChanges() async throws {
+        let movie = try item(id: itemID, type: .movie, providers: ["Tmdb": "42"])
+        let link = try #require(SharedTitleLink(item: movie, serverID: origin))
+        let catalog = Catalog(items: [movie])
+        var current = true
+        catalog.onRead = { current = false }
+        let source = source(origin, catalog, isCurrent: { current })
+        await #expect(throws: CancellationError.self) {
+            try await SharedTitleResolver.resolve(link, sources: [source])
+        }
+    }
+
+    @Test
+    func pendingLinkSurvivesSignInAndCanBeReplacedOrCancelled() throws {
+        let link = try #require(SharedTitleLink(kind: .series, providers: .init(tmdb: 42, imdb: nil, tvdb: nil)))
+        let state = AppState()
+        #expect(state.openDeepLink(.sharedTitle(link)))
+        let queued = try #require(state.pendingSharedTitle)
+        #expect(queued.profile == nil)
+        #expect(!state.isResolvingDeepLink)
+
+        let server = JellyfinServer(id: origin, name: "Library", internalURL: nil,
+                                    externalURL: URL(string: "https://library.test"))
+        let user = JellyfinUser(id: "viewer", name: "Viewer", serverID: origin,
+                               hasPassword: nil, primaryImageTag: nil, policy: nil)
+        state.setAuthenticated(server: server, user: user)
+        #expect(state.pendingSharedTitle?.id == queued.id)
+        #expect(state.pendingSharedTitle?.profile?.userID == "viewer")
+        #expect(!state.openDeepLink(.sharedTitle(link)))
+        state.completeDeepLink(queued.id)
+        #expect(state.openDeepLink(.sharedTitle(link)))
+        #expect(state.pendingSharedTitle?.id != queued.id)
+        state.completeDeepLink(queued.id)
+        #expect(state.pendingSharedTitle != nil)
+        let differentUser = JellyfinUser(id: "second-viewer", name: "Viewer", serverID: origin,
+                                        hasPassword: nil, primaryImageTag: nil, policy: nil)
+        state.setAuthenticated(server: server, user: differentUser)
+        #expect(state.pendingSharedTitle == nil)
+    }
+
+    private func item(id: String, type: ItemType, providers: [String: String] = [:],
+                      name: String = "Private title") throws -> JellyfinItem {
+        let data = try JSONSerialization.data(withJSONObject: [
+            "Id": id, "Name": name, "Type": type.rawValue, "ProviderIds": providers,
+        ])
+        return try JSONDecoder().decode(JellyfinItem.self, from: data)
+    }
+
+    private func source(_ server: String, _ catalog: Catalog,
+                        isCurrent: @escaping () -> Bool = { true }) -> SharedTitleResolver.Source {
+        .init(profile: ProfileRef(serverID: server, userID: "viewer"), items: catalog, isCurrent: isCurrent)
+    }
+
+    @MainActor
+    private final class Catalog: MovieCatalogQuerying {
+        let items: [JellyfinItem]
+        let error: APIError?
+        private(set) var queries: [ItemQuery] = []
+        var onRead: (() -> Void)?
+
+        init(items: [JellyfinItem], error: APIError? = nil) {
+            self.items = items
+            self.error = error
+        }
+
+        func getCollectionItems(userID: String, query: ItemQuery) async throws -> JellyfinItemsResponse {
+            #expect(userID == "viewer")
+            queries.append(query)
+            onRead?()
+            if let error { throw error }
+            let result = query.ids.map { ids in items.filter { ids.contains($0.id) } } ?? items
+            return .init(items: result, totalRecordCount: result.count)
+        }
+
+        func findByProviderIDs(userID: String, tmdbID: Int?, tvdbID: Int?, imdbID: String?,
+                               includeItemTypes: [ItemType], searchTerm: String?) async throws -> JellyfinItem? {
+            Issue.record("Sharing should check all possible matches before choosing an entry")
+            return nil
+        }
+    }
+}

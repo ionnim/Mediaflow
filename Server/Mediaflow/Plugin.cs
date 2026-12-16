@@ -18,15 +18,31 @@ public sealed class Configuration : BasePluginConfiguration
     public bool EnableModelMirror { get; set; }
     public bool EnableEnhancedReviewSync { get; set; }
     public long ModelQuotaBytes { get; set; } = 3_000_000_000;
+    public string? SeerrUrl { get; set; }
 }
 
-public sealed class MediaflowPlugin : BasePlugin<Configuration>
+public sealed class MediaflowPlugin : BasePlugin<Configuration>, IHasWebPages
 {
     public static MediaflowPlugin Instance { get; private set; } = null!;
     public override string Name => "Mediaflow";
     public override Guid Id => Guid.Parse("61d43891-8aa9-4225-ba91-a091eace7262");
 
     public MediaflowPlugin(IApplicationPaths paths, IXmlSerializer xml) : base(paths, xml) => Instance = this;
+
+    public IEnumerable<PluginPageInfo> GetPages() =>
+        [new() { Name = Name, EmbeddedResourcePath = "Mediaflow.Plugin.Seerr.Configuration.html" }];
+
+    public override void UpdateConfiguration(BasePluginConfiguration configuration)
+    {
+        if (configuration is Configuration updated)
+        {
+            if (!Seerr.SeerrAddress.TryNormalize(updated.SeerrUrl, out var address))
+                throw new ArgumentException("Enter a valid HTTPS base URL for Seerr.");
+            updated.SeerrUrl = address;
+        }
+
+        base.UpdateConfiguration(configuration);
+    }
 }
 
 public sealed class Registration : IPluginServiceRegistrator
@@ -36,6 +52,7 @@ public sealed class Registration : IPluginServiceRegistrator
         services.AddSingleton<PluginDatabase>();
         services.AddSingleton<ViewerAccess>();
         services.AddSingleton<Imports.KinopoiskImport>();
+        services.AddSingleton<Imports.KinopoiskUndo>();
         services.AddSingleton<Imports.ImportItemLocks>();
         services.Configure<MvcOptions>(options => options.Filters.AddService<Imports.ImportItemLocks>());
         services.AddSingleton<Models.ModelMirror>();
@@ -66,15 +83,16 @@ internal sealed class MediaflowResults : IResultFilter
 }
 
 [ApiController, Authorize, Route("Mediaflow/v1/capabilities")]
-public sealed class CapabilitiesController(ViewerAccess access, IServerApplicationHost host) : ControllerBase
+public sealed class CapabilitiesController(ViewerAccess access, IServerApplicationHost host, Index.HarrierTask harrier) : ControllerBase
 {
     [HttpGet]
     public IActionResult Get()
     {
         var user = access.Current(User);
         if (user is null) return Forbid();
-        List<string> features = ["statistics", "reviews", "index", "moods", "kinopoiskImport"];
+        List<string> features = ["statistics", "reviews", "reviewSpoilers", "index", "moods", "kinopoiskImport", "kinopoiskPreview", "kinopoiskCatalogMatch"];
         if (ViewerAccess.IsAdmin(user)) features.Add("invitations");
+        if (harrier.State is "ready" or "encoding") features.Add("indexQuery");
         if (MediaflowPlugin.Instance.Configuration.EnableModelMirror) features.Add("models");
         return Ok(new { apiVersion = 1, serverId = host.SystemId, features });
     }

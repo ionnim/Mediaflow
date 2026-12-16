@@ -14,6 +14,10 @@ configs:
   Debug: debug
   Testing: debug
   Release: release
+configFiles:
+  Debug: SupportingFiles/Mediaflow-Sharing.xcconfig
+  Testing: SupportingFiles/Mediaflow-Sharing.xcconfig
+  Release: SupportingFiles/Mediaflow-Sharing.xcconfig
 settings:
   base:
     MARKETING_VERSION: "1.1.1"
@@ -23,7 +27,8 @@ settings:
     # default (NO) applies and Xcode keeps offering to "fix" it in the UI, which would only
     # write into the generated project and be lost on the next generate.
     DEAD_CODE_STRIPPING: YES
-    DEVELOPMENT_TEAM: 4NY63S72W9
+    DEVELOPMENT_TEAM: &defaultTeam 4NY63S72W9
+    MEDIAFLOW_IOS_DEVELOPMENT_TEAM: *defaultTeam
     CODE_SIGN_STYLE: Automatic
     CODE_SIGN_IDENTITY: "Apple Development"
     SWIFT_APPROACHABLE_CONCURRENCY: YES
@@ -48,7 +53,7 @@ settingGroups:
     GENERATE_INFOPLIST_FILE: YES
     INFOPLIST_KEY_CFBundleDisplayName: Mediaflow
     INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.entertainment
-    PRODUCT_BUNDLE_IDENTIFIER: de.superuser404.Sodalite
+    PRODUCT_BUNDLE_IDENTIFIER: $(MEDIAFLOW_SIGNED_BUNDLE_ID)
     PRODUCT_NAME: Mediaflow
     CODE_SIGN_ENTITLEMENTS: SupportingFiles/Mediaflow.entitlements
     ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
@@ -81,8 +86,7 @@ targets:
         basedOnDependencyAnalysis: false
         showEnvVars: false
     sources:
-      - path: Sodalite
-        name: Mediaflow
+      - path: Mediaflow
         excludes:
           - "Platforms/iOS/**"
           - "Platforms/macOS/**"
@@ -90,7 +94,7 @@ targets:
       # Pure helpers the extension shares with the app (and, via @testable, with MediaflowTests).
       # Compiled here rather than added to the test target: a second JellyfinItem in the test
       # module would make every unqualified use ambiguous.
-      - path: SodaliteTopShelf/Shared
+      - path: MediaflowTopShelf/Shared
     settings:
       groups:
         - app
@@ -125,6 +129,7 @@ targets:
           ENABLE_XOJIT_PREVIEWS: NO
           ENABLE_DEBUG_DYLIB: NO
     dependencies:
+      - sdk: ShazamKit.framework
       - package: AetherEngine
       - package: SwiftAssRenderer
       - target: MediaflowTopShelf
@@ -136,15 +141,15 @@ targets:
     configFiles:
       Debug: SupportingFiles/Mediaflow-iOS-Debug.xcconfig
       Testing: SupportingFiles/Mediaflow-iOS-Debug.xcconfig
+      Release: SupportingFiles/Mediaflow-iOS-Release.xcconfig
     postBuildScripts:
       - *checkAppBundle
     sources:
-      - path: Sodalite
-        name: Mediaflow
+      - path: Mediaflow
         excludes:
           - "Platforms/tvOS/**"
           - "Platforms/macOS/**"
-      - path: SodaliteTopShelf/Shared
+      - path: MediaflowTopShelf/Shared
     settings:
       groups:
         - app
@@ -155,10 +160,13 @@ targets:
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
         INFOPLIST_KEY_UIUserInterfaceStyle: Automatic
+        INFOPLIST_KEY_NSSupportsLiveActivities: YES
+        INFOPLIST_KEY_NSCalendarsWriteOnlyAccessUsageDescription: Mediaflow adds the release dates you select to your calendar.
+        CODE_SIGN_ENTITLEMENTS: "$(MEDIAFLOW_IOS_RELEASE_ENTITLEMENTS)"
       configs:
         Debug:
           <<: &localIOSSigning
-            CODE_SIGN_ENTITLEMENTS: ""
+            CODE_SIGN_ENTITLEMENTS: "$(MEDIAFLOW_IOS_LOCAL_ENTITLEMENTS)"
             CODE_SIGN_IDENTITY: Apple Development
             DEVELOPMENT_TEAM: "$(MEDIAFLOW_IOS_DEVELOPMENT_TEAM)"
             PRODUCT_BUNDLE_IDENTIFIER: com.ionnim.mediaflow
@@ -179,9 +187,38 @@ targets:
           ENABLE_XOJIT_PREVIEWS: NO
           ENABLE_DEBUG_DYLIB: NO
     dependencies:
+      - sdk: ShazamKit.framework
       - package: AetherEngine
       - package: SwiftAssRenderer
       - package: MediaflowAI
+      - target: MediaflowDownloadActivity
+        embed: true
+        codeSign: true
+  MediaflowDownloadActivity:
+    type: app-extension
+    platform: iOS
+    configFiles:
+      Debug: SupportingFiles/Mediaflow-iOS-Debug.xcconfig
+      Testing: SupportingFiles/Mediaflow-iOS-Debug.xcconfig
+      Release: SupportingFiles/Mediaflow-iOS-Release.xcconfig
+    sources:
+      - path: MediaflowDownloadActivity
+      - path: Mediaflow/Platforms/iOS/DownloadActivityAttributes.swift
+    settings:
+      base:
+        TARGETED_DEVICE_FAMILY: "1,2"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+        ENABLE_DEBUG_DYLIB: NO
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_FILE: SupportingFiles/MediaflowDownloadActivity-Info.plist
+        INFOPLIST_KEY_CFBundleDisplayName: Mediaflow
+        PRODUCT_BUNDLE_IDENTIFIER: "$(MEDIAFLOW_SIGNED_BUNDLE_ID).DownloadActivity"
+      configs:
+        Debug: &downloadActivityLocalSigning
+          DEVELOPMENT_TEAM: "$(MEDIAFLOW_IOS_DEVELOPMENT_TEAM)"
+          PRODUCT_BUNDLE_IDENTIFIER: com.ionnim.mediaflow.DownloadActivity
+        Testing: *downloadActivityLocalSigning
   Mediaflow-macOS:
     type: application
     platform: macOS
@@ -189,19 +226,19 @@ targets:
     postBuildScripts:
       - *checkAppBundle
     sources:
-      - path: Sodalite
-        name: Mediaflow
+      - path: Mediaflow
         excludes:
           - "Platforms/iOS/**"
           - "Platforms/tvOS/**"
           - "Branding/**"
-      - path: SodaliteTopShelf/Shared
+      - path: MediaflowTopShelf/Shared
     settings:
       groups:
         - app
       base:
         INFOPLIST_FILE: SupportingFiles/Info-macOS.plist
-        CODE_SIGN_ENTITLEMENTS: SupportingFiles/Mediaflow-macOS.entitlements
+        INFOPLIST_KEY_NSCalendarsWriteOnlyAccessUsageDescription: Mediaflow adds the release dates you select to your calendar.
+        CODE_SIGN_ENTITLEMENTS: "$(MEDIAFLOW_MACOS_SIGNED_ENTITLEMENTS)"
         ASSETCATALOG_COMPILER_APPICON_NAME: MediaflowAppIcon
         ENABLE_HARDENED_RUNTIME: YES
         COMBINE_HIDPI_IMAGES: YES
@@ -211,10 +248,10 @@ targets:
       configs:
         Debug:
           # Sign to Run Locally keeps the Mac development build independent of the upstream team.
-          CODE_SIGN_ENTITLEMENTS: SupportingFiles/Mediaflow-macOS-Debug.entitlements
-          CODE_SIGN_IDENTITY: "-"
-          CODE_SIGN_STYLE: Manual
-          DEVELOPMENT_TEAM: ""
+          CODE_SIGN_ENTITLEMENTS: "$(MEDIAFLOW_MACOS_LOCAL_ENTITLEMENTS)"
+          CODE_SIGN_IDENTITY: "$(MEDIAFLOW_MACOS_LOCAL_SIGN_IDENTITY)"
+          CODE_SIGN_STYLE: "$(MEDIAFLOW_MACOS_LOCAL_SIGN_STYLE)"
+          DEVELOPMENT_TEAM: "$(MEDIAFLOW_MACOS_LOCAL_TEAM)"
           ENABLE_PREVIEWS: YES
           PRODUCT_BUNDLE_IDENTIFIER: com.ionnim.mediaflow
           REGISTER_APP_GROUPS: NO
@@ -223,6 +260,7 @@ targets:
           ENABLE_XOJIT_PREVIEWS: NO
           ENABLE_DEBUG_DYLIB: NO
     dependencies:
+      - sdk: ShazamKit.framework
       - package: AetherEngine
       - package: SwiftAssRenderer
   MediaflowTopShelf:
@@ -232,15 +270,14 @@ targets:
       Debug: SupportingFiles/Mediaflow-tvOS-Debug.xcconfig
       Testing: SupportingFiles/Mediaflow-tvOS-Debug.xcconfig
     sources:
-      - path: SodaliteTopShelf
-        name: MediaflowTopShelf
-      - path: Sodalite/App/AppBrand.swift
+      - path: MediaflowTopShelf
+      - path: Mediaflow/App/AppBrand.swift
     settings:
       base:
         INFOPLIST_FILE: SupportingFiles/MediaflowTopShelf-Info.plist
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_OUTPUT_FORMAT: binary
-        PRODUCT_BUNDLE_IDENTIFIER: de.superuser404.Sodalite.TopShelf
+        PRODUCT_BUNDLE_IDENTIFIER: $(MEDIAFLOW_SIGNED_BUNDLE_ID).TopShelf
         PRODUCT_NAME: MediaflowTopShelf
         CODE_SIGN_ENTITLEMENTS: SupportingFiles/MediaflowTopShelf.entitlements
         SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
@@ -261,8 +298,7 @@ targets:
       Debug: SupportingFiles/Mediaflow-tvOS-Debug.xcconfig
       Testing: SupportingFiles/Mediaflow-tvOS-Debug.xcconfig
     sources:
-      - path: SodaliteTests
-        name: MediaflowTests
+      - path: MediaflowTests
     settings:
       base:
         PRODUCT_NAME: MediaflowTests
@@ -280,17 +316,31 @@ targets:
     type: bundle.unit-test
     platform: iOS
     sources:
-      - path: SodaliteMobileTests
-        name: MediaflowMobileTests
-      - path: SodaliteTests/FirstRunOnboardingTests.swift
-      - path: SodaliteTests/MobilePlayerPresentationStateTests.swift
-      - path: SodaliteTests/PlayerTouchInputTests.swift
-      - path: SodaliteTests/LibraryChannelTests.swift
-      - path: SodaliteTests/StatisticsTests.swift
-      - path: SodaliteTests/WatchStatsCancelRecoveryTests.swift
-      - path: SodaliteTests/MyRequestsDiffTests.swift
-      - path: SodaliteTests/MyRequestsWatcherTests.swift
-      - path: SodaliteTests/DownloadManagerTests.swift
+      - path: MediaflowMobileTests
+      - path: MediaflowTests/PerformanceDiagnosticsTests.swift
+      - path: MediaflowTests/FirstRunOnboardingTests.swift
+      - path: MediaflowTests/DeepLinkRouteTests.swift
+      - path: MediaflowTests/SharedTitleLinkTests.swift
+      - path: MediaflowTests/MobilePlayerPresentationStateTests.swift
+      - path: MediaflowTests/PlayerTouchInputTests.swift
+      - path: MediaflowTests/LibraryChannelTests.swift
+      - path: MediaflowTests/StatisticsTests.swift
+      - path: MediaflowTests/ServerAdministrationTests.swift
+      - path: MediaflowTests/WatchStatsCancelRecoveryTests.swift
+      - path: MediaflowTests/MyRequestsDiffTests.swift
+      - path: MediaflowTests/MyRequestsWatcherTests.swift
+      - path: MediaflowTests/DownloadManagerTests.swift
+      - path: MediaflowTests/DownloadProgressSyncTests.swift
+      - path: MediaflowTests/AppTabDownloadsTests.swift
+      - path: MediaflowTests/CatalogAdminQueueTests.swift
+      - path: MediaflowTests/CombinedSearchTests.swift
+      - path: MediaflowTests/GenreTilePickTests.swift
+      - path: MediaflowTests/HomeHeroKeepsPageTests.swift
+      - path: MediaflowTests/HomeContinueWatchingConcurrencyTests.swift
+      - path: MediaflowTests/DevicePreferencesSplitTests.swift
+      - path: MediaflowTests/ReleaseCalendarTests.swift
+      - path: MediaflowTests/SeerrSearchResultsTests.swift
+      - path: MediaflowTests/WatchlistTests.swift
     settings:
       base:
         PRODUCT_NAME: MediaflowMobileTests
@@ -299,6 +349,8 @@ targets:
         TEST_HOST: $(BUILT_PRODUCTS_DIR)/Mediaflow.app/Mediaflow
         BUNDLE_LOADER: $(TEST_HOST)
     dependencies:
+      # The test host exports MediaflowAI. Linking its static library again creates
+      # duplicate Swift classes and two copies of the inference singletons.
       - target: Mediaflow-iOS
 schemes:
   Mediaflow-tvOS:

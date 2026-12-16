@@ -4,7 +4,9 @@ CREATE TABLE IF NOT EXISTS mf_reviews (
     content TEXT NOT NULL, rating REAL CHECK (rating BETWEEN 0.5 AND 5),
     created_at TEXT NOT NULL, updated_at TEXT NOT NULL, updated_ms INTEGER NOT NULL,
     revision TEXT NOT NULL, shared INTEGER NOT NULL, in_feed INTEGER NOT NULL,
-    source TEXT NOT NULL, UNIQUE(item_id, author_id)
+    source TEXT NOT NULL,
+    is_spoiler INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(item_id, author_id)
 );
 CREATE INDEX IF NOT EXISTS mf_reviews_title ON mf_reviews(item_id,updated_ms DESC,ordinal DESC);
 CREATE INDEX IF NOT EXISTS mf_reviews_recent ON mf_reviews(updated_ms DESC, ordinal DESC);

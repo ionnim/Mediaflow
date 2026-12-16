@@ -8,6 +8,8 @@ param(
     [string]$TracearrContainer = 'tracearr-db',
     [string]$JellyfinUrl,
     [switch]$PluginOnly,
+    [switch]$EnableServerIndex,
+    [string]$HarrierModel,
     [switch]$EnableModelMirror,
     [long]$ModelQuotaBytes
 )
@@ -15,6 +17,8 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
+if ($EnableServerIndex -and -not $PSBoundParameters.ContainsKey('PluginOnly') -and
+    -not ($TracearrBackup -or $TracearrCsv -or $TracearrImage)) { $PluginOnly = $true }
 if ($TracearrBackup -and $TracearrCsv) { throw 'Choose the Tracearr backup or the exported CSV.' }
 if ($PluginOnly -and ($TracearrBackup -or $TracearrCsv -or $TracearrImage)) {
     throw 'The plugin-only update does not take a Tracearr source.'
@@ -46,8 +50,10 @@ $plugins = Join-Path $Data 'plugins'
 $configDir = Join-Path $plugins 'configurations'
 $enhancedSettings = Join-Path $configDir 'Jellyfin.Plugin.JellyfinEnhanced.xml'
 $enhancedReviews = Join-Path $configDir 'Jellyfin.Plugin.JellyfinEnhanced\reviews.json'
-if (-not (Test-Path -LiteralPath $enhancedSettings -PathType Leaf) -or
-    -not (Test-Path -LiteralPath $enhancedReviews -PathType Leaf)) {
+if ($HarrierModel -and -not $EnableServerIndex) { throw 'Use -HarrierModel with -EnableServerIndex.' }
+$indexUpdate = $PluginOnly -and $EnableServerIndex
+if (-not $indexUpdate -and (-not (Test-Path -LiteralPath $enhancedSettings -PathType Leaf) -or
+    -not (Test-Path -LiteralPath $enhancedReviews -PathType Leaf))) {
     throw 'Jellyfin Enhanced reviews.json and its configuration were not found in this data directory.'
 }
 
@@ -105,7 +111,8 @@ function Set-MediaflowConfiguration([string]$Config, [string]$NewFile) {
         $document.LoadXml('<Configuration/>')
     }
     if ($document.DocumentElement.Name -ne 'Configuration') { throw 'Unexpected Mediaflow XML configuration.' }
-    $values = @{ EnableEnhancedReviewSync = 'true' }
+    $values = @{}
+    if (-not $indexUpdate) { $values.EnableEnhancedReviewSync = 'true' }
     if ($EnableModelMirror) { $values.EnableModelMirror = 'true' }
     if ($ModelQuotaBytes -gt 0) { $values.ModelQuotaBytes = $ModelQuotaBytes.ToString([Globalization.CultureInfo]::InvariantCulture) }
     foreach ($entry in $values.GetEnumerator()) {
@@ -146,6 +153,27 @@ try {
         return $true
     })
     if ($oldPackages.Count -eq 0) { throw 'No existing Mediaflow installation was found.' }
+    if ($EnableServerIndex) {
+        if (-not [Environment]::Is64BitProcess -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {
+            throw 'Harrier requires Windows x64 and 64-bit PowerShell.'
+        }
+        foreach ($name in @('MEDIAFLOW_HARRIER_WORKER','MEDIAFLOW_HARRIER_MODEL')) {
+            if ([Environment]::GetEnvironmentVariable($name, 'Machine')) {
+                throw "Existing custom $name overrides automatic setup. Check the service settings first."
+            }
+        }
+        if (-not (Test-Path -LiteralPath (Join-Path $Data "data\mediaflow\$serverId\mediaflow.db") -PathType Leaf)) {
+            throw 'The selected data directory does not contain this server''s Mediaflow database.'
+        }
+        if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'tools\prepare_harrier.py') -PathType Leaf)) {
+            throw 'Use the Windows Harrier package for this installation.'
+        }
+        $runtime = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Mediaflow\Harrier'
+        $mirror = Join-Path $Data "data\mediaflow\$serverId\models"
+        $prepare = @('--install', $runtime, '--mirror', $mirror)
+        if ($HarrierModel) { $prepare += @('--model', (Resolve-Path -LiteralPath $HarrierModel).Path) }
+        Invoke-PythonTool 'prepare_harrier.py' $prepare
+    }
     [void](New-Item -ItemType Directory -Path $work)
     if (-not $PluginOnly) {
         if (-not $TracearrCsv) {
@@ -183,14 +211,20 @@ try {
         [void](New-Item -ItemType Directory -Path $target)
         $placed = $true
         Copy-Item -LiteralPath ($assemblyPaths + $metaPath) -Destination $target
+        $licenses = Join-Path $PSScriptRoot 'licenses'
+        if (Test-Path -LiteralPath $licenses -PathType Container) {
+            Copy-Item -LiteralPath $licenses -Destination $target -Recurse
+        }
         foreach ($assembly in $assemblyPaths) {
             $installed = Join-Path $target ([IO.Path]::GetFileName($assembly))
             if ((Get-FileHash -LiteralPath $installed).Hash -ne (Get-FileHash -LiteralPath $assembly).Hash) {
                 throw 'An installed DLL does not match the package.'
             }
         }
-        Set-MediaflowConfiguration $config $tempConfig
-        $configChanged = $true
+        if (-not $indexUpdate -or $EnableModelMirror -or $ModelQuotaBytes -gt 0) {
+            Set-MediaflowConfiguration $config $tempConfig
+            $configChanged = $true
+        }
         Start-Service -Name 'JellyfinServer'
         Wait-ForMediaflow $true
     } catch {
@@ -216,7 +250,8 @@ try {
         if (Test-Path -LiteralPath $tempConfig -PathType Leaf) { Remove-Item -LiteralPath $tempConfig -Force }
         if ((Get-Service -Name 'JellyfinServer').Status -eq 'Stopped') { Start-Service -Name 'JellyfinServer' }
     }
-    Write-Host ('Installed Mediaflow {0}. Enhanced review sync enabled. Rollback files: {1}' -f $meta.version, $rollback)
+    Write-Host ('Installed Mediaflow {0}. Rollback files: {1}' -f $meta.version, $rollback)
+    if ($EnableServerIndex) { Write-Host 'Check the Harrier counters in the Mediaflow plugin settings.' }
 } finally {
     if ($locked) { $lock.ReleaseMutex() }
     $lock.Dispose()

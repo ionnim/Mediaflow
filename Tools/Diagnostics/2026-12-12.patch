@@ -1,0 +1,181 @@
+--- a/MediaflowTests/DownloadManagerTests.swift
++++ b/MediaflowTests/DownloadManagerTests.swift
+@@ -18,4 +18,50 @@
+     private func movie(_ id: String) -> JellyfinItem {
+         try! JSONDecoder().decode(JellyfinItem.self, from: Data(#"{"Id":"\#(id)","Name":"M","Type":"Movie","RunTimeTicks":36000000000}"#.utf8))
++    }
++
++    @Test func auditProfileSwitchWhileCancelling() async throws {
++        let (manager, store, transport) = makeManager()
++        defer { try? store.deleteAll() }
++        let other = ProfileKey(serverID: profile.serverID, userID: "other")
++        try await manager.enqueue(item: movie("same"), quality: .original)
++        let first = try #require(store.item("same"))
++        store.activate(other)
++        let second = try store.create(first.manifest, snapshot: first.snapshot)
++        let media = second.directory.appendingPathComponent("media.mkv")
++        try Data(count: 16).write(to: media)
++        store.activate(profile)
++        transport.auditDuringCancel = { store.activate(other) }
++        await manager.cancel(itemID: "same")
++        let preserved = FileManager.default.fileExists(atPath: media.path)
++        let originalRemoved = !FileManager.default.fileExists(atPath: first.directory.path)
++        print("MFPROBE profile otherPreserved=\(preserved) firstRemoved=\(originalRemoved)")
++        #expect(preserved)
++        #expect(originalRemoved)
++    }
++
++    @Test func auditDownloadDiskUsage() throws {
++        let (_, store, _) = makeManager()
++        defer { try? store.deleteAll() }
++        let dir = store.paths.profileDirectory(serverID: profile.serverID, userID: profile.userID)
++        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
++        var count = 0
++        for n in [0, 50, 500] {
++            for i in count..<n {
++                let folder = dir.appendingPathComponent(String(i))
++                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
++                for name in [DownloadPaths.manifestName, DownloadPaths.snapshotName, "media.mkv"] {
++                    try Data(count: 1024).write(to: folder.appendingPathComponent(name))
++                }
++            }
++            count = n
++            var times = [Double]()
++            for _ in 0..<8 {
++                let start = ProcessInfo.processInfo.systemUptime
++                let result = store.usage(serverID: profile.serverID, userID: profile.userID)
++                times.append(1000 * (ProcessInfo.processInfo.systemUptime - start))
++                #expect(result.items == n)
++            }
++            print("MFPROBE usage n=\(n) ms=\(times)")
++        }
+     }
+
+@@ -254,4 +300,5 @@
+     var started: [Start] = []
+     var live: [DownloadTaskTag: Int] = [:]
++    var auditDuringCancel: (() -> Void)?
+     var resumeDataOnCancel: Data?
+     private var nextID = 1
+@@ -264,4 +311,5 @@
+     }
+     func cancel(tag: DownloadTaskTag, producingResumeData: Bool) async -> Data? {
++        auditDuringCancel?()
+         live[tag] = nil
+         return producingResumeData ? resumeDataOnCancel : nil
+--- a/MediaflowTests/WatchStatsCancelRecoveryTests.swift
++++ b/MediaflowTests/WatchStatsCancelRecoveryTests.swift
+@@ -12,4 +12,5 @@
+
+     final class SlowStatsService: JellyfinLibraryServiceProtocol, @unchecked Sendable {
++        var partial = false
+         var delay: Duration = .milliseconds(200)
+
+@@ -17,4 +18,8 @@
+
+         func getItems(userID: String, query: ItemQuery) async throws -> JellyfinItemsResponse {
++            if partial, query.limit == 500, (query.startIndex ?? 0) < 2 {
++                let item = try JSONDecoder().decode(JellyfinItem.self, from: Data(#"{"Id":"\#(query.startIndex ?? 0)","Name":"test","Type":"Movie"}"#.utf8))
++                return JellyfinItemsResponse(items: [item], totalRecordCount: 2)
++            }
+             if delay > .zero {
+                 try await Task.sleep(for: delay)
+@@ -28,4 +33,14 @@
+         func getNextUp(userID: String, seriesID: String?, limit: Int, rewatching: Bool) async throws -> JellyfinItemsResponse { throw Unused() }
+         func getGenres(userID: String) async throws -> [NamedItem] { [] }
++    }
++
++    @Test func auditStatsShortPage() async {
++        let service = SlowStatsService()
++        service.partial = true
++        service.delay = .zero
++        let vm = WatchStatsViewModel(libraryService: service, imageService: JellyfinImageService(baseURLProvider: { nil }), userID: "demo")
++        await vm.loadStats()
++        print("MFPROBE stats counted=\(vm.stats?.scannedItemCount ?? -1) total=2")
++        #expect(vm.stats?.scannedItemCount == 2)
+     }
+
+--- a/MediaflowTests/CatalogAdminQueueTests.swift
++++ b/MediaflowTests/CatalogAdminQueueTests.swift
+@@ -44,4 +44,5 @@
+     private final class Requests: SeerrRequestServiceProtocol, @unchecked Sendable {
+         var queue: [SeerrRequestFilter: [SeerrRequest]] = [:]
++        var auditPage = false
+         var failQueue = false
+         /// A mutation parks here until `open` holds, so the test decides what happens meanwhile.
+@@ -56,6 +57,6 @@
+         func allRequests(filter: SeerrRequestFilter, take: Int, skip: Int) async throws -> SeerrRequestsResult {
+             if failQueue { throw Boom() }
+-            let rows = take == 0 ? [] : (queue[filter] ?? [])
+-            let info = SeerrPageInfo(pages: 1, pageSize: 50, results: queue[filter]?.count ?? 0, page: 1)
++            let rows = Array((queue[filter] ?? []).dropFirst(skip).prefix(take))
++            let info = SeerrPageInfo(pages: auditPage ? 2 : 1, pageSize: 50, results: queue[filter]?.count ?? 0, page: 1)
+             return SeerrRequestsResult(pageInfo: info, results: rows)
+         }
+@@ -67,4 +68,5 @@
+         func declineRequest(requestID: Int) async throws -> SeerrRequest { throw Boom() }
+         func deleteRequest(requestID: Int) async throws {
++            if auditPage { queue[.pending]?.removeAll { $0.id == requestID }; return }
+             await park("delete")
+             throw Boom()
+@@ -80,4 +82,18 @@
+     private func model(_ requests: Requests) -> CatalogViewModel {
+         CatalogViewModel(discoverService: Discover(), requestService: requests, mediaService: Media())
++    }
++
++    @Test func auditAdminNextPageAfterDelete() async throws {
++        let requests = Requests()
++        requests.auditPage = true
++        requests.queue[.pending] = (1...51).map { request($0) }
++        let vm = model(requests)
++        await vm.loadAllRequests()
++        try #require(vm.allRequests.count == 50)
++        let first = try #require(vm.allRequests.first)
++        await vm.deleteRequest(first)
++        await vm.loadMoreAllRequests()
++        print("MFPROBE admin count=\(vm.allRequests.count) last=\(vm.allRequests.last?.id ?? -1) expected=51")
++        #expect(vm.allRequests.last?.id == 51)
+     }
+
+--- a/MediaflowTests/DownloadProgressSyncTests.swift
++++ b/MediaflowTests/DownloadProgressSyncTests.swift
+@@ -107,4 +107,31 @@
+     }
+
++    @Test func auditNewerLocalProgressDuringSync() async throws {
++        let root = FileManager.default.temporaryDirectory.appendingPathComponent("SyncTests-\(UUID().uuidString)")
++        let store = DownloadStore(paths: DownloadPaths(root: root))
++        store.activate(ProfileKey(serverID: "s", userID: "u"))
++        var m = DownloadManifest(itemID: "a", seriesID: nil, seasonID: nil, quality: .original, route: .original,
++                                 mediaSourceID: "src", audioStreamIndex: nil, playSessionID: nil, state: .queued, createdAt: t0)
++        m.progress = DownloadLocalProgress(positionTicks: 900, played: false, lastPlayed: t0, lastSyncedAt: nil)
++        m.transition(to: .downloading)
++        m.transition(to: .complete)
++        let item = try JSONDecoder().decode(JellyfinItem.self, from: Data(#"{"Id":"a","Name":"x","Type":"Movie"}"#.utf8))
++        let src = try JSONDecoder().decode(PlaybackMediaSource.self, from: Data(#"{"Id":"src"}"#.utf8))
++        try store.create(m, snapshot: DownloadSnapshot(item: item, series: nil, season: nil, source: src))
++        defer { try? store.deleteAll() }
++        let service = FakeUserDataService(answers: ["a": userData(200, played: false, last: "2027-01-15T08:01:00Z")])
++        service.beforeReply = {
++            try? store.update(itemID: "a") {
++                $0.progress.positionTicks = 1500
++                $0.progress.lastPlayed = self.t0.addingTimeInterval(120)
++            }
++        }
++        let sync = DownloadProgressSync(store: store, service: service, userID: "u", now: { self.t0.addingTimeInterval(130) })
++        await sync.run()
++        let ticks = store.item("a")?.manifest.progress.positionTicks
++        print("MFPROBE sync latest=1500 final=\(ticks ?? -1)")
++        #expect(ticks == 1500)
++    }
++
+     @Test func aFailingServerLeavesTheManifestAlone() async throws {
+         let root = FileManager.default.temporaryDirectory.appendingPathComponent("SyncTests-\(UUID().uuidString)")
+@@ -135,5 +162,7 @@
+     init(answers: [String: UserItemData]) { self.answers = answers }
+
++    var beforeReply: (@MainActor @Sendable () -> Void)?
+     func userData(itemID: String, userID: String) async throws -> UserItemData {
++        await beforeReply?()
+         guard let answer = answers[itemID] else { throw Missing() }
+         return answer

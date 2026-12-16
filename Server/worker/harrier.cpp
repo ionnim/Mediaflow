@@ -9,10 +9,26 @@
 #include <iostream>
 #include <string>
 #include <vector>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <fcntl.h>
+#include <io.h>
+#include <filesystem>
+#endif
 
-static int encode(const char *weights, std::istream &input, std::ostream &output) {
+static int encode(const char *weights, bool query, std::istream &input, std::ostream &output) {
     static_assert(std::endian::native == std::endian::little && sizeof(float) == 4);
     llama_log_set([](ggml_log_level, const char *, void *) {}, nullptr);
+#ifdef _WIN32
+    // Load only the CPU backends installed alongside this executable.
+    std::wstring path(32768, L'\0');
+    const auto size = GetModuleFileNameW(nullptr, path.data(), DWORD(path.size()));
+    if (!size || size >= path.size()) return 3;
+    path.resize(size);
+    auto directory = std::filesystem::path(path).parent_path().u8string();
+    ggml_backend_load_all_from_path(reinterpret_cast<const char *>(directory.c_str()));
+#endif
     llama_backend_init();
     auto mp = llama_model_default_params();
     mp.n_gpu_layers = 0;
@@ -35,6 +51,7 @@ static int encode(const char *weights, std::istream &input, std::ostream &output
     std::string text;
     while (std::getline(input, text)) {
         if (text.size() > 32768) return 5;
+        if (query) text.insert(0, "Instruct: Retrieve movies that match the plot, cast or characters described by the viewer.\nQuery: ");
         std::vector<llama_token> tokens(text.size() + 8);
         int n = llama_tokenize(vocab, text.data(), text.size(), tokens.data(), tokens.size(), true, false);
         if (n <= 0) return 6;
@@ -70,6 +87,17 @@ static int encode(const char *weights, std::istream &input, std::ostream &output
     return 0;
 }
 
-int main(int argc, char **argv) {
-    return argc == 2 ? encode(argv[1], std::cin, std::cout) : 2;
+#ifdef _WIN32
+int wmain(int argc, wchar_t **argv) {
+    if (argc != 2 && !(argc == 3 && std::wstring(argv[2]) == L"--query")) return 2;
+    // A translated line feed in a float would corrupt every subsequent frame.
+    if (_setmode(_fileno(stdout), _O_BINARY) == -1) return 9;
+    auto path = std::filesystem::path(argv[1]).u8string();
+    return encode(reinterpret_cast<const char *>(path.c_str()), argc == 3, std::cin, std::cout);
 }
+#else
+int main(int argc, char **argv) {
+    if (argc != 2 && !(argc == 3 && std::string(argv[2]) == "--query")) return 2;
+    return encode(argv[1], argc == 3, std::cin, std::cout);
+}
+#endif

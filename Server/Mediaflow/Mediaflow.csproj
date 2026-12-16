@@ -5,7 +5,7 @@
     <TargetFramework Condition="'$(JellyfinAbi)' == '12.4.0.0'">net10.0</TargetFramework>
     <AssemblyName>Mediaflow.Plugin</AssemblyName>
     <RootNamespace>Mediaflow.Plugin</RootNamespace>
-    <Version>0.6.1.0</Version>
+    <Version>0.6.9.0</Version>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
@@ -27,6 +27,6 @@
     <PackageReference Include="HtmlAgilityPack" Version="[1.12.4]" />
     <Reference Include="$(JellyfinDir)/MediaBrowser.*.dll;$(JellyfinDir)/Jellyfin.*.dll;$(JellyfinDir)/Microsoft.Data.Sqlite.dll"><Private>false</Private></Reference>
     <Reference Include="$(JellyfinDir)/Microsoft.EntityFrameworkCore.dll;$(JellyfinDir)/Microsoft.EntityFrameworkCore.Relational.dll"><Private>false</Private></Reference>
-    <EmbeddedResource Include="Statistics/*.sql;Reviews/*.sql;Index/*.sql;Models/*.json;Models/*.txt;Invitations/*.html" />
+    <EmbeddedResource Include="Statistics/*.sql;Reviews/*.sql;Index/*.sql;Models/*.json;Models/*.txt;Invitations/*.html;Seerr/*.html" />
   </ItemGroup>
 </Project>

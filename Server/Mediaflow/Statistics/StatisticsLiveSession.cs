@@ -11,6 +11,7 @@ namespace Mediaflow.Plugin.Statistics;
 
 public sealed partial class StatisticsController
 {
+    private const int LiveMessageLimit = 1024;
     private static readonly JsonSerializerOptions LiveWireFormat = new(JsonSerializerDefaults.Web);
 
     [HttpGet("admin/live/session"), Authorize(Policy = "RequiresElevation")]
@@ -21,9 +22,10 @@ public sealed partial class StatisticsController
         var target = CurrentPlayback(sessionId);
         if (target is null || KeyFor(target) is not { } key || !access.VisibleIds(viewer, [key.ItemId]).Any()) return NotFound();
 
-        var observation = ReadLiveObservation(key);
-        var mayControl = MayControl(viewer.Id, target);
+        var observation = ReadLiveObservation(key, target.LastPlaybackCheckIn);
+        var mayControl = observation != null && target.SupportsRemoteControl && MayControl(viewer.Id, target);
         if (access.Current(User) is not { } fresh || !ViewerAccess.IsAdmin(fresh)) return Forbid();
+        if (!target.IsActive || KeyFor(target) != key) return NotFound();
         return new JsonResult(new
         {
             target = key,
@@ -34,6 +36,7 @@ public sealed partial class StatisticsController
     }
 
     [HttpPost("admin/live/command"), Authorize(Policy = "RequiresElevation")]
+    [RequestSizeLimit(16 * 1024)]
     public async Task<IActionResult> LiveCommand([FromBody] LiveCommandRequest request)
     {
         var viewer = access.Current(User);
@@ -47,22 +50,27 @@ public sealed partial class StatisticsController
         };
         var message = request.Command == "DisplayMessage" ? request.Text?.Trim() : null;
         if (request.Target is not { } expected || string.IsNullOrWhiteSpace(expected.SessionId)
-            || (playback == null && string.IsNullOrEmpty(message))) return BadRequest();
+            || (playback == null && (string.IsNullOrEmpty(message) || message.Length > LiveMessageLimit))) return BadRequest();
+        if (request.ObservationId is not > 0) return Conflict();
 
-        var controller = await RequestHelpers.GetSession(sessionManager, userManager, HttpContext).ConfigureAwait(false);
-        if (access.Current(User) is not { } fresh || fresh.Id != viewer.Id || !ViewerAccess.IsAdmin(fresh)) return Forbid();
-        var target = CurrentPlayback(expected.SessionId);
-        if (target is null || KeyFor(target) != expected || ReadLiveObservation(expected)?.Id != request.ObservationId)
-            return Conflict();
-        if (!access.VisibleIds(fresh, [expected.ItemId]).Any() || !MayControl(fresh.Id, target)) return Forbid();
-        if (playback.HasValue ? !target.SupportsMediaControl : !target.SupportedCommands.Contains(GeneralCommandType.DisplayMessage))
-            return StatusCode(StatusCodes.Status422UnprocessableEntity);
-        if (!target.IsActive || KeyFor(target) != expected) return Conflict();
-
-        var ct = HttpContext.RequestAborted;
-        ct.ThrowIfCancellationRequested();
         try
         {
+            var controller = await RequestHelpers.GetSession(sessionManager, userManager, HttpContext).ConfigureAwait(false);
+            if (access.Current(User) is not { } fresh || fresh.Id != viewer.Id || !ViewerAccess.IsAdmin(fresh)) return Forbid();
+            var target = CurrentPlayback(expected.SessionId);
+            if (target is null || KeyFor(target) != expected) return Conflict();
+            var checkIn = target.LastPlaybackCheckIn;
+            if (ReadLiveObservation(expected, checkIn)?.Id != request.ObservationId) return Conflict();
+            if (!access.VisibleIds(fresh, [expected.ItemId]).Any()) return Forbid();
+            if (!target.SupportsRemoteControl || (playback.HasValue
+                ? !target.SupportsMediaControl : !target.SupportedCommands.Contains(GeneralCommandType.DisplayMessage)))
+                return StatusCode(StatusCodes.Status422UnprocessableEntity);
+            if (!MayControl(fresh.Id, target)) return Forbid();
+            if (KeyFor(target) != expected || target.LastPlaybackCheckIn != checkIn
+                || !ReferenceEquals(CurrentPlayback(expected.SessionId), target)) return Conflict();
+
+            var ct = HttpContext.RequestAborted;
+            ct.ThrowIfCancellationRequested();
             if (playback is { } command)
                 await sessionManager.SendPlaystateCommand(controller.Id, target.Id, new PlaystateRequest { Command = command }, ct).ConfigureAwait(false);
             else
@@ -79,7 +87,7 @@ public sealed partial class StatisticsController
         sessionManager.Sessions.FirstOrDefault(session => session.Id == id && session.IsActive && session.NowPlayingItem != null);
 
     private bool MayControl(Guid viewer, SessionInfo target) =>
-        target.SupportsRemoteControl && sessionManager.GetSessions(viewer, target.DeviceId, null, viewer, false)
+        sessionManager.GetSessions(viewer, target.DeviceId, null, viewer, false)
             .Any(session => session.Id == target.Id);
 
     private static LivePlaybackKey? KeyFor(SessionInfo session) =>
@@ -90,7 +98,7 @@ public sealed partial class StatisticsController
 
     private static string? OptionalId(string? value) => string.IsNullOrWhiteSpace(value) ? null : value;
 
-    private LiveObservation? ReadLiveObservation(LivePlaybackKey key)
+    private LiveObservation? ReadLiveObservation(LivePlaybackKey key, DateTime lastPlaybackCheckIn)
     {
         _ = store;
         using var c = db.Open();
@@ -101,8 +109,11 @@ public sealed partial class StatisticsController
             FROM mf_sessions s
             LEFT JOIN mf_events e ON e.id=(SELECT max(id) FROM mf_events WHERE session=s.id)
             WHERE s.transport=$transport AND s.viewer=$viewer AND s.item=$item AND s.state IN ('playing','paused','observed')
+                AND s.last_seen >= $checkIn
                 AND ($source IS NULL OR e.source_id IS NULL OR e.source_id=$source)
             """, ("transport", key.SessionId), ("viewer", key.UserId.ToString("N")), ("item", key.ItemId.ToString("N")),
+            // The collector may still be writing the latest Jellyfin event for a replay of the same item.
+            ("checkIn", new DateTimeOffset(lastPlaybackCheckIn.ToUniversalTime()).ToUnixTimeMilliseconds()),
             ("source", Guid.TryParse(key.MediaSourceId, out var sourceId) ? sourceId.ToString("N") : key.MediaSourceId));
         using var row = command.ExecuteReader();
         return row.Read() ? new(row.GetInt64(0), row.GetInt64(1), row.IsDBNull(2) ? null : row.GetInt64(2),

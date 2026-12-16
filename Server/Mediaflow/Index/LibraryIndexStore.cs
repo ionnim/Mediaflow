@@ -1,9 +1,14 @@
 using Microsoft.Data.Sqlite;
+using System.Threading.Channels;
 
 namespace Mediaflow.Plugin.Index;
 
 public sealed class LibraryIndexStore
 {
+    // SQLite is the durable queue. The channel only wakes the single reader after commit.
+    private readonly Channel<bool> _pending = Channel.CreateBounded<bool>(1);
+    internal void NotifyPending() => _pending.Writer.TryWrite(true);
+    internal ValueTask<bool> WaitPending(CancellationToken token) => _pending.Reader.ReadAsync(token);
     internal sealed record ScanState(string Phase, int Checked);
     private volatile ScanState _scan = new("starting", 0);
     internal ScanState Scan => _scan;

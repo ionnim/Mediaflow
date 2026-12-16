@@ -32,6 +32,7 @@ import statistics_features_live
 import statistics_year_live
 import reviews_live
 import kinopoisk_live
+import seerr_config_live
 import reviews_sync_live
 import stability_live
 
@@ -130,16 +131,22 @@ def exercise(root, args, port):
         print(f"Installed fixture plugin {plugin_info['version']}, DLL SHA-256 {installed_hash}.", flush=True)
     previous_path = None
     if getattr(args, "previous_package", None):
-        if args.area not in ("all", "statistics-v3", "statistics-dashboard", "statistics-year", "reviews-sync", "invitations"):
+        if args.area not in ("all", "reviews", "statistics-v3", "statistics-dashboard", "statistics-year", "statistics-session",
+                             "reviews-sync", "invitations", "kinopoisk", "seerr-config", "index"):
             raise ValueError("Use an area that exercises both the previous and current plugin")
         with zipfile.ZipFile(args.previous_package) as archive:
             previous = json.loads(archive.read("meta.json"))
-            assert previous["version"] in ("0.2.0.0", "0.3.0.0", "0.4.0.0", "0.4.1.0", "0.4.2.0", "0.4.2.1", "0.5.2.0", "0.5.3.0")
+            same_index_version = args.area == "index" and previous["version"] == plugin_info["version"] == "0.6.9.0"
+            assert (same_index_version or previous["version"] in ("0.2.0.0", "0.3.0.0", "0.4.0.0", "0.4.1.0", "0.4.2.0", "0.4.2.1",
+                                            "0.5.2.0", "0.5.3.0", "0.6.0.0", "0.6.1.0", "0.6.2.0")
+                    or (args.area == "statistics-year" and previous["version"] == "0.6.7.0")
+                    or (args.area in ("reviews", "reviews-sync") and previous["version"] == "0.6.3.0")
+                    or (args.area == "kinopoisk" and previous["version"] in ("0.6.3.0", "0.6.4.0")))
             assert previous["guid"] == plugin_info["guid"]
-            assert previous["targetAbi"] == plugin_info["targetAbi"] and plugin_info["version"] != previous["version"]
+            assert previous["targetAbi"] == plugin_info["targetAbi"] and (same_index_version or plugin_info["version"] != previous["version"])
             previous_path = data / "plugins" / ("Mediaflow_" + previous["version"])
             previous_path.mkdir(parents=True)
-            for name in ("Mediaflow.Plugin.dll", "meta.json"):
+            for name in ("meta.json", *previous["assemblies"]):
                 (previous_path / name).write_bytes(archive.read(name))
     else:
         install_current()
@@ -160,9 +167,11 @@ def exercise(root, args, port):
         '<EnableIPv6>false</EnableIPv6><AutoDiscovery>false</AutoDiscovery>'
         + remote + '</NetworkConfiguration>')
     extra_movies = 175 if args.area == "stability" else 0
+    if args.area == "statistics-year":
+        extra_movies = int(os.getenv("MEDIAFLOW_TEST_YEAR_EXTRA_MOVIES", "0"))
     fixtures(root, args.ffmpeg, extra_movies)
     if args.area == "kinopoisk":
-        kinopoisk_live.seed(root)
+        kinopoisk_live.seed(root, args.ffmpeg)
     if args.area == "statistics-year":
         statistics_year_live.create_poster(root, args.ffmpeg)
     client = Client(port)
@@ -182,9 +191,13 @@ def exercise(root, args, port):
     if args.area == "reviews-sync":
         env["MEDIAFLOW_DELIVERY_METER"] = "0"
     def start():
+        environment = env.copy()
+        if args.area == "index" and previous_path:
+            environment.pop("MEDIAFLOW_HARRIER_WORKER", None)
+            environment.pop("MEDIAFLOW_HARRIER_MODEL", None)
         return subprocess.Popen([args.jellyfin, "--datadir", str(data), "--configdir", str(config),
             "--cachedir", str(root / "cache"), "--logdir", str(root / "logs"), "--nowebclient",
-            "--ffmpeg", args.ffmpeg], cwd=root, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            "--ffmpeg", args.ffmpeg], cwd=root, env=environment, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     def stop(p):
         if p.poll() is None:
             p.send_signal(signal.SIGTERM)
@@ -202,14 +215,14 @@ def exercise(root, args, port):
         except (OSError, AssertionError, http.client.HTTPException):
             return False
     process = start()
-    def restart(offline=None):
+    def restart(offline=None, *, upgrade=True):
         nonlocal process, previous_path
         stop(process)
         if offline:
             offline()
-        if previous_path is not None:
+        if previous_path is not None and upgrade:
+            previous_path.rename(root / "previous-package")
             install_current()
-            shutil.rmtree(previous_path)
             previous_path = None
         process = start()
         wait(ready)
@@ -232,12 +245,20 @@ def exercise(root, args, port):
         )
         if verify_history:
             viewer_second, _ = client.login("Fixture-viewer", password, device_id="Fixture-second-device")
+        verify_cross_user_reviews = args.area == "reviews" and previous_path is None
+        if verify_history or verify_cross_user_reviews:
             other_password = secrets.token_urlsafe(24)
             call("POST", "/Users/New", admin, {"Name": "Fixture-other-viewer", "Password": other_password})
             other_viewer, _ = client.login("Fixture-other-viewer", other_password)
         call("GET", "/Mediaflow/v1/capabilities", expected=401)
         caps = call("GET", "/Mediaflow/v1/capabilities", viewer)
         assert caps["apiVersion"] == 1 and set(caps["features"]) >= {"models", "reviews", "index", "statistics"}
+        if args.area == "seerr-config":
+            if previous_path is not None:
+                call("GET", seerr_config_live.DISCOVERY, viewer, expected=404)
+                restart()
+            seerr_config_live.run(client, admin, viewer, restart)
+            return
         for label, kind in [("movies", "movies"), ("private", "movies"), ("shows", "tvshows")]:
             params = urlencode(dict(name=label, collectionType=kind, paths=str(root / label), refreshLibrary="false"))
             providers = [dict(Type=t, MetadataFetchers=[], ImageFetchers=[]) for t in ["Movie","Series","Season","Episode"]]
@@ -254,7 +275,10 @@ def exercise(root, args, port):
         all_movies.sort(key=lambda i: int(i["ProviderIds"]["Tmdb"]))
         movies = [i["Id"].replace("-", "") for i in all_movies[:16]]
         hidden = all_movies[-1]["Id"].replace("-", "")
-        series = [i["Id"].replace("-", "") for i in wait(lambda: titles("Series", admin))]
+        def indexed_series():
+            rows = titles("Series", admin)
+            return rows if rows and (args.area != 'kinopoisk' or len(rows) == 2) else None
+        series = [i["Id"].replace("-", "") for i in wait(indexed_series)]
         libs = {row["Name"]:row["ItemId"] for row in call("GET", "/Library/VirtualFolders", admin)}
         policy = call("GET", "/Users/Me", viewer)["Policy"]
         def allow(names, blocked_tags=()):
@@ -265,12 +289,22 @@ def exercise(root, args, port):
         assert len(titles("Movie", viewer)) == 16 + extra_movies
         if args.enhanced and args.area in ("all", "reviews"):
             reviews_live.seed_enhanced(data, movies, series, aid, uid)
-        profile_count = 3 if verify_history else 2
-        print(f"Jellyfin {version}: {profile_count} fixture profiles, {17 + extra_movies} synthetic movies, one series.", flush=True)
+        profile_count = 3 if verify_history or verify_cross_user_reviews else 2
+        print(f"Jellyfin {version}: {profile_count} fixture profiles, {17 + extra_movies} synthetic movies, {len(series)} series.", flush=True)
         if args.area == "kinopoisk":
-            kinopoisk_live.run(call, admin, viewer, uid, movies, series, allow, data)
+            if previous_path is not None:
+                previous_caps = call("GET", "/Mediaflow/v1/capabilities", viewer)["features"]
+                assert ("kinopoiskImport" in previous_caps) == (previous["version"] in (
+                    "0.6.1.0", "0.6.2.0", "0.6.3.0", "0.6.4.0"))
+                call("POST", f"{kinopoisk_live.ROUTE}/items", viewer, {"itemIds": [movies[1]]}, expected=404)
+                restart()
+            kinopoisk_live.run(client, admin, viewer, uid, movies, series, hidden, allow, data)
             return
         if args.area == "statistics-session":
+            if previous_path is not None:
+                previous_status = 400 if previous["version"] in ("0.6.1.0", "0.6.2.0") else 404
+                call("POST", statistics_session_live.COMMANDS, admin, {"command": "Unknown"}, expected=previous_status)
+                restart()
             statistics_session_live.run(client, admin, viewer, aid, movies)
             return
         if args.area == "stability":
@@ -296,9 +330,14 @@ def exercise(root, args, port):
             statistics_dashboard_live.run(client, admin, viewer, movies[0], data, server["Id"], allow, previous_imports)
             return
         if args.area == "statistics-year":
+            movies += [i["Id"].replace("-", "") for i in all_movies[17:]]
+            hidden = all_movies[16]["Id"].replace("-", "")
             if previous_path is not None:
-                call("GET", statistics_year_live.ROUTE, viewer, expected=404)
-                restart()
+                if previous["version"] == "0.6.7.0":
+                    statistics_year_live.check_upgrade(call, viewer, uid, movies, data, server["Id"], restart)
+                else:
+                    call("GET", statistics_year_live.ROUTE, viewer, expected=404)
+                    restart()
             statistics_year_live.run(client, admin, viewer, aid, uid, movies, hidden, data, server["Id"], allow)
             return
         if verify_map:
@@ -323,10 +362,20 @@ def exercise(root, args, port):
             models_live.run(client, admin, viewer, args.model)
             return
         if args.area == "reviews":
-            reviews_live.run(call, admin, viewer, movies, series, enhanced=bool(args.enhanced))
+            if previous_path is not None:
+                reviews_live.verify_upgrade(call, admin, viewer, movies, data, restart)
+            else:
+                reviews_live.run(call, admin, viewer, movies, series, enhanced=bool(args.enhanced), other_viewer=other_viewer)
             return
         if args.area == "index":
+            if previous_path:
+                wait(lambda: call("GET", "/Mediaflow/v1/index/status", admin)["pending"] >= len(movies))
+                restart()
             index_live.run(call, admin, viewer, movies)
+            index_live.incremental(root, call, admin, viewer)
+            if os.getenv("MEDIAFLOW_HARRIER_WORKER"):
+                restart(lambda: index_live.interrupt_fixture(data, movies))
+                index_live.recover_and_remove(root, call, admin, viewer, movies)
             return
         statistics_live.run(call, admin, viewer, movies, request=client.request)
         if args.area == "statistics": return
@@ -391,7 +440,7 @@ def main():
     parser.add_argument("--previous-package", type=Path, help="Start with an earlier ZIP, then upgrade the disposable server on restart")
     parser.add_argument("--area", choices=["all", "models", "reviews", "index", "statistics", "statistics-v1",
                                          "statistics-v3", "statistics-map", "statistics-dashboard", "statistics-year", "statistics-session", "reviews-sync",
-                                         "invitations", "stability", "kinopoisk"], default="all")
+                                         "invitations", "stability", "kinopoisk", "seerr-config"], default="all")
     args = parser.parse_args()
     try:
         args.model = models_live.files_from_arguments(args.model)

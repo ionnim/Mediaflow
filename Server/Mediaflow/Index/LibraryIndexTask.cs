@@ -18,7 +18,8 @@ public static class IndexServices
     {
         services.AddSingleton<LibraryIndexStore>();
         services.AddHostedService<LibraryIndexTask>();
-        services.AddHostedService<HarrierTask>();
+        services.AddSingleton<HarrierTask>();
+        services.AddHostedService(provider => provider.GetRequiredService<HarrierTask>());
     }
 }
 
@@ -61,8 +62,17 @@ internal sealed class LibraryIndexTask(ILibraryManager library, IUserDataManager
                     }
                     var batch = new HashSet<Guid>();
                     while (batch.Count < 128 && _changes.Reader.TryRead(out var id)) batch.Add(id);
-                    if (batch.Count > 0) Reconcile(batch, token);
-                    else await Task.Delay(TimeSpan.FromSeconds(2), token);
+                    if (batch.Count > 0)
+                    {
+                        Reconcile(batch, token);
+                        continue;
+                    }
+                    var delay = nextScan - DateTime.UtcNow;
+                    if (delay <= TimeSpan.Zero) continue;
+                    using var wake = CancellationTokenSource.CreateLinkedTokenSource(token);
+                    wake.CancelAfter(delay);
+                    try { await _changes.Reader.WaitToReadAsync(wake.Token); }
+                    catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
                 }
                 catch (Exception ex) when (!token.IsCancellationRequested)
                 {
@@ -158,6 +168,7 @@ internal sealed class LibraryIndexTask(ILibraryManager library, IUserDataManager
         using var current = Query(c, "SELECT version FROM idx_state", tx);
         if (count != 0 || current.ExecuteScalar() as string == "") Bump(c, tx);
         tx.Commit();
+        if (count > 0) store.NotifyPending();
         store.Report("idle", offset);
     }
 }

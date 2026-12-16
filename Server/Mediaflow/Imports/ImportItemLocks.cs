@@ -1,4 +1,5 @@
 using Jellyfin.Api.Controllers;
+using MediaBrowser.Model.Session;
 using Mediaflow.Plugin.Reviews;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.Filters;
@@ -14,8 +15,7 @@ public sealed class ImportItemLocks : IAsyncActionFilter
 
     public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
     {
-        if (context.ActionDescriptor is not ControllerActionDescriptor action || !IsWrite(action) ||
-            !(context.ActionArguments.TryGetValue("itemId", out var value) || context.ActionArguments.TryGetValue("id", out value)) || value is not Guid item)
+        if (context.ActionDescriptor is not ControllerActionDescriptor action || WrittenItem(action, context.ActionArguments) is not { } item)
         {
             await next();
             return;
@@ -26,12 +26,21 @@ public sealed class ImportItemLocks : IAsyncActionFilter
         finally { gate.Release(); }
     }
 
-    private static bool IsWrite(ControllerActionDescriptor action)
+    private static Guid? WrittenItem(ControllerActionDescriptor action, IDictionary<string, object?> arguments)
     {
         var type = action.ControllerTypeInfo.AsType();
         var name = action.MethodInfo.Name;
-        return (type == typeof(ItemsController) && name is "UpdateItemUserData" or "UpdateItemUserDataLegacy") ||
+        if (type == typeof(PlaystateController) && name.StartsWith("ReportPlayback", StringComparison.Ordinal))
+        {
+            if (arguments.TryGetValue("playbackStartInfo", out var start) && start is PlaybackStartInfo started) return started.ItemId;
+            if (arguments.TryGetValue("playbackProgressInfo", out var progress) && progress is PlaybackProgressInfo continued) return continued.ItemId;
+            if (arguments.TryGetValue("playbackStopInfo", out var stop) && stop is PlaybackStopInfo stopped) return stopped.ItemId;
+        }
+        var writes = (type == typeof(ItemsController) && name is "UpdateItemUserData" or "UpdateItemUserDataLegacy") ||
             (type == typeof(UserLibraryController) && (name.StartsWith("UpdateUserItemRating") || name.StartsWith("DeleteUserItemRating"))) ||
+            (type == typeof(PlaystateController) && (name.StartsWith("MarkPlayedItem") || name.StartsWith("MarkUnplayedItem"))) ||
             (type == typeof(ReviewsController) && name is "Save" or "Delete" or "Moderate");
+        return writes && (arguments.TryGetValue("itemId", out var value) || arguments.TryGetValue("id", out value)) && value is Guid item
+            ? item : null;
     }
 }

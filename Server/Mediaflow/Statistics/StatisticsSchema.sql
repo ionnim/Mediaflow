@@ -42,6 +42,8 @@ CREATE TABLE IF NOT EXISTS mf_import_history (
   PRIMARY KEY(source,origin_server,origin_id)
 );
 CREATE INDEX IF NOT EXISTS mf_import_viewer ON mf_import_history(viewer,started_utc_ms);
+-- The implicit rowid suffix supports reverse cursor scans without sorting the whole year.
+CREATE INDEX IF NOT EXISTS mf_import_viewer_cursor ON mf_import_history(viewer,origin_server);
 CREATE INDEX IF NOT EXISTS mf_import_date ON mf_import_history(started_utc_ms);
 CREATE INDEX IF NOT EXISTS mf_sessions_last_seen ON mf_sessions(last_seen);
 CREATE INDEX IF NOT EXISTS mf_sessions_transport ON mf_sessions(transport,last_seen);
