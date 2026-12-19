@@ -1,0 +1,21 @@
+[
+  {
+    "guid": "61d43891-8aa9-4225-ba91-a091eace7262",
+    "name": "Mediaflow",
+    "owner": "ionnim",
+    "category": "General",
+    "overview": "Playback statistics, ratings, reviews and library search for Mediaflow.",
+    "description": "Connect Mediaflow to Jellyfin for viewing history, year recaps, reviews, invitations, Kinopoisk imports, Spotlight and recommendations. Optional integrations include Seerr, Harrier and a model mirror.",
+    "imageUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.12.0/mediaflow.png",
+    "versions": [
+      {
+        "version": "0.6.12.0",
+        "changelog": "Mediaflow now installs and updates through the Jellyfin plugin catalog. This release adds the Mediaflow artwork and enables Jellyfin's scheduled plugin updates. Existing installations through 0.6.11.0 need one installation from the catalog followed by a Jellyfin restart.\n\nMediaflow теперь устанавливается и обновляется через каталог плагинов Jellyfin. Добавлены фирменный логотип и поддержка штатного автообновления. Для перехода с 0.6.11.0 и более ранних версий один раз установите Mediaflow из каталога и перезапустите Jellyfin.",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.12.0/Mediaflow-0.6.12.0-jellyfin-12.4.zip",
+        "checksum": "22e97a76739ee0e91b65ca1145f09375",
+        "timestamp": "2026-12-19T18:20:27Z"
+      }
+    ]
+  }
+]
