@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Mediaflow</title>
+  <style>
+    :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+    body { margin: 0; min-height: 100svh; display: grid; place-items: center; padding: 1.25rem; box-sizing: border-box; }
+    main { width: min(100%, 24rem); text-align: center; }
+    h1 { font-size: 2rem; margin-block: 0 .75rem; }
+    p { opacity: .76; line-height: 1.5; }
+    a { border-radius: 2rem; display: inline-block; padding: .8rem 1.25rem; margin-top: .75rem; color: Canvas; background: CanvasText; text-decoration: none; font-weight: 600; }
+    a[hidden] { display: none; }
+    @media (prefers-color-scheme: dark) { body { background: black; } }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Mediaflow</h1>
+    <p id="message">Open this invitation in Mediaflow to create your profile.</p>
+    <a id="open" hidden>Open in Mediaflow</a>
+  </main>
+  <script nonce="MEDIAFLOW_CSP_NONCE">
+    const ru = /^ru(?:-|$)/i.test(navigator.language);
+    const message = document.getElementById("message");
+    const button = document.getElementById("open");
+    const suffix = "/Mediaflow/v1/invitations/open";
+    const path = location.pathname;
+    const token = location.hash.slice(1);
+    if (ru) {
+      document.documentElement.lang = "ru";
+      message.textContent = "Откройте приглашение в Mediaflow, чтобы создать профиль.";
+      button.textContent = "Открыть в Mediaflow";
+    }
+    if (location.protocol === "https:" && path.endsWith(suffix) && /^[A-Za-z0-9_-]{43}$/.test(token)) {
+      const server = location.origin + path.slice(0, -suffix.length);
+      const target = "mediaflow://invite?server=" + encodeURIComponent(server) + "&token=" + token;
+      history.replaceState(null, "", path);
+      button.href = target;
+      button.hidden = false;
+      location.assign(target);
+    } else {
+      message.textContent = ru ? "Ссылка приглашения неполная." : "This invitation link is incomplete.";
+    }
+  </script>
+</body>
+</html>

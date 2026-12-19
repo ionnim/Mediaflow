@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><title>Mediaflow</title></head>
+<body>
+<div id="mediaflowConfiguration" data-role="page" class="page type-interior pluginConfigurationPage"
+     data-require="emby-input,emby-button">
+    <div data-role="content">
+        <div class="content-primary">
+            <section>
+                <h2 class="sectionTitle">Microsoft Harrier 270M</h2>
+                <p id="mediaflowIndexStatus" role="status" aria-live="polite"></p>
+                <button id="mediaflowRefreshIndex" is="emby-button" type="button" class="raised">Refresh</button>
+            </section>
+            <form>
+                <h2 class="sectionTitle">Seerr</h2>
+                <div class="inputContainer">
+                    <label class="inputLabel inputLabelUnfocused" for="mediaflowSeerrUrl">Seerr URL</label>
+                    <input id="mediaflowSeerrUrl" is="emby-input" type="url" inputmode="url"
+                           placeholder="https://requests.example.org" maxlength="2048" autocomplete="off"
+                           aria-describedby="mediaflowSeerrHelp" disabled>
+                    <div id="mediaflowSeerrHelp" class="fieldDescription">Use the Seerr HTTPS address reachable from users’ devices. Leave it empty to turn off automatic connection.</div>
+                </div>
+                <button is="emby-button" type="submit" class="raised button-submit block" disabled>
+                    <span>${Save}</span>
+                </button>
+                <p role="status" aria-live="polite"></p>
+            </form>
+        </div>
+    </div>
+    <script>
+    (() => {
+        const pluginId = '61d43891-8aa9-4225-ba91-a091eace7262';
+        const page = document.querySelector('#mediaflowConfiguration');
+        const form = page.querySelector('form');
+        const field = page.querySelector('#mediaflowSeerrUrl');
+        const button = form.querySelector('button');
+        const status = form.querySelector('[role="status"]');
+        const russian = /^ru(?:-|$)/i.test(document.documentElement.lang);
+        const indexStatus = page.querySelector('#mediaflowIndexStatus');
+        const refresh = page.querySelector('#mediaflowRefreshIndex');
+        refresh.textContent = russian ? 'Обновить статус' : 'Refresh status';
+        const states = {
+            checking: ['Checking model', 'Проверяем модель'],
+            missingWorker: ['Worker missing', 'Обработчик не установлен'],
+            missingModel: ['Model unavailable', 'Модель недоступна'],
+            invalidModel: ['Model checksum mismatch', 'Ошибка проверки модели'],
+            encoding: ['Indexing movies', 'Индексируем фильмы'],
+            ready: ['Ready', 'Готово'],
+            retrying: ['Retrying after an error', 'Повтор после ошибки']
+        };
+        async function refreshStatus() {
+            if (refresh.disabled) return;
+            refresh.disabled = true;
+            try {
+                const api = window.ApiClient;
+                const info = await api.getJSON(api.getUrl('Mediaflow/v1/index/status'));
+                const state = states[info.worker][russian ? 1 : 0];
+                indexStatus.textContent = [state, info.encoded + ' / ' + info.movies,
+                    (russian ? 'В очереди ' : 'Pending ') + info.pending,
+                    (russian ? 'Слишком длинных описаний ' : 'Over context ') + info.overContext].join(' · ');
+            } catch {
+                indexStatus.textContent = russian ? 'Статус индекса недоступен.' : 'Index status unavailable.';
+            } finally {
+                refresh.disabled = false;
+            }
+        }
+        refresh.addEventListener('click', refreshStatus);
+        page.addEventListener('pageshow', refreshStatus);
+        const text = russian ? {
+            address: 'Адрес Seerr',
+            help: 'Укажите HTTPS-адрес Seerr, доступный с устройств пользователей. Чтобы отключить автоподключение, оставьте поле пустым.',
+            loadError: 'Не удалось прочитать настройки Mediaflow.',
+            invalid: 'Укажите HTTPS-адрес без логина, пароля, параметров и якоря.',
+            saveError: 'Не удалось сохранить адрес Seerr.',
+            saved: 'Настройки сохранены.'
+        } : {
+            address: 'Seerr URL',
+            help: 'Use the Seerr HTTPS address reachable from users’ devices. Leave it empty to turn off automatic connection.',
+            loadError: 'Could not load Mediaflow settings.',
+            invalid: 'Use an HTTPS address without credentials, a query, or a fragment.',
+            saveError: 'Could not save the Seerr address.',
+            saved: 'Settings saved.'
+        };
+        page.querySelector('label').textContent = text.address;
+        page.querySelector('#mediaflowSeerrHelp').textContent = text.help;
+
+        function setEnabled(enabled) {
+            field.disabled = !enabled;
+            button.disabled = !enabled;
+        }
+
+        page.addEventListener('pageshow', async () => {
+            setEnabled(false);
+            status.textContent = '';
+            try {
+                const config = await window.ApiClient.getPluginConfiguration(pluginId);
+                field.value = config.SeerrUrl || '';
+                setEnabled(true);
+            } catch {
+                status.textContent = text.loadError;
+            }
+        });
+
+        form.addEventListener('submit', async event => {
+            event.preventDefault();
+            if (button.disabled) return;
+            const value = field.value.trim();
+            if (value && (!/^https:\/\/[^/@%\s]+(?:\/|$)/i.test(value) || /[\\?#]/.test(value))) {
+                status.textContent = text.invalid;
+                return;
+            }
+
+            setEnabled(false);
+            status.textContent = '';
+            const api = window.ApiClient;
+            try {
+                const config = await api.getPluginConfiguration(pluginId);
+                config.SeerrUrl = value || null;
+                await api.updatePluginConfiguration(pluginId, config);
+                status.textContent = text.saved;
+            } catch (error) {
+                status.textContent = error?.status === 400 ? text.invalid : text.saveError;
+            } finally {
+                setEnabled(true);
+            }
+        });
+    })();
+    </script>
+</div>
+</body>
+</html>

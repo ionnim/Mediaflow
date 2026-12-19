@@ -1,0 +1,19 @@
+[
+  {"language":"en","genres":["Comedy"],"overview":"Two neighbors improvise a playful holiday party.","expected":["funny"]},
+  {"language":"ru","genres":["Драма"],"overview":"Уютная история о небольшой пекарне.","expected":["cozy"]},
+  {"language":"es","genres":["Romance"],"overview":"Dos viajeros se enamoran durante el viaje.","expected":["romantic"]},
+  {"language":"en","genres":["Adventure"],"overview":"A diver ventures into uncharted waters.","expected":["exciting"]},
+  {"language":"ru","genres":["Триллер"],"overview":"Напряжённые переговоры идут до рассвета.","expected":["tense"]},
+  {"language":"es","genres":["Drama"],"overview":"Una familia aprende a vivir con el duelo.","expected":["sad"]},
+  {"language":"en","genres":["Horror"],"overview":"A bleak winter descends.","expected":["dark"]},
+  {"language":"ru","genres":["Документальный"],"overview":"Вдохновляющий рассказ о работе учителей.","expected":["uplifting"]},
+  {"language":"es","genres":["Comedia","Aventura"],"overview":"Un viaje en globo termina en una cadena de bromas.","expected":["funny","exciting"]},
+  {"language":"en","genres":["Drama"],"overview":"An inspiring, heartwarming story about rebuilding a music hall.","expected":["uplifting","cozy"]},
+  {"language":"ru","genres":["Ужасы","Триллер"],"overview":"Жители слышат незнакомые шаги за дверью.","expected":["dark","tense"]},
+  {"language":"en","genres":[],"overview":"","expected":[]},
+  {"language":"ja","genres":[],"overview":"ある日、港に船が着く。","expected":[]},
+  {"language":"es","genres":["Documental"],"overview":"La construcción del puente en tres fases.","expected":[]},
+  {"language":"en","genres":["Drama"],"overview":"There is no hope until an unlikely mentor gives a young runner a second chance.","expected":["uplifting"]},
+  {"language":"ru","genres":["Комедия"],"overview":"Герои переживают утрату и учатся шутить вместе.","expected":["sad","funny"]},
+  {"language":"en","genres":["Drama"],"overview":"A private fixture for testing folder policy.","expected":[]}
+]
