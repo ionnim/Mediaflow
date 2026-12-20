@@ -6,19 +6,23 @@ import plistlib
 import unittest
 import zipfile
 
-from check_public_zip import check
+from check_public_zip import check, project_version
 
 
-def fixture(platform, extra=None, schemes=('mediaflow',)):
+def fixture(platform, extra=None, schemes=('mediaflow',), app_override=None, extension_override=None):
     data = io.BytesIO()
     root = 'Mediaflow.app/'
     mac = platform == 'macOS'
+    version, build = project_version()
+    numbers = {'CFBundleShortVersionString': version, 'CFBundleVersion': build}
     info = {
+        **numbers,
         'CFBundleIdentifier': 'com.ionnim.mediaflow',
         'CFBundleExecutable': 'Mediaflow',
         'CFBundleDisplayName': 'Mediaflow',
         'CFBundleURLTypes': [{'CFBundleURLSchemes': list(schemes)}],
     }
+    info.update(app_override or {})
     with zipfile.ZipFile(data, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
         archive.writestr(root + ('Contents/Info.plist' if mac else 'Info.plist'),
                          plistlib.dumps(info, fmt=plistlib.FMT_BINARY))
@@ -26,7 +30,9 @@ def fixture(platform, extra=None, schemes=('mediaflow',)):
         if not mac:
             name = 'MediaflowTopShelf' if platform == 'tvOS' else 'MediaflowDownloadActivity'
             path = root + 'PlugIns/' + name + '.appex/'
-            archive.writestr(path + 'Info.plist', plistlib.dumps({'CFBundleExecutable': name}))
+            ext = {**numbers, 'CFBundleExecutable': name}
+            ext.update(extension_override or {})
+            archive.writestr(path + 'Info.plist', plistlib.dumps(ext))
             archive.writestr(path + name, b'extension')
         for name, payload in (extra or {}).items():
             archive.writestr(root + name, payload)
@@ -39,6 +45,17 @@ class PublicArchiveTests(unittest.TestCase):
         for platform in ['macOS', 'iOS', 'tvOS']:
             with self.subTest(platform=platform), contextlib.redirect_stdout(io.StringIO()):
                 check(fixture(platform), platform)
+
+    def test_version_must_match_project(self):
+        for key in ['CFBundleShortVersionString', 'CFBundleVersion']:
+            for platform in ['macOS', 'iOS', 'tvOS']:
+                with self.subTest(key=key, platform=platform, product='app'):
+                    with self.assertRaisesRegex(SystemExit, 'application version'):
+                        check(fixture(platform, app_override={key: 'stale'}), platform)
+                if platform != 'macOS':
+                    with self.subTest(key=key, platform=platform, product='extension'):
+                        with self.assertRaisesRegex(SystemExit, 'Mediaflow.* version'):
+                            check(fixture(platform, extension_override={key: 'stale'}), platform)
 
     def test_extra_url_scheme(self):
         with self.assertRaisesRegex(SystemExit, 'URL registrations'):

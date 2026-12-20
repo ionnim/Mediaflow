@@ -4,6 +4,8 @@
 
 <h3 align="center">Ваша медиатека Jellyfin на iPhone, iPad, Apple TV и Mac</h3>
 
+<p align="center"><b>Версия проекта · 0.9.0</b> &nbsp;·&nbsp; Сборка 17</p>
+
 <p align="center">
   <a href="https://github.com/ionnim/Mediaflow/actions?query=workflow%3A%22Mediaflow+Debug%22"><b>Сборки приложения</b></a> &nbsp;·&nbsp;
   <a href="#возможности">Возможности</a> &nbsp;·&nbsp;

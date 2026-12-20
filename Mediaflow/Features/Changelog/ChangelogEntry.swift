@@ -5,7 +5,8 @@ struct ChangelogEntry: Identifiable, Sendable {
     let version: String
     let highlights: [ChangelogHighlight]
 
-    var id: String { version }
+    var isArchived = false
+    var id: String { isArchived ? "archive-" + version : version }
 }
 
 /// One bullet point in a changelog entry; kind (new / improve / fix) selects colour + icon.

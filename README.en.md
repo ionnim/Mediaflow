@@ -4,6 +4,8 @@
 
 <h3 align="center">Your Jellyfin library on iPhone, iPad, Apple TV and Mac</h3>
 
+<p align="center"><b>Project version · 0.9.0</b> &nbsp;·&nbsp; Build 17</p>
+
 <p align="center">
   <a href="https://github.com/ionnim/Mediaflow/actions?query=workflow%3A%22Mediaflow+Debug%22"><b>App builds</b></a> &nbsp;·&nbsp;
   <a href="#features">Features</a> &nbsp;·&nbsp;

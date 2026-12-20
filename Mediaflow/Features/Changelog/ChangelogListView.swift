@@ -13,6 +13,19 @@ struct ChangelogListView: View {
     }
 
     @ViewBuilder
+    private func versionTitle(_ entry: ChangelogEntry) -> some View {
+        if entry.isArchived {
+            Label {
+                Text("Version \(entry.version)")
+            } icon: {
+                Image(systemName: "archivebox")
+            }
+        } else {
+            Text(verbatim: "\(AppBrand.name) \(entry.version)")
+        }
+    }
+
+    @ViewBuilder
     private var page: some View {
         #if os(iOS)
         MobileSettingsForm(title: "settings.changelog.title") {
@@ -22,7 +35,7 @@ struct ChangelogListView: View {
                         HighlightRow(highlight: highlight).mobileSettingsRow()
                     }
                 } header: {
-                    Text("Version \(entry.version)").textCase(nil)
+                    versionTitle(entry).textCase(nil)
                 }
             }
         }
@@ -43,7 +56,7 @@ struct ChangelogListView: View {
                 // release's highlights on screen at once and stalled the push.
                 LazyVStack(alignment: .leading, spacing: 24) {
                     ForEach(Changelog.entries) { entry in
-                        Text("Version \(entry.version)")
+                        versionTitle(entry)
                             .font(.title2)
                             .fontWeight(.bold)
                             .frame(maxWidth: .infinity, alignment: .leading)

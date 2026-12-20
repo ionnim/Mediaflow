@@ -3,7 +3,34 @@ import Foundation
 /// User-facing release notes, newest-first; add each new entry at the top of `entries`.
 /// WhatsNewView fires once on first launch after update; group highlights by kind (.new / .improve / .fix).
 enum Changelog {
+    #if os(macOS)
+    private static let recommendations: LocalizedStringResource = "firstRun.recommendations.mac.subtitle"
+    #else
+    private static let recommendations: LocalizedStringResource = "firstRun.recommendations.subtitle"
+    #endif
+
     static let entries: [ChangelogEntry] = [
+        // MARK: Mediaflow 0.9.0
+        ChangelogEntry(
+            version: "0.9.0",
+            highlights: [
+                ChangelogHighlight(
+                    .new, "firstRun.recommendations.title", recommendations, icon: "film"
+                ),
+                ChangelogHighlight(
+                    .new, "firstRun.channels.title", "firstRun.channels.subtitle",
+                    icon: "tv"
+                ),
+                ChangelogHighlight(
+                    .new, "firstRun.reviews.title", "firstRun.reviews.subtitle",
+                    icon: "bubble.left.and.bubble.right"
+                ),
+            ]
+        ),
+    ] + archive.map { ChangelogEntry(version: $0.version, highlights: $0.highlights, isArchived: true) }
+
+    // These releases predate Mediaflow and have an independent version sequence.
+    private static let archive: [ChangelogEntry] = [
         // MARK: 1.1.1
         ChangelogEntry(
             version: "1.1.1",

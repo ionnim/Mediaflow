@@ -3,6 +3,7 @@
 import ctypes
 from pathlib import Path
 import plistlib
+import re
 import sys
 import zipfile
 
@@ -35,7 +36,23 @@ def unpack_siri(data):
     raise ValueError('Unable to verify compressed Siri metadata')
 
 
+def project_version():
+    spec = (Path(__file__).resolve().parents[2] / 'project.yml').read_text(encoding='utf-8')
+    # Both settings are shared by all targets in settings.base.
+    def setting(key, pattern):
+        values = re.findall(rf'^    {key}:\s*"?({pattern})"?\s*$', spec, re.MULTILINE)
+        if len(values) != 1:
+            raise SystemExit(f'Expected a single {key} in project.yml')
+        return values[0]
+    return setting('MARKETING_VERSION', r'[0-9]+\.[0-9]+\.[0-9]+'), setting('CURRENT_PROJECT_VERSION', r'[0-9]+')
+
+
+def bundle_version(info):
+    return info.get('CFBundleShortVersionString'), info.get('CFBundleVersion')
+
+
 def check(zipped, platform):
+    expected = project_version()
     prefix = 'Mediaflow.app/'
     info_path = prefix + ('Contents/' if platform == 'macOS' else '') + 'Info.plist'
     extensions = {'iOS': 'MediaflowDownloadActivity', 'tvOS': 'MediaflowTopShelf', 'macOS': None}
@@ -47,6 +64,8 @@ def check(zipped, platform):
         if (info.get('CFBundleDisplayName') != 'Mediaflow' or info.get('CFBundleExecutable') != 'Mediaflow'
                 or info.get('CFBundleIdentifier') != 'com.ionnim.mediaflow'):
             problems.append('application identity')
+        if bundle_version(info) != expected:
+            problems.append('application version or build number')
         schemes = [scheme for group in info.get('CFBundleURLTypes', [])
                    for scheme in group.get('CFBundleURLSchemes', [])]
         if schemes != ['mediaflow']:
@@ -57,6 +76,8 @@ def check(zipped, platform):
         if extension:
             ext = f'{prefix}PlugIns/{extension}.appex/'
             ext_info = plistlib.loads(archive.read(ext + 'Info.plist'))
+            if bundle_version(ext_info) != expected:
+                problems.append(f'{extension} version or build number')
             if not archive.getinfo(ext + ext_info['CFBundleExecutable']).file_size:
                 problems.append('empty extension')
         if contains_label(archive.comment):
@@ -89,8 +110,12 @@ def check(zipped, platform):
                 problems.append(name)
     if problems:
         raise SystemExit('Public brand check failed in ' + ', '.join(problems[:15]))
+    print(f'Mediaflow version verified for {platform}: {expected[0]} ({expected[1]})')
     print(f'Mediaflow brand verified for {platform}: {count} files, {siri} compressed dictionaries, 0 legacy matches.')
 
 
 if __name__ == '__main__':
-    check(sys.argv[1], sys.argv[2])
+    if sys.argv[1:] == ['--version']:
+        print('-'.join(project_version()))
+    else:
+        check(sys.argv[1], sys.argv[2])
