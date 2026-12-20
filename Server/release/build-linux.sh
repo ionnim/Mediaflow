@@ -29,6 +29,11 @@ build_target() {
 
 build_target 10.11.11 9.0.100 9f7f194a7e37777cfde0d107c088fc47e81c7904440046ac0ceb7a289546cf79
 build_target 12.4 10.0.100 e835e224571ac9186eed1d2239eeb0e972ab31eb61ade44594289afc94c15875
+# Run against the same pinned .NET 10 SDK with a temporary database and a simulated Seerr.
+(
+    cd "$scratch/12.4"
+    dotnet run --project "$repo/Server/tests/SeerrQueue/SeerrQueue.csproj" --configuration Release
+)
 python3 -B Server/release/catalog.py --packages build/Mediaflow-plugin
 for target in 10.11.11 12.4; do
     manifest=manifest.json

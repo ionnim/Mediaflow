@@ -1,5 +1,7 @@
-# 0.6.14.0
+# 0.6.15.0
 
-Mediaflow now keeps a shared seven-day schedule for the built-in ETV channels on Jellyfin. Everyone joins the same broadcast. Restricted programs keep their time slots and reveal no title or media identifier. Personal channels and favorites stay personal. Restart Jellyfin after installation and update the Mediaflow app.
+Personal Seerr queues keep movies and seasons in separate orders and submit confirmed requests as each quota frees up, even when the app is closed. This optional feature requires a compatible Mediaflow app and a server-side Seerr key. Direct requests continue to work without setup.
 
-Семидневное расписание встроенных каналов ETV теперь хранится на сервере Jellyfin. Все зрители подключаются к одному эфиру. Если профиль не имеет доступа к передаче, сервер сохраняет её время и скрывает название и идентификатор. Личные каналы и избранное остаются у каждого зрителя своими. После установки перезапустите Jellyfin и обновите приложение Mediaflow.
+Добавлены личные очереди фильмов и сезонов в Seerr. Плагин отправляет подтверждённые заявки по мере освобождения лимита, даже когда приложение закрыто. Для очереди нужны совместимое приложение и настройка службы Jellyfin. Без настройки сохраняется прямая отправка.
+
+[Seerr setup · Настройка очереди](https://github.com/ionnim/Mediaflow/blob/jellyfin-v0.6.15.0/Server/docs/SeerrQueue.md)
