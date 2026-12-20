@@ -41,12 +41,26 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           printf "Building %s\n" "$GITHUB_SHA"
           xcodebuild -version
+          python3 -B Scripts/ci/test_public_zip.py
 
       - name: Generate the Xcode project
         run: |
           brew install xcodegen
           bash Scripts/generate-project.sh
           git diff --exit-code -- Mediaflow.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+
+      - name: Resolve the pinned engine and prepare public Debug sources
+        env:
+          SCHEME: ${{ matrix.scheme }}
+          DESTINATION: ${{ matrix.destination }}
+        run: |
+          xcodebuild -resolvePackageDependencies -project Mediaflow.xcodeproj \
+            -scheme "$SCHEME" -destination "$DESTINATION" \
+            -derivedDataPath "$RUNNER_TEMP/MediaflowDerivedData" \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/MediaflowPackages" \
+            -onlyUsePackageVersionsFromResolvedFile
+          git diff --exit-code -- Mediaflow.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+          python3 -B Scripts/ci/prepare_public_debug.py
 
       - name: Build unsigned application
         env:
@@ -59,16 +73,22 @@ jobs:
             -destination "$DESTINATION" \
             -derivedDataPath "$RUNNER_TEMP/MediaflowDerivedData" \
             -onlyUsePackageVersionsFromResolvedFile \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/MediaflowPackages" \
+            -disableAutomaticPackageResolution -skipPackageUpdates \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+          git diff --exit-code -- project.yml Mediaflow.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
 
-      - name: Package the application
+      - name: Package and verify the Mediaflow application
         env:
           PRODUCT: ${{ matrix.product }}
           PLATFORM: ${{ matrix.platform }}
         run: |
           app="$RUNNER_TEMP/MediaflowDerivedData/Build/Products/$PRODUCT"
-          test -d "$app"
-          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/Mediaflow-$PLATFORM-Debug-unsigned-attempt-$GITHUB_RUN_ATTEMPT.zip"
+          bash Scripts/check-app-bundle.sh "$app"
+          zip="$RUNNER_TEMP/Mediaflow-$PLATFORM-Debug-unsigned-attempt-$GITHUB_RUN_ATTEMPT.zip"
+          ditto -c -k --norsrc --noextattr --keepParent "$app" "$zip"
+          python3 -B Scripts/ci/check_public_zip.py "$zip" "$PLATFORM"
+          shasum -a 256 "$zip"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

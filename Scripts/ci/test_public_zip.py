@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+"""Exercise the distribution gate without installing or signing an application."""
+import contextlib
+import io
+import plistlib
+import unittest
+import zipfile
+
+from check_public_zip import check
+
+
+def fixture(platform, extra=None, schemes=('mediaflow',)):
+    data = io.BytesIO()
+    root = 'Mediaflow.app/'
+    mac = platform == 'macOS'
+    info = {
+        'CFBundleIdentifier': 'com.ionnim.mediaflow',
+        'CFBundleExecutable': 'Mediaflow',
+        'CFBundleDisplayName': 'Mediaflow',
+        'CFBundleURLTypes': [{'CFBundleURLSchemes': list(schemes)}],
+    }
+    with zipfile.ZipFile(data, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(root + ('Contents/Info.plist' if mac else 'Info.plist'),
+                         plistlib.dumps(info, fmt=plistlib.FMT_BINARY))
+        archive.writestr(root + ('Contents/MacOS/' if mac else '') + 'Mediaflow', b'Mediaflow')
+        if not mac:
+            name = 'MediaflowTopShelf' if platform == 'tvOS' else 'MediaflowDownloadActivity'
+            path = root + 'PlugIns/' + name + '.appex/'
+            archive.writestr(path + 'Info.plist', plistlib.dumps({'CFBundleExecutable': name}))
+            archive.writestr(path + name, b'extension')
+        for name, payload in (extra or {}).items():
+            archive.writestr(root + name, payload)
+    data.seek(0)
+    return data
+
+
+class PublicArchiveTests(unittest.TestCase):
+    def test_mediaflow_products(self):
+        for platform in ['macOS', 'iOS', 'tvOS']:
+            with self.subTest(platform=platform), contextlib.redirect_stdout(io.StringIO()):
+                check(fixture(platform), platform)
+
+    def test_extra_url_scheme(self):
+        with self.assertRaisesRegex(SystemExit, 'URL registrations'):
+            check(fixture('iOS', schemes=('mediaflow', 'old-app')), 'iOS')
+
+    def test_files_and_binary_text(self):
+        for path, data in [
+            ('cover-sOdALiTe.png', b'cover'),
+            ('PlugIns/MediaflowTopShelf.appex/ru.lproj/InfoPlist.strings', 'SODALITE'.encode('utf-16')),
+            ('Metadata.appintents/extract.actionsdata', b'OpenSodaliteIntent'),
+            ('Frameworks/Test', b'\0' * (1024 * 1024 - 2) + b'sOdAlItE'),
+            ('ar.lproj/Localizable.strings', 'Sodalite'.encode('utf-32-be')),
+        ]:
+            with self.subTest(path=path), self.assertRaisesRegex(SystemExit, 'brand check failed'):
+                check(fixture('tvOS', {path: data}), 'tvOS')
+
+
+if __name__ == '__main__':
+    unittest.main()
