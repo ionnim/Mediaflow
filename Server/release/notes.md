@@ -1,5 +1,5 @@
-# 0.6.13.0
+# 0.6.14.0
 
-Signed-in viewers can now see popular movies and series by watch time over the last 30 days. The server returns only ranked title IDs allowed by each viewer’s library and parental controls. Viewing history, watch times and administrative reports remain private. Update the Mediaflow app and restart Jellyfin after installing the plugin.
+Mediaflow now keeps a shared seven-day schedule for the built-in ETV channels on Jellyfin. Everyone joins the same broadcast. Restricted programs keep their time slots and reveal no title or media identifier. Personal channels and favorites stay personal. Restart Jellyfin after installation and update the Mediaflow app.
 
-«Топ популярных» теперь доступен обычным профилям. Сервер ранжирует фильмы и сериалы по времени просмотра за 30 дней и возвращает только идентификаторы разрешённых зрителю карточек. Ограничения на историю просмотров, время и административные отчёты сохранены. После установки плагина перезапустите Jellyfin и обновите приложение Mediaflow.
+Семидневное расписание встроенных каналов ETV теперь хранится на сервере Jellyfin. Все зрители подключаются к одному эфиру. Если профиль не имеет доступа к передаче, сервер сохраняет её время и скрывает название и идентификатор. Личные каналы и избранное остаются у каждого зрителя своими. После установки перезапустите Jellyfin и обновите приложение Mediaflow.

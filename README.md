@@ -8,6 +8,8 @@ The server plugin for the Mediaflow app on iPhone, iPad, Apple TV and Mac. It co
 
 [Installation](#installation) · [Инструкция на русском](#установка) · [Releases](https://github.com/ionnim/Mediaflow/releases) · [Source code](https://github.com/ionnim/Mediaflow/tree/jellyfin-plugin/Server/Mediaflow)
 
+The plugin maintains a seven-day ETV guide for all viewers on the server. Restricted titles keep their time slots and are hidden from viewers without access. Playback starts on demand in Mediaflow.
+
 ## Installation
 
 1. In the Jellyfin dashboard, check your server version. Open **Plugins → Repositories → +**. Enter **Mediaflow** and copy the matching URL below. Use one feed per server.
@@ -22,6 +24,8 @@ The server plugin for the Mediaflow app on iPhone, iPad, Apple TV and Mac. It co
 The feeds target different .NET versions. If you move between these server versions, replace the repository URL and select the appropriate package. Each release includes the plugin, its managed dependency, notices and artwork. Existing external workers and downloaded models live outside the plugin directory. The server stores playback activity in its data directory. Access to library items follows the viewer’s Jellyfin permissions.
 
 ## Установка
+
+Плагин хранит общую программу ETV на семь дней. Зрители без доступа к фильму видят только время передачи. Воспроизведение начинается при открытии канала в Mediaflow.
 
 1. Проверьте версию сервера на панели управления Jellyfin. Откройте **Плагины → Репозитории → +**. Укажите имя **Mediaflow** и скопируйте одну ссылку для своей версии из таблицы выше.
 2. Сохраните репозиторий. Откройте **Плагины → Каталог → Mediaflow**, установите последнюю версию и перезапустите Jellyfin. Проверьте номер версии и логотип в разделе **Мои плагины**.

@@ -47,7 +47,7 @@ def wait(check, timeout=100):
     raise RuntimeError("Timed out waiting for fixture")
 
 
-def fixtures(root, ffmpeg, extra_movies=0):
+def fixtures(root, ffmpeg, extra_movies=0, etv=False):
     video = root / "pattern.mp4"
     subprocess.run([ffmpeg, "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "color=s=128x72:r=5",
                     "-t", "60", "-c:v", "libx264", "-threads", "1", str(video)], check=True)
@@ -56,6 +56,7 @@ def fixtures(root, ffmpeg, extra_movies=0):
         folder.mkdir(parents=True)
         os.link(video, folder / f"{folder.name}.mp4")
         (folder / f"{folder.name}.nfo").write_text(f'<movie><title>Fixture {i:02}</title><year>2020</year>'
+            f'{"<rating>8.5</rating>" if etv and i != 15 else ""}'
             f'{index_live.nfo(i) if i < 16 else "<genre>Drama</genre>"}'
             f'{"<tag>fixture-parental</tag>" if i == 0 else ""}'
             f'<uniqueid type="Tmdb" default="true">{1000+i}</uniqueid></movie>' )
@@ -175,7 +176,7 @@ def exercise(root, args, port):
     if args.area == "spotlight-benchmark":
         import spotlight_benchmark
         extra_movies = spotlight_benchmark.TITLES - 17
-    fixtures(root, args.ffmpeg, extra_movies)
+    fixtures(root, args.ffmpeg, extra_movies, etv=args.area in ("etv", "catalog"))
     if args.area == "spotlight-benchmark":
         statistics_year_live.create_poster(root, args.ffmpeg)
         spotlight_benchmark.seed(root)
@@ -311,6 +312,14 @@ def exercise(root, args, port):
             import popular_live
             episode = wait(lambda: titles("Episode", admin))[0]["Id"].replace("-", "")
             popular_live.run(call, admin, viewer, aid, uid, movies, hidden, series[0], episode, allow, data)
+            if "etv" not in caps["features"] and tuple(map(int, plugin_info["version"].split("."))) < (0, 6, 14, 0):
+                return
+        if args.area in ("etv", "catalog"):
+            import etv_live
+            assert "etv" in caps["features"]
+            etv_live.run(call, admin, viewer, uid, movies, hidden, allow, data, wait, restart)
+            return
+        if args.area == "popular":
             return
         if args.enhanced and args.area in ("all", "reviews"):
             reviews_live.seed_enhanced(data, movies, series, aid, uid)
@@ -482,7 +491,7 @@ def main():
     parser.add_argument("--repository", help="Local manifest file or public Mediaflow repository URL for the catalog test")
     parser.add_argument("--area", choices=["all", "models", "reviews", "index", "spotlight", "spotlight-benchmark", "catalog", "statistics", "statistics-v1",
                                          "statistics-v3", "statistics-map", "statistics-dashboard", "statistics-year", "statistics-session", "reviews-sync",
-                                         "invitations", "stability", "kinopoisk", "seerr-config", "popular"], default="all")
+                                         "invitations", "stability", "kinopoisk", "seerr-config", "popular", "etv"], default="all")
     args = parser.parse_args()
     if args.area == "catalog" and not args.repository:
         parser.error("--area catalog requires --repository")

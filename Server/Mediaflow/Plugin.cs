@@ -51,6 +51,8 @@ public sealed class Registration : IPluginServiceRegistrator
     {
         services.AddSingleton<PluginDatabase>();
         services.AddSingleton<ViewerAccess>();
+        services.AddSingleton<Channels.EtvSchedule>();
+        services.AddHostedService(provider => provider.GetRequiredService<Channels.EtvSchedule>());
         services.AddSingleton<Imports.KinopoiskImport>();
         services.AddSingleton<Imports.KinopoiskUndo>();
         services.AddSingleton<Imports.ImportItemLocks>();
@@ -92,6 +94,7 @@ public sealed class CapabilitiesController(ViewerAccess access, IServerApplicati
         var user = access.Current(User);
         if (user is null) return Forbid();
         List<string> features = ["statistics", "reviews", "reviewSpoilers", "index", "moods", "spotlight", "kinopoiskImport", "kinopoiskPreview", "kinopoiskCatalogMatch"];
+        features.Add("etv");
         if (ViewerAccess.IsAdmin(user)) features.Add("invitations");
         if (harrier.State is "ready" or "encoding") features.Add("indexQuery");
         if (MediaflowPlugin.Instance.Configuration.EnableModelMirror) features.Add("models");
