@@ -258,7 +258,8 @@ def exercise(root, args, port):
             import catalog_live
             catalog_live.run(client, admin, viewer, args.repository, plugin_info, plugin_path,
                              previous if previous_path else None, restart, wait)
-            return
+            if tuple(map(int, plugin_info["version"].split("."))) < (0, 6, 13, 0):
+                return
         verify_history = args.area in ("statistics-v1", "statistics-v3") or (
             args.area == "all" and tuple(map(int, plugin_info["version"].split("."))) >= (0, 2, 0, 0)
         )
@@ -306,6 +307,11 @@ def exercise(root, args, port):
             call("POST", f"/Users/{uid}/Policy", admin, updated, 204)
         allow(["movies", "shows"])
         assert len(titles("Movie", viewer)) == 16 + extra_movies
+        if args.area in ("popular", "catalog"):
+            import popular_live
+            episode = wait(lambda: titles("Episode", admin))[0]["Id"].replace("-", "")
+            popular_live.run(call, admin, viewer, aid, uid, movies, hidden, series[0], episode, allow, data)
+            return
         if args.enhanced and args.area in ("all", "reviews"):
             reviews_live.seed_enhanced(data, movies, series, aid, uid)
         profile_count = 3 if verify_history or verify_cross_user_reviews else 2
@@ -476,7 +482,7 @@ def main():
     parser.add_argument("--repository", help="Local manifest file or public Mediaflow repository URL for the catalog test")
     parser.add_argument("--area", choices=["all", "models", "reviews", "index", "spotlight", "spotlight-benchmark", "catalog", "statistics", "statistics-v1",
                                          "statistics-v3", "statistics-map", "statistics-dashboard", "statistics-year", "statistics-session", "reviews-sync",
-                                         "invitations", "stability", "kinopoisk", "seerr-config"], default="all")
+                                         "invitations", "stability", "kinopoisk", "seerr-config", "popular"], default="all")
     args = parser.parse_args()
     if args.area == "catalog" and not args.repository:
         parser.error("--area catalog requires --repository")

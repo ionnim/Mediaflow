@@ -1,5 +1,5 @@
-# 0.6.12.0
+# 0.6.13.0
 
-Mediaflow now installs and updates through the Jellyfin plugin catalog. This release adds the Mediaflow artwork and enables Jellyfin's scheduled plugin updates. Existing installations through 0.6.11.0 need one installation from the catalog followed by a Jellyfin restart.
+Signed-in viewers can now see popular movies and series by watch time over the last 30 days. The server returns only ranked title IDs allowed by each viewer’s library and parental controls. Viewing history, watch times and administrative reports remain private. Update the Mediaflow app and restart Jellyfin after installing the plugin.
 
-Mediaflow теперь устанавливается и обновляется через каталог плагинов Jellyfin. Добавлены фирменный логотип и поддержка штатного автообновления. Для перехода с 0.6.11.0 и более ранних версий один раз установите Mediaflow из каталога и перезапустите Jellyfin.
+«Топ популярных» теперь доступен обычным профилям. Сервер ранжирует фильмы и сериалы по времени просмотра за 30 дней и возвращает только идентификаторы разрешённых зрителю карточек. Ограничения на историю просмотров, время и административные отчёты сохранены. После установки плагина перезапустите Jellyfin и обновите приложение Mediaflow.
