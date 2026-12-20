@@ -6,15 +6,15 @@
     "category": "General",
     "overview": "Playback statistics, ratings, reviews and library search for Mediaflow.",
     "description": "Connect Mediaflow to Jellyfin for viewing history, year recaps, reviews, invitations, Kinopoisk imports, Spotlight and recommendations. Optional integrations include Seerr, Harrier and a model mirror.",
-    "imageUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.12.0/mediaflow.png",
+    "imageUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.13.0/mediaflow.png",
     "versions": [
       {
-        "version": "0.6.12.0",
-        "changelog": "Mediaflow now installs and updates through the Jellyfin plugin catalog. This release adds the Mediaflow artwork and enables Jellyfin's scheduled plugin updates. Existing installations through 0.6.11.0 need one installation from the catalog followed by a Jellyfin restart.\n\nMediaflow теперь устанавливается и обновляется через каталог плагинов Jellyfin. Добавлены фирменный логотип и поддержка штатного автообновления. Для перехода с 0.6.11.0 и более ранних версий один раз установите Mediaflow из каталога и перезапустите Jellyfin.",
+        "version": "0.6.13.0",
+        "changelog": "Signed-in viewers can now see popular movies and series by watch time over the last 30 days. The server returns only ranked title IDs allowed by each viewer’s library and parental controls. Viewing history, watch times and administrative reports remain private. Update the Mediaflow app and restart Jellyfin after installing the plugin.\n\n«Топ популярных» теперь доступен обычным профилям. Сервер ранжирует фильмы и сериалы по времени просмотра за 30 дней и возвращает только идентификаторы разрешённых зрителю карточек. Ограничения на историю просмотров, время и административные отчёты сохранены. После установки плагина перезапустите Jellyfin и обновите приложение Mediaflow.",
         "targetAbi": "12.4.0.0",
-        "sourceUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.12.0/Mediaflow-0.6.12.0-jellyfin-12.4.zip",
-        "checksum": "22e97a76739ee0e91b65ca1145f09375",
-        "timestamp": "2026-12-19T18:20:27Z"
+        "sourceUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.13.0/Mediaflow-0.6.13.0-jellyfin-12.4.zip",
+        "checksum": "50ffb2bf2ddc65c8fa552287ec51e5d5",
+        "timestamp": "2026-12-20T11:49:10Z"
       }
     ]
   }
