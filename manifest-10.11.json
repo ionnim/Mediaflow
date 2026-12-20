@@ -6,15 +6,15 @@
     "category": "General",
     "overview": "Playback statistics, ratings, reviews and library search for Mediaflow.",
     "description": "Connect Mediaflow to Jellyfin for viewing history, year recaps, reviews, invitations, Kinopoisk imports, Spotlight and recommendations. Optional integrations include Seerr, Harrier and a model mirror.",
-    "imageUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.14.0/mediaflow.png",
+    "imageUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.15.0/mediaflow.png",
     "versions": [
       {
-        "version": "0.6.14.0",
-        "changelog": "Mediaflow now keeps a shared seven-day schedule for the built-in ETV channels on Jellyfin. Everyone joins the same broadcast. Restricted programs keep their time slots and reveal no title or media identifier. Personal channels and favorites stay personal. Restart Jellyfin after installation and update the Mediaflow app.\n\nСемидневное расписание встроенных каналов ETV теперь хранится на сервере Jellyfin. Все зрители подключаются к одному эфиру. Если профиль не имеет доступа к передаче, сервер сохраняет её время и скрывает название и идентификатор. Личные каналы и избранное остаются у каждого зрителя своими. После установки перезапустите Jellyfin и обновите приложение Mediaflow.",
+        "version": "0.6.15.0",
+        "changelog": "Personal Seerr queues keep movies and seasons in separate orders and submit confirmed requests as each quota frees up, even when the app is closed. This optional feature requires a compatible Mediaflow app and a server-side Seerr key. Direct requests continue to work without setup.\n\nДобавлены личные очереди фильмов и сезонов в Seerr. Плагин отправляет подтверждённые заявки по мере освобождения лимита, даже когда приложение закрыто. Для очереди нужны совместимое приложение и настройка службы Jellyfin. Без настройки сохраняется прямая отправка.\n\n[Seerr setup · Настройка очереди](https://github.com/ionnim/Mediaflow/blob/jellyfin-v0.6.15.0/Server/docs/SeerrQueue.md)",
         "targetAbi": "10.11.11.0",
-        "sourceUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.14.0/Mediaflow-0.6.14.0-jellyfin-10.11.11.zip",
-        "checksum": "4f22aa0dba6ddfb4768bfe99779872ed",
-        "timestamp": "2026-12-20T12:10:25Z"
+        "sourceUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.15.0/Mediaflow-0.6.15.0-jellyfin-10.11.11.zip",
+        "checksum": "81e6b254020e2c1e6d138daf45a35ef4",
+        "timestamp": "2026-12-20T18:58:36Z"
       }
     ]
   }
