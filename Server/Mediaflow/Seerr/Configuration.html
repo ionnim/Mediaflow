@@ -3,7 +3,7 @@
 <head><title>Mediaflow</title></head>
 <body>
 <div id="mediaflowConfiguration" data-role="page" class="page type-interior pluginConfigurationPage"
-     data-require="emby-input,emby-button">
+     data-require="emby-input,emby-button,emby-checkbox">
     <div data-role="content">
         <div class="content-primary">
             <section>
@@ -20,6 +20,20 @@
                            aria-describedby="mediaflowSeerrHelp" disabled>
                     <div id="mediaflowSeerrHelp" class="fieldDescription">Use the Seerr HTTPS address reachable from users’ devices. Leave it empty to turn off automatic connection.</div>
                 </div>
+                <div class="inputContainer">
+                    <label class="inputLabel inputLabelUnfocused" for="mediaflowSeerrKey">Seerr API key</label>
+                    <input id="mediaflowSeerrKey" is="emby-input" type="password" maxlength="4096"
+                           autocomplete="new-password" autocapitalize="none" autocorrect="off" spellcheck="false"
+                           aria-describedby="mediaflowKeyInfo mediaflowKeyHelp" disabled>
+                    <div id="mediaflowKeyInfo" class="fieldDescription" aria-live="polite"></div>
+                    <div id="mediaflowKeyHelp" class="fieldDescription"></div>
+                </div>
+                <div id="mediaflowRemoveKeyRow" class="checkboxContainer hide">
+                    <label>
+                        <input id="mediaflowRemoveKey" is="emby-checkbox" type="checkbox" disabled>
+                        <span id="mediaflowRemoveKeyText">Remove the saved key when saving</span>
+                    </label>
+                </div>
                 <button is="emby-button" type="submit" class="raised button-submit block" disabled>
                     <span>${Save}</span>
                 </button>
@@ -33,8 +47,15 @@
         const page = document.querySelector('#mediaflowConfiguration');
         const form = page.querySelector('form');
         const field = page.querySelector('#mediaflowSeerrUrl');
-        const button = form.querySelector('button');
+        const key = page.querySelector('#mediaflowSeerrKey');
+        const keyInfo = page.querySelector('#mediaflowKeyInfo');
+        const remove = page.querySelector('#mediaflowRemoveKey');
+        const removeRow = page.querySelector('#mediaflowRemoveKeyRow');
+        const button = form.querySelector('button[type="submit"]');
         const status = form.querySelector('[role="status"]');
+        let savedKey = false;
+        let initialUrl = '';
+        let generation = 0;
         const russian = /^ru(?:-|$)/i.test(document.documentElement.lang);
         const indexStatus = page.querySelector('#mediaflowIndexStatus');
         const refresh = page.querySelector('#mediaflowRefreshIndex');
@@ -69,35 +90,89 @@
         const text = russian ? {
             address: 'Адрес Seerr',
             help: 'Укажите HTTPS-адрес Seerr, доступный с устройств пользователей. Чтобы отключить автоподключение, оставьте поле пустым.',
+            key: 'API-ключ Seerr',
+            keyHelp: 'Для автоматической отправки из очереди скопируйте ключ из Seerr → Настройки → Общие → API Key.',
+            none: 'Ключ не задан. Доступны прямые запросы.',
+            stored: 'Ключ сохранён. Оставьте поле пустым, чтобы сохранить его, или введите новый ключ.',
+            unreadable: 'Не удалось прочитать сохранённый ключ. Введите его заново или удалите.',
+            service: 'Используется ключ службы Jellyfin. Ключ, введённый здесь, получит приоритет.',
+            serviceUnavailable: 'Ключ службы Jellyfin недоступен. Можно задать ключ здесь.',
+            remove: 'Удалить сохранённый ключ при сохранении настроек',
+            fallback: 'Удалить сохранённый ключ и вернуться к настройкам службы Jellyfin',
+            keyError: 'Укажите адрес Seerr и API-ключ без пробелов.',
+            changed: 'Для другого адреса введите новый ключ или отметьте удаление сохранённого ключа.',
+            stale: 'Настройки изменились. Откройте страницу заново и проверьте адрес Seerr.',
             loadError: 'Не удалось прочитать настройки Mediaflow.',
             invalid: 'Укажите HTTPS-адрес без логина, пароля, параметров и якоря.',
-            saveError: 'Не удалось сохранить адрес Seerr.',
+            saveError: 'Не удалось сохранить настройки Seerr. Проверьте адрес и ключ.',
             saved: 'Настройки сохранены.'
         } : {
             address: 'Seerr URL',
             help: 'Use the Seerr HTTPS address reachable from users’ devices. Leave it empty to turn off automatic connection.',
+            key: 'Seerr API key',
+            keyHelp: 'For automatic queue submission, copy the key from Seerr → Settings → General → API Key.',
+            none: 'No key configured. Direct requests are available.',
+            stored: 'A key is saved. Leave the field empty to keep it or enter a new key to replace it.',
+            unreadable: 'The saved key is unavailable. Re-enter or remove it.',
+            service: 'Using the Jellyfin service key. A key saved here takes priority.',
+            serviceUnavailable: 'The Jellyfin service key is unavailable. You can enter a key here.',
+            remove: 'Remove the saved key when saving settings',
+            fallback: 'Remove the saved key and use the Jellyfin service settings',
+            keyError: 'Enter the Seerr address and a key without spaces.',
+            changed: 'For a different address, enter a new key or select removal of the saved key.',
+            stale: 'Settings changed. Reopen this page and check the Seerr address.',
             loadError: 'Could not load Mediaflow settings.',
             invalid: 'Use an HTTPS address without credentials, a query, or a fragment.',
-            saveError: 'Could not save the Seerr address.',
+            saveError: 'Could not save the Seerr settings. Check the address and key.',
             saved: 'Settings saved.'
         };
-        page.querySelector('label').textContent = text.address;
+        page.querySelector('label[for="mediaflowSeerrUrl"]').textContent = text.address;
+        page.querySelector('label[for="mediaflowSeerrKey"]').textContent = text.key;
         page.querySelector('#mediaflowSeerrHelp').textContent = text.help;
+        page.querySelector('#mediaflowKeyHelp').textContent = text.keyHelp;
 
         function setEnabled(enabled) {
             field.disabled = !enabled;
+            key.disabled = !enabled || remove.checked;
+            remove.disabled = !enabled || !savedKey;
             button.disabled = !enabled;
         }
 
-        page.addEventListener('pageshow', async () => {
+        function showConfig(config) {
+            initialUrl = config.SeerrUrl || '';
+            field.value = initialUrl;
+            key.value = '';
+            remove.checked = false;
+            const source = config.SeerrApiKeyStatus;
+            savedKey = source === 'saved' || source === 'unreadable';
+            keyInfo.textContent = source === 'saved' ? text.stored : text[source] || text.none;
+            removeRow.classList.toggle('hide', !savedKey);
+            page.querySelector('#mediaflowRemoveKeyText').textContent =
+                config.SeerrServiceKeyConfigured ? text.fallback : text.remove;
+            setEnabled(true);
+        }
+
+        remove.addEventListener('change', () => {
+            key.value = '';
+            key.disabled = remove.checked;
+        });
+
+        page.addEventListener('pagehide', () => {
+            generation++;
+            key.value = '';
             setEnabled(false);
+        });
+
+        page.addEventListener('pageshow', async () => {
+            const current = ++generation;
+            setEnabled(false);
+            key.value = '';
             status.textContent = '';
             try {
                 const config = await window.ApiClient.getPluginConfiguration(pluginId);
-                field.value = config.SeerrUrl || '';
-                setEnabled(true);
+                if (current === generation) showConfig(config);
             } catch {
-                status.textContent = text.loadError;
+                if (current === generation) status.textContent = text.loadError;
             }
         });
 
@@ -110,18 +185,41 @@
                 return;
             }
 
+            const replacement = key.value.trim();
+            if (replacement && (!value || !/^[!-~]{1,4096}$/.test(replacement))) {
+                status.textContent = text.keyError;
+                return;
+            }
+            if (savedKey && !remove.checked && !replacement && value.replace(/\/+$/, '') !== initialUrl) {
+                status.textContent = text.changed;
+                return;
+            }
+            const current = generation;
             setEnabled(false);
+            key.value = '';
             status.textContent = '';
             const api = window.ApiClient;
+            let saved = false;
             try {
                 const config = await api.getPluginConfiguration(pluginId);
+                if (current !== generation) return;
+                if ((config.SeerrUrl || '') !== initialUrl) {
+                    status.textContent = text.stale;
+                    return;
+                }
                 config.SeerrUrl = value || null;
+                if (remove.checked) config.RemoveSeerrApiKey = true;
+                else if (replacement) config.SeerrApiKey = replacement;
                 await api.updatePluginConfiguration(pluginId, config);
+                saved = true;
+                const updated = await api.getPluginConfiguration(pluginId);
+                if (current !== generation) return;
+                showConfig(updated);
                 status.textContent = text.saved;
-            } catch (error) {
-                status.textContent = error?.status === 400 ? text.invalid : text.saveError;
-            } finally {
-                setEnabled(true);
+            } catch {
+                if (current !== generation) return;
+                status.textContent = saved ? text.loadError : text.saveError;
+                if (!saved) setEnabled(true);
             }
         });
     })();

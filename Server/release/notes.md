@@ -1,7 +1,7 @@
-# 0.6.15.0
+# 0.6.16.0
 
-Personal Seerr queues keep movies and seasons in separate orders and submit confirmed requests as each quota frees up, even when the app is closed. This optional feature requires a compatible Mediaflow app and a server-side Seerr key. Direct requests continue to work without setup.
+Administrators can now save the Seerr API key next to its URL in Jellyfin → Plugins → My Plugins → Mediaflow. Leave the key field blank to keep the current key. Use the removal checkbox to clear it. A saved key takes priority over existing service settings.
 
-Добавлены личные очереди фильмов и сезонов в Seerr. Плагин отправляет подтверждённые заявки по мере освобождения лимита, даже когда приложение закрыто. Для очереди нужны совместимое приложение и настройка службы Jellyfin. Без настройки сохраняется прямая отправка.
+В настройках Mediaflow рядом с адресом Seerr появилось поле для API-ключа. Чтобы сохранить прежний ключ, оставьте поле пустым. Для удаления поставьте отдельную отметку и сохраните настройки. Указанный в плагине ключ имеет приоритет над настройками службы Jellyfin.
 
-[Seerr setup · Настройка очереди](https://github.com/ionnim/Mediaflow/blob/jellyfin-v0.6.15.0/Server/docs/SeerrQueue.md)
+[Seerr setup · Настройка очереди](https://github.com/ionnim/Mediaflow/blob/jellyfin-v0.6.16.0/Server/docs/SeerrQueue.md)

@@ -10,7 +10,7 @@ The server plugin for the Mediaflow app on iPhone, iPad, Apple TV and Mac. It co
 
 The plugin maintains a seven-day ETV guide for all viewers on the server. Restricted titles keep their time slots and are hidden from viewers without access. Playback starts on demand in Mediaflow.
 
-Starting with 0.6.15.0, the optional Seerr queue submits confirmed movies and seasons as the viewer’s quota becomes available. It requires a compatible Mediaflow app and [server configuration](Server/docs/SeerrQueue.md).
+Starting with 0.6.15.0, the optional Seerr queue submits confirmed movies and seasons as the viewer’s quota becomes available. With a compatible app and plugin 0.6.16.0 or later, enter the Seerr URL and API key under **Plugins → My Plugins → Mediaflow**. [Seerr setup](Server/docs/SeerrQueue.md)
 
 ## Installation
 
@@ -29,7 +29,7 @@ The feeds target different .NET versions. If you move between these server versi
 
 Плагин хранит общую программу ETV на семь дней. Зрители без доступа к фильму видят только время передачи. Воспроизведение начинается при открытии канала в Mediaflow.
 
-С версии 0.6.15.0 можно включить [личную очередь Seerr](Server/docs/SeerrQueue.md). Плагин отправляет подтверждённые заявки по мере освобождения лимита. Для этого нужны настройка службы Jellyfin и приложение с поддержкой очереди.
+С версии 0.6.15.0 можно включить [личную очередь Seerr](Server/docs/SeerrQueue.md). Плагин отправляет подтверждённые заявки по мере освобождения лимита. Для этого нужно приложение с поддержкой очереди. Начиная с 0.6.16.0 адрес и API-ключ Seerr можно указать в **Плагины → Мои плагины → Mediaflow**.
 
 1. Проверьте версию сервера на панели управления Jellyfin. Откройте **Плагины → Репозитории → +**. Укажите имя **Mediaflow** и скопируйте одну ссылку для своей версии из таблицы выше.
 2. Сохраните репозиторий. Откройте **Плагины → Каталог → Mediaflow**, установите последнюю версию и перезапустите Jellyfin. Проверьте номер версии и логотип в разделе **Мои плагины**.

@@ -7,6 +7,8 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.0" />
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <Compile Include="../../Mediaflow/Seerr/Queue*.cs" />
+    <Compile Include="../../Mediaflow/Seerr/SeerrKeys.cs" />
   </ItemGroup>
 </Project>

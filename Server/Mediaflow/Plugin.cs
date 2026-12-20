@@ -10,6 +10,8 @@ using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.Extensions.DependencyInjection;
 using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Xml.Serialization;
 
 namespace Mediaflow.Plugin;
 
@@ -19,6 +21,34 @@ public sealed class Configuration : BasePluginConfiguration
     public bool EnableEnhancedReviewSync { get; set; }
     public long ModelQuotaBytes { get; set; } = 3_000_000_000;
     public string? SeerrUrl { get; set; }
+
+    // XML persists only the protected value. The dashboard can write a replacement but never read it.
+    [JsonIgnore]
+    public string? ProtectedSeerrApiKey { get; set; }
+
+    private string? pendingSeerrKey;
+    [XmlIgnore, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SeerrApiKey { get => null; set => pendingSeerrKey = value; }
+
+    [XmlIgnore, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool RemoveSeerrApiKey { get; set; }
+
+    [XmlIgnore]
+    public string SeerrApiKeyStatus => MediaflowPlugin.Instance.SeerrKeys.Status(SeerrUrl, ProtectedSeerrApiKey);
+
+    [XmlIgnore]
+    public bool SeerrServiceKeyConfigured => Seerr.SeerrKeys.HasServiceKey;
+
+    internal void PrepareSeerr(Configuration previous, Seerr.SeerrKeys keys)
+    {
+        var input = pendingSeerrKey;
+        pendingSeerrKey = null;
+        if (!Seerr.SeerrAddress.TryNormalize(SeerrUrl, out var address))
+            throw new ArgumentException("Enter a valid HTTPS base URL for Seerr.");
+        ProtectedSeerrApiKey = keys.Update(previous.SeerrUrl, previous.ProtectedSeerrApiKey, address, input, RemoveSeerrApiKey);
+        RemoveSeerrApiKey = false;
+        SeerrUrl = address;
+    }
 }
 
 public sealed class MediaflowPlugin : BasePlugin<Configuration>, IHasWebPages
@@ -27,21 +57,25 @@ public sealed class MediaflowPlugin : BasePlugin<Configuration>, IHasWebPages
     public override string Name => "Mediaflow";
     public override Guid Id => Guid.Parse("61d43891-8aa9-4225-ba91-a091eace7262");
 
-    public MediaflowPlugin(IApplicationPaths paths, IXmlSerializer xml) : base(paths, xml) => Instance = this;
+    private readonly object settingsLock = new();
+    internal Seerr.SeerrKeys SeerrKeys { get; }
+
+    public MediaflowPlugin(IApplicationPaths paths, IXmlSerializer xml) : base(paths, xml)
+    {
+        SeerrKeys = new(paths.DataPath);
+        Instance = this;
+    }
 
     public IEnumerable<PluginPageInfo> GetPages() =>
         [new() { Name = Name, EmbeddedResourcePath = "Mediaflow.Plugin.Seerr.Configuration.html" }];
 
     public override void UpdateConfiguration(BasePluginConfiguration configuration)
     {
-        if (configuration is Configuration updated)
+        lock (settingsLock)
         {
-            if (!Seerr.SeerrAddress.TryNormalize(updated.SeerrUrl, out var address))
-                throw new ArgumentException("Enter a valid HTTPS base URL for Seerr.");
-            updated.SeerrUrl = address;
+            if (configuration is Configuration updated) updated.PrepareSeerr(Configuration, SeerrKeys);
+            base.UpdateConfiguration(configuration);
         }
-
-        base.UpdateConfiguration(configuration);
     }
 }
 

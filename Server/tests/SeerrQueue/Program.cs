@@ -18,6 +18,53 @@ static async Task Reject<T>(Func<Task> run, string label) where T : Exception
 static QueueSelection Tv(int id, params int[] seasons) => new("tv", id, seasons.Length == 0 ? [1] : seasons);
 static QueueSelection Movie(int id) => new("movie", id);
 
+// Exercise the real key ring in a disposable directory. Never use a developer's service credentials.
+var keyRoot = Directory.CreateTempSubdirectory("mediaflow-keys-");
+const string keyFile = "MEDIAFLOW_SEERR_API_KEY_FILE", keyVariable = "MEDIAFLOW_SEERR_API_KEY";
+Environment.SetEnvironmentVariable(keyFile, null);
+Environment.SetEnvironmentVariable(keyVariable, null);
+try
+{
+    const string firstUrl = "https://seerr.example.invalid/base", secondUrl = "https://seerr.example.invalid/other";
+    var keys = new SeerrKeys(keyRoot.FullName);
+    Check(keys.Read(firstUrl, null) == null && keys.Status(firstUrl, null) == "none", "legacy address without key");
+    var secret = Guid.NewGuid().ToString();
+    var replacement = Guid.NewGuid().ToString();
+    var service = Guid.NewGuid().ToString();
+    var path = Path.Combine(keyRoot.FullName, "service.txt");
+    Environment.SetEnvironmentVariable(keyVariable, service);
+    Check(keys.Read(firstUrl, null) == service && keys.Status(firstUrl, null) == "service", "legacy service environment");
+    Environment.SetEnvironmentVariable(keyFile, path);
+    Check(keys.Read(firstUrl, null) == null && keys.Status(firstUrl, null) == "serviceUnavailable", "unreadable file does not fall back");
+    File.WriteAllText(path, replacement + Environment.NewLine);
+    Check(keys.Read(firstUrl, null) == replacement, "service file before environment");
+    var saved = keys.Update(null, null, firstUrl, " " + secret + " ", false);
+    Check(saved != null && !saved.Contains(secret) && keys.Read(firstUrl, saved) == secret &&
+        keys.Status(firstUrl, saved) == "saved", "dashboard override protected");
+    Check(keys.Update(firstUrl, saved, firstUrl, "", false) == saved, "blank field preserves saved key");
+    var reopened = new SeerrKeys(keyRoot.FullName);
+    Check(reopened.Read(firstUrl, saved) == secret, "saved key survives restart");
+    Check(reopened.Read(secondUrl, saved) == null && reopened.Status(secondUrl, saved) == "unreadable",
+        "key bound to exact address including prefix");
+    Check(reopened.Read(firstUrl, "broken") == null, "unreadable protected value does not fall back");
+    await Reject<ArgumentException>(() => Task.FromResult(keys.Update(firstUrl, saved, secondUrl, null, false)),
+        "address change requires key replacement or removal");
+    await Reject<ArgumentException>(() => Task.FromResult(keys.Update(null, null, null, secret, false)),
+        "key requires an address");
+    await Reject<ArgumentException>(() => Task.FromResult(keys.Update(null, null, firstUrl, "a\nb", false)),
+        "invalid key rejected");
+    var changedKey = reopened.Update(firstUrl, saved, secondUrl, replacement, false);
+    Check(changedKey != saved && reopened.Read(secondUrl, changedKey) == replacement, "replace address and key together");
+    var removedKey = reopened.Update(secondUrl, changedKey, secondUrl, null, true);
+    Check(removedKey == null && reopened.Status(secondUrl, removedKey) == "service", "removing key restores service configuration");
+}
+finally
+{
+    Environment.SetEnvironmentVariable(keyFile, null);
+    Environment.SetEnvironmentVariable(keyVariable, null);
+    keyRoot.Delete(true);
+}
+
 using var db = new Fixture();
 var viewer = db.Api.Viewer;
 var seerr = db.Api;

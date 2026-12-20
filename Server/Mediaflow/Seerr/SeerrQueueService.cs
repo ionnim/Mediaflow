@@ -25,25 +25,11 @@ public sealed class SeerrQueueService : BackgroundService
     internal static bool Configured => Settings() is not null;
     static (string Address, string Key)? Settings()
     {
-        var file = Environment.GetEnvironmentVariable("MEDIAFLOW_SEERR_API_KEY_FILE");
-        string? key;
-        try
-        {
-            if (!string.IsNullOrWhiteSpace(file))
-            {
-                if (!Path.IsPathFullyQualified(file) || !File.Exists(file) || new FileInfo(file).Length > 4096) return null;
-                key = File.ReadAllText(file).Trim();
-            }
-            else key = Environment.GetEnvironmentVariable("MEDIAFLOW_SEERR_API_KEY")?.Trim();
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
-        {
-            return null;
-        }
-        if (string.IsNullOrEmpty(key) || key.Any(char.IsControl) ||
-            !SeerrAddress.TryNormalize(MediaflowPlugin.Instance.Configuration.SeerrUrl, out var address) || address is null)
-            return null;
-        return (address, key);
+        var plugin = MediaflowPlugin.Instance;
+        var config = plugin.Configuration;
+        if (!SeerrAddress.TryNormalize(config.SeerrUrl, out var address) || address is null) return null;
+        var key = plugin.SeerrKeys.Read(address, config.ProtectedSeerrApiKey);
+        return key is null ? null : (address, key);
     }
 
     public SeerrQueueService(PluginDatabase database, IUserManager viewers, IServerApplicationHost host,

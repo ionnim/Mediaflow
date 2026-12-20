@@ -193,6 +193,9 @@ def exercise(root, args, port):
     env = {**os.environ, "XDG_DATA_HOME": str(root), "XDG_CONFIG_HOME": str(config),
            "HTTP_PROXY": "http://127.0.0.1:1", "HTTPS_PROXY": "http://127.0.0.1:1", "NO_PROXY": "localhost,127.0.0.1"}
     env.setdefault("DOTNET_PROCESSOR_COUNT", "2")
+    # Never use the host's Seerr credentials in disposable servers.
+    env.pop("MEDIAFLOW_SEERR_API_KEY", None)
+    env.pop("MEDIAFLOW_SEERR_API_KEY_FILE", None)
     if args.area == "catalog" and args.repository.startswith("https://"):
         env["NO_PROXY"] += ",raw.githubusercontent.com,github.com,release-assets.githubusercontent.com,objects.githubusercontent.com"
     if verify_map:
@@ -278,7 +281,7 @@ def exercise(root, args, port):
             if previous_path is not None:
                 call("GET", seerr_config_live.DISCOVERY, viewer, expected=404)
                 restart()
-            seerr_config_live.run(client, admin, viewer, restart)
+            seerr_config_live.run(client, admin, viewer, restart, pc / "Mediaflow.Plugin.xml")
             return
         for label, kind in [("movies", "movies"), ("private", "movies"), ("shows", "tvshows")]:
             params = urlencode(dict(name=label, collectionType=kind, paths=str(root / label), refreshLibrary="false"))
