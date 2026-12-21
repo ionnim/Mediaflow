@@ -15,12 +15,18 @@ struct ServerAdministrationTests {
     }
 
     @Test func sectionAndSearchUseJellyfinRole() {
-        let title = String(localized: MobileSettingsPage.administration.title)
+        let title = String(localized: "settings.mobile.administration")
         for allowed in [true, false] {
             let pages = MobileSettingsPage.sections(canAdministerServer: allowed).flatMap(\.pages)
             let search = MobileSettingsPage.matches(title, accountName: "Example", canAdministerServer: allowed)
+            #if os(tvOS)
+            #expect(MobileSettingsPage(rawValue: "administration") == nil)
+            #expect(!pages.contains { $0.rawValue == "administration" })
+            #expect(!search.contains { $0.rawValue == "administration" })
+            #else
             #expect(pages.contains(.administration) == allowed)
             #expect(search.contains(.administration) == allowed)
+            #endif
             #expect(pages.contains(.seerr))
         }
     }
@@ -38,6 +44,29 @@ struct ServerAdministrationTests {
         #expect(updated["TrickplayOptions"]["Interval"] == .number(15))
         web["TrickplayOptions"]["Interval"] = .number(20)
         #expect(throws: AdminFailure.conflict) { try before.merging(draft, over: web) }
+    }
+
+    @Test func providerSelectionPreservesUnavailablePluginsAndOtherTypes() {
+        let names = AdminJSON.array([
+            .object(["Name": .text("A"), "DefaultEnabled": .flag(true)]),
+            .object(["Name": .text("B"), "DefaultEnabled": .flag(false)])
+        ])
+        var available = AdminJSON.object(["Type": .text("Movie"), "MetadataFetchers": names, "ImageFetchers": names])
+        var options = AdminProvider.typeDefaults(available)
+        #expect(options["SimilarItemProviders"] == .null)
+        #expect(options["MetadataFetchers"] == .array([.text("A")]))
+        options["MetadataFetcherOrder"] = .array([.text("A"), .text("offline"), .text("B")])
+        options["MetadataFetchers"] = .array([.text("A"), .text("offline")])
+        AdminProvider.metadata.set("B", enabled: true, in: &options, available: available)
+        AdminProvider.metadata.promote("B", in: &options, available: available)
+        #expect(options["MetadataFetchers"].rows.contains(.text("offline")))
+        #expect(options["MetadataFetcherOrder"] == .array([.text("B"), .text("offline"), .text("A")]))
+        #expect(options["ImageFetchers"] == .array([.text("A")]))
+        available["SimilarItemProviders"] = names
+        #expect(AdminProvider.typeDefaults(available)["SimilarItemProviders"] == .array([.text("A")]))
+        var reader = AdminJSON.object(["DisabledLocalMetadataReaders": .array([.text("offline")])])
+        AdminProvider.readers.set("A", enabled: false, in: &reader, available: .object(["MetadataReaders": names]))
+        #expect(reader["DisabledLocalMetadataReaders"] == .array([.text("offline"), .text("A")]))
     }
 
     @Test func roleIsVerifiedBeforeReadingAndBeforeWriting() async throws {
@@ -113,6 +142,23 @@ struct ServerAdministrationTests {
         await #expect(throws: AdminFailure.conflict) { try await action.prepare(current, service()) }
     }
 
+    #if os(tvOS)
+    @Test func downloadedServerLogIsReadInBoundedPages() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let first = String(repeating: "Строка\n", count: 15_123)
+        let last = "Конец журнала"
+        try Data((first + last).utf8).write(to: url)
+        let page = try await AdminLogPage.read(url, from: 0)
+        let next = try #require(page.next)
+        #expect(next <= 192 * 1024)
+        #expect(page.text.hasSuffix("\n"))
+        let tail = try await AdminLogPage.read(url, from: next)
+        #expect(tail.next == nil)
+        #expect(page.text + tail.text == first + last)
+    }
+    #endif
+
     @Test func versionAndBackupCompatibility() {
         let api = service()
         let options = AdminJSON.object(["HardwareAccelerationType": .text("none")])
@@ -124,7 +170,7 @@ struct ServerAdministrationTests {
         #expect(api.supportsRestore(archive))
         archive["ServerVersion"] = .text("12.5.0.0")
         #expect(!api.supportsRestore(archive))
-        archive["ServerVersion"] = .text("192.168.1.100")
+        archive["ServerVersion"] = .text("10.11.11.0")
         archive["BackupEngineVersion"] = .text("0.9.0")
         #expect(!api.supportsRestore(archive))
     }

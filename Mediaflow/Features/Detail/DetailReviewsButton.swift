@@ -4,6 +4,123 @@ import SwiftUI
 extension EnvironmentValues {
     @Entry var detailReviewsModel: DetailReviewsModel? = nil
     @Entry var reviewActions: ReviewActions? = nil
+    @Entry var episodeRating: EpisodeRatingAction? = nil
+}
+
+struct EpisodeRatingAction {
+    let source: ProfileKey
+    let finish: (JellyfinItem) -> Void
+}
+
+/// The episode page and All Episodes have no series star to receive a prompt.
+/// Present from the page that launched playback, above its changing action rows.
+struct SeriesRatingAfterPlayback: ViewModifier {
+    @Environment(\.appState) private var appState
+    @Environment(\.dependencies) private var dependencies
+    @State private var pending: Completion?
+    @State private var waitingForPlayer = false
+    @State private var editor: ReviewActions.Editor?
+
+    let session: ServerSession
+    let isPlaying: Bool
+
+    private struct Completion: Identifiable {
+        let id = UUID()
+        let episode: JellyfinItem
+        let source: ProfileKey
+    }
+
+    private struct Context: Equatable {
+        let profile: ProfileKey
+        let source: ProfileKey
+        let session: ObjectIdentifier
+        let token: String
+        let dismissal: Int
+    }
+
+    private var context: Context? {
+        guard let profile = appState.profileKey, let server = session.server?.id,
+              let user = session.detailUserID(appState: appState),
+              let token = session.client.accessToken, !token.isEmpty else { return nil }
+        return Context(profile: profile, source: ProfileKey(serverID: server, userID: user),
+                       session: ObjectIdentifier(session), token: token, dismissal: appState.requestPlayerDismissal)
+    }
+
+    private func action(for launch: Context?) -> EpisodeRatingAction? {
+        guard let launch else { return nil }
+        return EpisodeRatingAction(source: launch.source) { episode in
+            guard context == launch, dependencies.playbackPreferences.askForRatingAfterMovie,
+                  !session.isActive || !appState.serverReachability.isFailure,
+                  episode.type == .episode, !episode.isVirtual, (episode.parentIndexNumber ?? 0) > 0,
+                  (episode.indexNumber ?? 0) > 0, episode.seriesId?.isEmpty == false else { return }
+            waitingForPlayer = PlayerModalPresence.isPlayerActive
+            pending = Completion(episode: episode, source: launch.source)
+        }
+    }
+
+    func body(content: Content) -> some View {
+        let launch = context
+        let playerGone = !isPlaying && !waitingForPlayer
+        #if os(iOS)
+        // Start checking for a later episode while the player backdrop fades.
+        let ready = playerGone || MobilePlayerCoordinator.shared.isClosing ? pending : nil
+        #else
+        let ready = playerGone ? pending : nil
+        #endif
+        content
+            .environment(\.episodeRating, action(for: launch))
+            .onChange(of: launch) { _, _ in
+                pending = nil
+                editor = nil
+            }
+            .onChange(of: isPlaying) { _, playing in
+                if playing { pending = nil }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .playerModalPresenceDidChange)) { _ in
+                if waitingForPlayer && !PlayerModalPresence.isPlayerActive { waitingForPlayer = false }
+            }
+            .task(id: ready?.id) {
+                guard let ready, let launch, ready.source == launch.source else { return }
+                let result = await resolve(ready.episode, for: launch)
+                #if os(iOS)
+                if result != nil { await MobilePlayerCoordinator.shared.waitForRatingPresentation() }
+                #endif
+                guard !Task.isCancelled, pending?.id == ready.id, context == launch else { return }
+                pending = nil
+                guard !PlayerModalPresence.isPlayerActive, dependencies.playbackPreferences.askForRatingAfterMovie,
+                      editor == nil else { return }
+                editor = result
+            }
+            .menuPresentation(item: $editor, panel: .plain) { editor in
+                DetailReviewsSheet(model: editor.model, item: editor.item, serverID: editor.model.serverID,
+                                   refreshOnOpen: false)
+            }
+    }
+
+    private func resolve(_ episode: JellyfinItem, for launch: Context) async -> ReviewActions.Editor? {
+        guard let series = await Self.lastAvailableSeries(for: episode, session: session, user: launch.source.userID,
+                                                          isCurrent: { context == launch }),
+              let key = JellyfinEnhancedReviewKey(series) else { return nil }
+        let model = DetailReviewsModel(key: key, session: session, profile: launch.source, appState: appState)
+        guard await model.prepareRatingPrompt(privateScore: series.userData?.rating) else { return nil }
+        return ReviewActions.Editor(model: model, item: series, editText: false)
+    }
+
+    static func lastAvailableSeries(for episode: JellyfinItem, session: ServerSession, user: String,
+                                    isCurrent: () -> Bool) async -> JellyfinItem? {
+        guard let seriesID = episode.seriesId, !seriesID.isEmpty, episode.type == .episode, !episode.isVirtual,
+              (episode.parentIndexNumber ?? 0) > 0, (episode.indexNumber ?? 0) > 0, isCurrent() else { return nil }
+        // One lightweight, fresh listing across all seasons. The absence of an
+        // autoplay suggestion alone is not evidence that the viewer is caught up.
+        let query = ItemQuery(parentID: seriesID, includeItemTypes: [.episode], enableTotalRecordCount: true,
+                              enableUserData: false, enableImages: false, isMissing: false, isVirtualItem: false,
+                              fields: "", bypassesResponseCache: true)
+        guard let episodes = try? await session.itemService.getCollectionItems(userID: user, query: query),
+              !Task.isCancelled, isCurrent(), EpisodeSuccession.isLastAvailable(episode, in: episodes),
+              let series = try? await session.itemService.getItemDetail(userID: user, itemID: seriesID),
+              !Task.isCancelled, isCurrent(), series.id == seriesID, series.type == .series else { return nil }
+        return series
+    }
 }
 
 /// Keeps the editor and both community surfaces on the same per-title response.
@@ -157,8 +274,12 @@ private struct EnhancedReviewButton: View {
     let artworkGlass: ArtworkGlassStyle?
     let onDismiss: (() -> Void)?
 
+    private var status: PersonalReviewStatus {
+        PersonalReviewStatus(own: model.ownReview, serverScore: serverScore, privateScore: item.userData?.rating)
+    }
+
     var body: some View {
-        let status = PersonalReviewStatus(own: model.ownReview, serverScore: serverScore, privateScore: item.userData?.rating)
+        let status = status
         GlassActionButton(
             title: "reviews.title",
             systemImage: status.hasReviewOrRating ? "star.fill" : "star",
@@ -169,13 +290,29 @@ private struct EnhancedReviewButton: View {
             actions?.open(model, item: item, onDismiss: onDismiss)
         }
         .accessibilityValue(status.label ?? "")
+        #if os(iOS)
+        .task(id: model.phase == .loading ? nil : afterPlayback?.id) {
+            guard model.phase != .loading, let prompt = afterPlayback else { return }
+            await MobilePlayerCoordinator.shared.waitForRatingPresentation()
+            guard !Task.isCancelled, afterPlayback?.id == prompt.id else { return }
+            presentAfterPlayback(prompt)
+        }
+        #else
         .onChange(of: model.phase == .loading ? nil : afterPlayback?.id, initial: true) { _, pendingID in
             guard pendingID != nil, let prompt = afterPlayback else { return }
-            afterPlayback = nil
-            guard prompt.itemID == item.id, actions?.editor == nil,
-                  case .available = model.phase, status.score == nil else { return }
-            actions?.open(model, item: item, onDismiss: onDismiss)
+            presentAfterPlayback(prompt)
         }
+        #endif
+    }
+
+    private func presentAfterPlayback(_ prompt: RatingPrompt) {
+        afterPlayback = nil
+        #if os(iOS)
+        guard !PlayerModalPresence.isPlayerActive else { return }
+        #endif
+        guard prompt.itemID == item.id, actions?.editor == nil, case .available = model.phase,
+              status.score == nil else { return }
+        actions?.open(model, item: item, onDismiss: onDismiss)
     }
 }
 
@@ -266,6 +403,20 @@ final class DetailReviewsModel {
             } else {
                 phase = .failed(message)
             }
+        }
+    }
+
+    /// An existing score can also come from the server summary when the
+    /// viewer's row isn't included in the visible reviews.
+    func prepareRatingPrompt(privateScore: Double?) async -> Bool {
+        if let privateScore, (1...10).contains(privateScore) { return false }
+        await refresh()
+        guard !Task.isCancelled, case .available = phase else { return false }
+        if let ownReview { return ownReview.score == nil }
+        do {
+            return try await service.titleScores(for: key, showCommunity: false)?.personal == nil
+        } catch {
+            return false
         }
     }
 
@@ -425,7 +576,7 @@ struct ReviewActionHost: ViewModifier {
     }
 }
 
-private struct DetailReviewsSheet: View {
+struct DetailReviewsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dependencies) private var dependencies
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -454,7 +605,11 @@ private struct DetailReviewsSheet: View {
     private let comparisonPosterWidth: CGFloat = 86
     #endif
 
-    init(model: DetailReviewsModel, item: JellyfinItem, serverID: String, editText: Bool = false) {
+    private let refreshOnOpen: Bool
+
+    init(model: DetailReviewsModel, item: JellyfinItem, serverID: String, editText: Bool = false,
+         refreshOnOpen: Bool = true) {
+        self.refreshOnOpen = refreshOnOpen
         self.model = model
         self.item = item
         self.serverID = serverID
@@ -476,9 +631,14 @@ private struct DetailReviewsSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            #if !os(tvOS)
             header
+            #endif
 
             ScrollView {
+                #if os(tvOS)
+                header.focusSection()
+                #endif
                 VStack(alignment: .leading, spacing: 24) {
                     titleCard
                     reviewPanel
@@ -511,6 +671,7 @@ private struct DetailReviewsSheet: View {
             } else {
                 Rectangle().fill(.ultraThinMaterial)
                     .overlay { Color.Theme.surface.opacity(0.54) }
+                    .environment(\.colorScheme, .dark)
             }
         }
         #elseif os(tvOS)
@@ -533,8 +694,10 @@ private struct DetailReviewsSheet: View {
             isRatingLightOn = true
             if isEditingText { isReviewTextFocused = true }
         }
-        .preferredColorScheme(.dark)
-        .task { await model.refresh() }
+        // Keep the glass editor dark without changing the presenting title's
+        // appearance during the sheet transition.
+        .environment(\.colorScheme, .dark)
+        .task { if refreshOnOpen { await model.refresh() } }
         .task(id: model.hasReviewPanel) {
             guard model.hasReviewPanel else { return }
             await model.loadComparisons()
@@ -785,7 +948,7 @@ private struct DetailReviewsSheet: View {
                 .font(.footnote)
             } else {
                 if !draft.content.isEmpty {
-                    ReviewSpoilerText(text: draft.content, isSpoiler: draft.marksSpoiler)
+                    ReviewSpoilerText(text: draft.content, isSpoiler: draft.marksSpoiler).readableReview
                 }
                 Button {
                     isEditingText = true
@@ -863,7 +1026,7 @@ private struct DetailReviewsSheet: View {
                         }
                     }
                     if let content = review.content, !content.isEmpty {
-                        ReviewSpoilerText(text: content, isSpoiler: review.isSpoiler)
+                        ReviewSpoilerText(text: content, isSpoiler: review.isSpoiler).readableReview
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
@@ -871,7 +1034,8 @@ private struct DetailReviewsSheet: View {
                 .padding(14)
                 .background(Color.Theme.restFillFaint, in: RoundedRectangle(cornerRadius: 16))
                 #if os(tvOS)
-                .focusable(!(review.isSpoiler && dependencies.appearancePreferences.spoilerHideReviews))
+                .focusable(!ReviewSpoilerText.needsReader(review.content)
+                    && !(review.isSpoiler && dependencies.appearancePreferences.spoilerHideReviews))
                 #endif
             }
         }
@@ -1154,9 +1318,11 @@ private struct ReviewRatingPicker: View {
                 sliderArrow("chevron.right", enabled: selected < last)
             }
             .padding(.horizontal, 20)
+            .frame(maxWidth: 800)
             .contentShape(Rectangle())
         }
         .buttonStyle(BareButtonStyle())
+        .frame(maxWidth: .infinity, alignment: .center)
         .focused($isScoreFocused)
         .onMoveCommand { direction in
             switch direction {

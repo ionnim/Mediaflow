@@ -31,11 +31,9 @@ extension HomeViewModel {
     }
 
     var currentHeroSelection: HeroSelection {
-        #if os(tvOS)
-        let mode = HomeHeroMode.stored(scope: homeScope)
-        #else
-        let mode = HomeHeroMode.stored(scope: homeScope, mobile: surface == .mobileHome)
-        #endif
+        let mode = surface == .mobileHome
+            ? HomeHeroMode.storedForHome(scope: homeScope)
+            : HomeHeroMode.stored(scope: homeScope)
         return HeroSelection(
             mode: mode,
             excludedLibraries: HomeHeroLibraries.excluded(scope: homeScope),
@@ -95,6 +93,16 @@ extension HomeViewModel {
             return nil
         }
         guard !Task.isCancelled, selection == currentHeroSelection else { return }
+        // A failed fetch has no groups. A successful empty answer has one empty group.
+        // Keep only this selection's cached banner on failure, without overwriting its disk copy.
+        if groups.allSatisfy(\.isEmpty) {
+            if heroLoaded != selection {
+                heroItems = []
+                recallHero(selection)
+            }
+            if heroItems.isEmpty { heroLoaded = selection }
+            return
+        }
         let candidates = groups.joined().map { $0.filter { !($0.backdropImageTags ?? []).isEmpty } }
         let ordered = Self.orderHeroCandidates(candidates, mode: mode)
         let fresh = heroLoaded == selection && mode == .favorites
@@ -155,9 +163,10 @@ extension HomeViewModel {
         @Sendable func fetch(_ query: ItemQuery) async -> [[JellyfinItem]] {
             if mode == .recommendations {
                 guard let limit = query.limit else { return [] }
-                return (try? await service.getMovieRecommendations(
+                guard let recommendations = try? await service.getMovieRecommendations(
                     userID: user, parentID: query.parentID, limit: limit, fields: query.fields
-                )) ?? []
+                ) else { return [] }
+                return recommendations.isEmpty ? [[]] : recommendations
             }
             guard let items = try? await service.getItems(userID: user, query: query).items else { return [] }
             return [items]
@@ -168,6 +177,7 @@ extension HomeViewModel {
         }
         guard let libraries = try? await service.getLibraries(userID: user) else { return [] }
         let included = HomeHeroLibraries.included(libraries, serverID: source.serverID, excluded: excluded)
+        guard !included.isEmpty else { return [[]] }
         return await withTaskGroup(of: [[JellyfinItem]].self) { group in
             for library in included {
                 var scoped = query

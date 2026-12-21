@@ -30,6 +30,11 @@ struct PersonalChannelRefinementsView: View {
         GeometryReader { area in
             ScrollView {
                 VStack(alignment: .leading, spacing: 26) {
+                    #if os(tvOS)
+                    lookupButton
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .focusSection()
+                    #endif
                     if catalog.facets != nil {
                         ForEach(PersonalChannelIdea.allCases.filter { activeIdeas.contains($0) }) { idea in
                             section(idea, options: catalog.options(for: idea), width: contentWidth(area.size.width))
@@ -53,15 +58,13 @@ struct PersonalChannelRefinementsView: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
+        #if !os(tvOS)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Button("Поиск по подборке", systemImage: "magnifyingglass") {
-                    didOpenSearch = true
-                    expanded = .all
-                }
-                .accessibilityIdentifier("personalChannels.refinements.search.all")
+                lookupButton
             }
         }
+        #endif
         .task(id: key) { await loadOptions(key) }
         .task(id: key) { await loadPeoplePreview(key) }
         .task(id: CreditsKey(people: people, retry: retry)) { await loadCreditMatches(people) }
@@ -100,7 +103,21 @@ struct PersonalChannelRefinementsView: View {
         return Array((selectedBeyondPreview + prefix).prefix(limit))
     }
 
-    private func contentWidth(_ width: CGFloat) -> CGFloat { max(1, min(width - 32, 900)) }
+    private var lookupButton: some View {
+        Button("Поиск по подборке", systemImage: "magnifyingglass") {
+            didOpenSearch = true
+            expanded = .all
+        }
+        .accessibilityIdentifier("personalChannels.refinements.search.all")
+    }
+
+    private func contentWidth(_ width: CGFloat) -> CGFloat {
+        #if os(tvOS)
+        max(1, min(width - 80, 1440))
+        #else
+        max(1, min(width - 32, 900))
+        #endif
+    }
 
     private func section(_ idea: PersonalChannelIdea, options: [PersonalChannelFacets.Option], width: CGFloat) -> some View {
         let limit = previewLimit(idea)
@@ -110,16 +127,25 @@ struct PersonalChannelRefinementsView: View {
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
                 if idea == .people {
-                    Button("Поиск", systemImage: "magnifyingglass") { expanded = .idea(idea) }
-                        .labelStyle(.iconOnly)
-                        .accessibilityLabel("Поиск актёров и режиссёров")
-                        .accessibilityIdentifier("personalChannels.refinements.search.people")
+                    Button { expanded = .idea(idea) } label: {
+                        Label("Поиск", systemImage: "magnifyingglass")
+                            .labelStyle(.iconOnly)
+                            #if os(tvOS)
+                            .tvIconButtonFace(diameter: 56)
+                            #endif
+                    }
+                    #if os(tvOS)
+                    .tvIconButtonStyle()
+                    #endif
+                    .accessibilityLabel("Поиск актёров и режиссёров")
+                    .accessibilityIdentifier("personalChannels.refinements.search.people")
                 } else if idea.titleType != nil || options.count > limit {
                     Button("Смотреть все") { expanded = .idea(idea) }
                         .font(.subheadline)
                         .accessibilityIdentifier("personalChannels.refinements.search.\(idea.id)")
                 }
             }
+            .focusSectionCompat()
 
             if idea == .ratings {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 5), spacing: 8) {
@@ -130,6 +156,7 @@ struct PersonalChannelRefinementsView: View {
                         .accessibilityIdentifier("personalChannels.refinement.ratings.\(rating)")
                     }
                 }
+                .focusSectionCompat()
             } else if options.isEmpty {
                 if (idea == .people && peoplePreviewDate == nil && !peoplePreviewFailed)
                     || (catalog.loadingCompanies && [.services, .studios].contains(idea)) {
@@ -150,9 +177,13 @@ struct PersonalChannelRefinementsView: View {
         switch idea {
         case .years, .ratings: .max
         case .studios, .genres: 4
+        #if os(tvOS)
+        case .people, .services, .movies, .shows: 6
+        #else
         case .people: activeIdeas.count > 1 ? 3 : 6
         case .services: activeIdeas.count > 1 ? 3 : 6
         case .movies, .shows: 3
+        #endif
         }
     }
 
@@ -178,6 +209,7 @@ struct PersonalChannelRefinementsView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 9)
         .background(.regularMaterial)
+        .focusSectionCompat()
     }
 
     private func loadOptions(_ key: LoadKey) async {
@@ -289,6 +321,7 @@ private struct PersonalChannelRefinementSearch: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 9)
                     .background(.regularMaterial)
+                    .focusSectionCompat()
             }
             .searchable(text: $search, prompt: scope.id == PersonalChannelIdea.people.id ? "Имя актёра или режиссёра" : "Имя или название")
             .navigationTitle(title)
@@ -355,7 +388,7 @@ private struct PersonalChannelRefinementSearch: View {
         let visible = visibleOptions(for: idea, term: term)
         return GeometryReader { area in
             ScrollView {
-                PersonalChannelRefinementGrid(idea: idea, options: visible, width: max(1, min(area.size.width - 32, 960)),
+                PersonalChannelRefinementGrid(idea: idea, options: visible, width: gridWidth(area.size.width),
                                               serverID: profile.serverID, refinements: $refinements) {
                     remember($0, for: idea)
                 }
@@ -369,6 +402,14 @@ private struct PersonalChannelRefinementSearch: View {
                 }
             }
         }
+    }
+
+    private func gridWidth(_ width: CGFloat) -> CGFloat {
+        #if os(tvOS)
+        max(1, min(width - 80, 1440))
+        #else
+        max(1, min(width - 32, 960))
+        #endif
     }
 
     private func remember(_ option: PersonalChannelFacets.Option, for idea: PersonalChannelIdea) {
@@ -442,6 +483,7 @@ private struct PersonalChannelLibraryPicker: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 9)
             .background(.regularMaterial)
+            .focusSectionCompat()
         }
         .task(id: search) {
             let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -465,11 +507,15 @@ private struct PersonalChannelRefinementGrid: View {
     @Environment(\.dependencies) private var dependencies
 
     var body: some View {
+        #if os(tvOS)
+        let spacing: CGFloat = 24
+        #else
         let spacing: CGFloat = 10
+        #endif
         let count = columnCount
         let cardWidth = max(1, (width - CGFloat(count - 1) * spacing) / CGFloat(count))
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: spacing, alignment: .top), count: count),
-                  spacing: 13) {
+                  spacing: max(13, spacing)) {
             ForEach(Array(options.enumerated()), id: \.element.id) { index, option in
                 let picked = refinements.choices[idea, default: []].contains(option.id)
                 card(option, index: index, width: cardWidth, picked: picked) {
@@ -480,6 +526,7 @@ private struct PersonalChannelRefinementGrid: View {
             }
         }
         .frame(width: width)
+        .focusSectionCompat()
     }
 
     private var columnCount: Int {
@@ -521,7 +568,7 @@ private struct PersonalChannelRefinementGrid: View {
                 .overlay(alignment: .topTrailing) { if picked { MediaCardSelectionMark(isNeutral: true) } }
                 .accessibilityAddTraits(picked ? .isSelected : [])
         case .genre(let samples):
-            #if os(iOS)
+            #if os(iOS) || os(tvOS)
             PersonalChannelGenreTile(title: option.title, index: index, samples: samples, serverID: serverID,
                                      isSelected: picked, action: action)
             #else
@@ -553,12 +600,21 @@ private struct PersonalChannelRefinementChip: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
                 .padding(.horizontal, 4)
+                #if os(tvOS)
+                .frame(maxWidth: .infinity)
+                .modifier(LibraryGlassPill(isSelected: selected))
+                #else
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .foregroundStyle(.primary)
                 .background(selected ? Color.primary.opacity(0.2) : Color.secondary.opacity(0.10),
                             in: RoundedRectangle(cornerRadius: 12))
+                #endif
         }
+        #if os(tvOS)
+        .libraryToolbarButtonStyle(showsFocusOutline: false)
+        #else
         .buttonStyle(.plain)
+        #endif
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

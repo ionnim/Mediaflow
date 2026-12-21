@@ -185,7 +185,7 @@ struct StatisticsLiveSessionDetails {
     let access: StatisticsLiveSessionAccess?
 }
 
-struct StatisticsLiveSessionAccess: Decodable {
+nonisolated struct StatisticsLiveSessionAccess: Decodable {
     struct Observation: Decodable {
         let id: Int64
         let observedSinceUtcMs: Int64
@@ -345,7 +345,7 @@ struct StatisticsObservedHistoryWindow: Equatable {
     }
 }
 
-struct StatisticsObservedCapabilities: Decodable {
+nonisolated struct StatisticsObservedCapabilities: Decodable {
     let apiVersion: Int
     let serverId: String
     let coverage: StatisticsObservedCoverage
@@ -431,7 +431,7 @@ struct StatisticsObservedHistoryRow: Decodable, Identifiable, Equatable {
     }
 }
 
-struct StatisticsObservedHistoryPage: Decodable {
+nonisolated struct StatisticsObservedHistoryPage: Decodable {
     var rows: [StatisticsObservedHistoryRow]
     let nextCursor: String?
     let totalSessions: Int
@@ -637,7 +637,7 @@ struct StatisticsDashboardWindow: Equatable {
     var isValid: Bool { from < until }
 }
 
-struct StatisticsDashboardPage<Report: Decodable>: Decodable {
+struct StatisticsDashboardPage<Report: Decodable & Sendable>: nonisolated Decodable, Sendable {
     let fromUtcMs: Int64
     let untilUtcMs: Int64
     let collectionCoveredMs: Int64?
@@ -664,7 +664,7 @@ struct StatisticsDashboardSessionTotals: Decodable {
     var viewingMs: Int64? { StatisticsFormatting.combine(activeProfileMs, importedDurationMs) }
 }
 
-struct StatisticsDashboardActivity: Decodable {
+nonisolated struct StatisticsDashboardActivity: Decodable {
     struct Count: Decodable, Identifiable {
         let key: String?
         let observed: Int
@@ -745,7 +745,7 @@ struct StatisticsDashboardUser: Decodable, Identifiable {
     }
 }
 
-struct StatisticsDashboardUsers: Decodable {
+nonisolated struct StatisticsDashboardUsers: Decodable {
     let sessionTotals: StatisticsDashboardSessionTotals
     var rows: [StatisticsDashboardUser]
     var nextUser: String?
@@ -772,7 +772,7 @@ struct StatisticsTrafficSample: Decodable, Identifiable {
     var combinedEstimate: Int64? { StatisticsFormatting.combine(estimatedBytes, tracearrEstimatedBytes) }
 }
 
-struct StatisticsDashboardTraffic: Decodable {
+nonisolated struct StatisticsDashboardTraffic: Decodable {
     let meterEnabled: Bool
     let totals: StatisticsTrafficSample
     let days: [StatisticsTrafficSample]
@@ -797,7 +797,7 @@ struct StatisticsDownloadEvent: Decodable, Identifiable {
     }
 }
 
-struct StatisticsSavedDownloads: Decodable {
+nonisolated struct StatisticsSavedDownloads: Decodable {
     struct Cursor: Decodable, Equatable, Sendable {
         let stamp: Int64
         let id: Int
@@ -828,7 +828,7 @@ struct StatisticsSavedDownloads: Decodable {
     let next: Cursor?
 }
 
-struct StatisticsLibraryHistory: Decodable {
+nonisolated struct StatisticsLibraryHistory: Decodable {
     struct Point: Decodable, Identifiable {
         var id: String { "\(libraryId):\(stamp)" }
         var date: Date { Date(timeIntervalSince1970: Double(stamp) / 1000) }
@@ -856,7 +856,7 @@ enum StatisticsLeaderboardPeriod: String, CaseIterable, Identifiable, Decodable,
     }
 }
 
-struct StatisticsLeaderboard: Decodable {
+struct StatisticsLeaderboard: nonisolated Decodable {
     struct Row: Decodable {
         let rank: Int
         let hours: Double

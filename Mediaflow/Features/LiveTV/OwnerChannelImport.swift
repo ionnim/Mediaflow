@@ -116,6 +116,7 @@ enum OwnerChannelImport {
         }
         try Task.checkCancellation()
         store.attachOriginalLogos(from: originals)
+        guard !store.hasSharedETV else { return }
         // Try the active guide when the archived programme is unavailable.
         guard let episodeChannelNumber,
               let source = originals.first(where: { $0.channelNumber == episodeChannelNumber }),

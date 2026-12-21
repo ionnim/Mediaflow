@@ -45,19 +45,19 @@ struct TitleWatchlistButton: View {
                     Image(systemName: symbol)
                         .environment(\.symbolVariants, .none)
                         .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.primary)
                         .frame(width: compactIconSize.width, height: compactIconSize.height)
+                        #if os(tvOS)
+                        .tvIconButtonFace()
+                        #else
+                        .foregroundStyle(.primary)
+                        #endif
                 } else {
                     TitleDetailCircle(symbol: symbol, diameter: TitleDetailCircle.actionDiameter)
                 }
             }
             Group {
                 #if os(tvOS)
-                if compactIconSize != nil {
-                    button.buttonStyle(.glass)
-                } else {
-                    button.buttonStyle(BareButtonStyle())
-                }
+                button.tvIconButtonStyle()
                 #elseif os(iOS)
                 if compactIconSize != nil {
                     button.buttonStyle(CapsuleGlassButtonStyle())

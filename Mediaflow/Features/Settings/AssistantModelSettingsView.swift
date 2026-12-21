@@ -3,9 +3,10 @@ import MediaflowAI
 import SwiftUI
 
 struct AssistantModelSettingsView: View {
-    @Environment(\.appState) private var appState
     @State private var models = AssistantModelStore.shared
 
+    #if os(iOS)
+    @Environment(\.appState) private var appState
     @ViewBuilder private var serverQueryToggle: some View {
         if let profile = appState.profileKey {
             Toggle("settings.assistant.index.query", isOn: Binding(
@@ -16,6 +17,8 @@ struct AssistantModelSettingsView: View {
         }
     }
 
+    #endif
+
     var body: some View {
         @Bindable var models = models
         #if os(tvOS)
@@ -25,20 +28,13 @@ struct AssistantModelSettingsView: View {
                     LabeledContent("settings.assistant.current", value: selected.asset.name)
                         .assistantModelRow()
                 }
-                choice("settings.assistant.index.jellyfin", icon: "film",
+                choice("settings.assistant.automatic", icon: "film",
                        selected: models.selected.map(models.isSelected) != true,
                        identifier: "assistant.models.automatic") { models.select(nil) }
                 Toggle("home.mobile.assistant.diagnostics.title", isOn: $models.showsSearchDiagnostics)
                     .toggleStyle(TVSettingsSwitchStyle())
                     .accessibilityIdentifier("assistant.search.diagnostics")
             }
-            TVSettingsGroup("settings.assistant.index.title") {
-                serverQueryToggle.toggleStyle(TVSettingsSwitchStyle())
-            }
-            Text("settings.assistant.index.description")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 22)
             TVSettingsGroup("settings.assistant.models") {
                 ForEach(AssistantModel.allCases.filter { $0 != .harrier }) { modelLink($0) }
             }

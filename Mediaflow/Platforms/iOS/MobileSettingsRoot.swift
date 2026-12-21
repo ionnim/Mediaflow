@@ -290,7 +290,12 @@ struct MobileSettingsRoot: View {
         MobileSettingsForm(title: "settings.mobile.profile.mine") {
             Section {
                 HStack(spacing: 14) {
-                    avatar(diameter: 60)
+                    if let identity = StatisticsIdentity(appState: appState, dependencies: dependencies) {
+                        MobileProfilePhoto(identity: identity) { avatar(diameter: 60) }
+                            .id(identity)
+                    } else {
+                        avatar(diameter: 60)
+                    }
                     VStack(alignment: .leading, spacing: 4) {
                         Text(verbatim: name).font(.headline)
                         if let server = appState.activeServer {

@@ -10,6 +10,29 @@ struct SharedTitleLinkTests {
     private let itemID = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
     private let differentID = "dddddddddddddddddddddddddddddddd"
 
+    #if os(tvOS)
+    @Test(arguments: [ItemType.movie, .series])
+    func televisionCodesUseTheAppRouterAndNoServerAddress(type: ItemType) throws {
+        let media = try item(id: itemID, type: type, providers: ["Tmdb": "42"])
+        let share = TitleDetailShare(item: media, serverID: origin, hasFullDetail: true, displayName: "Private")
+        let link = try #require(SharedTitleLink(item: media, serverID: origin))
+        let url = try #require(share.televisionURL)
+        #expect(url.scheme == AppBrand.urlScheme)
+        #expect(url.host == "share")
+        #expect(!url.absoluteString.contains(origin))
+        #expect(!url.absoluteString.contains("Private"))
+        #expect(DeepLinkRequest.Destination.parse(url) == .sharedTitle(link))
+        #expect(PlatformImage.qrCode(for: url) != nil)
+
+        let calendar = try #require(SharedTitleLink(catalog: link.kind, tmdbID: 42))
+        let calendarURL = try #require(calendar.url(host: nil))
+        #expect(calendarURL.absoluteString == "mediaflow://catalog/v1/\(link.kind.rawValue)?tmdb=42")
+        #expect(DeepLinkRequest.Destination.parse(calendarURL) == .sharedTitle(calendar))
+        #expect(PlatformImage.qrCode(for: calendarURL) != nil)
+        #expect(TitleDetailShare.text("Private").televisionURL == nil)
+    }
+    #endif
+
     @Test(arguments: [ItemType.movie, .series])
     func roundTrip(type: ItemType) throws {
         let item = try item(id: itemID, type: type, providers: ["Tmdb": "42", "Imdb": "TT0000400", "Tvdb": "56"])

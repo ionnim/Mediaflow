@@ -1,6 +1,6 @@
 import Foundation
 
-struct SeerrUser: Codable, Sendable, Identifiable, Equatable {
+struct SeerrUser: nonisolated Codable, Sendable, Identifiable, Equatable {
     struct Settings: Codable, Sendable, Equatable {
         let discoverRegion: String?
     }

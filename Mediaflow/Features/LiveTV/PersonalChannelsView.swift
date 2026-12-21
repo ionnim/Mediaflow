@@ -13,11 +13,12 @@ struct ChannelGuideTimeline: TimelineSchedule {
     }
 }
 
-struct PersonalChannelsView: View {
+struct PersonalChannelsView<Header: View>: View {
     let store: LibraryChannelStore
     let tint: Color
     let onWatch: (LibraryChannel) -> Void
     let onRetry: () -> Void
+    @ViewBuilder let sectionHeader: () -> Header
 
     @Environment(\.appState) private var appState
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -40,13 +41,17 @@ struct PersonalChannelsView: View {
     var body: some View {
         let groups = store.visibleChannelGroups
         ScrollView {
+            sectionHeader()
             LazyVStack(alignment: .leading, spacing: 12) {
                 channelHeader.padding(.bottom, 6)
                 if store.isLoadingSchedule { ProgressView("Загрузка медиатеки…").tint(.primary) }
+                else if store.waitingForETV && store.errorMessage == nil {
+                    ProgressView("Сервер готовит программу ETV…").tint(.primary)
+                }
                 if let error = store.errorMessage {
                     retry(error)
                 }
-                if store.hasSchedule && groups.isEmpty {
+                if store.hasSchedule && groups.isEmpty && !store.waitingForETV {
                     let hasHidden = store.channels.contains { $0.isHidden && store.isAvailable($0) }
                     Text(hasHidden ? "Каналы скрыты. Их можно вернуть в настройках." :
                         "В этой медиатеке нет доступных видео для эфира.")
@@ -141,7 +146,7 @@ struct PersonalChannelsView: View {
         }
             .font(.subheadline.weight(.semibold))
             #if os(tvOS)
-            .buttonStyle(GhostTileButtonStyle(cornerRadius: 27))
+            .libraryToolbarButtonStyle(showsFocusOutline: false)
             #endif
             #if os(iOS) || os(tvOS)
             .foregroundStyle(.primary)
@@ -163,6 +168,14 @@ struct PersonalChannelsView: View {
                                 Text(number).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                             }
                             Text(channel.name).font(.headline).lineLimit(2)
+                            #if os(tvOS)
+                            if store.favoriteChannelIDs.contains(channel.guideID) {
+                                Image(systemName: "star.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.yellow)
+                                    .accessibilityLabel(Text("livetv.guide.filter.favorites"))
+                            }
+                            #endif
                         }
                         TimelineView(ChannelGuideTimeline(schedule: schedule)) { clock in
                             let programs = schedule.programs(at: clock.date, count: 2)
@@ -171,7 +184,7 @@ struct PersonalChannelsView: View {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(isAiring ? "Сейчас — \(now.title)" : "Эфир с \(now.start.formatted(date: .omitted, time: .shortened))")
                                         .font(.subheadline.weight(.semibold)).lineLimit(2)
-                                        #if os(iOS)
+                                        #if os(iOS) || os(tvOS)
                                         .foregroundStyle(isAiring ? Color.blue : .primary)
                                         #endif
                                     if let next = isAiring ? programs.dropFirst().first : now {
@@ -179,7 +192,7 @@ struct PersonalChannelsView: View {
                                             .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                                     }
                                 }
-                            } else if !store.isLoadingSchedule {
+                            } else if !store.isLoadingSchedule(for: channel) {
                                 Text(channel.source == .favorites ? "Добавьте видео в избранное" : "Подборка пуста")
                                     .font(.subheadline).foregroundStyle(.secondary)
                             }
@@ -193,7 +206,21 @@ struct PersonalChannelsView: View {
                 #endif
             }
             #if os(tvOS)
-            .buttonStyle(GhostTileButtonStyle(cornerRadius: 12))
+            .buttonStyle(ChannelGuideButtonStyle())
+            .focusEffectDisabled()
+            .onPlayPauseCommand {
+                if schedule.itemCount > 0 { onWatch(channel) }
+                else { selected = channel }
+            }
+            .contextMenu {
+                let favorite = store.favoriteChannelIDs.contains(channel.guideID)
+                Button {
+                    store.toggleFavorite(guideID: channel.guideID)
+                } label: {
+                    Label(favorite ? "livetv.unfavorite" : "livetv.favorite",
+                          systemImage: favorite ? "star.slash" : "star")
+                }
+            }
             #else
             .buttonStyle(.plain)
             #endif
@@ -204,16 +231,14 @@ struct PersonalChannelsView: View {
                     #if os(tvOS)
                     Image(systemName: "play.fill")
                         .font(.headline.weight(.semibold))
-                        .frame(width: 56, height: 56)
-                        .glassEffect(.regular, in: .circle)
+                        .tvIconButtonFace(diameter: 56)
                     #else
                     Image(systemName: "play.circle.fill").font(.title2).foregroundStyle(tint)
                         .padding(6)
                     #endif
                 }
                 #if os(tvOS)
-                .buttonStyle(GhostTileButtonStyle(cornerRadius: 28))
-                .foregroundStyle(.primary)
+                .tvIconButtonStyle()
                 #endif
                 .accessibilityLabel("Смотреть \(channel.name)")
                 .accessibilityIdentifier("personalChannels.watch." + channel.id)
@@ -222,6 +247,7 @@ struct PersonalChannelsView: View {
         .padding(12)
         #if os(tvOS)
         .background(Color.primary.opacity(0.08), in: .rect(cornerRadius: 16))
+        .focusSection()
         #elseif os(iOS)
         .mobileLiveTVChannelBackground()
         #else
@@ -237,6 +263,19 @@ struct PersonalChannelsView: View {
     }
 }
 
+#if os(tvOS)
+/// Keep the highlight inside the channel row, clear of the separate Play control.
+private struct ChannelGuideButtonStyle: ButtonStyle {
+    @Environment(\.isFocused) private var isFocused
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .focusResponse(.row.flat, isFocused: isFocused)
+            .background(Color.primary.opacity(isFocused ? 0.13 : 0), in: .rect(cornerRadius: 12))
+    }
+}
+#endif
+
 private struct PersonalChannelGuide: View {
     let channel: LibraryChannel
     let schedule: LibraryChannelSchedule
@@ -244,6 +283,9 @@ private struct PersonalChannelGuide: View {
     let onPlay: () -> Void
     let onChoose: () -> Void
     @Environment(\.dismiss) private var dismiss
+    #if os(tvOS)
+    @State private var selectedProgram: JellyfinItem?
+    #endif
 
     private var isExampleProgram: Bool {
         if channel.source == .automatic(LibraryChannelCatalog.hitsNumber) { return true }
@@ -262,7 +304,9 @@ private struct PersonalChannelGuide: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(channel.name).font(.title3.bold())
                             if let number = channel.sourceNumber {
-                                if isExampleProgram {
+                                if schedule.isShared {
+                                    Text("Канал \(number) · Общий эфир ETV").foregroundStyle(.secondary)
+                                } else if isExampleProgram {
                                     Text("Канал \(number) · Пример программы").foregroundStyle(.secondary)
                                 } else {
                                     Text("Канал \(number) · Локальная программа").foregroundStyle(.secondary)
@@ -279,13 +323,19 @@ private struct PersonalChannelGuide: View {
                         .accessibilityIdentifier("personalChannels.guide.watch")
                         Section("Программа") {
                             ForEach(programs) { program in
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(program.start.formatted(date: .abbreviated, time: .shortened))
-                                        .font(.caption.monospacedDigit())
-                                        .foregroundStyle(program.start <= clock.date && clock.date < program.end ? tint : .secondary)
-                                    Text(program.title).font(.body)
+                                #if os(tvOS)
+                                // Passive List rows cannot be reached with the remote. Let viewers
+                                // inspect a later film without starting or changing the live stream.
+                                Button {
+                                    selectedProgram = program.item
+                                } label: {
+                                    programLabel(program, at: clock.date)
                                 }
-                                .accessibilityElement(children: .combine)
+                                .disabled(program.isUnavailable)
+                                .accessibilityIdentifier("personalChannels.program.\(program.start.timeIntervalSinceReferenceDate)")
+                                #else
+                                programLabel(program, at: clock.date)
+                                #endif
                             }
                         }
                     } else if channel.source == .favorites {
@@ -297,11 +347,26 @@ private struct PersonalChannelGuide: View {
                 }
                 .mobileDarkPageBackground()
             }
+            #if os(tvOS)
+            .detailCover(item: $selectedProgram) { item in
+                DetailRouterView(item: item)
+            }
+            #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Закрыть") { dismiss() }
                 }
             }
         }
+    }
+
+    private func programLabel(_ program: LibraryChannelProgram, at date: Date) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(program.start.formatted(date: .abbreviated, time: .shortened))
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(program.start <= date && date < program.end ? tint : .secondary)
+            Text(program.title).font(.body)
+        }
+        .accessibilityElement(children: .combine)
     }
 }

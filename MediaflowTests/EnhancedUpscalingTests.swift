@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import Testing
+import AetherEngine
 @testable import Mediaflow
 
 @Suite("Enhanced Upscaling (AetherEngine#846)", .serialized)
@@ -26,11 +27,18 @@ struct EnhancedUpscalingTests {
         #expect(DevicePreferences(store: defaults).enhancedUpscaling)
     }
 
+    @Test func liveAndOnDemandUseTheStandardEWAFilter() {
+        let options = PlayerViewModel.ewaLanczos
+        #expect(options.filter == .ewaLanczos)
+        #expect(options.antiringing == nil)
+        #expect(!options.sigmoid)
+    }
+
     @Test func statsLabelNamesTheStagesThatRun() {
         let sd = CGSize(width: 720, height: 480)
         #expect(StatsOverlayView.upscaleLabel(
             sourceSize: sd, mlScale: 2, targetSize: CGSize(width: 2880, height: 2160),
-            degraded: false, disabledReason: nil) == "720×480 → ML 2x → MetalFX → 2880×2160")
+            degraded: false, disabledReason: nil) == "720×480 → ML 2x → Lanczos → 2880×2160")
         #expect(StatsOverlayView.upscaleLabel(
             sourceSize: sd, mlScale: 2, targetSize: CGSize(width: 1440, height: 960),
             degraded: true, disabledReason: nil) == "720×480 → ML 2x → 1440×960")
@@ -39,7 +47,7 @@ struct EnhancedUpscalingTests {
             degraded: false, disabledReason: nil) == "720×480 → ML 2x → 1440×960")
         #expect(StatsOverlayView.upscaleLabel(
             sourceSize: CGSize(width: 1280, height: 720), mlScale: nil, targetSize: CGSize(width: 3840, height: 2160),
-            degraded: false, disabledReason: nil) == "1280×720 → MetalFX → 3840×2160")
+            degraded: false, disabledReason: nil) == "1280×720 → Lanczos → 3840×2160")
         #expect(StatsOverlayView.upscaleLabel(
             sourceSize: CGSize(width: 1280, height: 720), mlScale: nil, targetSize: CGSize(width: 1280, height: 720),
             degraded: true, disabledReason: nil) == "1280×720 → 1280×720")
@@ -52,6 +60,12 @@ struct EnhancedUpscalingTests {
         #expect(StatsOverlayView.upscaleLabel(
             sourceSize: CGSize(width: 1920, height: 1080), mlScale: nil, targetSize: CGSize(width: 3840, height: 2160),
             degraded: false, disabledReason: nil, lanczos: true) == "1920×1080 → Lanczos → 3840×2160")
+        #expect(StatsOverlayView.upscaleLabel(
+            sourceSize: CGSize(width: 1280, height: 720), mlScale: nil, targetSize: CGSize(width: 3840, height: 2160),
+            degraded: false, disabledReason: nil, lanczos: true, ewa: true) == "1280×720 → EWA Lanczos → 3840×2160")
+        #expect(StatsOverlayView.upscaleLabel(
+            sourceSize: CGSize(width: 1920, height: 1080), mlScale: nil, targetSize: CGSize(width: 3840, height: 2160),
+            degraded: true, disabledReason: nil, lanczos: true) == "1920×1080 → Lanczos (fallback) → 3840×2160")
     }
 
     /// The 1080p switch is a device value, off by default, apart from Enhanced Upscaling.

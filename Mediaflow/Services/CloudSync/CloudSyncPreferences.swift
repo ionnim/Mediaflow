@@ -93,8 +93,8 @@ final class CloudSyncPreferences {
 
     /// Issues the next LWW stamp; also raises the high-water mark so two writes
     /// inside the same millisecond still order.
-    func nextStamp() -> Date {
-        let stamp = CloudSyncMerge.monotonicStamp(now: Date(), highestSeen: highestSeenStamp)
+    func nextStamp(now: Date = Date()) -> Date {
+        let stamp = CloudSyncMerge.monotonicStamp(now: now, highestSeen: highestSeenStamp)
         highestSeenStamp = stamp
         store.set(stamp.timeIntervalSince1970, forKey: Keys.highestSeenStamp)
         return stamp

@@ -193,7 +193,7 @@ struct SharedTitleLink: Equatable {
         return Self(kind: kind, providers: providers, libraryItem: libraryItem)
     }
 
-    static func jellyfinID(_ value: String) -> String? {
+    nonisolated static func jellyfinID(_ value: String) -> String? {
         let hex = value.replacingOccurrences(of: "-", with: "").lowercased()
         guard hex.range(of: #"\A[0-9a-f]{32}\z"#, options: .regularExpression) != nil,
               hex.contains(where: { $0 != "0" }),

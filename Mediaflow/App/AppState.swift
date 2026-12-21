@@ -34,7 +34,7 @@ final class AppState {
     private(set) var pendingDeepLink: DeepLinkRequest?
 
     var pendingSharedTitle: DeepLinkRequest? {
-        guard let request = pendingDeepLink, case .sharedTitle = request.destination else { return nil }
+        guard let request = pendingDeepLink, request.destination.isProfileBoundTitle else { return nil }
         return request
     }
 
@@ -47,6 +47,8 @@ final class AppState {
     var pendingInvitation: JellyfinInvitationLink?
     #if os(iOS)
     var pendingKinopoiskImport: KinopoiskHandoff?
+    /// A result selected while Settings or Downloads is up must wait for its sheet to disappear.
+    var spotlightWaitingForSheet: UUID?
     var pendingLibraryDownloadsLink: DeepLinkRequest? {
         guard let request = pendingDeepLink, case .libraryDownloads = request.destination else { return nil }
         return request
@@ -196,7 +198,7 @@ final class AppState {
     @discardableResult
     func openDeepLink(_ destination: DeepLinkRequest.Destination, masksPreviousPage: Bool = false) -> Bool {
         var profile: ProfileRef?
-        if case .sharedTitle = destination {
+        if destination.isProfileBoundTitle {
             guard pendingSharedTitle?.destination != destination else { return false }
             if isAuthenticated, let server = activeServer, let user = activeUser {
                 profile = ProfileRef(serverID: server.id, userID: user.id)

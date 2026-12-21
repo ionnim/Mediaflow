@@ -1,6 +1,11 @@
 import Foundation
 import AetherEngine
 import AVFoundation
+#if os(iOS)
+import UIKit
+#elseif os(macOS)
+import AppKit
+#endif
 
 @MainActor
 @Observable
@@ -54,13 +59,26 @@ final class DependencyContainer {
     let jellyfinPlaybackService: JellyfinPlaybackServiceProtocol
     /// Every Jellyfin session held at once; the active one wraps `jellyfinClient` (upstream #85).
     let sessionRegistry: ServerSessionRegistry
+    @ObservationIgnored lazy var streamingProgress = StreamingProgressStore { [weak self] profile in
+        guard let self, let session = self.sessionRegistry.resolve(serverID: profile.serverID),
+              session.server?.id == profile.serverID, session.userID == profile.userID else { return nil }
+        if session.isActive {
+            guard self.isActiveProfile(ProfileRef(serverID: profile.serverID, userID: profile.userID)) else { return nil }
+            return JellyfinItemService(client: self.boundJellyfinClient())
+        }
+        return session.itemService as? UserItemDataServing
+    }
     /// Per-profile playback and appearance settings plus the shared device values. The two
     /// properties below resolve to the active profile, so a view that reads them follows a switch.
     let profileSettings: ProfileSettingsRegistry
     let watchlistStore: WatchlistStore
+    #if !os(tvOS)
+    let spotlight: SpotlightLibrary
+    #endif
     var playbackPreferences: PlaybackPreferences { profileSettings.current.playback }
     var appearancePreferences: AppearancePreferences { profileSettings.current.appearance }
     var devicePreferences: DevicePreferences { profileSettings.device }
+    let appIconPreferences: AppIconPreferences
     let trackSelectionMemory: TrackSelectionMemory
     /// Remembered provider URLs for direct-played live channels, so a zap skips Jellyfin's tuner open.
     let liveDirectStreamMemory: LiveDirectStreamMemory
@@ -113,6 +131,7 @@ final class DependencyContainer {
     var seerrAuthService: SeerrAuthServiceProtocol
     let seerrDiscoverService: SeerrDiscoverServiceProtocol
     let seerrMediaService: SeerrMediaServiceProtocol
+    @ObservationIgnored lazy var seerrQueue = SeerrRequestQueue(dependencies: self)
     let seerrRequestService: SeerrRequestService
     let seerrServiceConfigService: SeerrServiceConfigServiceProtocol
     let seerrSearchService: SeerrSearchServiceProtocol
@@ -227,9 +246,17 @@ final class DependencyContainer {
         httpClient: HTTPClientProtocol = HTTPClient(),
         discoveryHTTPClient: HTTPClientProtocol? = nil,
         managedSeerrHTTPClient: HTTPClientProtocol? = nil,
-        defaults: UserDefaults = .standard
+        seerrHTTPClient: HTTPClient = HTTPClient(),
+        defaults: UserDefaults = .standard,
+        appIconSystem: any AppIconSystem = SystemAppIcon()
     ) {
+        self.appIconPreferences = AppIconPreferences(defaults: defaults, system: appIconSystem)
         self.watchlistStore = WatchlistStore(defaults: defaults)
+        #if !os(tvOS)
+        self.spotlight = SpotlightLibrary(defaults: defaults, snapshots: SpotlightSnapshots(
+            directory: URL.cachesDirectory.appendingPathComponent("MediaflowSpotlight", isDirectory: true)
+        ))
+        #endif
         self.serverRouteStore = ServerRouteStore(defaults: defaults)
         self.serverSyncMetadata = ServerSyncMetadataStore(defaults: defaults)
         self.serverActivation = ServerActivationStore(defaults: defaults)
@@ -313,7 +340,6 @@ final class DependencyContainer {
         self.downloadPreferences = DownloadPreferences(store: defaults)
 
         // Seerr gets its OWN HTTPClient so Catalog browsing doesn't compete with the Home fan-out for the same 6 in-flight permits against a tarpitted Jellyfin CDN (see HTTPClient inFlightLimiter).
-        let seerrHTTPClient = HTTPClient()
         // Kept rather than handed straight to SeerrClient: it holds the second handle on the shared
         // response cache, and Settings clears both (see DependencyContainer+Caches).
         self.seerrHTTPClient = seerrHTTPClient
@@ -363,6 +389,10 @@ final class DependencyContainer {
         let capturedSettings = profileSettings
         musicPlaybackCoordinator.normalizationModeProvider = { [weak capturedSettings] in
             capturedSettings?.current.playback.musicNormalization ?? .off
+        }
+        musicPlaybackCoordinator.audioDeliveryProvider = { [weak capturedSettings] in
+            guard let playback = capturedSettings?.current.playback else { return (.off, .surroundCompat, false) }
+            return (playback.objectAudioRendering, playback.audioBridgeMode, playback.speakerLayout.binaural)
         }
         musicPlaybackCoordinator.skipSecondsProvider = { [weak capturedSettings] direction in
             capturedSettings?.current.playback.skipSeconds(direction: direction) ?? 10
@@ -972,6 +1002,10 @@ final class DependencyContainer {
 
     /// Removes a server and all state scoped to it (token, password, remembered users + Seerr sessions). If it was active and others remain, promotes the most-recent survivor (restore path handles expired tokens); if none remain, clears the pointer + SharedSessionMirror so next launch lands in ServerDiscoveryView.
     func removeServer(id serverID: String) throws {
+        streamingProgress.discard(serverID: serverID)
+        #if !os(tvOS)
+        spotlight.forget(serverID: serverID)
+        #endif
         for remembered in listRememberedUsers(serverID: serverID) {
             purgeUserCredentials(id: remembered.id, serverID: serverID)
         }
@@ -1111,6 +1145,10 @@ final class DependencyContainer {
     /// Everything scoped to one profile on one server. Shared by the local forget and the apply path,
     /// so a removal that arrives from another device leaves no credentials behind either.
     func purgeUserCredentials(id: String, serverID: String) {
+        streamingProgress.discard(serverID: serverID, userID: id)
+        #if !os(tvOS)
+        spotlight.forget(serverID: serverID, userID: id)
+        #endif
         forgetRememberedSeerr(forJellyfinUserID: id, jellyfinServerID: serverID)
         try? keychainService.delete(for: KeychainKeys.managedSeerrURL(serverID: serverID, userID: id))
         try? keychainService.delete(for: KeychainKeys.jellyfinPassword(serverID: serverID, userID: id))
@@ -1255,6 +1293,7 @@ final class DependencyContainer {
         expectedUserID userID: String,
         serverID: String
     ) async -> ProfileRefresh {
+        let initialTag = appState?.activeUser?.primaryImageTag
         let me: JellyfinUser?
         switch await checkActiveSession() {
         case .valid(let user):
@@ -1269,7 +1308,7 @@ final class DependencyContainer {
         let fallbackTag: String? = directTag == nil ? await fetchPublicImageTag(for: userID) : nil
 
         // Re-read after the awaits: the active profile may have changed under this refresh.
-        guard appState?.activeUser?.id == userID,
+        guard appState?.activeServer?.id == serverID, appState?.activeUser?.id == userID,
               let current = appState?.activeUser else { return .kept(nil) }
 
         // A refresh that could not reach the server keeps what it already had, the same way the
@@ -1279,15 +1318,49 @@ final class DependencyContainer {
         // a picture the app no longer has an address for. Measured on both platforms, and the tag
         // stayed gone until the app was force-quit.
         let reachedServer = (me?.id == userID)
-        let tag = reachedServer ? (directTag ?? fallbackTag) : current.primaryImageTag
+        // A photo upload may have completed while this older refresh was in flight.
+        let tag = reachedServer && initialTag == current.primaryImageTag ? (directTag ?? fallbackTag) : current.primaryImageTag
 
         // Apply the fetched policy/name when /Users/Me succeeded; else keep the existing values (no-op, not a regression). The server owns the name, so a stale in-memory one never gets written back into the remembered entry.
         let freshPolicy = reachedServer ? me?.policy : current.policy
         let freshName = reachedServer ? (me?.name ?? current.name) : current.name
+        return .kept(updatedUser(current, serverID: serverID, name: freshName, policy: freshPolicy, tag: tag))
+    }
+
+    #if !os(tvOS)
+    func saveProfilePhoto(_ photo: JellyfinProfilePhoto, for identity: StatisticsIdentity) async throws {
+        guard let appState else { throw CancellationError() }
+        func isCurrent() -> Bool {
+            !Task.isCancelled && identity.isCurrent(appState: appState, dependencies: self)
+        }
+        guard isCurrent() else { throw CancellationError() }
+        try await jellyfinClient.request(endpoint: photo, sessionIsCurrent: isCurrent)
+        guard isCurrent() else { throw CancellationError() }
+
+        // The upload returns 204. A failed follow-up read must not prompt a second upload.
+        let me = try? await jellyfinClient.request(endpoint: JellyfinEndpoint.currentUser,
+                                                   responseType: JellyfinUser.self, sessionIsCurrent: isCurrent)
+        guard isCurrent(), let user = appState.activeUser else { throw CancellationError() }
+        let tag = me?.id == user.id ? me?.primaryImageTag : nil
+        // A server can omit the tag or briefly return the old one after the write.
+        let imageTag = tag.flatMap { $0.isEmpty || $0 == user.primaryImageTag ? nil : $0 } ?? UUID().uuidString
+        if let fresh = updatedUser(user, serverID: identity.profile.serverID, name: user.name,
+                                   policy: user.policy, tag: imageTag) {
+            if let url = activeProfileAvatarURL(userID: user.id, tag: imageTag),
+               let image = PlatformImage(data: photo.jpeg) {
+                ImageCache.shared.store(image, for: url)
+            }
+            appState.activeUser = fresh
+        }
+    }
+    #endif
+
+    private func updatedUser(_ current: JellyfinUser, serverID: String, name freshName: String,
+                             policy freshPolicy: JellyfinUser.Policy?, tag: String?) -> JellyfinUser? {
         let tagChanged = current.primaryImageTag != tag
         let policyChanged = current.policy != freshPolicy
         let nameChanged = current.name != freshName
-        guard tagChanged || policyChanged || nameChanged else { return .kept(nil) }
+        guard tagChanged || policyChanged || nameChanged else { return nil }
 
         let fresh = JellyfinUser(
             id: current.id,
@@ -1306,7 +1379,7 @@ final class DependencyContainer {
             try? keychainService.save(freshName, for: KeychainKeys.activeUserName)
         }
         if let existing = listRememberedUsers(serverID: serverID)
-            .first(where: { $0.id == userID }) {
+            .first(where: { $0.id == current.id }) {
             try? rememberUser(
                 RememberedUser(
                     id: existing.id,
@@ -1318,7 +1391,7 @@ final class DependencyContainer {
                 )
             )
         }
-        return .kept(fresh)
+        return fresh
     }
 
     /// Image-tag lookup against /Users/Public for the fallback path
@@ -1417,6 +1490,9 @@ final class DependencyContainer {
     }
 
     func clearSession() throws {
+        #if !os(tvOS)
+        spotlight.forgetAll()
+        #endif
         stopSessionScopedMusic()
         // Full logout is local-only per spec; disabling cloud sync first means the
         // per-server deletes below never mark (else a device-local logout would
@@ -1729,6 +1805,9 @@ final class DependencyContainer {
     /// own PIN would be a secret nothing consults and a profile signed in again silently inherits.
     func setLockRole(_ role: ProfileLockRole, for ref: ProfileRef) {
         parentalControlsPreferences.setRole(role, for: ref)
+        #if !os(tvOS)
+        if role != .open { spotlight.forgetAll() }
+        #endif
         if role != .pinToEnter { clearOwnPIN(for: ref) }
     }
 

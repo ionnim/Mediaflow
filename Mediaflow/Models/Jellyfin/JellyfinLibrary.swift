@@ -41,7 +41,7 @@ enum LibraryType: String, Sendable {
 /// entry with a null Name). Jellyfin's BaseItemDto.Name is nullable, and a standard `[JellyfinItem]`
 /// decode is all-or-nothing: one such item would throw and strand the entire grid or row. Decoding
 /// into `[FailableJellyfinItem]` and compact-mapping keeps the rest and drops only the bad element.
-struct FailableJellyfinItem: Decodable {
+nonisolated struct FailableJellyfinItem: Decodable {
     let value: JellyfinItem?
     init(from decoder: Decoder) throws {
         value = try? JellyfinItem(from: decoder)
@@ -50,7 +50,7 @@ struct FailableJellyfinItem: Decodable {
 
 /// A `[JellyfinItem]` for top-level array endpoints that drops elements which fail to decode rather
 /// than failing the whole response.
-struct LossyJellyfinItems: Decodable, Sendable {
+nonisolated struct LossyJellyfinItems: Decodable, Sendable {
     let elements: [JellyfinItem]
     init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
@@ -60,7 +60,7 @@ struct LossyJellyfinItems: Decodable, Sendable {
     }
 }
 
-struct JellyfinItemsResponse: Codable, Sendable {
+nonisolated struct JellyfinItemsResponse: Codable, Sendable {
     let items: [JellyfinItem]
     let totalRecordCount: Int
 
@@ -94,7 +94,7 @@ struct JellyfinItemsResponse: Codable, Sendable {
 /// exactly why it is invisible: a response whose every element is malformed decodes to an empty
 /// array and renders as "nothing here" (upstream #88). The count is the discriminator between a
 /// library that is empty and a library the client could not read.
-enum JellyfinDecodeReport {
+nonisolated enum JellyfinDecodeReport {
     static func droppedElements(_ dropped: Int, of total: Int) {
         guard dropped > 0 else { return }
         LogTap.shared.note("[jellyfin] response dropped \(dropped) of \(total) items that failed to decode")

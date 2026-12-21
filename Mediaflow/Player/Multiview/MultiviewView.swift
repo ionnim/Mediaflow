@@ -144,7 +144,11 @@ struct MultiviewView: View {
         }
         .background(Color.black)
         .clipShape(shape)
-        .overlay(shape.stroke(FocusStroke.artworkColor, lineWidth: FocusStroke.width).opacity(isFocused ? 1 : 0))
+        #if os(tvOS)
+        .focusStroke(shape, isFocused: isFocused)
+        #else
+        .overlay(shape.stroke(FocusStroke.style, lineWidth: FocusStroke.width).opacity(isFocused ? 1 : 0))
+        #endif
         .animation(.easeOut(duration: 0.2), value: isFocused)
         .focusableSurface(true)
         .focused($focusedTile, equals: tile.id)
@@ -225,13 +229,15 @@ struct MultiviewView: View {
 
     private func addTile(size: CGSize) -> some View {
         let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let palette = TVIconButtonPalette(isFocused: addFocused)
         return Image(systemName: "plus")
             .font(.system(size: 64, weight: .semibold))
-            .foregroundStyle(addFocused ? Color.black : Color.primary)
+            .foregroundStyle(palette.foreground)
             .frame(width: size.width, height: size.height)
-            .background(addFocused ? tint : Color.Theme.restFillStrong, in: shape)
+            .background(palette.fill ?? Color.Theme.restFillStrong, in: shape)
             .accessibilityLabel(String(localized: "multiview.addChannel", defaultValue: "Add channel"))
             .focusableSurface(true)
+            .focusEffectDisabled()
             .focused($addFocused)
             .stableTap(isFocused: addFocused) { coordinator.pickerRequest = .add }
     }

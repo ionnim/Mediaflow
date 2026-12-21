@@ -124,20 +124,36 @@ final class PersonDetailViewModel {
         isLoading = true
         errorMessage = nil
         filmographyState = .loaded
-        defer { isLoading = false }
-
         let catalogID = tmdbID ?? resolvedTMDBID
-        let directory = await lookupDirectory(refresh: false)
-        let initialProvider = PersonProviderIDs(tmdbID: catalogID)
-        let cachedMatches = directory?.candidates(ids: initialProvider, names: [name]) ?? []
-        let cachedSeed = PersonLibrary.preferred(cachedMatches.filter { $0.identity.identifies(initialProvider) }, russian: russian)
+        async let snapshot = lookupDirectory(refresh: false)
+        let directory: PersonDirectory?
         let libraryPersonID: String?
-        if let known = jellyfinPersonID ?? cachedSeed?.id {
-            libraryPersonID = known
+        let person: JellyfinItem?
+        if let jellyfinPersonID {
+            // A cast or Spotlight tap already identifies this server's person. Start the
+            // live detail request while the cached directory is still being decoded.
+            libraryPersonID = jellyfinPersonID
+            person = await loadLibraryPerson(personID: jellyfinPersonID)
+            guard !Task.isCancelled else { return }
+            if let person, person.id == jellyfinPersonID, person.type == .person {
+                var header = PersonProfile(jellyfin: person)
+                header.name = PersonName.display(LibraryPerson(person).names + [name], russian: russian)
+                profile = header
+            }
+            directory = await snapshot
         } else {
-            libraryPersonID = await resolveLibraryPersonID(jellyfinPersonID: nil, tmdbID: catalogID, name: name)
+            directory = await snapshot
+            let initialProvider = PersonProviderIDs(tmdbID: catalogID)
+            let cachedMatches = directory?.candidates(ids: initialProvider, names: [name]) ?? []
+            let identified = cachedMatches.filter { $0.identity.identifies(initialProvider) }
+            if let cached = PersonLibrary.preferred(identified, russian: russian) {
+                libraryPersonID = cached.id
+            } else {
+                libraryPersonID = await resolveLibraryPersonID(jellyfinPersonID: nil, tmdbID: catalogID, name: name)
+            }
+            person = await loadLibraryPerson(personID: libraryPersonID)
         }
-        let person = await loadLibraryPerson(personID: libraryPersonID)
+        guard !Task.isCancelled else { return }
         let seed = person.map(LibraryPerson.init) ?? libraryPersonID.flatMap { directory?.byID[$0] }
         let provider = PersonProviderIDs(tmdbID: catalogID ?? seed?.identity.tmdbID)
         let rawName = seed?.name ?? name
@@ -146,7 +162,13 @@ final class PersonDetailViewModel {
         async let libraryTitles = loadLibrary(personIDs: initialIDs)
         async let seerrSide = loadSeerr(tmdbID: provider.tmdbID, people: initialMatches, name: rawName,
                                        sourceTMDBID: sourceTMDBID, directory: directory)
-        let (titles, seerr) = await (libraryTitles, seerrSide)
+        let titles = await libraryTitles
+        guard !Task.isCancelled else { return }
+        // Avoid exposing a namesake while Seerr is still checking multiple aliases.
+        if let jellyfinPersonID, profile != nil, initialIDs == [jellyfinPersonID] {
+            library = titles
+        }
+        let seerr = await seerrSide
         guard !Task.isCancelled else { return }
         let catalog = seerr.detail
         let identified = PersonProviderIDs(tmdbID: catalog?.id ?? provider.tmdbID, imdbID: catalog?.imdbId)

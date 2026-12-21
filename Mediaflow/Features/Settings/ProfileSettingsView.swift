@@ -7,7 +7,9 @@ struct ProfileSettingsView: View {
     @Environment(\.horizontalSizeClass) private var hSizeClass
 
     @State private var rememberedUsers: [RememberedUser] = []
+    #if !os(tvOS)
     @State private var serverAdministration: JellyfinUserAdministration?
+    #endif
     @State private var navigateToAddProfile = false
     @State private var actionError: String?
     @State private var pendingSignOutEverywhere: RememberedUser?
@@ -106,7 +108,9 @@ struct ProfileSettingsView: View {
             user.id == appState.activeUser?.id ? commitSignOut() : commitForget(user)
         })
         .onAppear(perform: refresh)
+        #if !os(tvOS)
         .task(id: appState.profileKey) { await checkServerAdministrator() }
+        #endif
         // Hold the cards against the server's own user table, so a profile deleted on the server
         // stops being offered here (upstream #90).
         .task {
@@ -152,9 +156,6 @@ struct ProfileSettingsView: View {
                 Text("settings.profile.switchTo.hint").font(.caption).foregroundStyle(.secondary).padding(.horizontal, 22)
             }
             addProfileButton
-            if let serverAdministration, serverAdministration.isCurrent {
-                TVSettingsGroup { addServerUserLink(serverAdministration) }
-            }
             TVSettingsGroup {
                 ValuePickerRow(
                     icon: "person.crop.circle",
@@ -338,9 +339,7 @@ struct ProfileSettingsView: View {
                 .padding(.vertical, 14)
             }
             #if os(tvOS)
-            .buttonStyle(.glass)
-            .tint(.primary)
-            .foregroundStyle(.primary)
+            .buttonStyle(TVSettingsActionStyle())
             #else
             .buttonStyle(SettingsTileButtonStyle())
             #endif
@@ -431,6 +430,7 @@ struct ProfileSettingsView: View {
 
     #endif
 
+    #if !os(tvOS)
     private func addServerUserLink(_ administration: JellyfinUserAdministration) -> some View {
         NavigationLink {
             ServerUserManagementView(administration: administration)
@@ -452,6 +452,7 @@ struct ProfileSettingsView: View {
               !Task.isCancelled, administration.isCurrent else { return }
         serverAdministration = administration
     }
+    #endif
 
     /// Pinned default profile of the active server (the pin is per server).
     private var defaultUserID: String? {

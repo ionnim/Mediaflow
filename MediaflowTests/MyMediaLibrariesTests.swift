@@ -119,14 +119,30 @@ struct MyMediaAggregateTilesTests {
     @Test func mobileLibraryReplacesOnlyTheAggregateSeriesAndSharesThePinAndLayoutOrder() throws {
         let shows = library("t1", "tvshows")
         let tiles = MyMediaLibraries.mobileTiles([library("m1", "movies"), shows, library("t2", "tvshows")])
-        let anime = try #require(tiles.last)
-        #expect(MyMediaLibraries.isAnime(anime))
-        #expect(tiles.dropLast().map(\.id) == ["m1", "t1", "t2"])
+        let anime = try #require(tiles.first(where: MyMediaLibraries.isAnime))
+        let favorites = try #require(tiles.first(where: MyMediaLibraries.isFavorites))
+        #expect(tiles.map(\.id) == ["m1", "t1", anime.id, favorites.id, "t2"])
         let layout = LibraryLayout(entries: []).moving(anime, toIndexAmongVisible: 0, in: tiles, fallbackServerID: "a")
         let visible = layout.visible(tiles, fallbackServerID: "a")
         let pinned = MyMediaLibraries.prioritizingMobilePins(visible, pins: [PinnedLibraryTab(library: shows)], tabOrder: [])
-        #expect(pinned.map(\.id) == ["t1", anime.id, "m1", "t2"])
+        #expect(pinned.map(\.id) == ["t1", anime.id, "m1", favorites.id, "t2"])
         let hidden = layout.toggling(anime, in: tiles, fallbackServerID: "a")
         #expect(!hidden.visible(tiles, fallbackServerID: "a").contains(where: MyMediaLibraries.isAnime))
+    }
+
+    @Test func mobileLibraryPlacesFavoritesBeforeDownloadsAndKeepsAdditionalLibraries() throws {
+        let movies = library("Фильмы", "movies"), shows = library("Телешоу", "tvshows")
+        let sets = library("c", "boxsets"), videos = library("v", "homevideos")
+        let documentaries = library("Документальные сериалы", "tvshows")
+        let tiles = MyMediaLibraries.mobileTiles([sets, videos, documentaries, shows, movies])
+        let anime = try #require(tiles.first(where: MyMediaLibraries.isAnime))
+        let favorites = try #require(tiles.first(where: MyMediaLibraries.isFavorites))
+        let entries = LibraryGridSelector.mobileEntries(tiles) { _ in nil }
+        #expect(entries.map(\.id) == [movies.originKey, shows.originKey, anime.originKey, sets.originKey,
+                                     favorites.originKey, LibraryGridSelector.downloadsID, videos.originKey,
+                                     documentaries.originKey])
+        let query = MyMediaLibraries.favoritesQuery(limit: 50)
+        #expect(query.parentID == nil && query.isFavorite == true)
+        #expect(query.includeItemTypes == [.movie, .series, .boxSet])
     }
 }

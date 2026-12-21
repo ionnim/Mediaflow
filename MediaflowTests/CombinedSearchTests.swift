@@ -4,6 +4,15 @@ import Testing
 
 @MainActor
 struct CombinedSearchTests {
+    @Test func horizontalSwipesSwitchSearchTabsWithoutTakingVerticalScroll() {
+        #expect(SearchResultsTab.library.swiping(horizontal: -84, vertical: 15, rightToLeft: false) == .requests)
+        #expect(SearchResultsTab.requests.swiping(horizontal: 96, vertical: -10, rightToLeft: false) == .library)
+        #expect(SearchResultsTab.library.swiping(horizontal: -80, vertical: 140, rightToLeft: false) == .library)
+        #expect(SearchResultsTab.requests.swiping(horizontal: 13, vertical: 2, rightToLeft: false) == .requests)
+        #expect(SearchResultsTab.requests.swiping(horizontal: -80, vertical: 0, rightToLeft: false) == .requests)
+        #expect(SearchResultsTab.library.swiping(horizontal: 80, vertical: 0, rightToLeft: true) == .requests)
+    }
+
     final class FakeItems: JellyfinItemServiceProtocol, @unchecked Sendable {
         var items: [JellyfinItem] = []
         var delay: Duration = .zero
@@ -52,6 +61,21 @@ struct CombinedSearchTests {
         vm.query = text
         vm.scheduleSearch()
         try? await Task.sleep(for: .milliseconds(1200))
+    }
+
+    @Test func emptyParticipantsWhileRestoringTheProfileCanRecover() async throws {
+        let library = FakeItems()
+        library.items = [try item("1", server: "a", sort: "Alpha")]
+        let vm = SearchViewModel(itemService: library, seerrSearchService: nil, userID: "u", sources: [])
+        await search(vm, "Alpha")
+        #expect(vm.jellyfinResults.isEmpty)
+        #expect(vm.errorMessage != nil)
+        #expect(!vm.isSearching)
+
+        vm.sources = [SearchSource(serverID: "a", userID: "u", itemService: library, isActive: true)]
+        await search(vm, "Alpha")
+        #expect(vm.jellyfinResults.map(\.id) == ["1"])
+        #expect(vm.errorMessage == nil)
     }
 
     @Test func aWholeBrandMovesOnlyItsOwnSectionAboveTheGrid() throws {

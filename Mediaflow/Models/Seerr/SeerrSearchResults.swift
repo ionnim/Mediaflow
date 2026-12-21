@@ -3,7 +3,7 @@ import Foundation
 /// A person hit from `/api/v1/search`. Deliberately not a `SeerrMedia`: a person carried through the
 /// media path ends up in CatalogDetailView, which would fetch `/movie/{id}` with a person id.
 /// Bare camelCase only, the client decodes with `.convertFromSnakeCase`.
-struct SeerrPersonSearchResult: Decodable, Sendable, Identifiable, Equatable, Hashable {
+struct SeerrPersonSearchResult: nonisolated Decodable, Sendable, Identifiable, Equatable, Hashable {
     let id: Int
     let name: String
     let profilePath: String?
@@ -31,7 +31,7 @@ struct SeerrPersonSearchResult: Decodable, Sendable, Identifiable, Equatable, Ha
         case id, name, profilePath, knownFor
     }
 
-    init(from decoder: any Decoder) throws {
+    nonisolated init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(Int.self, forKey: .id)
         name = try container.decode(String.self, forKey: .name)
@@ -44,7 +44,7 @@ struct SeerrPersonSearchResult: Decodable, Sendable, Identifiable, Equatable, Ha
 /// `/api/v1/search`, whose `results` mix movies, series, people and collections. The entries are
 /// sorted into typed lists here so no caller has to branch on `mediaType` after the fact; anything
 /// Mediaflow has no destination for (collections, unknown types, malformed entries) is dropped.
-struct SeerrSearchResults: Decodable, Sendable {
+nonisolated struct SeerrSearchResults: Decodable, Sendable {
     let page: Int
     let totalPages: Int
     let totalResults: Int

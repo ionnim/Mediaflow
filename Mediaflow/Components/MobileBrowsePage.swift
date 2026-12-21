@@ -113,6 +113,9 @@ struct MobileBrowsePage<Content: View>: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.pageBackground) private var pageBackground
     @Environment(\.horizontalSizeClass) private var sizeClass
+    #if os(iOS)
+    @Environment(\.tabBarPlacement) private var tabBarPlacement
+    #endif
 
     var body: some View {
         let inset = LayoutMetrics.current(sizeClass).rowInset
@@ -165,7 +168,10 @@ struct MobileBrowsePage<Content: View>: View {
         #if os(tvOS)
         20
         #else
-        safeArea + 8
+        // The floating iPad tabs can cover a long heading. Keep the extra
+        // space inside the scroll content so it leaves with the heading.
+        let floatingTabs: CGFloat = tabBarPlacement == .topBar ? 44 : 0
+        return safeArea + floatingTabs + 8
         #endif
     }
 }
@@ -189,6 +195,7 @@ struct MobileBrowseHeader: View {
                 EmptyView()
             }
         }
+        .focusSectionCompat()
     }
 
     private var titleFont: Font {
@@ -205,11 +212,9 @@ struct MobileBrowseHeader: View {
         Button(action: perform) {
             Image(systemName: symbol)
                 .font(.headline)
-                .frame(width: 50, height: 50)
+                .tvIconButtonFace(diameter: 62)
         }
-        .buttonStyle(.glass)
-        .buttonBorderShape(.circle)
-        .tint(.primary)
+        .tvIconButtonStyle()
         .accessibilityLabel(Text(label))
         #else
         Button(action: perform) {
@@ -255,10 +260,18 @@ struct MobileBrowseSearchField: View {
             if !text.isEmpty {
                 Button { text = "" } label: {
                     Image(systemName: "xmark.circle.fill")
+                        #if os(tvOS)
+                        .tvIconButtonFace(diameter: 46, color: .secondary, glass: .identity)
+                        #else
                         .foregroundStyle(.secondary)
                         .frame(minWidth: 28, minHeight: 36)
+                        #endif
                 }
+                #if os(tvOS)
+                .tvIconButtonStyle()
+                #else
                 .buttonStyle(.plain)
+                #endif
                 .accessibilityLabel(Text("search.clear"))
             }
         }
@@ -299,10 +312,17 @@ struct MobileJellyfinShelfPage: View {
 struct MobileSeerrShelfPage: View {
     let title: Text
     let items: [SeerrMedia]
+    var leadingCollection: SeerrCollectionLink? = nil
+    @State private var showsCollection = false
     @State private var selection: SeerrMedia?
 
     var body: some View {
         MobileHomeArtworkGrid(title: title, style: .poster) { size in
+            if let leadingCollection {
+                SeerrCollectionPoster(collection: leadingCollection.collection, artworkWidth: size.width) {
+                    showsCollection = true
+                }
+            }
             ForEach(items, id: \.stableKey) { media in
                 FocusableCard(action: { selection = media }, exposesButtonSemantics: true) { focused in
                     SeerrMediaCard(media: media, isFocused: focused, presentation: .artworkOnly, artworkWidth: size.width)
@@ -310,6 +330,9 @@ struct MobileSeerrShelfPage: View {
             }
         }
         .detailCover(item: $selection) { CatalogDetailView(media: $0) }
+        .navigationDestination(isPresented: $showsCollection) {
+            if let leadingCollection { leadingCollection.destination().detailCoverPush() }
+        }
     }
 }
 #endif
@@ -351,11 +374,16 @@ struct BrowseMediaListRow<Artwork: View, Options: View>: View {
                 } label: {
                     Image(systemName: "ellipsis")
                         .font(.body.weight(.semibold))
+                        #if os(tvOS)
+                        .tvIconButtonFace(diameter: 56)
+                        #else
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
+                        #endif
                 }
                 #if os(tvOS)
-                .buttonStyle(.glass)
+                .menuStyle(.button)
+                .tvIconButtonStyle()
                 #elseif os(macOS)
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)

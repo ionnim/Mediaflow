@@ -31,12 +31,12 @@ struct MediaFocusRing<Shape: InsettableShape>: View {
 
     var body: some View {
         #if os(tvOS)
-        let edge = FocusStroke.artworkColor
-        let glow = Color.clear
+        FocusEdge(shape: shape, isFocused: isFocused, outset: Self.outset)
+            .padding(-Self.outset)
+            .animation(FocusResponse.card.animation, value: isFocused)
         #else
         let edge = appearanceTheme.palette.focus.color
         let glow = edge.opacity(isFocused ? 0.32 : 0)
-        #endif
         shape
             .strokeBorder(edge, lineWidth: Self.outset)
             .padding(-Self.outset)
@@ -44,6 +44,7 @@ struct MediaFocusRing<Shape: InsettableShape>: View {
             .opacity(isFocused ? 1 : 0)
             .animation(FocusResponse.card.animation, value: isFocused)
             .accessibilityHidden(true)
+        #endif
     }
 }
 
@@ -67,12 +68,62 @@ enum FocusStroke {
     /// Width of the stroke on a panel, a row, a tile or a chip.
     #if os(tvOS)
     static let width: CGFloat = 1.5
-    static let artworkColor = Color.white.opacity(0.35)
-    static var style: AnyShapeStyle { AnyShapeStyle(Color.primary.opacity(0.35)) }
     #else
     static let width: CGFloat = 3
     static var style: AnyShapeStyle { AnyShapeStyle(.tint) }
     #endif
+}
+
+/// The raised edge and its soft inner reflection share one path. Only the
+/// focused surface draws a canvas. In particular, scrolling never creates
+/// a blurred copy or an offscreen render of every poster in the grid.
+struct FocusEdge<Shape: InsettableShape>: View {
+    let shape: Shape
+    let isFocused: Bool
+    var outset: CGFloat = 0
+
+    var body: some View {
+        #if os(tvOS)
+        ZStack {
+            if isFocused {
+                Canvas { context, size in
+                    let bounds = CGRect(origin: .zero, size: size)
+                    let edge = bounds.insetBy(dx: outset, dy: outset)
+                    guard edge.width > 0, edge.height > 0 else { return }
+                    let width = outset > 0 ? outset : FocusStroke.width
+                    let spread = min(13, edge.height * 0.18, edge.width * 0.18)
+                    // Keep the outside hairline quiet. Follow the artwork's
+                    // actual corner radius as the reflection recedes inwards.
+                    let outer = shape.inset(by: abs(outset - width * 0.25)).path(in: bounds)
+                    context.stroke(outer, with: .color(.white.opacity(0.13)), lineWidth: width * 0.5)
+                    for pass in 1...8 {
+                        let fraction = CGFloat(pass) / 8
+                        let depth = fraction * spread
+                        let rim = shape.inset(by: outset + depth / 2).path(in: bounds)
+                        let strength = 0.032 * (1.1 - Double(fraction))
+                        context.stroke(rim, with: .color(.white.opacity(strength)), lineWidth: depth)
+                    }
+                    // A short, horizontal glint stays the same physical depth
+                    // on a tall poster and a wide episode still.
+                    let depth = min(3.2, spread)
+                    let top = shape.inset(by: outset + depth / 2).path(in: bounds)
+                    context.stroke(top, with: .linearGradient(
+                        Gradient(colors: [.white.opacity(0.74), .clear]),
+                        startPoint: CGPoint(x: 0, y: edge.minY),
+                        endPoint: CGPoint(x: 0, y: edge.minY + depth)
+                    ), lineWidth: depth)
+                }
+                .transition(.opacity)
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        #else
+        shape.strokeBorder(FocusStroke.style, lineWidth: FocusStroke.width)
+            .opacity(isFocused ? 1 : 0)
+            .allowsHitTesting(false)
+        #endif
+    }
 }
 
 extension View {
@@ -94,8 +145,6 @@ private struct FocusStrokeOverlay<Shape: InsettableShape>: View {
     @Environment(\.usesFlatControlFocus) private var usesFlatControlFocus
 
     var body: some View {
-        shape
-            .strokeBorder(FocusStroke.style, lineWidth: FocusStroke.width)
-            .opacity(isFocused && !usesFlatControlFocus ? 1 : 0)
+        FocusEdge(shape: shape, isFocused: isFocused && !usesFlatControlFocus)
     }
 }

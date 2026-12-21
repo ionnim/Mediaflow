@@ -15,15 +15,17 @@ struct AdminAction {
 
     static func configuration(_ resource: AdminResource, original: AdminJSON, draft: AdminJSON) -> Self {
         Self(resource: resource) { current, service in
-            guard [.configuration, .encoding, .liveTV].contains(resource), !original.fields.isEmpty else {
+            guard [.configuration, .encoding, .liveTV, .dateAdded, .nfo].contains(resource), !original.fields.isEmpty else {
                 throw AdminFailure.invalid
             }
-            let merged = try original.merging(draft, over: current)
+            var fresh = current
             for field in ["CachePath", "MetadataPath", "TranscodingTempPath", "FallbackFontPath",
                           "RecordingPath", "MovieRecordingPath", "SeriesRecordingPath"]
             where original[field] != draft[field] && !draft[field].string.isEmpty {
                 try await service.validateDirectory(draft[field].string, writable: field != "FallbackFontPath")
+                fresh = try await service.load(resource)
             }
+            let merged = try original.merging(draft, over: fresh)
             return Change(request: .init(path: resource.request.path, method: "POST", body: merged)) { value, _ in
                 value.includesChanges(from: original, to: draft)
             }

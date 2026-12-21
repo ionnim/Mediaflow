@@ -421,6 +421,18 @@ struct PlaybackSettingsView: View {
                     )
                 )
                 .settingsValueScope(.device)
+
+                SettingsSwitchRow(
+                    icon: "line.3.horizontal",
+                    title: "settings.playback.deinterlaceDecomb",
+                    subtitle: "settings.playback.deinterlaceDecomb.subtitle",
+                    value: Binding(
+                        get: { prefs.deinterlaceDecomb },
+                        set: { prefs.deinterlaceDecomb = $0 }
+                    )
+                )
+                .tint(.green)
+                .settingsValueScope(.device)
             }
 
             settingsSection("settings.playback.section.audio") {
@@ -448,11 +460,27 @@ struct PlaybackSettingsView: View {
                 )
                 .settingsValueScope(.device)
 
+                #if os(tvOS)
+                ValuePickerRow(
+                    icon: "cable.connector",
+                    title: "settings.playback.bitstream",
+                    subtitle: "settings.playback.bitstream.subtitle",
+                    options: BitstreamPassthroughMode.allCases,
+                    selection: Binding(
+                        get: { prefs.bitstreamPassthrough },
+                        set: { prefs.bitstreamPassthrough = $0 }
+                    ),
+                    label: { String(localized: String.LocalizationValue($0.titleKey)) }
+                )
+                .settingsValueScope(.device)
+                #endif
+
                 // AetherEngine#923: shaping decodes the audio, so it also takes a track off passthrough.
                 ValuePickerRow(
                     icon: "speaker.wave.3",
                     title: "settings.playback.speakers",
-                    subtitle: "settings.playback.speakers.subtitle",
+                    subtitle: prefs.speakerLayout == .headphones
+                        ? "settings.playback.speakers.headphones.subtitle" : "settings.playback.speakers.subtitle",
                     options: SpeakerLayout.allCases,
                     selection: Binding(
                         get: { prefs.speakerLayout },

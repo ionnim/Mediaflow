@@ -171,12 +171,19 @@ final class SeerrRequestDraft {
         return selectedSeasons.sorted()
     }
 
+    private(set) var queuedSeasons: Set<Int> = []
+
+    func updateQueuedSeasons(_ numbers: Set<Int>) {
+        queuedSeasons = numbers
+        selectedSeasons.subtract(numbers)
+    }
+
     var hasRequestableSeasons: Bool { !requestableSeasons.isEmpty }
 
     private var requestableSeasons: Set<Int> {
         Set(seasons.compactMap { season in
             let number = season.seasonNumber
-            guard let release = seasonReleases[number], release.requestBlock == nil else { return nil }
+            guard !queuedSeasons.contains(number), let release = seasonReleases[number], release.requestBlock == nil else { return nil }
             return number
         })
     }
@@ -273,6 +280,31 @@ final class SeerrRequestDraft {
 
     // MARK: - Submitting
 
+    var selection: SeerrCreateRequestBody {
+        SeerrCreateRequestBody(mediaType: mediaType, mediaId: tmdbID, seasons: seasonsPayload,
+            serverId: options.serverIDPayload, profileId: options.profileIDPayload,
+            rootFolder: options.rootFolderPayload, tags: options.tagsPayload)
+    }
+
+    enum Confirmation {
+        case direct
+        case queue(String)
+    }
+
+    func confirm(queue: SeerrRequestQueue, service: SeerrRequestServiceProtocol) async -> Confirmation? {
+        guard !isSubmitting, canSubmit, queue.ready, queue.sessionIsCurrent() else { return nil }
+        if queue.isDirect {
+            return await submit(service: service) ? .direct : nil
+        }
+        isSubmitting = true
+        defer { isSubmitting = false }
+        do {
+            let message = try await queue.submit([selection])
+            selectedSeasons = []
+            return .queue(message)
+        } catch { return nil }
+    }
+
     /// Posts the request. Returns whether it landed, so the caller can close the sheet on success and
     /// leave it standing (with its message) on failure.
     @discardableResult
@@ -301,16 +333,10 @@ final class SeerrRequestDraft {
         try Task.checkCancellation()
         if let movieReleaseBlock { throw movieReleaseBlock }
         if mediaType == .tv, !isRequestable { throw SeerrRequestError.noSeasonSelected }
-        _ = try await service.createRequest(
-            mediaType: mediaType,
-            tmdbID: tmdbID,
-            seasons: seasonsPayload,
-            serverID: options.serverIDPayload,
-            profileID: options.profileIDPayload,
-            rootFolder: options.rootFolderPayload,
-            languageProfileID: nil,
-            tags: options.tagsPayload
-        )
+        let body = selection
+        _ = try await service.createRequest(mediaType: body.mediaType, tmdbID: body.mediaId, seasons: body.seasons,
+            serverID: body.serverId, profileID: body.profileId, rootFolder: body.rootFolder,
+            languageProfileID: body.languageProfileId, tags: body.tags)
     }
 }
 

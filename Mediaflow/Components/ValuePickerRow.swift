@@ -1,5 +1,42 @@
 import SwiftUI
 
+#if os(macOS)
+/// A native Mac switch for rows that need a clickable control instead of the remote's stepper.
+struct SettingsSwitchRow: View {
+    let icon: String
+    let title: LocalizedStringKey
+    let subtitle: LocalizedStringKey
+    @Binding var value: Bool
+    @Environment(\.settingsValueScope) private var valueScope
+
+    var body: some View {
+        Toggle(isOn: $value) {
+            Label {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).font(.body.weight(.medium))
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if valueScope == .device { DeviceScopeMark() }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } icon: {
+                Image(systemName: icon)
+                    .frame(width: 40)
+                    .foregroundStyle(.primary)
+            }
+        }
+        .toggleStyle(.switch)
+        .padding(.horizontal, 22)
+        .padding(.vertical, 16)
+        .background(Color.Theme.restFillFaint, in: .rect(cornerRadius: 16))
+    }
+}
+#else
+typealias SettingsSwitchRow = SettingsToggleRow
+#endif
+
 struct SettingsToggleRow: View {
     let icon: String
     let title: LocalizedStringKey

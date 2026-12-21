@@ -111,9 +111,7 @@ struct TabVisibilitySettingsView: View {
                 .accessibilityIdentifier("tv.settings.tabs.navigationStyle")
             }
             Button("home.customize.resetDefaults", systemImage: "arrow.counterclockwise", action: restoreDefaultOrder)
-                .buttonStyle(.glass)
-                .tint(.primary)
-                .foregroundStyle(.primary)
+                .buttonStyle(TVSettingsActionStyle())
                 .accessibilityIdentifier("tv.settings.tabs.resetOrder")
             TVSettingsGroup("settings.tabs.section.visibility", separatorLeading: 72) {
                 ForEach(lists.shown, id: \.self) { tvTabRow($0, isShown: true) }

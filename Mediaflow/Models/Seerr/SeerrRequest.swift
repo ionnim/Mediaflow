@@ -1,6 +1,6 @@
 import Foundation
 
-struct SeerrRequest: Codable, Sendable, Identifiable, Equatable {
+struct SeerrRequest: nonisolated Codable, Sendable, Identifiable, Equatable {
     let id: Int
     let status: SeerrRequestStatus
     let createdAt: String?

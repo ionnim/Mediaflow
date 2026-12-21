@@ -61,8 +61,16 @@ final class ReleaseCalendarStore {
     let store = EKEventStore()
     let history = ReleaseCalendarHistory()
 
-    enum Failure: Error {
+    nonisolated enum Failure: LocalizedError {
         case access, unavailable, invalidDay
+
+        var errorDescription: String? {
+            switch self {
+            case .access: String(localized: "catalog.calendar.access")
+            case .unavailable: String(localized: "catalog.calendar.noCalendar")
+            case .invalidDay: String(localized: "catalog.calendar.changed")
+            }
+        }
     }
 
     func authorize() async throws {

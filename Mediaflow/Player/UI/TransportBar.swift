@@ -7,6 +7,74 @@ import AetherEngine
 import AVFoundation
 import UIKit
 
+#if os(tvOS)
+struct TransportDetailsButton: View {
+    let viewModel: PlayerViewModel
+    var isLive = false
+
+    var body: some View {
+        TransportTrackLabel(
+            label: String(localized: "player.details"),
+            icon: "text.alignleft",
+            showsLabel: !isLive,
+            isFocused: viewModel.controlsFocus == .detailsButton
+        )
+        .accessibilityIdentifier("player.transport.details")
+        .overlay(alignment: isLive ? .topTrailing : .topLeading) {
+            if case .details(let page) = viewModel.trackDropdown {
+                // tvOS can discard an overlay's alignment guide when the row animates.
+                // Move the panel by its measured height, keeping the timeline clear.
+                detailsPanel(page: page)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .visualEffect { panel, geometry in
+                        panel.offset(y: -geometry.size.height - 14)
+                    }
+            }
+        }
+        .zIndex(1)
+    }
+
+    private func detailsPanel(page: Int?) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if let page {
+                let blocks = viewModel.playerDetailsBlocks
+                Text(blocks[min(page, blocks.count - 1)])
+                    .font(.body)
+                    .fixedSize(horizontal: false, vertical: true)
+                if blocks.count > 1 {
+                    HStack(spacing: 12) {
+                        Image(systemName: "chevron.up")
+                            .opacity(page > 0 ? 1 : 0.35)
+                        Text(verbatim: "\(page + 1) / \(blocks.count)")
+                            .monospacedDigit()
+                        Image(systemName: "chevron.down")
+                            .opacity(page + 1 < blocks.count ? 1 : 0.35)
+                    }
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                }
+            } else {
+                Text("spoiler.hidden")
+                    .foregroundStyle(.secondary)
+                Label("spoiler.reveal", systemImage: "eye")
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 8)
+                    .background(.white, in: .capsule)
+            }
+        }
+        .foregroundStyle(.primary)
+        .padding(28)
+        .frame(width: 840, alignment: .leading)
+        .background(.black.opacity(0.45), in: .rect(cornerRadius: 28))
+        .glassEffect(.regular, in: .rect(cornerRadius: 28))
+        .environment(\.colorScheme, .dark)
+        .accessibilityIdentifier("player.transport.detailsPanel")
+    }
+}
+#endif
+
 /// Native tvOS-style transport bar with progress bar, time labels,
 /// and track selection buttons with dropdown menus.
 ///
@@ -722,72 +790,13 @@ struct TransportBar: View {
                     MusicPanel(model: viewModel) { viewModel.presentsMusic = false }
                 }
         case .detailsButton:
-            detailsButton
-        case .playPauseButton:
-            EmptyView()
+            TransportDetailsButton(viewModel: viewModel)
         #endif
-        case .progressBar, .multiviewButton, .returnToLiveButton:
+        case .skipBackwardButton, .playPauseButton, .skipForwardButton,
+             .progressBar, .multiviewButton, .returnToLiveButton:
             EmptyView()
         }
     }
-
-    #if os(tvOS)
-    private var detailsButton: some View {
-        TransportTrackLabel(
-            label: String(localized: "player.details"),
-            icon: "text.alignleft",
-            showsLabel: true,
-            isFocused: controlsFocus == .detailsButton
-        )
-        .accessibilityIdentifier("player.transport.details")
-        .overlay(alignment: .topLeading) {
-            if case .details(let page) = trackDropdown {
-                detailsPanel(page: page)
-                    .alignmentGuide(.top) { $0[.bottom] + 14 }
-            }
-        }
-        .zIndex(1)
-    }
-
-    private func detailsPanel(page: Int?) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            if let page {
-                let blocks = viewModel.playerDetailsBlocks
-                Text(blocks[min(page, blocks.count - 1)])
-                    .font(.body)
-                    .fixedSize(horizontal: false, vertical: true)
-                if blocks.count > 1 {
-                    HStack(spacing: 12) {
-                        Image(systemName: "chevron.up")
-                            .opacity(page > 0 ? 1 : 0.35)
-                        Text(verbatim: "\(page + 1) / \(blocks.count)")
-                            .monospacedDigit()
-                        Image(systemName: "chevron.down")
-                            .opacity(page + 1 < blocks.count ? 1 : 0.35)
-                    }
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-                }
-            } else {
-                Text("spoiler.hidden")
-                    .foregroundStyle(.secondary)
-                Label("spoiler.reveal", systemImage: "eye")
-                    .font(.callout.weight(.semibold))
-                    .foregroundStyle(.black)
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 8)
-                    .background(.white, in: .capsule)
-            }
-        }
-        .foregroundStyle(.primary)
-        .padding(28)
-        .frame(width: 840, alignment: .leading)
-        .background(.black.opacity(0.45), in: .rect(cornerRadius: 28))
-        .glassEffect(.regular, in: .rect(cornerRadius: 28))
-        .environment(\.colorScheme, .dark)
-        .accessibilityIdentifier("player.transport.detailsPanel")
-    }
-    #endif
 
     private func trackButton(label: String, icon: String, isFocused: Bool, persistsLabel: Bool,
                              dropdown: [DropdownItem], isOpen: Bool, isActive: Bool = false,

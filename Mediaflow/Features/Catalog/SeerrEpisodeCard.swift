@@ -4,17 +4,18 @@ struct SeerrEpisodeCard: View {
     let episode: SeerrEpisode
     let fallbackArtwork: URL?
     let isFocused: Bool
+    var seriesRating: String? = nil
 
     @Environment(\.dependencies) private var dependencies
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     static func size(compact: Bool, cardScale: CGFloat) -> CGSize {
         #if os(tvOS)
-        let base = CGSize(width: 320, height: 180)
+        return TVEpisodeLayout.size(scale: cardScale)
         #else
         let base = LayoutMetrics.metrics(compact: compact, isTV: false).landscapeSize
-        #endif
         return CGSize(width: base.width * cardScale, height: base.height * cardScale)
+        #endif
     }
 
     private var cardSize: CGSize {
@@ -22,6 +23,17 @@ struct SeerrEpisodeCard: View {
     }
 
     var body: some View {
+        #if os(tvOS)
+        VStack(alignment: .leading, spacing: TVEpisodeLayout.textGap) {
+            TVEpisodeStill(size: cardSize, imageURL: dependencies.seerrImageURLs.episodeStill(path: episode.stillPath),
+                           fallbackURL: fallbackArtwork, duration: episode.durationText, isFocused: isFocused)
+            TVEpisodeCaption(width: cardSize.width, number: episode.episodeNumber, title: episode.name,
+                             synopsis: episode.overview ?? "", premiere: TechFacts.premiereText(episode.airDate),
+                             rating: seriesRating, stillFocused: isFocused)
+        }
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        #else
         VStack(alignment: .leading, spacing: 0) {
             artwork
             VStack(alignment: .leading, spacing: 5) {
@@ -57,6 +69,7 @@ struct SeerrEpisodeCard: View {
         .overlay(MediaFocusRing(cornerRadius: 13, isFocused: isFocused))
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
+        #endif
     }
 
     private var artwork: some View {

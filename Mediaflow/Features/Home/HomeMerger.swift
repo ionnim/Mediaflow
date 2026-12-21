@@ -76,6 +76,23 @@ nonisolated enum HomeMerger {
         return Array(result.map(\.item).prefix(limit))
     }
 
+    @MainActor static func nextEpisodes(in rows: [HomeRowData]) -> [String: HomeRowData.NextEpisode] {
+        rows.reduce(into: [:]) { result, row in
+            if let episodes = row.nextEpisodes { result.merge(episodes) { first, _ in first } }
+        }
+    }
+
+    /// Apply the combined limit after sorting both sources of playback cards, including
+    /// when several servers supply enough unfinished titles to fill the whole page.
+    @MainActor static func combinedPlayback(_ rows: [HomeRowData], limit: Int? = nil) -> HomeRowData {
+        let items = merge(rows.map(\.items), type: .continueWatching, mergedContinueWatching: true, limit: .max)
+        var result = HomeRowData(type: .continueWatching, items: items,
+                                 serverID: rows.count == 1 ? rows.first?.serverID : nil, nextEpisodes: nextEpisodes(in: rows))
+        let count = limit ?? Self.limit(for: .continueWatching, mergedContinueWatching: true)
+        if result.items.count > count { result.items = Array(result.items.prefix(count)) }
+        return result
+    }
+
     private struct Entry {
         let item: JellyfinItem
         let source: Int

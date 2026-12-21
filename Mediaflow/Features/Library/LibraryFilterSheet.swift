@@ -12,6 +12,10 @@ struct LibraryFilterSheet: View {
     var fixedHeight = false
 
     @State private var openGroup: LibraryFilterGroup?
+    #if os(tvOS)
+    // Keep the option closures stable while focus moves. Selection is read by each visible row.
+    @State private var groupOptions: [Option] = []
+    #endif
     @FocusState private var focusedRow: String?
     @Environment(\.horizontalSizeClass) private var hSizeClass
     @Environment(\.dismiss) private var dismiss
@@ -20,41 +24,34 @@ struct LibraryFilterSheet: View {
     var body: some View {
         VStack(spacing: isCompact ? 20 : 36) {
             header
-            ScrollView {
-                LazyVStack(spacing: isCompact ? 12 : 16) {
-                    if let openGroup {
-                        ForEach(options(for: openGroup)) { option in
-                            optionRow(option)
-                        }
-                    } else {
-                        if !selection.isEmpty {
-                            actionRow(id: "clear-all", title: String(localized: "library.filter.clearAll")) {
-                                selection = LibraryFilterSelection()
-                            }
-                        }
-                        ForEach(groups) { group in
-                            groupRow(group)
-                        }
-                        if isLoadingFacets {
-                            #if os(iOS)
-                            MobileLoadingArtwork()
-                                .frame(width: 94, height: 7)
-                                .clipShape(Capsule())
-                                .accessibilityElement(children: .ignore)
-                                .accessibilityLabel(Text("catalog.request.loadingTitle"))
-                                .padding(.top, 8)
-                            #else
-                            ProgressView()
-                                .padding(.top, 8)
-                            #endif
+            if let openGroup {
+                checklist(for: openGroup)
+                    .id(openGroup)
+            } else {
+                scrollPage {
+                    if !selection.isEmpty {
+                        actionRow(id: "clear-all", title: String(localized: "library.filter.clearAll")) {
+                            selection = LibraryFilterSelection()
                         }
                     }
+                    ForEach(groups) { group in
+                        groupRow(group)
+                    }
+                    if isLoadingFacets {
+                        #if os(iOS)
+                        MobileLoadingArtwork()
+                            .frame(width: 94, height: 7)
+                            .clipShape(Capsule())
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel(Text("catalog.request.loadingTitle"))
+                            .padding(.top, 8)
+                        #else
+                        ProgressView()
+                            .padding(.top, 8)
+                        #endif
+                    }
                 }
-                .frame(maxWidth: 760)
-                .padding(.vertical, 8)
             }
-            // A new page starts at its top, not at the scroll offset of the one before.
-            .id(openGroup?.rawValue ?? "groups")
         }
         .padding(isCompact ? 24 : 80)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -71,6 +68,44 @@ struct LibraryFilterSheet: View {
         #if os(iOS)
         .presentationDetents(fixedHeight ? [.large] : [.medium, .large])
         .presentationContentInteraction(fixedHeight ? .scrolls : .automatic)
+        #endif
+    }
+
+    private func scrollPage<Rows: View>(@ViewBuilder rows: () -> Rows) -> some View {
+        ScrollView {
+            LazyVStack(spacing: isCompact ? 12 : 16, content: rows)
+                .frame(maxWidth: 760)
+                .padding(.vertical, 8)
+        }
+    }
+
+    @ViewBuilder
+    private func checklist(for group: LibraryFilterGroup) -> some View {
+        #if os(tvOS)
+        // Upstream #252. A lazy stack makes downward focus search visit thousands of offscreen rows.
+        // List limits that search to visible cells. The panel still draws its own focus and selection.
+        let list = List {
+            ForEach(groupOptions) { option in
+                optionRow(option)
+                    .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
+                    .listRowBackground(Color.clear)
+            }
+        }
+        .listStyle(.plain)
+        .scrollEdgeEffectHidden()
+        .frame(maxWidth: 760)
+        .onChange(of: facets) { _, _ in groupOptions = options(for: group) }
+        if #available(tvOS 27, *) {
+            list.listRowSpacing(0)
+        } else {
+            list
+        }
+        #else
+        scrollPage {
+            ForEach(options(for: group)) { option in
+                optionRow(option)
+            }
+        }
         #endif
     }
 
@@ -107,13 +142,20 @@ struct LibraryFilterSheet: View {
     }
 
     private func open(_ group: LibraryFilterGroup) {
+        let rows = options(for: group)
+        #if os(tvOS)
+        groupOptions = rows
+        #endif
         openGroup = group
-        focus(options(for: group).first?.id)
+        focus(rows.first?.id)
     }
 
     /// Back to the groups, with focus on the group just left.
     private func close(_ group: LibraryFilterGroup) {
         openGroup = nil
+        #if os(tvOS)
+        groupOptions = []
+        #endif
         focus(groupRowID(group))
     }
 

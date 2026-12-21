@@ -1,13 +1,13 @@
 import Foundation
 
-struct SeerrDiscoverResult: Codable, Sendable {
+nonisolated struct SeerrDiscoverResult: Codable, Sendable {
     let page: Int
     let totalPages: Int
     let totalResults: Int
     let results: [SeerrMedia]
 }
 
-struct SeerrWatchlistPage: Decodable, Sendable {
+nonisolated struct SeerrWatchlistPage: Decodable, Sendable {
     struct Entry: Decodable, Sendable {
         let tmdbId: Int?
         let mediaType: SeerrMediaType
@@ -24,7 +24,7 @@ struct SeerrWatchlistBody: Encodable, Sendable {
     let title: String
 }
 
-struct SeerrRequestsResult: Codable, Sendable {
+nonisolated struct SeerrRequestsResult: Codable, Sendable {
     let pageInfo: SeerrPageInfo
     let results: [SeerrRequest]
 }

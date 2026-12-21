@@ -37,6 +37,11 @@ struct DetailRouterView: View {
                 .id(shown.originKey)
             case .series:
                 SeriesDetailView(item: item, autoPlay: autoPlay, autoPlayFromBeginning: autoPlayFromBeginning)
+            #if !os(tvOS)
+            case .person:
+                PersonDetailView(personID: item.tmdbID, jellyfinPersonID: item.id, personName: item.name,
+                                 jellyfinImageTag: item.imageTags?.primary)
+            #endif
             case .episode:
                 if let seriesId = item.seriesId {
                     SeriesDetailView(

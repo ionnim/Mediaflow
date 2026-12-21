@@ -33,24 +33,36 @@ struct PersonalChannelWeekEditor: View {
         }
         .mobileDarkPageBackground()
         .safeAreaInset(edge: .bottom) {
-            PersonalChannelContinueButton(action: onContinue)
-                .disabled(week.slots.isEmpty)
-                .accessibilityIdentifier("personalChannels.week.next")
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 10)
-                .background(.regularMaterial)
+            HStack(spacing: 24) {
+                #if os(tvOS)
+                copyButton
+                #endif
+                PersonalChannelContinueButton(action: onContinue)
+                    .disabled(week.slots.isEmpty)
+                    .accessibilityIdentifier("personalChannels.week.next")
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 10)
+            .background(.regularMaterial)
+            .focusSectionCompat()
         }
         .navigationTitle("Расписание на неделю")
+        #if !os(tvOS)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Button("Скопировать день", systemImage: "document.on.document") { showsCopy = true }
-                    .disabled(week.slots.isEmpty)
-                    .accessibilityIdentifier("personalChannels.week.copy")
+                copyButton
             }
         }
+        #endif
         .menuPresentation(isPresented: $showsCopy, panel: .plain) {
             PersonalChannelCopyDay(week: week, onCopy: onCopy)
         }
+    }
+
+    private var copyButton: some View {
+        Button("Скопировать день", systemImage: "document.on.document") { showsCopy = true }
+            .disabled(week.slots.isEmpty)
+            .accessibilityIdentifier("personalChannels.week.copy")
     }
 }
 
@@ -207,6 +219,7 @@ struct PersonalChannelSlotEditor: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 10)
                 .background(.regularMaterial)
+                .focusSectionCompat()
         }
         .navigationTitle("Слот эфира")
     }

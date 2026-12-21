@@ -2,7 +2,7 @@ import Foundation
 
 // MARK: - PlaybackInfo Response
 
-struct PlaybackInfoResponse: Codable, Sendable {
+nonisolated struct PlaybackInfoResponse: Codable, Sendable {
     let mediaSources: [PlaybackMediaSource]
     let playSessionId: String?
 
@@ -83,7 +83,7 @@ struct PlaybackMediaSource: Codable, Sendable, Identifiable {
 /// question into the date formats and optionality of the whole library model for nothing. The sweep
 /// asks one thing, whether somebody else is on that channel, and these are the two fields that
 /// answer it.
-struct JellyfinSessionInfo: Decodable, Sendable {
+nonisolated struct JellyfinSessionInfo: Decodable, Sendable {
     let deviceID: String?
     let nowPlayingItemID: String?
 
@@ -112,7 +112,7 @@ struct JellyfinSessionInfo: Decodable, Sendable {
 // MARK: - Media Segments
 
 /// `/MediaSegments/{itemId}` intro/outro/recap/commercial markers; native on Jellyfin 10.10+, intro-skipper plugin on 10.9.
-struct MediaSegmentsResponse: Codable, Sendable {
+nonisolated struct MediaSegmentsResponse: Codable, Sendable {
     let items: [MediaSegment]
     let totalRecordCount: Int?
 

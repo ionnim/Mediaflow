@@ -5,9 +5,7 @@ import Foundation
 /// An episode watched to the end has to be REPORTED as watched to the end, because Jellyfin decides
 /// "played" from the reported position and nothing else.
 ///
-/// The threshold is measured, not assumed (live server, 2026-08-22): a stop reported at 91% of runtime
-/// sets Played and clears the resume point, one at 90% stores the position and the item stays in
-/// Continue Watching. The percentages below are chosen around that line.
+/// The server uses a configurable percentage. A valid earlier marker must also finish the item.
 struct PlaybackCompletionReportTests {
 
     /// A 50 minute episode with four minutes of credits: the outro marker sits at 92%, and the ten
@@ -24,7 +22,7 @@ struct PlaybackCompletionReportTests {
         let reported = PlaybackCompletionReport.positionTicks(
             playhead: atOutro, runtimeTicks: runtime, reachedEndOfContent: true)
         #expect(reported == runtime)
-        #expect(pct(reported) > 90)
+        #expect(pct(reported) > 95)
     }
 
     /// Without this the same playhead reports 88%, which is exactly what left the episode on the shelf.
@@ -33,7 +31,7 @@ struct PlaybackCompletionReportTests {
         let reported = PlaybackCompletionReport.positionTicks(
             playhead: midEpisode, runtimeTicks: runtime, reachedEndOfContent: false)
         #expect(reported == midEpisode)
-        #expect(pct(reported) < 90)
+        #expect(pct(reported) < 95)
     }
 
     /// Leaving mid-episode must keep its resume point exactly; rounding up there would lose the place
@@ -61,9 +59,8 @@ struct PlaybackCompletionReportTests {
             playhead: past, runtimeTicks: runtime, reachedEndOfContent: true) == past)
     }
 
-    /// The end window is the next-episode overlay's own, so the two cannot drift apart on what "over"
-    /// means. With a marker the credits define it; without one, the last 30 seconds do.
-    @Test func theEndWindowIsTheOneTheNextEpisodeCardOpensOn() {
+    /// The next episode prompt keeps its 30-second fallback when no marker exists.
+    @Test func nextEpisodeCardCanAppearBeforeCompletion() {
         #expect(NextEpisodePolicy.isInsideTriggerWindow(
             outroStartSeconds: 2640, sourceTime: 2645, remainingSeconds: 360))
         #expect(!NextEpisodePolicy.isInsideTriggerWindow(

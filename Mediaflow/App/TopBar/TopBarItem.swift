@@ -5,6 +5,7 @@ import SwiftUI
 enum TopBarFocus: Hashable {
     case item(ShellTab)
     case profile
+    case catalogSearch
 }
 
 /// The main destinations use the iPad's text tabs. The compact bar keeps icons when there are
@@ -22,6 +23,7 @@ struct TopBarItem: View {
 
     /// Measured width of the full title, so the visible copy can animate from zero to it.
     @State private var labelWidth: CGFloat = 0
+    @State private var focusAcquiredAt: Date?
 
     private var isFocused: Bool { focus == .item(tab) }
 
@@ -30,6 +32,29 @@ struct TopBarItem: View {
     }
 
     var body: some View {
+        // A move command and a long-press gesture compete for Select on tvOS.
+        // Keep the drift guard, but let the system deliver the button action.
+        Button {
+            guard isFocused, let focusAcquiredAt,
+                  Date().timeIntervalSince(focusAcquiredAt) >= StableTapModifier.stableFocusWindow else { return }
+            onClick()
+        } label: { tabLabel }
+        .buttonStyle(TopBarItemStyle())
+        .disabled(!barIsFocused && !isSelected)
+        .focused($focus, equals: .item(tab))
+        .onChange(of: isFocused, initial: true) { _, value in
+            focusAcquiredAt = value ? Date() : nil
+        }
+        .accessibilityLabel(accessibilityTitle)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityIdentifier(tab.accessibilityIdentifier)
+    }
+
+    private struct TopBarItemStyle: ButtonStyle {
+        func makeBody(configuration: Configuration) -> some View { configuration.label }
+    }
+
+    private var tabLabel: some View {
         HStack(spacing: 0) {
             if showsTitle {
                 title
@@ -56,17 +81,6 @@ struct TopBarItem: View {
         // jumped to the new item a frame early and dragged the title's position with it (measured).
         .background(Capsule().fill(state.fill))
         .contentShape(Capsule())
-        // Only the selected tab takes focus while the bar is cold, so an up-press from the content
-        // lands on it rather than on whichever icon happens to sit above (the sidebar's rule).
-        .focusableSurface(barIsFocused || isSelected)
-        .focused($focus, equals: .item(tab))
-        .stableTap(isFocused: isFocused) {
-            onClick()
-        }
-        .accessibilityLabel(accessibilityTitle)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .accessibilityIdentifier(tab.accessibilityIdentifier)
     }
 
     @ViewBuilder

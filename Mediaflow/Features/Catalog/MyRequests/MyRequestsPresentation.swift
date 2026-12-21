@@ -95,8 +95,19 @@ private struct MyRequestsPresentation: ViewModifier {
     @State private var isForeground = MyRequestsPresentation.appIsActiveNow()
     @State private var flow = MyRequestsPanelFlow()
     @State private var retryPending = false
+    #if os(iOS) || os(tvOS)
+    @State private var panelAccount: WatchlistRequestAccount?
+    @State private var displayedPremieres: [SeasonPremiere] = []
+    #endif
 
     private var isPresented: Bool { appState.isMyRequestsPanelPresented }
+    private var noticeCount: Int {
+        #if os(iOS) || os(tvOS)
+        watcher.unseenEvents.count + dependencies.pendingSeasonPremieres.count
+        #else
+        watcher.unseenEvents.count
+        #endif
+    }
 
     private static func appIsActiveNow() -> Bool {
         #if os(macOS)
@@ -152,7 +163,12 @@ private struct MyRequestsPresentation: ViewModifier {
                 guard let itemID = note.userInfo?["itemID"] as? String else { return }
                 perform(flow.bannerOpened(itemID, panelPresented: isPresented))
             }
-            .onChange(of: watcher.unseenEvents.count) { _, _ in evaluate() }
+            .onChange(of: noticeCount) { _, _ in evaluate() }
+            #if os(iOS) || os(tvOS)
+            .onChange(of: dependencies.watchlistRequestAccount) { _, account in
+                if account != panelAccount { perform(flow.closeUnread(panelPresented: isPresented)) }
+            }
+            #endif
             .onChange(of: appState.isAuthenticated && !appState.isLoading) { _, ready in
                 if ready { evaluate() }
             }
@@ -182,29 +198,55 @@ private struct MyRequestsPresentation: ViewModifier {
             #endif
             .menuPresentation(isPresented: presentedBinding, onDismiss: {
                 let dismissal = flow.panelDidDismiss()
+                #if os(iOS) || os(tvOS)
+                let owner = panelAccount
+                let shown = Set(displayedPremieres.map(\.id))
+                panelAccount = nil
+                displayedPremieres = []
+                guard owner == dependencies.watchlistRequestAccount else { return }
+                if dismissal.markSeen, let owner {
+                    watcher.premieres.acknowledge(shown, for: owner)
+                }
+                #endif
                 if dismissal.markSeen { clear() }
                 if let itemID = dismissal.deepLink {
                     appState.openDeepLink(.item(DeepLinkRoute(itemID: itemID, autoPlay: false)))
+                } else if dismissal.markSeen {
+                    // A scan can finish while the availability panel is already visible.
+                    evaluate()
                 }
             }) {
+                #if os(iOS) || os(tvOS)
+                if panelAccount == dependencies.watchlistRequestAccount {
+                    MyRequestsHintView(
+                        events: watcher.unseenEvents, premieres: displayedPremieres,
+                        onDone: { appState.isMyRequestsPanelPresented = false }
+                    )
+                }
+                #else
                 MyRequestsHintView(
                     events: watcher.unseenEvents,
                     onWatch: { itemID in perform(flow.watch(itemID)) },
                     onDone: { appState.isMyRequestsPanelPresented = false }
                 )
+                #endif
             }
     }
 
     private func evaluate() {
-        guard isForeground, !isPresented, !watcher.unseenEvents.isEmpty else { return }
+        guard isForeground, !isPresented, noticeCount > 0 else { return }
         let modalActive = MyRequestsPresentationPolicy.isModalActive
         if MyRequestsPresentationPolicy.shouldPresent(
-            unseen: watcher.unseenEvents.count,
+            unseen: noticeCount,
             authenticated: appState.isAuthenticated,
             loading: appState.isLoading,
             modalActive: modalActive,
             profileLocked: profileLocked
         ) {
+            #if os(iOS) || os(tvOS)
+            panelAccount = dependencies.watchlistRequestAccount
+            displayedPremieres = dependencies.pendingSeasonPremieres
+            #endif
             appState.isMyRequestsPanelPresented = true
         } else if modalActive, !profileLocked, !PlayerModalPresence.isPlayerActive, !retryPending {
             // What's New or a picker is up and has no close signal of its own: look again shortly.

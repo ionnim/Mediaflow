@@ -43,6 +43,7 @@ struct PersonalChannelTitlePicker: View {
             .font(.subheadline)
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
+            .focusSectionCompat()
 
             if visible.isEmpty {
                 if !store.hasLoadedCatalog && store.isLoading {
@@ -74,6 +75,7 @@ struct PersonalChannelTitlePicker: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 9)
             .background(.regularMaterial)
+            .focusSectionCompat()
         }
         .searchable(text: $search, prompt: "Поиск по названию")
         .navigationTitle("Что попадёт в эфир")
@@ -87,11 +89,20 @@ struct PersonalChannelTitlePicker: View {
 
     private func posters(_ items: [JellyfinItem]) -> some View {
         GeometryReader { area in
+            #if os(tvOS)
+            let width = min(area.size.width, 1440)
+            let count = 6
+            let spacing: CGFloat = 24
+            #else
             let widthForThreeRows = max(398, (area.size.height - 108) / 1.5 + 56)
             let width = min(area.size.width, widthForThreeRows, 700)
-            let posterWidth = max(1, (width - 56) / 3)
+            let count = 3
+            let spacing: CGFloat = 12
+            #endif
+            let posterWidth = max(1, (width - 32 - CGFloat(count - 1) * spacing) / CGFloat(count))
+            let columns = Array(repeating: GridItem(.flexible(minimum: 0), spacing: spacing, alignment: .top), count: count)
             ScrollView {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 12, alignment: .top), count: 3), spacing: 16) {
+                LazyVGrid(columns: columns, spacing: max(16, spacing)) {
                     ForEach(items) { item in
                         PersonalChannelPoster(item: item, serverID: store.profile.serverID,
                                               width: posterWidth, isSelected: selected.contains(item.id)) {
@@ -101,9 +112,14 @@ struct PersonalChannelTitlePicker: View {
                     }
                 }
                 .padding(.horizontal, 16)
+                #if os(tvOS)
+                .padding(.vertical, 18)
+                #else
                 .padding(.bottom, 10)
+                #endif
                 .frame(width: width)
                 .frame(maxWidth: .infinity)
+                .focusSectionCompat()
             }
             .accessibilityIdentifier("personalChannels.titles.scroll")
             #if os(iOS)

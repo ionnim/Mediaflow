@@ -6,7 +6,7 @@ struct PersonalChannelSourcePicker: View {
     let select: (LibraryChannelOption) -> Void
 
     @State private var search = ""
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var artworkByGenre: [String: [JellyfinItem]] = [:]
     #endif
@@ -19,7 +19,7 @@ struct PersonalChannelSourcePicker: View {
             ForEach(GroupName.allCases, id: \.self) { group in
                 if let matches = groups[group] {
                     Section(group.rawValue) {
-                        #if os(iOS)
+                        #if os(iOS) || os(tvOS)
                         if group == .genres {
                             genreGrid(matches)
                         } else {
@@ -40,7 +40,7 @@ struct PersonalChannelSourcePicker: View {
         .mobileDarkPageBackground()
         .searchable(text: $search, prompt: "Название, жанр или медиатека")
         .navigationTitle("Источник канала")
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         .task(id: store.pickerCatalogDate) {
             let facets = PersonalChannelFacets(items: store.pickerTitles, ideas: [.genres])
             artworkByGenre = Dictionary(uniqueKeysWithValues: (facets.options[.genres] ?? []).compactMap { option in
@@ -69,22 +69,47 @@ struct PersonalChannelSourcePicker: View {
         }
     }
 
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
+    @ViewBuilder
     private func genreGrid(_ options: [LibraryChannelOption]) -> some View {
+        #if os(tvOS)
+        // A single List row containing the entire grid is taller than the viewport.
+        // Each group of four is a separately scrollable and focusable row on TV.
+        let count = 4
+        ForEach(Array(stride(from: 0, to: options.count, by: count)), id: \.self) { start in
+            HStack(spacing: 22) {
+                ForEach(start..<(start + count), id: \.self) { index in
+                    if options.indices.contains(index) {
+                        genreTile(options[index], index: index)
+                    } else {
+                        Color.clear.aspectRatio(1.75, contentMode: .fit)
+                    }
+                }
+            }
+            .padding(.vertical, 8)
+            .focusSection()
+            .listRowBackground(Color.clear)
+        }
+        #else
         let columns = Array(repeating: GridItem(.flexible(minimum: 0), spacing: 10),
                             count: sizeClass == .compact ? 2 : 4)
-        return LazyVGrid(columns: columns, spacing: 10) {
+        LazyVGrid(columns: columns, spacing: 10) {
             ForEach(Array(options.enumerated()), id: \.element.id) { index, option in
-                PersonalChannelGenreTile(
-                    title: option.name, index: index, samples: artworkByGenre[option.name, default: []],
-                    serverID: store.profile.serverID, isSelected: option.source == selection
-                ) {
-                    select(option)
-                }
+                genreTile(option, index: index)
             }
         }
         .listRowBackground(Color.clear)
         .listRowSeparator(.hidden)
+        #endif
+    }
+
+    private func genreTile(_ option: LibraryChannelOption, index: Int) -> some View {
+        PersonalChannelGenreTile(
+            title: option.name, index: index, samples: artworkByGenre[option.name, default: []],
+            serverID: store.profile.serverID, isSelected: option.source == selection
+        ) {
+            select(option)
+        }
     }
     #endif
 
@@ -98,7 +123,7 @@ struct PersonalChannelSourcePicker: View {
     }
 }
 
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 struct PersonalChannelGenreTile: View {
     let title: String
     let index: Int

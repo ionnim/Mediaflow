@@ -18,6 +18,19 @@ struct ImageDecodeOffMainTests {
         #expect(await !Self.concurrent())
     }
 
+    @MainActor @Test func httpResponseDecodesOffTheMainThread() async throws {
+        nonisolated struct Probe: Decodable, Sendable {
+            let decodedOnMainThread: Bool
+
+            init(from decoder: Decoder) throws {
+                decodedOnMainThread = pthread_main_np() != 0
+            }
+        }
+
+        let response: Probe = try await HTTPClient.decodeValue(from: Data("{}".utf8), using: JSONDecoder())
+        #expect(!response.decodedOnMainThread)
+    }
+
     /// The functions that decode image bytes or JSON for a MainActor caller.
     @Test func theDecodePathsAreConcurrent() throws {
         let expected = [

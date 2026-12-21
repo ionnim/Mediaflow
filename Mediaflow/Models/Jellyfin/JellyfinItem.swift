@@ -1,6 +1,6 @@
 import Foundation
 
-struct JellyfinItem: Codable, Sendable, Identifiable, Equatable, Hashable {
+struct JellyfinItem: nonisolated Codable, Sendable, Identifiable, Equatable, Hashable {
     let id: String
     let name: String
     let sortName: String?
@@ -133,7 +133,7 @@ struct JellyfinItem: Codable, Sendable, Identifiable, Equatable, Hashable {
     /// returns those alongside real ones whenever the user has "display missing episodes" on, and
     /// they cannot be opened or played, so any row that promises library content drops them
     /// (upstream #57).
-    var isVirtual: Bool {
+    nonisolated var isVirtual: Bool {
         locationType?.caseInsensitiveCompare("Virtual") == .orderedSame
     }
 
@@ -395,24 +395,30 @@ struct JellyfinItem: Codable, Sendable, Identifiable, Equatable, Hashable {
         self.albumPrimaryImageTag = nil
     }
 
-    /// Jellyfin's `MaxResumePct` default: past it the server counts the item as watched and stores no
-    /// resume position at all.
-    static let playedThresholdPercent: Double = 90
+    // Mirror this installation's Jellyfin limits for local patches and undelivered stops.
+    // A fresh server read is authoritative. Both ends of the resume interval are inclusive.
+    private static let resumeInterval = 0.03...0.95
 
     /// Whether a stop at `ticks` is past the point the server counts as watched. Nil runtime says
     /// nothing, so it is not a finish.
     func isFinished(byStopAt ticks: Int64) -> Bool {
         guard let total = runTimeTicks, total > 0 else { return false }
-        return Double(ticks) / Double(total) * 100 >= Self.playedThresholdPercent
+        return Double(ticks) / Double(total) > Self.resumeInterval.upperBound
+    }
+
+    func resumeTicks(afterStopAt ticks: Int64) -> Int64 {
+        guard let total = runTimeTicks, total > 0 else { return max(0, ticks) }
+        return Self.resumeInterval.contains(Double(ticks) / Double(total)) ? ticks : 0
     }
 
     /// Patch resume position in place after playback stops (issue #24): sets ticks + recomputes playedPercentage, no server round-trip. Creates userData if none.
     mutating func setResumePosition(_ ticks: Int64) {
+        let position = resumeTicks(afterStopAt: ticks)
         // Only a percentage computed from THIS stop may decide "watched": with no runtime the fallback
         // is the server's last percentage, and a stale 95% would drop a fresh position on the floor.
         let computed: Double? = {
             guard let total = runTimeTicks, total > 0 else { return nil }
-            return min(100, max(0, Double(ticks) / Double(total) * 100))
+            return Double(position) / Double(total) * 100
         }()
         let pct = computed ?? userData?.playedPercentage
         let base = userData ?? UserItemData(
@@ -424,11 +430,11 @@ struct JellyfinItem: Codable, Sendable, Identifiable, Equatable, Hashable {
         // instead left the play button offering to resume the episode that had just finished, and the
         // detail view re-applies this patch after refreshing from the server, so the stale position
         // won the reconciliation (upstream #67).
-        if let computed, computed >= Self.playedThresholdPercent {
+        if isFinished(byStopAt: ticks) {
             userData = base.with(playbackPositionTicks: 0, playedPercentage: 100, played: true)
             return
         }
-        userData = base.with(playbackPositionTicks: ticks, playedPercentage: pct)
+        userData = base.with(playbackPositionTicks: position, playedPercentage: pct)
     }
 
     /// Fill in the fields only `detailFields` carries, from a detail fetch of the same item.
@@ -460,7 +466,7 @@ struct JellyfinItem: Codable, Sendable, Identifiable, Equatable, Hashable {
     }
 
     /// Identity across servers: two servers can, in principle, mint the same id.
-    var originKey: String { "\(serverID ?? "")|\(id)" }
+    nonisolated var originKey: String { "\(serverID ?? "")|\(id)" }
 }
 
 enum ItemType: String, Codable, Sendable {
@@ -544,7 +550,7 @@ struct ImageTags: Codable, Sendable, Equatable {
     }
 }
 
-struct UserItemData: Codable, Sendable, Equatable {
+struct UserItemData: nonisolated Codable, Sendable, Equatable {
     let playbackPositionTicks: Int64?
     let playCount: Int?
     let isFavorite: Bool?
@@ -741,11 +747,21 @@ extension JellyfinItem {
 }
 
 struct PersonInfo: Codable, Sendable, Equatable {
+    // Present only for grouped credits from the Mediaflow Spotlight endpoint.
+    nonisolated struct SpotlightIdentity: Codable, Sendable, Equatable {
+        let group: String
+        let original: String?
+        let tmdb: String?
+        let imdb: String?
+        let birth: String?
+    }
+
     let id: String
     let name: String
     let role: String?
     let type: String?
     let primaryImageTag: String?
+    var spotlightIdentity: SpotlightIdentity?
 
     enum CodingKeys: String, CodingKey {
         case id = "Id"
@@ -753,6 +769,7 @@ struct PersonInfo: Codable, Sendable, Equatable {
         case role = "Role"
         case type = "Type"
         case primaryImageTag = "PrimaryImageTag"
+        case spotlightIdentity = "SpotlightIdentity"
     }
 }
 

@@ -194,7 +194,10 @@ final class HomeViewModel {
     /// Where this profile's home rows, Next Up switches and grouping are stored.
     var homeScope: String { ProfileKey(serverID: serverID, userID: userID).storageScope }
     private var mobileLayout = MobileHomeLayout()
-    var mobileHomeOptions: [MobileHomeLayout.Option] { mobileLayout.options(libraries: myMediaLibraries) }
+    private(set) var mergesNextUp = false
+    var mobileHomeOptions: [MobileHomeLayout.Option] {
+        mobileLayout.options(libraries: myMediaLibraries, mergingNextUp: mergesNextUp)
+    }
 
     #if os(iOS) || os(tvOS)
     var mobileGenres: [JellyfinGenre] {
@@ -223,10 +226,6 @@ final class HomeViewModel {
     }
     #endif
 
-    var mergesNextUp: Bool {
-        HomeRowConfig.mergeContinueWatchingNextUp(scope: homeScope)
-            && (surface != .mobileHome || !mobileHomeOptions.contains { $0.section == .row(.nextUp) && $0.isEnabled })
-    }
     /// Libraries the My Media row offers: the video ones plus Collections and Playlists, which
     /// Jellyfin serves as views of their own. Populated by loadContent().
     var myMediaLibraries: [JellyfinLibrary] = []
@@ -254,9 +253,7 @@ final class HomeViewModel {
             serverID: serverID, serverName: "", userID: userID,
             libraryService: libraryService, isActive: true
         )]
-        self.rowConfigs = HomeRowConfig.loadFromStorage(scope: ProfileKey(serverID: serverID, userID: userID).storageScope)
-        self.libraryLayout = LibraryLayout.load(scope: ProfileKey(serverID: serverID, userID: userID).storageScope)
-        if surface == .mobileHome { mobileLayout = MobileHomeLayout.load(scope: homeScope) }
+        reloadConfig()
         hydrateFeedFromCache()
         if surface != .mobileLibrary { recallHero() }
     }
@@ -296,7 +293,7 @@ final class HomeViewModel {
         }
         let planned = Set(plannedRows(from: rowConfigs, mobileLibraries: myMediaVisible(cached.libraries)).map(\.id))
         return FilterCache.HomeFeed(
-            rows: cached.rows.filter { planned.contains($0.id) },
+            rows: HomeRowData.playbackLayout(cached.rows, merged: mergesNextUp).filter { planned.contains($0.id) },
             libraries: cached.libraries
         )
     }
@@ -351,6 +348,7 @@ final class HomeViewModel {
     @ObservationIgnored var pendingPositions: [PositionKey: Int64] = [:]
     @ObservationIgnored var playbackRead = 0
     @ObservationIgnored var playbackWrites: [String: Int] = [:]
+    @ObservationIgnored var episodeHistoryReads: [EpisodeHistoryRead: Task<[String: String], Error>] = [:]
 
     private func applyPendingPositions() {
         let pending = pendingPositions
@@ -455,7 +453,7 @@ final class HomeViewModel {
     func plannedRows(from configs: [HomeRowConfig], mobileLibraries: [JellyfinLibrary]? = nil) -> [RowFetch] {
         if surface == .mobileLibrary { return [] }
         if surface == .mobileHome {
-            let options = mobileLibraries.map { mobileLayout.options(libraries: $0) } ?? mobileHomeOptions
+            let options = mobileLayout.options(libraries: mobileLibraries ?? myMediaLibraries, mergingNextUp: mergesNextUp)
             return options.enumerated().compactMap { index, option in
                 guard option.isEnabled, let config = option.fetchConfig(at: index) else { return nil }
                 return RowFetch(config: config, isTag: config.type.isTagRow, type: config.type, id: config.id)
@@ -495,13 +493,18 @@ final class HomeViewModel {
             var rows = await fetchAcrossSources(entry.config, live: keepMissingSources)
             guard let first = rows.first else { return .empty }
             if keepMissingSources, rows.count < sources.count {
-                let previous = self.rows.first { $0.id == entry.id }?.items ?? []
+                let previous = self.rows.first { $0.id == entry.id }
                 let responses = rows
                 rows = sources.compactMap { source in
                     if let response = responses.first(where: { $0.serverID == source.serverID }) { return response }
-                    let retained = previous.filter { ($0.serverID ?? serverID) == source.serverID }
-                    return retained.isEmpty ? nil : HomeRowData(type: entry.type, items: retained, serverID: source.serverID)
+                    let retained = previous?.items.filter { ($0.serverID ?? serverID) == source.serverID } ?? []
+                    return retained.isEmpty ? nil : HomeRowData(type: entry.type, items: retained,
+                                                               serverID: source.serverID, nextEpisodes: previous?.nextEpisodes)
                 }
+            }
+            if entry.type == .continueWatching, mergesNextUp {
+                let merged = HomeMerger.combinedPlayback(rows)
+                return merged.items.isEmpty ? .emptied(id: entry.id, isTag: false) : .media(merged)
             }
             let items = HomeMerger.merge(
                 rows.map(\.items),
@@ -511,7 +514,8 @@ final class HomeViewModel {
             let merged = HomeRowData(
                 type: first.type, items: items, libraryID: first.libraryID,
                 libraryName: first.libraryName, serverID: rows.count == 1 ? first.serverID : nil,
-                collectionType: first.collectionType
+                collectionType: first.collectionType,
+                nextEpisodes: entry.type == .nextUp ? HomeMerger.nextEpisodes(in: rows) : nil
             )
             return merged.items.isEmpty ? .emptied(id: entry.id, isTag: false) : .media(merged)
         }
@@ -874,6 +878,14 @@ final class HomeViewModel {
     }
 
     func reloadConfig() {
+        let merged = HomeRowConfig.mergeContinueWatchingNextUp(scope: homeScope)
+        if mergesNextUp != merged {
+            // Reads started in the previous layout must not put its rows back on screen.
+            if loadGeneration > 0 { loadGeneration += 1 }
+            playbackRead += 1
+            rows = HomeRowData.playbackLayout(rows, merged: merged)
+            mergesNextUp = merged
+        }
         rowConfigs = HomeRowConfig.loadFromStorage(scope: homeScope)
         libraryLayout = LibraryLayout.load(scope: homeScope)
         if surface == .mobileHome { mobileLayout = MobileHomeLayout.load(scope: homeScope) }

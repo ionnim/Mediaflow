@@ -16,12 +16,15 @@ struct PersonDetailView: View {
     /// TMDB id of the title the tap came from. Only used to tell two same-named TMDB people apart
     /// when the person has to be resolved by name (upstream #143).
     let sourceTMDBID: Int?
+    private let jellyfinImageTag: String?
 
-    init(personID: Int?, jellyfinPersonID: String? = nil, personName: String, sourceTMDBID: Int? = nil) {
+    init(personID: Int?, jellyfinPersonID: String? = nil, personName: String, sourceTMDBID: Int? = nil,
+         jellyfinImageTag: String? = nil) {
         self.personID = personID
         self.jellyfinPersonID = jellyfinPersonID
         self.personName = personName
         self.sourceTMDBID = sourceTMDBID
+        self.jellyfinImageTag = jellyfinImageTag
     }
 
     @Environment(\.appState) private var appState
@@ -44,6 +47,10 @@ struct PersonDetailView: View {
     @Environment(\.verticalSizeClass) private var vSizeClass
     @Environment(\.detailCoverStack) private var coverStack
     @State private var showsBiography = false
+    #elseif os(tvOS)
+    @State private var gridCredit: PersonFilmographyEntry?
+    #endif
+    #if os(iOS) || os(tvOS)
     @State private var selectedShelf: LibraryShelf?
 
     private enum LibraryShelf: String, Identifiable {
@@ -75,18 +82,26 @@ struct PersonDetailView: View {
     #endif
 
     private var metrics: LayoutMetrics { LayoutMetrics.current(hSizeClass) }
+    // On TV wait for a stable focus target. Elsewhere the live Jellyfin header
+    // and its own titles are useful while the catalog is still resolving credits.
+    private var canShowContent: Bool {
+        guard let viewModel else { return false }
+        #if os(tvOS)
+        return !viewModel.isLoading
+        #else
+        return !viewModel.isLoading || viewModel.profile != nil
+        #endif
+    }
+
     private var contentInset: CGFloat {
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         metrics.rowInset
         #else
         hSizeClass == .compact ? metrics.gridInset : 80
         #endif
     }
 
-    #if !os(iOS)
-    /// Adaptive on every tier, the same definition the catalog grid uses: five fixed 220pt columns
-    /// left a third of a 4K row empty, adaptive fills it (six 233pt columns on tvOS, measured), and
-    /// an iPad in portrait still wraps to what it fits.
+    #if os(macOS)
     private var columns: [GridItem] {
         [GridItem(
             .adaptive(minimum: metrics.gridColumnMinimum(
@@ -106,7 +121,7 @@ struct PersonDetailView: View {
             creditDetail(credit)
                 .detailCoverPush()
         }
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         .navigationDestination(item: $selectedShelf) { shelf in
             if let viewModel {
                 MobileJellyfinShelfPage(
@@ -118,6 +133,8 @@ struct PersonDetailView: View {
                 .detailCoverPush(hidesTabBar: false)
             }
         }
+        #endif
+        #if os(iOS)
         .sheet(isPresented: $showsBiography) {
             if let biography = viewModel?.profile?.biography {
                 PersonBiographySheet(biography: biography)
@@ -152,7 +169,7 @@ struct PersonDetailView: View {
                         mobileHeader(width: geometry.size.width, topInset: geometry.safeAreaInsets.top)
                     }
 
-                    if let viewModel, !viewModel.isLoading {
+                    if let viewModel, canShowContent {
                         if let errorMessage = viewModel.errorMessage {
                             errorState(message: errorMessage)
                                 .padding(.top, 24)
@@ -270,7 +287,7 @@ struct PersonDetailView: View {
 
     @ViewBuilder
     private func mobileFavorite(_ profile: PersonProfile?) -> some View {
-        if let viewModel, profile?.jellyfinPersonID != nil {
+        if let viewModel, !viewModel.isLoading, profile?.jellyfinPersonID != nil {
             mobileCircle(viewModel.isFavorite ? "heart.fill" : "heart") {
                 Task { await viewModel.toggleFavorite() }
             }
@@ -322,7 +339,7 @@ struct PersonDetailView: View {
     #else
     @ViewBuilder
     private var desktopPage: some View {
-        if let viewModel, !viewModel.isLoading {
+        if let viewModel, canShowContent {
             if let errorMessage = viewModel.errorMessage {
                 errorState(message: errorMessage)
             } else {
@@ -331,10 +348,17 @@ struct PersonDetailView: View {
         } else {
             // The name is all this view knows before the fetches land, and showing it makes the
             // push read as "this person is opening" rather than as a blank screen.
-            Text(personName)
-                .font(.title3)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            VStack(spacing: 20) {
+                Text(personName)
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
+                #if os(tvOS)
+                ProgressView()
+                    .focusableSurface()
+                    .onExitCommand { dismiss() }
+                #endif
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -365,6 +389,17 @@ struct PersonDetailView: View {
                 librarySections(viewModel.library)
 
                 filmographyContent(viewModel)
+                #if os(tvOS)
+                if viewModel.library.isEmpty, viewModel.filmography.isEmpty,
+                   viewModel.profile?.jellyfinPersonID == nil, viewModel.profile?.biography?.isEmpty != false {
+                    // A catalog-only person can arrive without a bio or any credits.
+                    // Give Menu a focus target so it pops this page.
+                    Button("common.back") { dismiss() }
+                        .buttonStyle(.glass)
+                        .tint(.primary)
+                        .frame(maxWidth: .infinity)
+                }
+                #endif
             }
             .padding(.vertical, hSizeClass == .compact ? 24 : 60)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -372,7 +407,35 @@ struct PersonDetailView: View {
     }
 
     private func header(_ profile: PersonProfile?) -> some View {
-        // Compact stacks the photo above the name so neither gets squeezed on a phone; wider tiers keep the side-by-side hero.
+        #if os(tvOS)
+        VStack(spacing: 18) {
+            circularPortrait(profile, diameter: 220, imageWidth: ImageWidth.fullBleed)
+                .accessibilityHidden(true)
+            HStack(spacing: 22) {
+                Text(verbatim: displayName(profile))
+                    .font(.largeTitle.bold())
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.75)
+                    .multilineTextAlignment(.center)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("person-detail.heading")
+                if let viewModel, profile?.jellyfinPersonID != nil {
+                    Button { Task { await viewModel.toggleFavorite() } } label: {
+                        TitleDetailCircle(symbol: viewModel.isFavorite ? "heart.fill" : "heart")
+                    }
+                    .tvIconButtonStyle()
+                    .accessibilityLabel(Text(viewModel.isFavorite ? "detail.unfavorite" : "detail.favorite"))
+                    .accessibilityAddTraits(viewModel.isFavorite ? .isSelected : [])
+                    .accessibilityIdentifier("person-detail.favorite")
+                }
+            }
+            if let dept = profile?.knownForDepartment, !dept.isEmpty {
+                Text(verbatim: dept).font(.subheadline).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .focusSection()
+        #else
         let photoSide: CGFloat = hSizeClass == .compact ? 140 : 200
         let photo = circularPortrait(profile, diameter: photoSide)
 
@@ -380,11 +443,6 @@ struct PersonDetailView: View {
             Text(displayName(profile))
                 .font(.largeTitle)
                 .fontWeight(.bold)
-                #if os(tvOS)
-                .accessibilityAddTraits(.isHeader)
-                .accessibilityIdentifier("person-detail.heading")
-                #endif
-
             if let dept = profile?.knownForDepartment, !dept.isEmpty {
                 Text(verbatim: "\(String(localized: "person.knownFor", defaultValue: "Known for")): \(dept)")
                     .font(.headline)
@@ -407,6 +465,7 @@ struct PersonDetailView: View {
                 }
             }
         }
+        #endif
     }
     #endif
 
@@ -414,7 +473,7 @@ struct PersonDetailView: View {
     /// one that would have to be requested. Each row appears only when it has something to show.
     @ViewBuilder
     private func librarySections(_ library: PersonLibraryResults) -> some View {
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         ForEach([LibraryShelf.movies, .series, .episodes]) { shelf in
             let items = shelf.items(in: library)
             if !items.isEmpty { mobileLibraryRow(shelf, items: items) }
@@ -455,7 +514,7 @@ struct PersonDetailView: View {
         #endif
     }
 
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     private func mobileLibraryRow(_ shelf: LibraryShelf, items: [JellyfinItem]) -> some View {
         HorizontalMediaRow(
             title: shelf.title,
@@ -472,20 +531,24 @@ struct PersonDetailView: View {
 
     @ViewBuilder
     private func filmographyContent(_ viewModel: PersonDetailViewModel) -> some View {
-        switch viewModel.filmographyState {
-        case .loaded:
-            filmographySection(viewModel.filmography)
-        case .unavailable(let message):
-            filmographyNotice(message)
-                .padding(.horizontal, contentInset)
-        case .hidden:
-            EmptyView()
+        if viewModel.isLoading {
+            ProgressView().frame(maxWidth: .infinity)
+        } else {
+            switch viewModel.filmographyState {
+            case .loaded:
+                filmographySection(viewModel.filmography)
+            case .unavailable(let message):
+                filmographyNotice(message)
+                    .padding(.horizontal, contentInset)
+            case .hidden:
+                EmptyView()
+            }
         }
     }
 
     @ViewBuilder
     private func filmographySection(_ filmography: [PersonFilmographyEntry]) -> some View {
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         if filmography.isEmpty {
             filmographyNotice(String(localized: "person.noTitles"))
                 .padding(.horizontal, contentInset)
@@ -495,24 +558,45 @@ struct PersonDetailView: View {
                 NavigationLink {
                     MobileHomeArtworkGrid(title: title, style: .poster) { size in
                         ForEach(filmography) { credit in
+                            #if os(tvOS)
+                            FocusableCard(action: { gridCredit = credit }, exposesButtonSemantics: true) { focused in
+                                creditCard(credit, isFocused: focused, presentation: .artworkOnly, size: size)
+                            }
+                            #else
                             NavigationLink {
                                 creditDetail(credit).detailCoverPush()
                             } label: {
                                 creditCard(credit, isFocused: false, presentation: .artworkOnly, size: size)
                             }
                             .buttonStyle(.plain)
+                            #endif
                         }
                     }
+                    #if os(tvOS)
+                    .navigationDestination(item: $gridCredit) { credit in
+                        creditDetail(credit).detailCoverPush()
+                    }
+                    #endif
                     .detailCoverPush(hidesTabBar: false)
                 } label: {
                     MediaRowHeading(title: title, subtitle: "person.filmography.subtitle", showsChevron: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
                 }
+                #if os(tvOS)
+                .buttonStyle(SectionHeadingButtonStyle())
+                .accessibilityIdentifier("person-detail.filmography")
+                #else
                 .buttonStyle(.plain)
+                #endif
                 .padding(.horizontal, contentInset)
 
-                RowScrollView(leading: contentInset, trailing: contentInset, vertical: 2) {
+                #if os(tvOS)
+                let rowInset = metrics.rowVerticalPadding
+                #else
+                let rowInset: CGFloat = 2
+                #endif
+                RowScrollView(leading: contentInset, trailing: contentInset, vertical: rowInset) {
                     LazyHStack(spacing: metrics.itemSpacing) {
                         ForEach(filmography.prefix(MobileBrowse.posterPreviewLimit)) { credit in
                             FocusableCard(action: { navigateToCredit = credit }, exposesButtonSemantics: true) { focused in
@@ -521,6 +605,7 @@ struct PersonDetailView: View {
                         }
                     }
                 }
+                .focusSectionCompat()
             }
         }
         #else
@@ -667,9 +752,11 @@ struct PersonDetailView: View {
     }
 
     private func libraryPhotoURL(_ profile: PersonProfile?, maxWidth: Int = ImageWidth.avatar) -> URL? {
-        guard let id = profile?.jellyfinPhotoID else { return nil }
+        let initialID = jellyfinImageTag?.isEmpty == false ? jellyfinPersonID : nil
+        guard let id = profile?.jellyfinPhotoID ?? initialID else { return nil }
+        let tag = profile?.jellyfinImageTag ?? (id == initialID ? jellyfinImageTag : nil)
         return dependencies.jellyfinImageService.personImageURL(
-            personID: id, tag: profile?.jellyfinImageTag, maxWidth: maxWidth, serverID: session.server?.id
+            personID: id, tag: tag, maxWidth: maxWidth, serverID: session.server?.id
         )
     }
 
@@ -689,7 +776,9 @@ struct PersonDetailView: View {
     // MARK: - Actions
 
     private func bootstrap() async {
-        guard viewModel == nil else { return }
+        // Pushing a library title can cancel the first task while the filmography
+        // is loading. Let the page finish when it appears again.
+        guard viewModel?.isLoading != false else { return }
         let vm = PersonDetailViewModel(
             itemService: session.itemService,
             mediaService: dependencies.seerrMediaService,

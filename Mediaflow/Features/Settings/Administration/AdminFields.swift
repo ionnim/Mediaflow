@@ -96,7 +96,9 @@ struct AdminFields: View {
                         draft[key].rows.map(\.string).joined(separator: ",")
                     }, set: { raw in
                         draft[key] = .array(raw.components(separatedBy: ",").map { part in
-                            if case .widths = field.kind, let n = Int(part) { return .number(Decimal(n)) }
+                            if case .widths = field.kind, let n = Int(part.trimmingCharacters(in: .whitespaces)) {
+                                return .number(Decimal(n))
+                            }
                             return .text(part)
                         })
                     })).adminPlainInput()

@@ -1,4 +1,8 @@
 import Testing
+#if os(tvOS)
+import CoreGraphics
+import Foundation
+#endif
 @testable import Mediaflow
 
 struct NextEpisodePolicyTests {
@@ -263,3 +267,161 @@ struct NextEpisodePolicyTests {
         #expect(start(anchor: .end, remainingSeconds: -2) == nil)
     }
 }
+
+#if os(tvOS)
+@MainActor
+struct TVPostPlayTests {
+    private let credits = MediaSegment(id: "credits", itemId: "ep", type: .outro,
+                                      startTicks: 1_200 * 10_000_000, endTicks: 1_270 * 10_000_000)
+
+    @Test func markerUsesSourceTimeAndLeavesPostCreditsSceneAlone() {
+        for type in [ItemType.episode, .movie] {
+            func available(_ time: Double) -> Bool {
+                TVPostPlayPolicy.isInCredits(type: type, outro: credits, sourceTime: time, position: 100, duration: 120)
+            }
+            #expect(!available(1199))
+            #expect(available(1200))
+            #expect(available(1269))
+            #expect(!available(1270))
+            #expect(!available(.nan))
+        }
+    }
+
+    @Test func unmarkedFeaturesUseBoundedWindowIndependentOfAutoplay() {
+        func available(_ position: Double, duration: Double = 900) -> Bool {
+            TVPostPlayPolicy.isInCredits(type: .movie, outro: nil, sourceTime: position,
+                                         position: position, duration: duration)
+        }
+        #expect(!available(720))
+        #expect(available(721))
+        #expect(available(1316, duration: 1533)) // 21:56, 03:37 remaining
+        #expect(!available(1200, duration: 1533))
+        #expect(!available(6500, duration: 7200))
+        #expect(available(6690, duration: 7200))
+        #expect(!available(120, duration: 150))
+        #expect(available(121, duration: 150))
+        #expect(!TVPostPlayPolicy.isInCredits(type: .episode, outro: nil, sourceTime: 2690,
+                                             position: 2690, duration: 2892))
+        #expect(TVPostPlayPolicy.isInCredits(type: .episode, outro: nil, sourceTime: 2800,
+                                            position: 2800, duration: 2892))
+        #expect(!available(900))
+        #expect(!available(901))
+        #expect(!available(22, duration: 40))
+        #expect(!available(30, duration: 0))
+        #expect(!available(30, duration: .infinity))
+    }
+
+    @Test func namedChapterSupersedesEstimatesButNotServerSegments() {
+        let chapters = [ChapterInfo(startPositionTicks: 1_170 * 10_000_000, name: "  ТИТРЫ ", imageTag: nil),
+                        ChapterInfo(startPositionTicks: 1_240 * 10_000_000, name: "Эпилог", imageTag: nil)]
+        func available(_ time: Double, marker: MediaSegment? = nil) -> Bool {
+            TVPostPlayPolicy.isInCredits(type: .movie, outro: marker, sourceTime: time,
+                                         position: 100, duration: 120, chapters: chapters)
+        }
+        #expect(!available(1169))
+        #expect(available(1170))
+        #expect(!available(1240))
+        #expect(!available(1199, marker: credits))
+        #expect(available(1241, marker: credits))
+    }
+
+    @Test func backAndRecommendationWaitForTheSameSingleEditor() throws {
+        let title = try JSONDecoder().decode(JellyfinItem.self, from: Data(#"{"Id":"next","Name":"Title","Type":"Movie"}"#.utf8))
+        for target in [nil, title] {
+            var exit = TVPostPlayDeparture()
+            let premature = exit.finish()
+            let firstChoice = exit.begin(opening: target)
+            let repeatedChoice = exit.begin(opening: title)
+            let opened = exit.presentRating()
+            let reopened = exit.presentRating()
+            let repeatedBack = exit.begin(opening: nil)
+            let completed = exit.finish()
+            #expect(!premature && firstChoice && !repeatedChoice)
+            #expect(opened && !reopened && !repeatedBack && completed)
+            #expect(exit.destination?.id == target?.id)
+            let repeatedDismiss = exit.finish()
+            #expect(!repeatedDismiss)
+        }
+    }
+
+    @Test func noRatingOrTimedOutCheckCannotOpenLateEditor() {
+        let next = JellyfinItem(id: "next", name: "Next", type: .movie)
+        for target in [nil, next] {
+            var exit = TVPostPlayDeparture()
+            let started = exit.begin(opening: target)
+            let skipped = exit.finish()
+            let reopened = exit.presentRating()
+            #expect(started && skipped && !reopened)
+            #expect(exit.destination?.id == target?.id)
+        }
+    }
+
+    @Test(arguments: ["Movie", "Series"])
+    func automaticRatingRequiresAnUnratedTitle(_ type: String) async throws {
+        let id = "1234567890abcdef1234567890abcdef"
+        let viewer = "abcdef1234567890abcdef1234567890"
+        let title = try JSONDecoder().decode(JellyfinItem.self, from: Data(
+            #"{"Id":"\#(id)","Name":"Title","Type":"\#(type)"}"#.utf8))
+        let rated = try JSONDecoder().decode(JellyfinItem.self, from: Data(
+            #"{"Id":"\#(id)","Name":"Title","Type":"\#(type)","UserData":{"Rating":7.5}}"#.utf8))
+        let key = try #require(JellyfinEnhancedReviewKey(title))
+        func editor(_ rows: String, summary: String = #"{"ratings":{}}"#, enabled: Bool = true) -> DetailReviewsModel {
+            let http = JellyfinPasswordAdoptionTests.StubHTTPClient()
+            let features = enabled ? #"["reviews"]"# : "[]"
+            http.responses["/Mediaflow/v1/capabilities"] = Data(#"{"apiVersion":1,"features":\#(features)}"#.utf8)
+            http.responses["/Mediaflow/v1/reviews/items/" + id] = Data(rows.utf8)
+            http.responses["/Mediaflow/v1/reviews/ratings"] = Data(summary.utf8)
+            let client = JellyfinClient(httpClient: http)
+            client.baseURL = URL(string: "https://example.test")
+            client.accessToken = "fixture"
+            let session = ServerSessionRegistry(activeClient: client, httpClient: http).active
+            let service = JellyfinEnhancedReviewsService(client: client, viewerID: viewer) { true }
+            return DetailReviewsModel(key: key, session: session, profile: .init(serverID: "test", userID: viewer),
+                                      service: service)
+        }
+        let empty = #"{"reviews":[]}"#
+        let mine = #"{"reviews":[{"userId":"\#(viewer)","userName":"Test","rating":3.5}]}"#
+        let other = #"{"reviews":[{"userId":"someone","userName":"Test","rating":4}]}"#
+        let summary = #"{"ratings":{"\#(id)":{"average":4,"count":3,"personal":3.5}}}"#
+        #expect(await TVPostPlayPolicy.shouldAskForRating(of: title, editor: editor(other)))
+        #expect(await TVPostPlayPolicy.shouldAskForRating(of: title, editor: editor(empty, enabled: false)))
+        #expect(!(await TVPostPlayPolicy.shouldAskForRating(of: rated, editor: nil)))
+        #expect(!(await TVPostPlayPolicy.shouldAskForRating(of: rated, editor: editor(empty))))
+        #expect(!(await TVPostPlayPolicy.shouldAskForRating(of: title, editor: editor(mine))))
+        #expect(!(await TVPostPlayPolicy.shouldAskForRating(of: title, editor: editor(empty, summary: summary))))
+        #expect(!(await TVPostPlayPolicy.shouldAskForRating(of: title, editor: editor("invalid"))))
+    }
+
+    @Test func onlyMoviesAndEpisodesCanShrink() {
+        for type in [ItemType.tvChannel, .audio, .video, .series, .unknown] {
+            #expect(!TVPostPlayPolicy.isInCredits(type: type, outro: credits, sourceTime: 1210,
+                                                  position: 1210, duration: 1220))
+        }
+    }
+
+    @Test func suggestionsAreUniqueLibraryTitlesFromPlaybackServer() throws {
+        func item(_ id: String, _ type: String) throws -> JellyfinItem {
+            let data = Data(#"{"Id":"\#(id)","Type":"\#(type)","Name":"Title","SeriesId":"series"}"#.utf8)
+            return try JSONDecoder().decode(JellyfinItem.self, from: data)
+        }
+        let episode = try item("episode", "Episode")
+        let movie = try item("film", "Movie")
+        let entries = try [episode, item("series", "Series"), movie.stamped(serverID: "other"),
+                           item("v", "Video"), item("another", "Series"), movie, movie]
+        let titles = TVPostPlayPolicy.recommendations(entries, for: episode, serverID: "home")
+        #expect(titles.map(\.id) == ["another", "film"])
+        #expect(titles.allSatisfy { $0.serverID == "home" })
+    }
+
+    @Test func openingAndClosingLandOnTheSameVideoRectangle() {
+        for width in [1920.0, 3840.0] {
+            let canvas = CGRect(x: 0, y: 0, width: width, height: width * 9 / 16)
+            let layout = TVPostPlayLayout(canvas: canvas)
+            let centered = canvas.offsetBy(dx: -canvas.midX, dy: -canvas.midY)
+            let destination = centered.applying(layout.transform).offsetBy(dx: canvas.midX, dy: canvas.midY)
+            #expect(destination == layout.video)
+            #expect(canvas.contains(destination))
+        }
+    }
+}
+#endif

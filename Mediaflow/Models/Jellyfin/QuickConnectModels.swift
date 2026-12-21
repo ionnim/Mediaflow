@@ -1,6 +1,6 @@
 import Foundation
 
-struct QuickConnectInitResponse: Codable, Sendable {
+nonisolated struct QuickConnectInitResponse: Codable, Sendable {
     let secret: String
     let code: String
     let authenticated: Bool
@@ -12,7 +12,7 @@ struct QuickConnectInitResponse: Codable, Sendable {
     }
 }
 
-struct QuickConnectCheckResponse: Codable, Sendable {
+nonisolated struct QuickConnectCheckResponse: Codable, Sendable {
     let authenticated: Bool
 
     enum CodingKeys: String, CodingKey {

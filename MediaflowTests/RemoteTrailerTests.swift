@@ -75,6 +75,52 @@ struct RemoteTrailerTests {
         #expect(item.youTubeTrailers.map(\.videoID) == ["aaaaaaaaaaa"])
     }
 
+    @Test func catalogMovieKeepsTrailersAndTeasersInServerOrder() throws {
+        let json = """
+        {"id":42,"title":"Film","relatedVideos":[
+            {"site":"YouTube","type":"Trailer","name":" Trailer ","url":"https://www.youtube.com/watch?v=aaaaaaaaaaa"},
+            {"site":"YouTube","type":"Trailer","name":"Duplicate","key":"aaaaaaaaaaa"},
+            {"site":"YouTube","type":"Clip","key":"ccccccccccc"},
+            {"site":"YouTube","type":"Teaser","name":" ","url":"","key":"bbbbbbbbbbb"}
+        ]}
+        """
+        let movie = try JSONDecoder().decode(SeerrMovieDetail.self, from: Data(json.utf8))
+        #expect(SeerrRelatedVideo.trailers(movie.relatedVideos ?? []) == [
+            YouTubeTrailer(videoID: "aaaaaaaaaaa", title: "Trailer"),
+            YouTubeTrailer(videoID: "bbbbbbbbbbb", title: nil)
+        ])
+    }
+
+    @Test func catalogSeriesAcceptsShortLinksAndVideoKeys() throws {
+        let json = """
+        {"id":42,"name":"Show","relatedVideos":[
+            {"type":"Trailer","name":"Trailer 1","url":"https://youtu.be/aaaaaaaaaaa"},
+            {"site":"YouTube","type":"Trailer","key":"bbbbbbbbbbb"}
+        ]}
+        """
+        let series = try JSONDecoder().decode(SeerrTVDetail.self, from: Data(json.utf8))
+        #expect(SeerrRelatedVideo.trailers(series.relatedVideos ?? []) == [
+            YouTubeTrailer(videoID: "aaaaaaaaaaa", title: "Trailer 1"),
+            YouTubeTrailer(videoID: "bbbbbbbbbbb", title: nil)
+        ])
+    }
+
+    @Test func missingOrUnusableCatalogLinksLeaveNoTrailerCards() throws {
+        let movie = try JSONDecoder().decode(SeerrMovieDetail.self, from: Data(#"{"id":42,"title":"Film"}"#.utf8))
+        #expect(SeerrRelatedVideo.trailers(movie.relatedVideos ?? []).isEmpty)
+        let json = """
+        {"id":42,"name":"Show","relatedVideos":[
+            {"site":"YouTube","type":"Trailer","key":"short"},
+            {"site":"YouTube","type":"Trailer","key":"aaaaaaaaaaa&other=1"},
+            {"type":"Trailer","url":"https://example.org/watch?v=aaaaaaaaaaa"},
+            {"site":"Vimeo","type":"Trailer","key":"12345678901"},
+            {"site":"YouTube","type":"Featurette","key":"aaaaaaaaaaa"}
+        ]}
+        """
+        let series = try JSONDecoder().decode(SeerrTVDetail.self, from: Data(json.utf8))
+        #expect(SeerrRelatedVideo.trailers(series.relatedVideos ?? []).isEmpty)
+    }
+
     @Test("the detail field set asks the server for RemoteTrailers")
     func detailFieldsRequestRemoteTrailers() {
         #expect(JellyfinEndpoint.detailFields.split(separator: ",").contains("RemoteTrailers"))

@@ -1,4 +1,96 @@
 import Foundation
+#if !os(tvOS)
+import ImageIO
+import UniformTypeIdentifiers
+
+/// Jellyfin resolves /UserImage from the authenticated session. Never send another user's ID.
+nonisolated struct JellyfinProfilePhoto: APIEndpoint {
+    let path = "/UserImage"
+    let method = HTTPMethod.post
+    let bypassesResponseCache = true
+    let followsRedirects = false
+    let jpeg: Data
+    var rawBody: (data: Data, contentType: String)? { (jpeg.base64EncodedData(), "image/jpeg") }
+
+    private init(jpeg: Data) { self.jpeg = jpeg }
+
+    /// Orient and downsample before cropping. Re-encoding the pixels leaves location and other
+    /// photo metadata out of the upload. The preview uses these exact same JPEG bytes.
+    @concurrent static func prepare(_ data: Data) async -> Self? {
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 1024
+        ]
+        guard !Task.isCancelled,
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        else { return nil }
+        let side = min(image.width, image.height)
+        let rect = CGRect(x: (image.width - side) / 2, y: (image.height - side) / 2, width: side, height: side)
+        let bytes = NSMutableData()
+        guard !Task.isCancelled, let square = image.cropping(to: rect),
+              let output = CGImageDestinationCreateWithData(bytes, UTType.jpeg.identifier as CFString, 1, nil)
+        else { return nil }
+        CGImageDestinationAddImage(output, square, [kCGImageDestinationLossyCompressionQuality: 0.88] as CFDictionary)
+        guard CGImageDestinationFinalize(output) else { return nil }
+        return Self(jpeg: bytes as Data)
+    }
+}
+
+/// Keep authenticated URLs out of Spotlight. Ask Jellyfin for a small JPEG, then enforce
+/// our own size limit and strip metadata even if a server returns the original image.
+nonisolated struct SpotlightPoster: APIEndpoint {
+    let itemID: String
+    let tag: String
+    var portrait = false
+    let method = HTTPMethod.get
+    let followsRedirects = false
+    let bypassesResponseCache = true
+    let timeoutInterval: TimeInterval? = 8
+    var path: String { "/Items/\(itemID)/Images/Primary" }
+    var queryItems: [URLQueryItem]? {
+        [
+            .init(name: "tag", value: tag),
+            .init(name: "maxWidth", value: portrait ? "96" : "128"),
+            .init(name: "maxHeight", value: portrait ? "144" : "192"),
+            .init(name: "quality", value: "70"),
+            .init(name: "format", value: "Jpg")
+        ]
+    }
+
+    static let byteLimit = 8 * 1024
+
+    @concurrent func cachedThumbnail(for url: URL, cache: URLCache? = ImageFetch.session.configuration.urlCache) async -> Data? {
+        guard !Task.isCancelled,
+              let cached = cache?.cachedResponse(for: URLRequest(url: url)),
+              let response = cached.response as? HTTPURLResponse,
+              response.statusCode == 200, response.url == url else { return nil }
+        return await Self.thumbnail(cached.data, portrait: portrait)
+    }
+
+    @concurrent static func thumbnail(_ data: Data, portrait: Bool = false) async -> Data? {
+        guard !Task.isCancelled, data.count <= 4 * 1024 * 1024, ImagePayload.isComplete(data),
+              let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let sizes = portrait ? [(144, 0.60), (96, 0.50), (72, 0.38)] : [(192, 0.66), (144, 0.52), (96, 0.42)]
+        for (size, quality) in sizes {
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: size
+            ]
+            let bytes = NSMutableData()
+            guard !Task.isCancelled,
+                  let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
+                  let output = CGImageDestinationCreateWithData(bytes, UTType.jpeg.identifier as CFString, 1, nil)
+            else { return nil }
+            CGImageDestinationAddImage(output, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
+            if CGImageDestinationFinalize(output), bytes.length <= (portrait ? 4096 : byteLimit) { return bytes as Data }
+        }
+        return nil
+    }
+}
+#endif
 
 nonisolated enum ImageType: String, Codable, Sendable {
     case primary = "Primary"

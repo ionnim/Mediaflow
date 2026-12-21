@@ -1,6 +1,6 @@
 import Foundation
 
-struct SeerrMedia: Codable, Sendable, Identifiable, Equatable, Hashable {
+struct SeerrMedia: nonisolated Codable, Sendable, Identifiable, Equatable, Hashable {
     let id: Int
     let mediaType: SeerrMediaType
     let title: String?

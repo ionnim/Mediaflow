@@ -8,6 +8,7 @@ struct AppRouter: View {
 
     /// Guards the initial restore + splash against SwiftUI re-firing `.task` on AppRouter disappear (e.g. player modal on screen), which would otherwise re-show the splash.
     @State private var hasRestored = false
+    @State private var homeLaunch = HomeLaunchPreparation()
     #if os(iOS) || os(tvOS)
     @State private var launchIntroFinished = false
     #endif
@@ -115,6 +116,9 @@ struct AppRouter: View {
     }
 
     private var deferRequestPanel: Bool {
+        #if os(iOS) || os(tvOS)
+        if isShowingSplash || showWhatsNew { return true }
+        #endif
         #if os(iOS) && DEBUG
         if HapticSceneRun.shared?.finished == false { return true }
         #endif
@@ -130,9 +134,11 @@ struct AppRouter: View {
         appState.isAuthenticated ? appState.profileKey : nil
     }
 
-    private var launchPresentationAvailable: Bool {
-        !isShowingSplash && !profileLocked && appState.pendingInvitation == nil && !appState.isLocalNetworkDenied
+    private var launchAccessAvailable: Bool {
+        !profileLocked && appState.pendingInvitation == nil && !appState.isLocalNetworkDenied
     }
+
+    private var launchPresentationAvailable: Bool { !isShowingSplash && launchAccessAvailable }
 
     #if os(iOS)
     private var libraryDownloadsLink: DeepLinkRequest? {
@@ -144,11 +150,23 @@ struct AppRouter: View {
 
     private var sharedTitleLookup: SharedTitleLookup? {
         guard let request = appState.pendingSharedTitle, let profile = request.profile,
-              launchPresentationAvailable, appState.isAuthenticated, !firstRun.defersNavigation,
+              launchAccessAvailable, appState.isAuthenticated, !firstRun.defersNavigation,
               !showWhatsNew, !appState.isMyRequestsPanelPresented,
               appState.activeServer?.id == profile.serverID, appState.activeUser?.id == profile.userID else { return nil }
+        // A restored profile can verify its Spotlight credit while the intro plays.
+        // Presentation, including any error alert, must still wait for the full intro.
+        if isShowingSplash {
+            #if !os(tvOS)
+            guard case .spotlight(let route) = request.destination, route.kind == .person else { return nil }
+            #else
+            return nil
+            #endif
+        }
         #if !os(tvOS)
         guard !nowPlaying.isPresented else { return nil }
+        #endif
+        #if os(iOS)
+        guard appState.spotlightWaitingForSheet != request.id else { return nil }
         #endif
         let registry = dependencies.sessionRegistry
         guard registry.active.server?.id == profile.serverID, registry.active.userID == profile.userID else { return nil }
@@ -218,6 +236,7 @@ struct AppRouter: View {
             Group {
                 if appState.isAuthenticated {
                     authenticatedRoot
+                        .environment(\.homeLaunchPreparation, preparesHome ? homeLaunch : nil)
                         .environment(\.performanceRootAvailable, launchPresentationAvailable
                                      && !showWhatsNew && !appState.isResolvingDeepLink && deepLinkPresentation == nil)
                 } else {
@@ -309,6 +328,7 @@ struct AppRouter: View {
         #endif
         #if os(iOS) || os(tvOS)
         .onChange(of: dependencies.watchlistRequestAccount, initial: true) { _, account in
+            dependencies.myRequestsWatcher.premieres.reset()
             refreshWatchlistRequests(for: account)
         }
         #endif
@@ -317,7 +337,7 @@ struct AppRouter: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .seerrRequestsDidChange)) { _ in
             #if os(iOS) || os(tvOS)
-            refreshWatchlistRequests(for: dependencies.watchlistRequestAccount)
+            refreshWatchlistRequests(for: dependencies.watchlistRequestAccount, checkPremieres: false)
             #endif
             Task { await refreshPending() }
         }
@@ -740,16 +760,43 @@ struct AppRouter: View {
     }
 
     private func resolveSharedTitle(_ lookup: SharedTitleLookup) async {
-        guard let request = appState.pendingSharedTitle, request.id == lookup.id,
-              case .sharedTitle(let title) = request.destination else { return }
+        guard !Task.isCancelled, let request = appState.pendingSharedTitle,
+              request.id == lookup.id, sharedTitleLookup == lookup else { return }
         sharedTitleFailure = nil
 
         do {
-            if deepLinkPresentation != nil {
+            let replacingCover = deepLinkPresentation != nil
+            if replacingCover {
                 deepLinkPresentation = nil
-                try await Task.sleep(for: .milliseconds(350))
             }
-            guard sharedTitleLookup == lookup else { return }
+            #if !os(tvOS)
+            if case .spotlight(let route) = request.destination {
+                // Overlap dismissal with server validation. Keep the result local to
+                // this task so cancellation or a profile switch cannot reuse a credit.
+                let readyAt = ContinuousClock.now.advanced(by: .milliseconds(350))
+                let result: Result<SharedTitleResolver.Match?, Error>
+                do {
+                    result = .success(try await dependencies.resolveSpotlight(route, for: lookup.profile))
+                } catch {
+                    result = .failure(error)
+                }
+                if replacingCover { try await Task.sleep(until: readyAt, clock: .continuous) }
+                while isShowingSplash, sharedTitleLookup == lookup {
+                    try await Task.sleep(for: .milliseconds(80))
+                }
+                guard !Task.isCancelled, launchPresentationAvailable, sharedTitleLookup == lookup else { return }
+                let match = try result.get()
+                if let match, match.isCurrent() {
+                    deepLinkPresentation = .library(match.item, autoPlay: false, isCurrent: match.isCurrent)
+                } else {
+                    sharedTitleFailure = .unavailable
+                }
+                appState.completeDeepLink(lookup.id)
+                return
+            }
+            #endif
+            if replacingCover { try await Task.sleep(for: .milliseconds(350)) }
+            guard sharedTitleLookup == lookup, case .sharedTitle(let title) = request.destination else { return }
             if let media = title.catalogMedia, appState.isSeerrConnected,
                appState.activeSeerrProfile == lookup.profile {
                 let profile = lookup.profile
@@ -845,20 +892,31 @@ struct AppRouter: View {
     }
 
     #if os(iOS) || os(tvOS)
-    private func refreshWatchlistRequests(for account: WatchlistRequestAccount?, foreground: Bool = false) {
+    private func refreshWatchlistRequests(for account: WatchlistRequestAccount?, foreground: Bool = false,
+                                          checkPremieres: Bool = true) {
         guard watchlistImportPolicy.begin(account, foreground: foreground) else { return }
         watchlistRequestImport?.cancel()
         watchlistRequestImport = account.map { account in
             Task(priority: .utility) {
-                let success = await AsyncSemaphore.Lane.$requestContext.withValue(.background) {
-                    await dependencies.refreshWatchlistRequests(for: account)
+                await AsyncSemaphore.Lane.$requestContext.withValue(.background) {
+                    var series = Set<Int>()
+                    let success = await dependencies.refreshWatchlistRequests(for: account, requestedSeries: &series)
+                    guard !Task.isCancelled else { return }
+                    watchlistImportPolicy.finish(success: success)
+                    if checkPremieres {
+                        await dependencies.refreshSeasonPremieres(for: account, requested: series)
+                    }
                 }
-                guard !Task.isCancelled else { return }
-                watchlistImportPolicy.finish(success: success)
             }
         }
     }
     #endif
+
+    private var preparesHome: Bool {
+        appState.isLoading && appState.isAuthenticated && launchAccessAvailable
+            && !firstRun.defersNavigation && !firstRun.awaitsFirstProfile && appState.requestedTab == nil
+            && !appState.isResolvingDeepLink && appState.pendingSharedTitle == nil
+    }
 
     private func restoreSession() async {
         appState.isLoading = true
@@ -884,6 +942,13 @@ struct AppRouter: View {
         let remaining = minimum - splashStart.duration(to: .now)
         if remaining > .zero {
             try? await Task.sleep(for: remaining)
+        }
+        // The extra budget starts at the end of the minimum intro, not after a slow restore.
+        // A missing Home, a locked profile or a deep link must never hold up navigation.
+        let deadline = splashStart.advanced(by: minimum + .milliseconds(1_500))
+        while preparesHome, homeLaunch.needsTime(for: authenticatedProfile),
+              ContinuousClock.now < deadline, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(40))
         }
         appState.isLoading = false
 

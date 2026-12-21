@@ -1,6 +1,60 @@
 import Foundation
 
+nonisolated struct ETVGuide: Codable, Sendable {
+    struct Channel: Codable, Sendable {
+        let number: String
+        let programs: [Program]
+    }
+
+    struct Program: Codable, Sendable {
+        let startMs: Int64
+        let endMs: Int64
+        let itemId: String?
+    }
+
+    let serverId: String
+    let viewerId: String
+    let serverTimeMs: Int64
+    let ready: Bool
+    let channels: [Channel]
+
+    static func key(_ value: String) -> String { value.replacingOccurrences(of: "-", with: "").lowercased() }
+
+    func validate(for profile: ProfileKey) throws {
+        guard Self.key(serverId) == Self.key(profile.serverID), Self.key(viewerId) == Self.key(profile.userID),
+              (0...253_401_523_199_999).contains(serverTimeMs),
+              ready || channels.isEmpty, channels.count <= 64,
+              Set(channels.map(\.number)).count == channels.count else { throw APIError.invalidResponse }
+        for channel in channels {
+            guard !channel.number.isEmpty, let first = channel.programs.first,
+                  first.startMs <= serverTimeMs, first.startMs >= serverTimeMs - 86_400_000,
+                  channel.programs.count <= 10_082 else { throw APIError.invalidResponse }
+            var start = first.startMs
+            for slot in channel.programs {
+                guard slot.startMs == start, slot.endMs > start, slot.endMs <= serverTimeMs + 8 * 86_400_000,
+                      slot.itemId?.isEmpty != true else { throw APIError.invalidResponse }
+                start = slot.endMs
+            }
+        }
+    }
+
+    /// Ask for current and next titles across all channels before looking up the rest of the week.
+    var titleIDs: [String] {
+        var seen = Set<String>()
+        var ids: [String] = []
+        func append(_ program: Program) {
+            guard let id = program.itemId else { return }
+            let key = Self.key(id)
+            if seen.insert(key).inserted { ids.append(key) }
+        }
+        for channel in channels { channel.programs.prefix(2).forEach(append) }
+        for channel in channels { channel.programs.dropFirst(2).forEach(append) }
+        return ids
+    }
+}
+
 protocol JellyfinLibraryServiceProtocol: Sendable {
+    func etvGuide(for profile: ProfileKey) async throws -> ETVGuide?
     func getLibraries(userID: String) async throws -> [JellyfinLibrary]
     func getItems(userID: String, query: ItemQuery) async throws -> JellyfinItemsResponse
     func getResumeItems(userID: String, mediaType: String, limit: Int) async throws -> JellyfinItemsResponse
@@ -16,6 +70,30 @@ protocol JellyfinLibraryServiceProtocol: Sendable {
 }
 
 extension JellyfinLibraryServiceProtocol {
+    func etvGuide(for profile: ProfileKey) async throws -> ETVGuide? { nil }
+
+    /// Only resolve IDs that the authenticated ETV response disclosed to this viewer.
+    func etvTitles(ids: [String], for profile: ProfileKey) async throws -> [String: JellyfinItem] {
+        let requested = Set(ids)
+        var items: [String: JellyfinItem] = [:]
+        var offset = 0
+        while offset < ids.count {
+            try Task.checkCancellation()
+            let query = ItemQuery(ids: ids, includeItemTypes: [.movie, .episode], limit: ids.count, startIndex: offset,
+                                  enableUserData: false, fields: "Genres,Overview,ImageTags,BackdropImageTags,ParentBackdropImageTags,SeriesPrimaryImageTag",
+                                  bypassesResponseCache: true)
+            let page = try await getItems(userID: profile.userID, query: query)
+            for item in page.items {
+                let id = ETVGuide.key(item.id)
+                guard requested.contains(id), item.type == .movie || item.type == .episode,
+                      !item.isVirtual, (item.runTimeTicks ?? 0) > 0 else { continue }
+                items[id] = item.stamped(serverID: profile.serverID)
+            }
+            offset += page.items.count
+            if page.items.isEmpty || offset >= page.totalRecordCount { break }
+        }
+        return items
+    }
     func getMovieRecommendations(userID: String, parentID: String?, limit: Int, fields: String) async throws -> [[JellyfinItem]] { [] }
     func getFavoritePeople(userID: String) async throws -> [JellyfinItem] { [] }
 
@@ -64,6 +142,28 @@ final class JellyfinLibraryService: JellyfinLibraryServiceProtocol {
         self.client = client
     }
 
+    private nonisolated struct ETVEndpoint: APIEndpoint {
+        let path = "/Mediaflow/v1/etv"
+        let method = HTTPMethod.get
+        let bypassesResponseCache = true
+        let followsRedirects = false
+    }
+
+    func etvGuide(for profile: ProfileKey) async throws -> ETVGuide? {
+        guard let token = client.accessToken else { throw APIError.unauthorized(message: nil) }
+        let base = client.baseURL
+        let live = { self.client.accessToken == token && self.client.baseURL == base
+            && (self.client.sessionIsStillCurrent?() ?? true) }
+        guard try await client.mediaflowFeatures(viewerID: profile.userID, token: token, isCurrent: live)
+            .contains("etv") else { return nil }
+        let guide = try await client.request(endpoint: ETVEndpoint(), responseType: ETVGuide.self,
+                                             sessionIsCurrent: live)
+        try Task.checkCancellation()
+        guard live() else { throw CancellationError() }
+        try guide.validate(for: profile)
+        return guide
+    }
+
     #if os(iOS) || os(tvOS)
     func assistantIndexScope(for profile: ProfileKey) throws -> MobileAssistantServerIndex.Scope {
         try Task.checkCancellation()
@@ -74,7 +174,7 @@ final class JellyfinLibraryService: JellyfinLibraryServiceProtocol {
 
     private struct AssistantQuery: APIEndpoint {
         struct Payload: Encodable, Sendable { let text: String }
-        struct Reply: Decodable, Sendable { let sha256: String; let vector: Data }
+        nonisolated struct Reply: Decodable, Sendable { let sha256: String; let vector: Data }
         let text: String
         let path = "/Mediaflow/v1/index/query"
         let method = HTTPMethod.post
@@ -453,53 +553,76 @@ private nonisolated struct MovieRecommendationGroup: Decodable, Sendable {
 struct JellyfinPlaybackReporting {
     let client: JellyfinClient
 
-    func monthlyPopularTitles(for profile: ProfileKey, isCurrent: @escaping () -> Bool) async throws -> [JellyfinItem] {
-        let report = try await client.request(endpoint: ItemPlayCountsEndpoint(),
-                                              responseType: [ItemPlayCount].self, sessionIsCurrent: isCurrent)
-        var counts: [String: Int] = [:]
-        for row in report where row.count > 0 {
-            let id = Self.itemID(row.label)
-            guard id.utf8.count == 32, id.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
-                continue
-            }
-            counts[id, default: 0] += row.count
+    func monthlyPopularTitles(for profile: ProfileKey, isAdministrator: Bool = false,
+                              isCurrent: @escaping () -> Bool) async throws -> [JellyfinItem] {
+        let ranked: [String]
+        do {
+            ranked = try await client.request(endpoint: PopularTitlesEndpoint(),
+                                               responseType: [String].self, sessionIsCurrent: isCurrent)
+        } catch let error as APIError where error.isNotFound && isAdministrator {
+            // Only older servers lack the shelf. Never retry a denied request as an admin report.
+            return try await legacyPopularTitles(for: profile, isCurrent: isCurrent)
         }
 
-        let watched = try await items(ids: Array(counts.keys), types: [.movie, .series, .episode],
+        guard !Task.isCancelled, isCurrent() else { throw CancellationError() }
+        var seen = Set<String>()
+        let ids = ranked.map(Self.itemID).filter { DeepLinkRoute.isItemID($0) && seen.insert($0).inserted }
+        let visible = try await items(ids: ids, types: [.movie, .series], profile: profile, isCurrent: isCurrent)
+        guard !Task.isCancelled, isCurrent() else { throw CancellationError() }
+        // Jellyfin may reorder results or omit a title that is no longer available.
+        var titles: [String: JellyfinItem] = [:]
+        for item in visible where item.type == .movie || item.type == .series {
+            titles[Self.itemID(item.id)] = item
+        }
+        return ids.compactMap { titles[$0] }
+    }
+
+    private nonisolated struct PopularTitlesEndpoint: APIEndpoint {
+        let path = "/Mediaflow/v1/statistics/popular"
+        let method: HTTPMethod = .get
+        let bypassesResponseCache = true
+    }
+
+    private func legacyPopularTitles(for profile: ProfileKey, isCurrent: @escaping () -> Bool) async throws -> [JellyfinItem] {
+        let report = try await client.request(endpoint: ItemWatchTimeEndpoint(),
+                                              responseType: [ItemWatchTime].self, sessionIsCurrent: isCurrent)
+        var itemSeconds: [String: Int] = [:]
+        for row in report where row.seconds > 0 {
+            let id = Self.itemID(row.label)
+            guard DeepLinkRoute.isItemID(id) else { continue }
+            itemSeconds[id, default: 0] += row.seconds
+        }
+
+        let watched = try await items(ids: Array(itemSeconds.keys), types: [.movie, .series, .episode],
                                       profile: profile, isCurrent: isCurrent)
-        var titleCounts: [String: Int] = [:]
-        var watchedEpisodes: [String: Int] = [:]
+        // Sum before converting to minutes so short sessions and repeats keep their full weight.
+        var titleSeconds: [String: Int] = [:]
         var titles: [String: JellyfinItem] = [:]
         for item in watched {
             let id = Self.itemID(item.id)
-            // Each episode contributes once. Keep its play count for title-level totals.
-            guard let count = counts.removeValue(forKey: id) else { continue }
+            guard let seconds = itemSeconds.removeValue(forKey: id) else { continue }
             switch item.type {
             case .movie, .series:
-                titleCounts[id, default: 0] += count
+                titleSeconds[id, default: 0] += seconds
                 titles[id] = item
             case .episode:
                 if let seriesID = item.seriesId {
-                    let id = Self.itemID(seriesID)
-                    titleCounts[id, default: 0] += count
-                    watchedEpisodes[id, default: 0] += 1
+                    titleSeconds[Self.itemID(seriesID), default: 0] += seconds
                 }
             default:
                 break
             }
         }
 
-        let seriesIDs = titleCounts.keys.filter { titles[$0] == nil }
+        let seriesIDs = titleSeconds.keys.filter { titles[$0] == nil }
         let series = try await items(ids: seriesIDs, types: [.series], profile: profile, isCurrent: isCurrent)
         for item in series where item.type == .series {
             titles[Self.itemID(item.id)] = item
         }
 
-        return titleCounts.keys.sorted { lhs, rhs in
-            let left = watchedEpisodes[lhs] ?? titleCounts[lhs, default: 0]
-            let right = watchedEpisodes[rhs] ?? titleCounts[rhs, default: 0]
-            return left == right ? lhs < rhs : left > right
-        }.compactMap { titles[$0] }
+        return titleSeconds.sorted { lhs, rhs in
+            lhs.value == rhs.value ? lhs.key < rhs.key : lhs.value > rhs.value
+        }.compactMap { titles[$0.key] }
     }
 
     private func items(ids: [String], types: [ItemType], profile: ProfileKey,
@@ -521,13 +644,18 @@ struct JellyfinPlaybackReporting {
         id.filter { $0 != "-" }.lowercased()
     }
 
-    private nonisolated struct ItemPlayCount: Decodable, Sendable {
+    /// Playback Reporting's "time" is SUM(PlayDuration) in seconds, including repeat plays.
+    private nonisolated struct ItemWatchTime: Decodable, Sendable {
         let label: String
-        let count: Int
+        let seconds: Int
+
+        enum CodingKeys: String, CodingKey {
+            case label
+            case seconds = "time"
+        }
     }
 
-    /// Playback Reporting returns a count of all recorded plays per item across the server.
-    private nonisolated struct ItemPlayCountsEndpoint: APIEndpoint {
+    private nonisolated struct ItemWatchTimeEndpoint: APIEndpoint {
         let path = "/user_usage_stats/ItemId/BreakdownReport"
         let method: HTTPMethod = .get
         let queryItems: [URLQueryItem]? = [URLQueryItem(name: "days", value: "30")]

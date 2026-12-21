@@ -35,7 +35,13 @@ struct ProfileSyncPayloadsTests {
         let store = AppearancePreferences(store: scratch("ap"))
         let payload = ProfileAppearancePayload(collecting: store, stamp: .distantPast)
         // The former master switch is a derived field for older clients.
-        #expect(storedSettingNames(of: store) == fields(payload).subtracting(["spoilerProtectionEnabled"]))
+        var expected = fields(payload).subtracting(["spoilerProtectionEnabled"])
+        #if os(tvOS)
+        // The television theme stays local to this profile on this TV.
+        #expect(!fields(payload).contains("platformAppearance"))
+        expected.insert("platformAppearance")
+        #endif
+        #expect(storedSettingNames(of: store) == expected)
     }
 
     @Test func aProfilePayloadRoundTripsIntoAnotherProfile() throws {

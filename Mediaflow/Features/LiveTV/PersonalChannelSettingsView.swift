@@ -217,8 +217,16 @@ struct PersonalChannelSettingsView: View {
             } label: {
                 Image(systemName: "ellipsis.circle")
                     .font(.title3)
+                    #if os(tvOS)
+                    .tvIconButtonFace(diameter: 58)
+                    #else
                     .frame(minWidth: 44, minHeight: 44)
+                    #endif
             }
+            #if os(tvOS)
+            .menuStyle(.button)
+            .tvIconButtonStyle()
+            #endif
             .accessibilityLabel("Действия с каналом «\(channel.name)»")
             .accessibilityIdentifier("personalChannels.actions.\(channel.id)")
         }
@@ -318,7 +326,11 @@ struct PersonalChannelSettingsView: View {
         @Bindable var editor = editor
         return List {
             Section("Что попадёт в эфир") {
-                if draft.id == LibraryChannel.favoritesID {
+                if store.isShared(draft) {
+                    Label("Общий эфир ETV", systemImage: "tv")
+                    Text("Расписание на неделю формирует сервер Jellyfin. Все зрители смотрят одну и ту же передачу.")
+                        .foregroundStyle(.secondary)
+                } else if draft.id == LibraryChannel.favoritesID {
                     Label(sourceTitle(.favorites), systemImage: "heart.fill")
                 } else {
                     Button {
@@ -347,12 +359,14 @@ struct PersonalChannelSettingsView: View {
                     .accessibilityIdentifier("personalChannels.chooseVideos")
                 }
 
-                Picker("Порядок", selection: $editor.channel.order) {
-                    if hasLineup {
-                        Text("По списку").tag(LibraryChannelOrder.guideOrder)
+                if !store.isShared(draft) {
+                    Picker("Порядок", selection: $editor.channel.order) {
+                        if hasLineup {
+                            Text("По списку").tag(LibraryChannelOrder.guideOrder)
+                        }
+                        Text("Перемешать").tag(LibraryChannelOrder.shuffled)
+                        Text("По порядку серий").tag(LibraryChannelOrder.seriesOrder)
                     }
-                    Text("Перемешать").tag(LibraryChannelOrder.shuffled)
-                    Text("По порядку серий").tag(LibraryChannelOrder.seriesOrder)
                 }
             }
 
@@ -399,7 +413,9 @@ struct PersonalChannelSettingsView: View {
                                 .frame(width: iconGridSize * 0.73, height: iconGridSize * 0.73)
                                 .frame(width: iconGridSize, height: iconGridSize)
                         }
-                        #if !os(tvOS)
+                        #if os(tvOS)
+                        .libraryToolbarButtonStyle(showsFocusOutline: false)
+                        #else
                         .buttonStyle(.borderless)
                         #endif
                         .accessibilityLabel(tint.title)
@@ -408,6 +424,7 @@ struct PersonalChannelSettingsView: View {
                     }
                 }
                 .padding(.vertical, 6)
+                .focusSectionCompat()
 
                 #if !os(tvOS)
                 Button {
@@ -456,7 +473,7 @@ struct PersonalChannelSettingsView: View {
         let schedule = store.schedule(for: draft)
         return Section {
             if schedule.itemCount > 0 {
-                TimelineView(.periodic(from: .now, by: 15)) { context in
+                TimelineView(ChannelGuideTimeline(schedule: schedule)) { context in
                     VStack(alignment: .leading, spacing: 12) {
                         ForEach(schedule.programs(at: context.date, count: 3), id: \.start) { program in
                             HStack(alignment: .firstTextBaseline, spacing: 12) {
@@ -486,7 +503,7 @@ struct PersonalChannelSettingsView: View {
         } header: {
             Text("Ближайшая программа")
         } footer: {
-            if schedule.itemCount > 0 {
+            if schedule.itemCount > 0 && !schedule.isShared {
                 Text("Видео в подборке: \(schedule.itemCount)")
             }
         }

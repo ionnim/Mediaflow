@@ -13,6 +13,9 @@ extension Notification.Name {
     static let librarySortDidChange = Notification.Name("librarySortDidChange")
     static let homeFavoritesDidChange = Notification.Name("homeFavoritesDidChange")
     static let homePlayedDidChange = Notification.Name("homePlayedDidChange")
+
+    /// An administrator changed an item. The object identifies the server whose titles are stale.
+    static let itemMetadataDidChange = Notification.Name("itemMetadataDidChange")
     /// Posted by PlayerViewModel after a playback-stop report so HomeView/detail refresh Continue Watching / Next Up. Carries PlaybackProgressKey.itemID (the EPISODE for series) + positionTicks; detail views patch that item's in-memory userData directly (authoritative, race-free, vs re-fetch + stale ETag, issue #24).
     static let playbackProgressDidChange = Notification.Name("playbackProgressDidChange")
     /// Posted by detail views after a deletion so HomeView reloads and the item disappears immediately.
@@ -82,4 +85,13 @@ enum PlaybackProgressKey {
     /// `String`, the item's `ServerId` when it carries one.
     static let serverID = "serverID"
     static let userID = "userID"
+
+    @MainActor static func notify(itemID id: String, ticks: Int64, seriesID series: String?,
+                                  serverID server: String?, userID user: String?) {
+        var info: [String: Any] = [itemID: id, positionTicks: ticks]
+        info[seriesID] = series
+        info[serverID] = server
+        info[userID] = user
+        NotificationCenter.default.post(name: .playbackProgressDidChange, object: nil, userInfo: info)
+    }
 }

@@ -16,10 +16,18 @@ extension View {
     func restoresSplitPaneEdgeSwipeBack() -> some View {
         if UIDevice.current.userInterfaceIdiom == .pad {
             background(alignment: .leading) {
-                SplitPaneEdgeBack().frame(width: 0, height: 0)
+                PageEdgeBack().frame(width: 0, height: 0)
             }
         } else {
             self
+        }
+    }
+
+    /// Full-screen detail covers have no previous page in their NavigationStack.
+    /// Only the root uses this gesture. Deeper pages still own their native back swipe.
+    func dismissesCoverFromLeadingEdge(_ close: @escaping () -> Void) -> some View {
+        background(alignment: .leading) {
+            PageEdgeBack(closeCover: close).frame(width: 0, height: 0)
         }
     }
 }
@@ -102,17 +110,20 @@ private struct NavigationEdgeBack: UIViewControllerRepresentable {
     }
 }
 
-private struct SplitPaneEdgeBack: UIViewControllerRepresentable {
+private struct PageEdgeBack: UIViewControllerRepresentable {
     @Environment(\.dismiss) private var dismiss
+    var closeCover: (() -> Void)? = nil
 
     func makeUIViewController(context: Context) -> Controller { Controller() }
 
     func updateUIViewController(_ controller: Controller, context: Context) {
-        controller.goBack = { dismiss() }
+        controller.isCoverRoot = closeCover != nil
+        controller.goBack = closeCover ?? { dismiss() }
     }
 
     final class Controller: UIViewController, UIGestureRecognizerDelegate {
         var goBack: (() -> Void)?
+        var isCoverRoot = false
         private lazy var swipe = UIPanGestureRecognizer(target: self, action: #selector(handleSwipe(_:)))
         private weak var page: UIViewController?
 
@@ -133,18 +144,24 @@ private struct SplitPaneEdgeBack: UIViewControllerRepresentable {
 
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             guard let navigationController, let page, navigationController.topViewController === page,
-                  navigationController.viewControllers.count > 1, navigationController.transitionCoordinator == nil,
+                  navigationController.transitionCoordinator == nil,
                   navigationController.presentedViewController == nil, let window = page.view.window else { return false }
+            let movement = swipe.translation(in: window)
+            let start = swipe.location(in: window).x - movement.x
+            let velocity = swipe.velocity(in: window)
+            guard velocity.x > abs(velocity.y) else { return false }
+            if isCoverRoot {
+                let edge = page.view.convert(page.view.bounds, to: window).minX
+                return navigationController.viewControllers.count == 1 && (edge...edge + 24).contains(start)
+            }
+            guard navigationController.viewControllers.count > 1 else { return false }
             let bar = navigationController.navigationBar
             let barLeading = max(bar.safeAreaInsets.left, bar.layoutMargins.left - 10)
             let paneEdge = max(view.convert(.zero, to: window).x,
                                bar.convert(CGPoint(x: barLeading, y: 0), to: window).x)
             // The native screen-edge gesture owns the full-width layout.
             guard paneEdge > window.bounds.minX + 24 else { return false }
-            let movement = swipe.translation(in: window)
-            let start = swipe.location(in: window).x - movement.x
-            let velocity = swipe.velocity(in: window)
-            return (paneEdge - 8...paneEdge + 24).contains(start) && velocity.x > abs(velocity.y)
+            return (paneEdge - 8...paneEdge + 24).contains(start)
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,

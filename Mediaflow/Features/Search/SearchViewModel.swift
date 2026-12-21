@@ -3,6 +3,11 @@ import Observation
 
 enum SearchResultsTab: String, CaseIterable {
     case library, requests
+
+    func swiping(horizontal: CGFloat, vertical: CGFloat, rightToLeft: Bool) -> Self {
+        guard abs(horizontal) >= 44, abs(horizontal) > abs(vertical) * 1.5 else { return self }
+        return (horizontal < 0) != rightToLeft ? .requests : .library
+    }
 }
 
 /// Sections shared by both search tabs. Keep partial matches in catalog order
@@ -198,6 +203,12 @@ final class SearchViewModel {
     }
 
     private func searchJellyfin(query: String) async -> ServiceResult<JellyfinItem> {
+        // Participants can change while a combined search awaits its other servers.
+        // Keep the result indices paired with the sources that issued each request.
+        let sources = self.sources
+        guard let first = sources.first else {
+            return ServiceResult(items: [], error: URLError(.notConnectedToInternet))
+        }
         let q = ItemQuery(
             includeItemTypes: [.movie, .series],
             sortBy: "SortName",
@@ -208,7 +219,7 @@ final class SearchViewModel {
         )
         guard sources.count > 1 else {
             do {
-                let resp = try await sources[0].itemService.getCollectionItems(userID: sources[0].userID, query: q)
+                let resp = try await first.itemService.getCollectionItems(userID: first.userID, query: q)
                 return ServiceResult(items: resp.items, error: nil)
             } catch {
                 return ServiceResult(items: [], error: error)

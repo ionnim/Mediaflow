@@ -48,6 +48,7 @@ final class DevicePreferences {
         static let preferLosslessAudioBridge = "playback.preferLosslessAudioBridge"
         static let trueHDAtmosHeights = "playback.trueHDAtmosHeights"
         static let objectAudioLayout = "playback.objectAudioLayout"
+        static let bitstreamPassthrough = "playback.bitstreamPassthrough"
         static let playerRotationLocked = "playback.playerRotationLocked"
         static let playbackHapticsEnabled = "playback.hapticsEnabled"
         static let playbackHapticsStrength = "playback.hapticsStrength"
@@ -62,6 +63,7 @@ final class DevicePreferences {
         static let enhancedUpscaling = "playback.enhancedUpscaling"
         static let lineArtUpscaling = "playback.lineArtUpscaling"
         static let fullHDUpscaling = "playback.fullHDUpscaling"
+        static let deinterlaceDecomb = "playback.deinterlaceDecomb"
         static let carouselEnergySaving = "appearance.carouselEnergySaving"
         static let showTopShelfRow = "appearance.showTopShelfRow"
         static let topShelfImage = "appearance.topShelfImage"
@@ -84,7 +86,8 @@ final class DevicePreferences {
         didSet { store.set(engineDiagnosticsMode == .developers, forKey: Keys.showEngineDiagnostics) }
     }
 
-    /// ON = lossless FLAC for non-stream-copyable (TrueHD/DTS/DTS-HD MA/MP3/Opus), but AVPlayer decodes to LPCM, downmixed to stereo on stereo-only HDMI sinks. OFF (default) = lossy EAC3 5.1 384 kbps, works on all soundbars but caps 7.1->5.1. Recommend ON only with multichannel-LPCM AVR.
+    /// Default to lossless up to 7.1 for TrueHD and DTS-HD. Keep an existing preference
+    /// for Dolby Digital Plus 5.1 on devices connected to a soundbar over legacy ARC.
     var preferLosslessAudioBridge: Bool {
         didSet { store.set(preferLosslessAudioBridge, forKey: Keys.preferLosslessAudioBridge) }
     }
@@ -104,6 +107,11 @@ final class DevicePreferences {
     /// choice. Kept apart from the switch so turning heights off and on again keeps the layout.
     var objectAudioLayout: SpatialSpeakerLayout {
         didSet { store.set(objectAudioLayout.rawValue, forKey: Keys.objectAudioLayout) }
+    }
+
+    /// Apple TV only. This describes the receiver attached to the device.
+    var bitstreamPassthrough: BitstreamPassthroughMode {
+        didSet { store.set(bitstreamPassthrough.rawValue, forKey: Keys.bitstreamPassthrough) }
     }
 
     /// iPhone player orientation (the in-player lock icon's remembered state): true pins the session
@@ -209,6 +217,11 @@ final class DevicePreferences {
         didSet { store.set(fullHDUpscaling, forKey: Keys.fullHDUpscaling) }
     }
 
+    /// AetherEngine #1230. Decomb uses the device's GPU and falls back to standard deinterlacing.
+    var deinterlaceDecomb: Bool {
+        didSet { store.set(deinterlaceDecomb, forKey: Keys.deinterlaceDecomb) }
+    }
+
     /// Skip automatic Home previews on this device. System Low Power Mode is independent.
     var carouselEnergySaving: Bool {
         didSet { store.set(carouselEnergySaving, forKey: Keys.carouselEnergySaving) }
@@ -280,10 +293,12 @@ final class DevicePreferences {
         self.store = store
         self.showStatsForNerds = store.object(forKey: Keys.showStatsForNerds) as? Bool ?? false
         self.engineDiagnosticsMode = store.object(forKey: Keys.showEngineDiagnostics) as? Bool == true ? .developers : .nerds
-        self.preferLosslessAudioBridge = store.object(forKey: Keys.preferLosslessAudioBridge) as? Bool ?? false
+        self.preferLosslessAudioBridge = store.object(forKey: Keys.preferLosslessAudioBridge) as? Bool ?? true
         self.trueHDAtmosHeights = store.object(forKey: Keys.trueHDAtmosHeights) as? Bool ?? true
         self.objectAudioLayout = store.string(forKey: Keys.objectAudioLayout)
             .flatMap(SpatialSpeakerLayout.init(rawValue:)) ?? .l916
+        self.bitstreamPassthrough = store.string(forKey: Keys.bitstreamPassthrough)
+            .flatMap(BitstreamPassthroughMode.init(rawValue:)) ?? .off
         #if os(iOS)
         self.playerRotationLocked = store.object(forKey: Keys.playerRotationLocked) as? Bool ?? false
         #else
@@ -312,6 +327,7 @@ final class DevicePreferences {
         self.enhancedUpscaling = store.object(forKey: Keys.enhancedUpscaling) as? Bool ?? false
         self.lineArtUpscaling = store.object(forKey: Keys.lineArtUpscaling) as? Bool ?? false
         self.fullHDUpscaling = store.object(forKey: Keys.fullHDUpscaling) as? Bool ?? false
+        self.deinterlaceDecomb = store.object(forKey: Keys.deinterlaceDecomb) as? Bool ?? true
         self.carouselEnergySaving = store.object(forKey: Keys.carouselEnergySaving) as? Bool ?? false
         self.showTopShelfRow = store.object(forKey: Keys.showTopShelfRow) as? Bool ?? true
         self.topShelfImage = store.string(forKey: Keys.topShelfImage)
@@ -339,6 +355,7 @@ final class DevicePreferences {
         update(\.preferLosslessAudioBridge)
         update(\.trueHDAtmosHeights)
         update(\.objectAudioLayout)
+        update(\.bitstreamPassthrough)
         update(\.playerRotationLocked)
         update(\.playbackHapticsEnabled)
         update(\.playbackHapticsStrength)
@@ -353,6 +370,7 @@ final class DevicePreferences {
         update(\.enhancedUpscaling)
         update(\.lineArtUpscaling)
         update(\.fullHDUpscaling)
+        update(\.deinterlaceDecomb)
         update(\.carouselEnergySaving)
         update(\.showTopShelfRow)
         update(\.topShelfImage)

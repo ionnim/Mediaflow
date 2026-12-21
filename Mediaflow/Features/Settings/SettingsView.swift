@@ -3,10 +3,13 @@ import SwiftUI
 
 #if os(iOS) || os(tvOS)
 enum MobileSettingsPage: String, Hashable {
-    case account, profiles, appearance, shelves, assistant, library, tabs, parental, administration
+    case account, profiles, appearance, shelves, assistant, library, tabs, parental
     case playback, subtitles, playerControls, downloads, storage
     case servers, seerr, cloud, kinopoisk
     case statistics, changelog, licenses, diagnostics
+    #if os(iOS)
+    case spotlight, administration
+    #endif
 
     var title: LocalizedStringResource {
         switch self {
@@ -18,11 +21,14 @@ enum MobileSettingsPage: String, Hashable {
         case .library: "settings.mobile.library.customize"
         case .tabs: "settings.tabs.title"
         case .parental: "settings.parental.title"
-        case .administration: "settings.mobile.administration"
         case .playback: "settings.playback.title"
         case .subtitles: "player.subtitles"
         case .playerControls: "settings.playerControls.title"
         case .downloads: "settings.downloads.title"
+        #if os(iOS)
+        case .spotlight: "settings.spotlight.title"
+        case .administration: "settings.mobile.administration"
+        #endif
         case .storage: "settings.mobile.storage"
         case .servers: "multiServer.settings.entry.title"
         case .seerr: "settings.seerr.title"
@@ -45,11 +51,14 @@ enum MobileSettingsPage: String, Hashable {
         case .library: ("rectangle.stack.fill", .blue)
         case .tabs: ("rectangle.3.group.fill", .indigo)
         case .parental: ("lock.shield.fill", .red)
-        case .administration: ("shield.lefthalf.filled", .red)
         case .playback: ("play.circle.fill", .purple)
         case .subtitles: ("captions.bubble.fill", .cyan)
         case .playerControls: ("slider.horizontal.3", .purple)
         case .downloads: ("arrow.down.circle.fill", .indigo)
+        #if os(iOS)
+        case .spotlight: ("magnifyingglass", .blue)
+        case .administration: ("shield.lefthalf.filled", .red)
+        #endif
         case .storage: ("internaldrive.fill", .gray)
         case .servers: ("server.rack", .teal)
         case .seerr: ("tray.and.arrow.down.fill", .orange)
@@ -66,7 +75,10 @@ enum MobileSettingsPage: String, Hashable {
         if self == .parental { return dependencies.isGuardianPINSet() ? .openParentalSettings : nil }
         guard dependencies.parentalGateRequiredForSessionAction() else { return nil }
         switch self {
-        case .profiles, .tabs, .seerr, .administration: return .openParentalSettings
+        case .profiles, .tabs, .seerr: return .openParentalSettings
+        #if os(iOS)
+        case .administration: return .openParentalSettings
+        #endif
         case .servers, .cloud: return .serverManagement
         default: return nil
         }
@@ -74,7 +86,10 @@ enum MobileSettingsPage: String, Hashable {
 
     static func sections(canAdministerServer: Bool) -> [(title: LocalizedStringKey, pages: [Self])] {
         var personalization: [Self] = [.appearance, .library, .shelves, .assistant, .tabs]
+        #if os(iOS)
+        personalization.append(.spotlight)
         if canAdministerServer { personalization.append(.administration) }
+        #endif
         personalization.append(.parental)
         return [
             ("settings.mobile.personalization", personalization),
@@ -102,7 +117,6 @@ enum MobileSettingsPage: String, Hashable {
         case .library: HomeCustomizeView(librariesOnly: true)
         case .tabs: TabVisibilitySettingsView()
         case .parental: ParentalControlsSettingsView()
-        case .administration: ServerAdministrationView()
         case .playback: PlaybackSettingsView()
         case .subtitles: PlaybackSettingsView(subtitlesOnly: true)
         case .playerControls: PlayerControlsSettingsView()
@@ -118,6 +132,8 @@ enum MobileSettingsPage: String, Hashable {
         #if os(iOS)
         case .assistant: AssistantModelSettingsView()
         case .downloads: DownloadSettingsView()
+        case .spotlight: SpotlightSettingsView()
+        case .administration: ServerAdministrationView()
         #else
         case .assistant: AssistantModelSettingsView()
         case .downloads:
@@ -166,9 +182,11 @@ struct SettingsView: View {
     @Environment(\.appState) private var appState
     @Environment(\.dependencies) private var dependencies
 
+    #if !os(tvOS)
     @Environment(\.scenePhase) private var scenePhase
     @State private var administrator: JellyfinAdministration?
     private var canAdministerServer: Bool { administrator?.active == true }
+    #endif
 
     @State private var showLogoutConfirm = false
     @State private var showResetConfirm = false
@@ -178,8 +196,11 @@ struct SettingsView: View {
     /// cannot throw away the whole stack from three levels deep.
     @State private var isAtRoot = true
     #if os(tvOS)
-    @State private var showsQuickConnect = false
     @State private var tvPage: MobileSettingsPage?
+    @Environment(\.shellPageFocusRequest) private var pageFocusRequest
+    @Environment(\.focusShellTab) private var focusShellTab
+    @FocusState private var directoryFocus: MobileSettingsPage?
+    @Namespace private var settingsOwner
     #endif
 
     var body: some View {
@@ -196,7 +217,7 @@ struct SettingsView: View {
                     tvSettingsRoot
                 }
             }
-            .onExitCommandIfEnabled(onClose != nil && tvPage == nil && !showsQuickConnect) { onClose?() }
+            .onExitCommandIfEnabled(onClose != nil && tvPage == nil) { onClose?() }
             #else
             ScrollView {
                 VStack(spacing: 48) {
@@ -218,9 +239,10 @@ struct SettingsView: View {
         .background(MobileSettingsAppearance.background.ignoresSafeArea())
         .interactiveDismissDisabled(onClose != nil && !isAtRoot)
         #elseif os(tvOS)
-        .environment(\.closeTVSettings, onClose)
+        .environment(\.closeTVSettings, onClose.map { ViewAction(owner: settingsOwner, perform: $0) })
         .environment(\.usesFlatControlFocus, true)
         #endif
+        #if !os(tvOS)
         .environment(\.serverAdministration, canAdministerServer ? administrator : nil)
         .task(id: scenePhase != .background ? StatisticsIdentity(appState: appState, dependencies: dependencies) : nil) {
             guard scenePhase != .background, let identity = StatisticsIdentity(appState: appState, dependencies: dependencies)
@@ -244,6 +266,7 @@ struct SettingsView: View {
             }
         }
         .onDisappear { administrator?.revoke(); administrator = nil }
+        #endif
         // Both session actions ask first. Log Out reads far milder than it is: it does not just end
         // this session, it drops every server, profile and saved login on the device.
         .alert(
@@ -290,8 +313,7 @@ struct SettingsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 32) {
                 TVSettingsHeader(title: Text("tab.settings")) {
-                    TVSettingsGlassButton(symbol: "qrcode", title: "auth.quickConnect.title", action: openQuickConnect)
-                        .accessibilityIdentifier("tv.settings.quickConnect")
+                    EmptyView()
                 } trailing: {
                     if let onClose {
                         TVSettingsGlassButton(symbol: "xmark", title: "common.close", action: onClose)
@@ -299,7 +321,7 @@ struct SettingsView: View {
                     }
                 }
                 tvDirectorySection(pages: [.account, .profiles])
-                let sections = MobileSettingsPage.sections(canAdministerServer: canAdministerServer)
+                let sections = MobileSettingsPage.sections(canAdministerServer: false)
                 ForEach(sections.indices, id: \.self) { index in
                     tvDirectorySection(sections[index].title, pages: sections[index].pages)
                 }
@@ -314,10 +336,9 @@ struct SettingsView: View {
         }
         .hidesNavigationBarChrome()
         .drivesShellBar()
-        .navigationDestination(isPresented: $showsQuickConnect) {
-            TVQuickConnectAuthorizationView()
-                .hidesShellTabBar()
-                .themedNavigationDestination()
+        .onChange(of: pageFocusRequest) {
+            guard onClose == nil, tvPage == nil else { return }
+            directoryFocus = .account
         }
         .navigationDestination(item: $tvPage) { page in
             page.destination { tvAccount }
@@ -370,6 +391,8 @@ struct SettingsView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(SettingsTileButtonStyle())
+        .focused($directoryFocus, equals: page)
+        .onFocusMoveUp(page == .account && onClose == nil ? focusShellTab : nil)
         .accessibilityIdentifier("tv.settings.page.\(page.rawValue)")
     }
 
@@ -414,11 +437,6 @@ struct SettingsView: View {
         }
         .buttonStyle(SettingsTileButtonStyle())
         .disabled(isResetting)
-    }
-
-    private func openQuickConnect() {
-        let reason: PINReason? = dependencies.parentalGateRequiredForSessionAction() ? .openParentalSettings : nil
-        tvAfterPIN(reason) { showsQuickConnect = true }
     }
 
     private func tvAfterPIN(_ reason: PINReason?, perform: @escaping () -> Void) {
@@ -582,6 +600,16 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var interfaceTiles: some View {
+        #if os(macOS)
+        SettingsTile(
+            icon: "magnifyingglass",
+            title: "settings.spotlight.title",
+            subtitle: "settings.spotlight.toggle",
+            tileTint: .blue
+        ) {
+            SpotlightSettingsView()
+        }
+        #endif
         SettingsTile(
             icon: "paintpalette",
             title: "settings.appearance.title",
@@ -902,29 +930,45 @@ struct TVSettingsGlassButton: View {
     let symbol: String
     let title: LocalizedStringKey
     let action: () -> Void
-    @FocusState private var isFocused: Bool
 
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.headline.weight(.semibold))
-                .foregroundStyle(isFocused ? Color.black : Color.primary)
-                .frame(width: 42, height: 42)
+                .tvIconButtonFace(diameter: 58)
         }
-        .buttonStyle(.glass)
-        .buttonBorderShape(.circle)
-        .tint(.primary)
-        .focused($isFocused)
+        .tvIconButtonStyle()
         .accessibilityLabel(Text(title))
+    }
+}
+
+/// Standalone commands use the same height and focus tint as grouped settings rows.
+struct TVSettingsActionStyle: ButtonStyle {
+    @Environment(\.isFocused) private var focused
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(.primary)
+            .multilineTextAlignment(.leading)
+            .padding(.horizontal, 22)
+            .frame(maxWidth: .infinity, minHeight: 76, alignment: .leading)
+            .background(.white.opacity(0.16), in: .rect(cornerRadius: 16))
+            .tvSettingsRowFocus(.row, isFocused: focused)
+            .contentShape(Rectangle())
+            .opacity(enabled ? 1 : 0.4)
     }
 }
 
 /// Keeps the row neutral and uses color on the switch itself for its current value.
 struct TVSettingsSwitchStyle: ToggleStyle {
     var showsLabel = true
+    /// A reorderable row highlights both its actions as a single surface.
+    var rowHandlesFocus = false
 
+    @ViewBuilder
     func makeBody(configuration: Configuration) -> some View {
-        Button {
+        let control = Button {
             configuration.isOn.toggle()
         } label: {
             HStack(spacing: 20) {
@@ -945,10 +989,15 @@ struct TVSettingsSwitchStyle: ToggleStyle {
             .padding(.vertical, showsLabel ? 14 : 8)
             .contentShape(Rectangle())
         }
-        .buttonStyle(SettingsTileButtonStyle())
         .accessibilityRemoveTraits(.isButton)
         .accessibilityAddTraits(.isToggle)
         .accessibilityValue(Text(configuration.isOn ? "common.on" : "common.off"))
+
+        if rowHandlesFocus {
+            control.buttonStyle(BareButtonStyle())
+        } else {
+            control.buttonStyle(SettingsTileButtonStyle())
+        }
     }
 }
 
@@ -970,6 +1019,7 @@ private struct TVSettingsHeader<Leading: View, Trailing: View>: View {
             }
         }
         .frame(minHeight: 76)
+        .focusSectionCompat()
     }
 }
 
@@ -996,7 +1046,7 @@ struct TVSettingsPage<Content: View>: View {
                             .accessibilityIdentifier("tv.settings.back")
                     }
                 } trailing: {
-                    if let close = onClose ?? closeSettings {
+                    if let close = onClose ?? closeSettings?.perform {
                         TVSettingsGlassButton(symbol: "xmark", title: "common.close", action: close)
                             .accessibilityIdentifier("tv.settings.close")
                     }
@@ -1053,14 +1103,11 @@ struct TVSettingsGroup<Rows: View>: View {
 
 extension View {
     func tvSettingsRowFocus(_ response: FocusResponse, isFocused: Bool) -> some View {
-        // Lift the label inside the row so the focus fill always stays inside its layout bounds.
-        focusResponse(response.flat, isFocused: isFocused)
-            .background {
-                RoundedRectangle(cornerRadius: 16)
-                    .fill(Color.primary)
-                    .opacity(isFocused ? 0.13 : 0)
-                    .animation(response.animation, value: isFocused)
-            }
+        background {
+            RoundedRectangle(cornerRadius: 16)
+                .fill(Color.white.opacity(isFocused ? 0.13 : 0))
+                .animation(response.animation, value: isFocused)
+        }
     }
 }
 
@@ -1121,9 +1168,7 @@ struct TVQuickConnectAuthorizationView: View {
                     Text("settings.mobile.quickConnect.authorize")
                 }
             }
-            .buttonStyle(.glass)
-            .tint(.primary)
-            .foregroundStyle(.primary)
+            .buttonStyle(TVSettingsActionStyle())
             .disabled(!authorization.canSubmit && !authorization.isSubmitting)
         }
     }
@@ -1131,7 +1176,7 @@ struct TVQuickConnectAuthorizationView: View {
 
 extension EnvironmentValues {
     @Entry var usesGroupedTVSettingsTiles = false
-    @Entry var closeTVSettings: (() -> Void)? = nil
+    @Entry var closeTVSettings: ViewAction<Namespace.ID>?
 }
 #endif
 
@@ -1298,8 +1343,10 @@ struct SettingsTileButtonStyle: ButtonStyle {
                 RoundedRectangle(cornerRadius: 16)
                     .fill(fill(active: active))
             )
+            #if !os(tvOS)
             .focusStroke(cornerRadius: 16, isFocused: active)
             .focusResponse(.tile, isFocused: active)
+            #endif
             .opacity(isEnabled ? 1.0 : 0.4)
     }
 

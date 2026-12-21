@@ -1,5 +1,23 @@
 import SwiftUI
 
+enum MovieRelatedTitles {
+    static func title(hasCollections: Bool) -> LocalizedStringKey {
+        hasCollections ? "detail.title.collectionsAndSimilar" : "detail.similar"
+    }
+
+    static func subtitle(hasCollections: Bool, hasSimilar: Bool) -> LocalizedStringKey {
+        guard hasCollections else { return "detail.title.similar.subtitle" }
+        return hasSimilar ? "detail.title.collectionsAndSimilar.subtitle" : "detail.title.collections.subtitle"
+    }
+
+    /// Both results belong to the detail's Jellyfin session. The reverse lookup
+    /// stamps its copies with the server ID, while Similar may return them unstamped.
+    static func libraryItems(movieID: String, collections: [JellyfinItem], similar: [JellyfinItem]) -> [JellyfinItem] {
+        var seen = Set([movieID])
+        return (collections + similar).filter { seen.insert($0.id).inserted }
+    }
+}
+
 struct MovieDetailView: View {
     @Environment(\.appState) private var appState
     @Environment(\.dependencies) private var dependencies
@@ -18,9 +36,6 @@ struct MovieDetailView: View {
     @State private var viewModel: DetailViewModel?
     @State private var navigateToSeries: JellyfinItem?
     @State private var navigateToItem: JellyfinItem?
-    #if os(iOS) || os(tvOS)
-    @State private var showsContainingCollections = false
-    #endif
     @State private var navigateToPerson: PersonRoute?
     @State private var castDirectory: PersonDirectory?
     /// Catalog similar row target; the series page has carried the same destination since the Seerr request button.
@@ -38,6 +53,8 @@ struct MovieDetailView: View {
     /// Audio and subtitles picked for Play (upstream #250), read against the version Play starts.
     @State private var trackPick = TrackPickSelection()
     @State private var trackChoice: TrackPickerChoice?
+    @State private var metadataTarget: MetadataEditorTarget?
+    @State private var collectionTarget: CollectionPickerTarget?
     /// The completed movie waiting for the playback surface to close.
     @State private var ratingPromptAfterPlayer: RatingPrompt?
     @State private var reviewPromptAfterPlayback: RatingPrompt?
@@ -221,6 +238,20 @@ struct MovieDetailView: View {
         .task(id: viewModel?.item.id) {
             await viewModel?.loadContainingCollections(serverID: session.server?.id)
         }
+        .menuPresentation(item: $collectionTarget, panel: .plain) { target in
+            CollectionPickerSheet(target: target) { collection in
+                viewModel?.addedToCollection(collection, itemID: target.item.id)
+            }
+        }
+        .menuPresentation(item: $metadataTarget, panel: .plain) { target in
+            MetadataEditorSheet(model: target.model) { outcome in
+                Task {
+                    if let fresh = await target.reload(after: outcome) {
+                        viewModel?.applyMetadataEdit(fresh)
+                    }
+                }
+            }
+        }
         .menuPresentation(item: $trackChoice) { choice in
             TrackPickerSheet(choice: choice) { trackPick = $0 }
         }
@@ -307,12 +338,6 @@ struct MovieDetailView: View {
             DetailRouterView(item: item)
                 .detailCoverPush()
         }
-        #if os(iOS) || os(tvOS)
-        .navigationDestination(isPresented: $showsContainingCollections) {
-            containingCollectionsPage
-                .detailCoverPush()
-        }
-        #endif
         .navigationDestination(item: $navigateToSeries) { series in
             SeriesDetailView(item: series)
                 .hidesShellTabBar()
@@ -342,19 +367,18 @@ struct MovieDetailView: View {
         #endif
         .menuPresentation(isPresented: $isPresentingMoreDetails, panel: .plain) {
             if let vm = viewModel {
+                let sourceID = versionSelection.preferredSourceID(for: vm.item)
                 DetailMoreOverlay(
                     title: dependencies.spoilerPolicy(userID: appState.activeUser?.id).displayName(of: vm.item),
-                    // Veiled stays veiled: the reader is not a way around the spoiler rule, and the
-                    // box below the fold is where it gets lifted.
-                    synopsis: SpoilerReveal.isHidden(vm.item, dependencies: dependencies, appState: appState)
-                        ? nil : vm.item.overview,
-                    facts: techFacts(vm: vm),
+                    synopsis: isSynopsisVeiled(vm: vm) ? nil : vm.item.overview,
+                    facts: TechFacts.resolve(
+                        item: vm.item, sourceID: sourceID,
+                        carriesHDR10Plus: dependencies.hdr10PlusProbeStore.carriesHDR10Plus(item: vm.item, sourceID: sourceID),
+                        originalLanguageFallback: vm.originalLanguage, movieFinances: vm.movieFinances
+                    ),
                     genres: vm.item.displayGenres,
                     summary: titleDetailSummary(for: vm.item),
-                    versionLabel: TechFacts.versionSubtitle(
-                        for: vm.item,
-                        sourceID: versionSelection.preferredSourceID(for: vm.item)
-                    ),
+                    versionLabel: TechFacts.versionSubtitle(for: vm.item, sourceID: sourceID),
                     isPresented: $isPresentingMoreDetails
                 )
             }
@@ -425,10 +449,16 @@ struct MovieDetailView: View {
     private func contentView(vm: DetailViewModel) -> some View {
         let title = dependencies.spoilerPolicy(userID: appState.activeUser?.id).displayName(of: vm.item)
         let showsExtras = !vm.localTrailers.isEmpty || !vm.specialFeatures.isEmpty
+        let related = vm.item.type == .movie ? MovieRelatedTitles.libraryItems(
+            movieID: vm.item.id, collections: vm.containingCollections, similar: vm.similarItems
+        ) : vm.similarItems
+        let hasCollections = vm.item.type == .movie && !vm.containingCollections.isEmpty
+        let hasRelated = !related.isEmpty
         return TitleDetailPage(
             backdrop: vm.backdropURL(for: vm.item),
             portraitBackdrop: vm.item.type == .movie ? vm.backdropURL(for: vm.item, maxWidth: ImageWidth.tallHero) : nil,
             poster: vm.heroPosterURL(for: vm.item),
+            usesTVSectionBackdrop: vm.item.type == .movie,
             expandsMobileArtwork: vm.item.type == .movie,
             genres: vm.item.displayGenres,
             certification: vm.item.officialRating,
@@ -467,6 +497,10 @@ struct MovieDetailView: View {
                                     onDismiss: { focusedAction = .review }, legacyRating: vm.rating,
                                     onLegacyRating: { ratingPrompt = $0 })
                     .focused($focusedAction, equals: .review)
+                #if os(tvOS)
+                TVTitleLinkButton()
+                    .focused($focusedAction, equals: .share)
+                #endif
                 #endif
             }
         } metadata: {
@@ -478,37 +512,29 @@ struct MovieDetailView: View {
                     .onFocusMoveUp(active: true) { playButtonFocused = true }
             }
 
-            if !vm.containingCollections.isEmpty {
+            if hasRelated {
                 HorizontalMediaRow(
-                    title: "home.collections",
-                    items: vm.containingCollections,
-                    imageURLProvider: { vm.posterURL(for: $0) },
-                    onItemSelected: { navigateToItem = $0 },
-                    cardStyle: .poster,
-                    onOpenSection: containingCollectionsAction(count: vm.containingCollections.count)
-                )
-                .accessibilityIdentifier("movie.containingCollections")
-                .onFocusMoveUp(active: !showsExtras) { playButtonFocused = true }
-            }
-
-            if !vm.similarItems.isEmpty {
-                HorizontalMediaRow(
-                    title: "detail.similar",
-                    items: vm.similarItems,
+                    title: MovieRelatedTitles.title(hasCollections: hasCollections),
+                    items: related,
                     imageURLProvider: { vm.posterURL(for: $0) },
                     onItemSelected: { navigateToItem = $0 },
                     cardStyle: .poster,
                     presentation: .artworkOnly,
-                    subtitle: "detail.title.similar.subtitle"
+                    subtitle: MovieRelatedTitles.subtitle(
+                        hasCollections: hasCollections, hasSimilar: related.contains { $0.type != .boxSet }
+                    )
                 )
-                .onFocusMoveUp(active: !showsExtras && vm.containingCollections.isEmpty) { playButtonFocused = true }
+                .accessibilityIdentifier("movie.collectionsAndSimilar")
+                .onFocusMoveUp(active: !showsExtras && related.count <= MobileBrowse.posterPreviewLimit) {
+                    playButtonFocused = true
+                }
             }
 
             if !vm.catalogSimilar.isEmpty {
                 SeerrHorizontalMediaRow(title: "search.section.catalog", items: vm.catalogSimilar,
                                         onItemSelected: { navigateToSeerrRequest = $0 }, presentation: .artworkOnly,
                                         subtitle: "detail.title.catalogSimilar.subtitle")
-                    .onFocusMoveUp(active: !showsExtras && vm.containingCollections.isEmpty && vm.similarItems.isEmpty) {
+                    .onFocusMoveUp(active: !showsExtras && !hasRelated) {
                         playButtonFocused = true
                     }
             }
@@ -519,7 +545,7 @@ struct MovieDetailView: View {
                                                directory: castDirectory)
                 MediaCastRow(members: cast, focusedID: $focusedCastID, subtitle: "detail.title.cast.subtitle",
                              onSelect: { handlePersonTap($0) })
-                    .onFocusMoveUp(active: !showsExtras && vm.containingCollections.isEmpty && vm.similarItems.isEmpty && vm.catalogSimilar.isEmpty) {
+                    .onFocusMoveUp(active: !showsExtras && !hasRelated && vm.catalogSimilar.isEmpty) {
                         playButtonFocused = true
                     }
                     .onChange(of: focusedCastID) { _, newID in aimFirstCastEntry(at: newID, in: cast) }
@@ -533,37 +559,14 @@ struct MovieDetailView: View {
 
             TitleDetailAbout(title: title, isSeries: false, genres: vm.item.displayGenres,
                              synopsis: isSynopsisVeiled(vm: vm) ? nil : vm.item.overview,
-                             facts: techFacts(vm: vm), ratings: RatingDisplay.resolve(
+                             information: TechFacts.informationRows(for: vm.item, movieFinances: vm.movieFinances),
+                             ratings: RatingDisplay.resolve(
                                 item: vm.item, external: vm.externalRatings, awaitingExternal: vm.isAwaitingExternalRatings
-                             ), onOpen: { openMoreDetails(vm: vm) })
+                             ), onReveal: isSynopsisVeiled(vm: vm) ? { openMoreDetails(vm: vm) } : nil)
         }
         .modifier(TitleDetailLocalRating(item: vm.item, session: session))
         .modifier(TitleDetailReviews(item: vm.hasFullDetail ? vm.item : nil, session: session))
     }
-
-    private func containingCollectionsAction(count: Int) -> (() -> Void)? {
-        #if os(iOS) || os(tvOS)
-        guard count > MobileBrowse.posterPreviewLimit else { return nil }
-        return { showsContainingCollections = true }
-        #else
-        return nil
-        #endif
-    }
-
-    #if os(iOS) || os(tvOS)
-    private var containingCollectionsPage: some View {
-        MobileHomeArtworkGrid(title: Text("home.collections"), style: .poster) { artworkSize in
-            if let vm = viewModel {
-                ForEach(vm.containingCollections, id: \.originKey) { collection in
-                    FocusableCard { navigateToItem = collection } content: { focused in
-                        MediaCard(item: collection, imageURL: vm.posterURL(for: collection),
-                                  isFocused: focused, artworkSize: artworkSize)
-                    }
-                }
-            }
-        }
-    }
-    #endif
 
     /// The file the probe would open. Keyed on the resolved source rather than on `hasFullDetail`,
     /// because a page can render from a slim item that carries no media sources at all: the id only
@@ -610,15 +613,7 @@ struct MovieDetailView: View {
         return [item.id, source?.id ?? "-"].joined(separator: "|")
     }
 
-    /// AE#579. The server cannot see an in-band HDR10+ SEI, so the page asks the engine once per
-    /// version and repaints the pill if the answer comes back positive.
-    private func carriesHDR10Plus(vm: DetailViewModel) -> Bool {
-        dependencies.hdr10PlusProbeStore.carriesHDR10Plus(
-            item: vm.item,
-            sourceID: versionSelection.preferredSourceID(for: vm.item))
-    }
-
-    /// The More Details button's action, shared with a tap on the panel's synopsis teaser.
+    /// Both readers respect the spoiler policy before showing the plot.
     private func openMoreDetails(vm: DetailViewModel) {
         if isSynopsisVeiled(vm: vm) {
             SpoilerReveal.reveal(vm.item, dependencies: dependencies, appState: appState)
@@ -645,12 +640,6 @@ struct MovieDetailView: View {
             },
             onYouTubeSelected: { _ in }
         )
-    }
-
-    private func techFacts(vm: DetailViewModel) -> TechFacts {
-        TechFacts.resolve(item: vm.item, sourceID: versionSelection.preferredSourceID(for: vm.item),
-                          carriesHDR10Plus: carriesHDR10Plus(vm: vm),
-                          originalLanguageFallback: vm.originalLanguage, movieFinances: vm.movieFinances)
     }
 
     /// Play starts the version the page shows. It used to open the picker instead, which put a
@@ -800,9 +789,26 @@ struct MovieDetailView: View {
             DownloadActionButton(item: vm.item, sourceID: versionSelection.preferredSourceID(for: vm.item), target: $downloadTarget)
             #endif
 
+            if (vm.item.type == .movie || vm.item.type == .series),
+               session.offersMetadataEditor(for: vm.item, activeUser: appState.activeUser) {
+                GlassActionButton(title: "detail.collection.add", systemImage: "rectangle.stack.badge.plus") {
+                    collectionTarget = CollectionPickerTarget(item: vm.item, collections: vm.containingCollections,
+                                                              session: session, appState: appState,
+                                                              registry: dependencies.sessionRegistry)
+                }
+                .focused($focusedAction, equals: .collection)
+            }
+
+            if session.offersMetadataEditor(for: vm.item, activeUser: appState.activeUser) {
+                GlassActionButton(title: "metadata.title", systemImage: "square.and.pencil") {
+                    metadataTarget = MetadataEditorTarget(item: vm.item, session: session, appState: appState,
+                                                          registry: dependencies.sessionRegistry)
+                }
+                .focused($focusedAction, equals: .metadata)
+            }
+
             #if !os(iOS)
-            // Last of the informational controls, and the page's only route to the full synopsis
-            // and the technical detail (upstream #146).
+            // Open the synopsis and technical details for the selected version.
             GlassActionButton(
                 title: isSynopsisVeiled(vm: vm) ? "spoiler.reveal" : "detail.moreDetails",
                 systemImage: isSynopsisVeiled(vm: vm) ? "eye.circle" : "info.circle",
@@ -849,8 +855,14 @@ struct MovieDetailView: View {
     }
 
     private func presentRatingAfterPlayback() {
-        guard !showPlayer, !PlayerModalPresence.isPlayerActive,
-              let prompt = ratingPromptAfterPlayer else { return }
+        guard let prompt = ratingPromptAfterPlayer else { return }
+        let playerGone = !showPlayer && !PlayerModalPresence.isPlayerActive
+        #if os(iOS)
+        // The review button can prepare during the fade. Its sheet waits for the window to close.
+        guard playerGone || MobilePlayerCoordinator.shared.isClosing else { return }
+        #else
+        guard playerGone else { return }
+        #endif
         ratingPromptAfterPlayer = nil
         guard viewModel?.item.id == prompt.itemID else { return }
         reviewPromptAfterPlayback = prompt

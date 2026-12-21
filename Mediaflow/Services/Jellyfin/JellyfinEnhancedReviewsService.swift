@@ -484,7 +484,7 @@ final class JellyfinEnhancedReviewsService {
         var bypassesResponseCache: Bool { true }
     }
 
-    private func request<T: Decodable>(_ endpoint: some APIEndpoint, as type: T.Type) async throws -> T {
+    private func request<T: Decodable & Sendable>(_ endpoint: some APIEndpoint, as type: T.Type) async throws -> T {
         guard let token = sessionToken, !token.isEmpty else { throw APIError.unauthorized(message: nil) }
         let isCurrent = { self.isCurrentProfile() && self.client.accessToken == token }
         guard isCurrent() else { throw CancellationError() }

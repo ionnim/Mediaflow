@@ -14,6 +14,8 @@ struct MobileSearchPage: View {
     @Environment(\.pageBackground) private var pageBackground
     @Environment(\.dependencies) private var dependencies
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.layoutDirection) private var layoutDirection
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.shellPageIsShown) private var isShown
     @Environment(\.detailCoverStack) private var coverStack
     @Environment(\.scenePhase) private var scenePhase
@@ -371,10 +373,12 @@ struct MobileSearchPage: View {
                                            offersRequests: offersRequests)
             VStack(alignment: .leading, spacing: 16) {
                 if offersRequests {
-                    SearchResultsTabs(selection: tab) { viewModel.selectedResultsTab = $0 }
+                    SearchResultsTabs(selection: tab, select: selectResultsTab)
                         .padding(.horizontal, metrics.rowInset)
+                        .contentShape(Rectangle())
+                        .simultaneousGesture(resultsSwipe(from: tab))
                 }
-                resultsGrid(width: width,
+                resultsGrid(width: width, tab: tab, offersRequests: offersRequests,
                             libraryHits: tab == .library ? libraryHits : [],
                             catalogHits: tab == .requests ? catalogHits : [],
                             matchingGenres: tab == .library ? library.genres.filter { $0.matchesSearch(query) } : [])
@@ -382,7 +386,22 @@ struct MobileSearchPage: View {
         }
     }
 
-    private func resultsGrid(width: CGFloat, libraryHits: [JellyfinItem], catalogHits: [SeerrMedia],
+    private func selectResultsTab(_ tab: SearchResultsTab) {
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.24)) {
+            viewModel.selectedResultsTab = tab
+        }
+    }
+
+    private func resultsSwipe(from current: SearchResultsTab) -> some Gesture {
+        DragGesture(minimumDistance: 20).onEnded { value in
+            let target = current.swiping(horizontal: value.translation.width, vertical: value.translation.height,
+                                         rightToLeft: layoutDirection == .rightToLeft)
+            if target != current { selectResultsTab(target) }
+        }
+    }
+
+    private func resultsGrid(width: CGFloat, tab: SearchResultsTab, offersRequests: Bool,
+                             libraryHits: [JellyfinItem], catalogHits: [SeerrMedia],
                              matchingGenres: [JellyfinGenre]) -> some View {
         let layout = resultLayout(width: width)
         let cardWidth = layout.cardWidth
@@ -404,32 +423,38 @@ struct MobileSearchPage: View {
                     .scrollIndicators(.hidden)
                     .padding(.horizontal, metrics.rowInset)
                 }
-                if !libraryHits.isEmpty || !catalogHits.isEmpty {
-                    LazyVGrid(columns: layout.columns, spacing: 15) {
-                        ForEach(libraryHits, id: \.originKey) { item in
-                            resultCard(title: item.name, action: { select(item) }) {
-                                MediaCard(item: item, imageURL: poster(item), presentation: .artworkOnly,
-                                          artworkSize: CGSize(width: cardWidth, height: cardWidth * 1.5))
+                // Keep horizontal scrolling of people, genres and providers independent of tab changes.
+                VStack(spacing: 0) {
+                    if !libraryHits.isEmpty || !catalogHits.isEmpty {
+                        LazyVGrid(columns: layout.columns, spacing: 15) {
+                            ForEach(libraryHits, id: \.originKey) { item in
+                                resultCard(title: item.name, action: { select(item) }) {
+                                    MediaCard(item: item, imageURL: poster(item), presentation: .artworkOnly,
+                                              artworkSize: CGSize(width: cardWidth, height: cardWidth * 1.5))
+                                }
+                                .mediaContextMenu(for: item, open: select)
                             }
-                            .mediaContextMenu(for: item, open: select)
-                        }
-                        ForEach(catalogHits, id: \.stableKey) { media in
-                            let status = media.mediaInfo?.displayStatus ?? .unknown
-                            resultCard(title: media.displayTitle, action: { select(media) }) {
-                                SeerrMediaCard(media: media, presentation: .artworkWithBadges, artworkWidth: cardWidth)
+                            ForEach(catalogHits, id: \.stableKey) { media in
+                                let status = media.mediaInfo?.displayStatus ?? .unknown
+                                resultCard(title: media.displayTitle, action: { select(media) }) {
+                                    SeerrMediaCard(media: media, presentation: .artworkWithBadges, artworkWidth: cardWidth)
+                                }
+                                .accessibilityValue(Text(LocalizedStringKey(status.localizationKey)), isEnabled: status != .unknown)
                             }
-                            .accessibilityValue(Text(LocalizedStringKey(status.localizationKey)), isEnabled: status != .unknown)
                         }
-                    }
-                    .padding(.horizontal, metrics.rowInset)
-                } else if viewModel.isSearching {
-                    MobileLoadingGrid(columns: layout.columns, rowSpacing: 15, reservesCaptionSpace: true)
                         .padding(.horizontal, metrics.rowInset)
-                } else if let message = viewModel.errorMessage {
-                    ContentUnavailableView { Label("tab.search", systemImage: "wifi.exclamationmark") } description: { Text(message) }
-                } else if !viewModel.sections.hasOtherResults && matchingGenres.isEmpty {
-                    ContentUnavailableView.search(text: query)
+                    } else if viewModel.isSearching {
+                        MobileLoadingGrid(columns: layout.columns, rowSpacing: 15, reservesCaptionSpace: true)
+                            .padding(.horizontal, metrics.rowInset)
+                    } else if let message = viewModel.errorMessage {
+                        ContentUnavailableView { Label("tab.search", systemImage: "wifi.exclamationmark") } description: { Text(message) }
+                    } else if !viewModel.sections.hasOtherResults && matchingGenres.isEmpty {
+                        ContentUnavailableView.search(text: query)
+                    }
                 }
+                .frame(maxWidth: .infinity)
+                .contentShape(Rectangle())
+                .simultaneousGesture(resultsSwipe(from: tab), isEnabled: offersRequests)
             } people: {
                 MediaCastRow(title: "search.section.people", members: viewModel.peopleResults.map(makeCastMember)) { member in
                     isEditing = false
@@ -449,16 +474,17 @@ struct MobileSearchPage: View {
 
     private func resultCard<Artwork: View>(title: String, action: @escaping () -> Void,
                                           @ViewBuilder artwork: () -> Artwork) -> some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 6) {
-                artwork().accessibilityHidden(true)
-                Text(verbatim: title).font(.caption.weight(.medium)).lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .contentShape(Rectangle())
+        VStack(alignment: .leading, spacing: 6) {
+            artwork().accessibilityHidden(true)
+            Text(verbatim: title).font(.caption.weight(.medium)).lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(Text(verbatim: title))
+        .contentShape(Rectangle())
+        // A swipe may start and finish inside one poster. Only a tap should open it.
+        .onTapGesture(perform: action)
+        .accessibilityRepresentation {
+            Button(action: action) { Text(verbatim: title) }
+        }
     }
 
     private func shelf<Cards: View>(title: Text, subtitle: LocalizedStringKey, open: (() -> Void)?,
@@ -598,14 +624,12 @@ struct MobileSearchPage: View {
         var unavailableMessage: LocalizedStringKey?
         var invalidatesCache = false
         do {
-            items = try await reporting.monthlyPopularTitles(for: profile, isCurrent: isCurrent)
+            items = try await reporting.monthlyPopularTitles(for: profile,
+                isAdministrator: appState.activeUser?.policy?.isAdministrator == true, isCurrent: isCurrent)
         } catch is CancellationError {
             return
-        } catch let error as APIError where error.isUnauthorized {
-            unavailableMessage = "search.mobile.popular.administrator"
-            invalidatesCache = true
-        } catch let error as APIError where error.isNotFound {
-            unavailableMessage = "search.mobile.popular.playbackReportingRequired"
+        } catch let error as APIError where error.isUnauthorized || error.isNotFound {
+            unavailableMessage = error.isNotFound ? "search.mobile.popular.pluginRequired" : "search.mobile.popular.unavailable"
             invalidatesCache = true
         } catch {
             if currentMonthly?.items != nil { return }

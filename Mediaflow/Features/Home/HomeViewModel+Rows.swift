@@ -3,6 +3,49 @@ import SwiftUI
 // MARK: - Per-Row Fetching
 
 extension HomeViewModel {
+    /// Next Up returns the unplayed episode. Its place on the timeline comes from
+    /// the last episode watched in that series, also used by Recently Watched.
+    struct EpisodeHistoryRead: Hashable {
+        let scope: String
+        let generation: Int
+        let playbackRead: Int
+        let limit: Int
+    }
+
+    func lastEpisodeDates(source: HomeSource, limit: Int) async throws -> [String: String] {
+        let count = max(80, limit * 2)
+        let key = EpisodeHistoryRead(scope: ProfileKey(serverID: source.serverID, userID: source.userID).storageScope,
+                                     generation: loadGeneration, playbackRead: playbackRead, limit: count)
+        if let read = episodeHistoryReads[key] { return try await read.value }
+        let task = Task {
+            let query = ItemQuery(includeItemTypes: [.episode], sortBy: "DatePlayed", sortOrder: "Descending",
+                                  limit: count, filters: ["IsPlayed"], fields: "", bypassesResponseCache: true)
+            let episodes = try await source.libraryService.getItems(userID: source.userID, query: query).items
+            return Dictionary(episodes.compactMap { episode -> (String, String)? in
+                guard episode.userData?.played == true, let id = episode.seriesId,
+                      let date = episode.userData?.lastPlayedDate, !date.isEmpty else { return nil }
+                return (id, date)
+            }, uniquingKeysWith: max)
+        }
+        episodeHistoryReads[key] = task
+        defer { episodeHistoryReads[key] = nil }
+        return try await task.value
+    }
+
+    private func nextEpisodes(_ items: [JellyfinItem], source: HomeSource, limit: Int) async -> [String: HomeRowData.NextEpisode] {
+        guard !items.isEmpty else { return [:] }
+        let dates = items.contains { $0.seriesId != nil } ? try? await lastEpisodeDates(source: source, limit: limit) : nil
+        let previous = rows.first { $0.type == .nextUp }?.nextEpisodes
+            ?? rows.first { $0.type == .continueWatching }?.nextEpisodes
+        var result: [String: HomeRowData.NextEpisode] = [:]
+        for item in items {
+            let origin = item.stamped(serverID: source.serverID).originKey
+            let date = item.seriesId.flatMap { dates?[$0] } ?? item.userData?.lastPlayedDate
+                ?? previous?[origin]?.lastPlayedDate
+            result[origin] = .init(lastPlayedDate: date)
+        }
+        return result
+    }
 
     /// The series an entry below series level belongs to, nil for everything that is already one.
     private func seriesFoldTarget(_ item: JellyfinItem) -> String? {
@@ -108,19 +151,6 @@ extension HomeViewModel {
         return myMediaLibraries.filter { ($0.serverID ?? source.serverID) == source.serverID }
     }
 
-    /// Jellyfin uses `tvshows` for every library organized into series and seasons, including anime.
-    private static func televisionLibrary(in libraries: [JellyfinLibrary]) -> JellyfinLibrary? {
-        let shows = libraries.filter { $0.libraryType == .tvshows }
-        for name in ["телешоу", "tv shows"] {
-            if let library = shows.first(where: {
-                $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == name
-            }) {
-                return library
-            }
-        }
-        return nil
-    }
-
     /// The active server's row, errors read as "no answer", which is what Home has always done.
     func loadRow(config: HomeRowConfig) async -> HomeRowData? {
         (try? await loadRow(config: config, source: sources[0])) ?? nil
@@ -132,6 +162,7 @@ extension HomeViewModel {
         do {
             let type = config.type
             let items: [JellyfinItem]
+            var next: [String: HomeRowData.NextEpisode]?
 
             switch type {
             case .continueWatching:
@@ -148,10 +179,20 @@ extension HomeViewModel {
                     async let resumeResponse = source.libraryService.getResumeItems(userID: source.userID, mediaType: "Video", limit: count)
                     async let nextUpResponse = source.libraryService.getNextUp(userID: source.userID, seriesID: nil, limit: count, rewatching: rewatching)
                     let response = try await resumeResponse
-                    let nextUp = (try? await nextUpResponse)?.items ?? []
+                    // A failed Next Up read must not undo the transfer just made on Home.
+                    // A successful empty response, on the other hand, really clears it.
+                    let nextUp: [JellyfinItem]
+                    do {
+                        nextUp = try await nextUpResponse.items
+                    } catch {
+                        let previous = rows.first { $0.type == .continueWatching }?.nextUpItems ?? []
+                        nextUp = previous.filter { ($0.serverID ?? serverID) == source.serverID }
+                    }
                     var seen = Set(response.items.map(\.id))
+                    let added = nextUp.filter { seen.insert($0.id).inserted }
+                    next = await nextEpisodes(added, source: source, limit: count)
                     items = DroppedSeriesStore.filter(
-                        response.items + nextUp.filter { seen.insert($0.id).inserted },
+                        response.items + added,
                         serverID: source.serverID, scope: homeScope
                     )
                 } else {
@@ -163,6 +204,7 @@ extension HomeViewModel {
                 let rewatching = HomeRowConfig.enableRewatchingNextUp(scope: homeScope)
                 let response = try await source.libraryService.getNextUp(userID: source.userID, seriesID: nil, limit: limit ?? 16, rewatching: rewatching)
                 items = DroppedSeriesStore.filter(response.items, serverID: source.serverID, scope: homeScope)
+                if limit == nil { next = await nextEpisodes(items, source: source, limit: 16) }
 
             case .upcoming:
                 items = try await loadUpcoming(source: source)
@@ -258,14 +300,7 @@ extension HomeViewModel {
                 items = response.items
 
             case .favorites:
-                let query = ItemQuery(
-                    includeItemTypes: [.movie, .series, .boxSet],
-                    sortBy: "SortName",
-                    sortOrder: "Ascending",
-                    limit: limit ?? 30,
-                    isFavorite: true,
-                    fields: JellyfinEndpoint.homeRowFields
-                )
+                let query = MyMediaLibraries.favoritesQuery(limit: limit ?? 30)
                 let response = try await source.libraryService.getItems(userID: source.userID, query: query)
                 items = response.items
 
@@ -296,7 +331,7 @@ extension HomeViewModel {
 
             case .topRatedShows, .recentlyReleasedShows:
                 guard let libraries = await fetchedHomeLibraries(source: source) else { return nil }
-                guard let library = Self.televisionLibrary(in: libraries),
+                guard let library = MyMediaLibraries.televisionLibrary(in: libraries),
                       !libraryLayout.isHidden(library, fallbackServerID: source.serverID) else {
                     items = []
                     break
@@ -394,7 +429,8 @@ extension HomeViewModel {
                 libraryID: config.libraryID,
                 libraryName: config.libraryName,
                 serverID: source.serverID,
-                collectionType: config.collectionType
+                collectionType: config.collectionType,
+                nextEpisodes: next
             )
         }
     }

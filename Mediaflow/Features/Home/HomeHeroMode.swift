@@ -14,6 +14,20 @@ enum HomeHeroMode: String, CaseIterable, Sendable {
 
     static let `default`: HomeHeroMode = .recentlyAdded
 
+    /// Only the touch layout requires a carousel. The settings picker must present
+    /// the same mode as the Home page when a TV profile has turned it off.
+    static let availableModes: [HomeHeroMode] = {
+        #if os(iOS)
+        allCases.filter { $0 != .off }
+        #else
+        allCases
+        #endif
+    }()
+
+    static func storedForHome(scope: String) -> HomeHeroMode {
+        stored(scope: scope, mobile: !availableModes.contains(.off))
+    }
+
     private static func key(scope: String) -> String { "homeHeroMode.\(scope)" }
 
     static func stored(scope: String, mobile: Bool = false) -> HomeHeroMode {

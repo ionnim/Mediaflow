@@ -50,6 +50,8 @@ struct OfflineDetailView: View {
             OfflineDownloadPlayer(download: item, isPresented: $showPlayer, measurement: playMeasurement)
                 .onDisappear { playMeasurement?.cancel() }
         }
+        .modifier(SeriesRatingAfterPlayback(session: dependencies.sessionRegistry.session(forServerID: item.manifest.originServerID),
+                                            isPlaying: showPlayer))
     }
 }
 

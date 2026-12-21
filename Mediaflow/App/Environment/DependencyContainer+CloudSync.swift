@@ -289,6 +289,14 @@ extension DependencyContainer {
 
     // MARK: Settings stores
 
+    func collectAppIconPayload(stamp: Date) -> AppIconSyncPayload? {
+        appIconPreferences.preferredID.map { AppIconSyncPayload(updatedAt: stamp, iconID: $0) }
+    }
+
+    func applyAppIconPayload(_ payload: AppIconSyncPayload) {
+        appIconPreferences.receive(payload.iconID)
+    }
+
     func collectSettingsPayload(_ key: CloudSyncStoreKey, stamp: Date) -> SettingsSyncPayload {
         collectSettingsPayload(key, stamp: stamp, from: SettingsStores(container: self))
     }

@@ -1,6 +1,6 @@
 import Foundation
 
-struct JellyfinAuthResponse: Codable, Sendable {
+struct JellyfinAuthResponse: nonisolated Codable, Sendable {
     let user: JellyfinUser
     let accessToken: String
     let serverID: String

@@ -175,7 +175,9 @@ struct MobileCatalogView: View {
     private var recentRequests: some View {
         let requests = Array(viewModel.myRequests.lazy.filter { $0.media?.tmdbId != nil }
             .prefix(MobileBrowse.posterPreviewLimit))
-        if requests.isEmpty {
+        if dependencies.seerrQueue.hasContent {
+            QueueShelf(viewModel: viewModel, open: { destination = .requests }, select: onSelect)
+        } else if requests.isEmpty {
             MobileHomeEmptyRow(
                 title: "catalog.mobile.requests", subtitle: "catalog.mobile.requests.subtitle",
                 message: viewModel.isLoadingRequests ? nil

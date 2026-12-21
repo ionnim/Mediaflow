@@ -109,7 +109,7 @@ private struct KinopoiskForm: View {
             if let profile, let handoff = KinopoiskHandoff(sourceID: sourceID ?? (profileID.isEmpty ? lastSourceID ?? "" : ""),
                                                           mode: mode, profile: profile), work == nil {
                 Button { phoneCode = handoff } label: { Label("settings.kinopoisk.onPhone", systemImage: "qrcode") }
-                    .buttonStyle(.glass).foregroundStyle(.primary)
+                    .buttonStyle(TVSettingsActionStyle())
                     .focused($focusedControl, equals: .phone)
                     .accessibilityIdentifier("kinopoisk.onPhone")
             }
@@ -567,7 +567,10 @@ private struct KinopoiskQRCode: View {
 
     var body: some View {
         VStack(spacing: 24) {
-            Text(title).font(.title2).multilineTextAlignment(.center)
+            Text(title)
+                .font(.title2)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
             if let code = PlatformImage.qrCode(for: url) {
                 Image(platformImage: code)
                     .interpolation(.none).resizable().scaledToFit()
@@ -575,9 +578,17 @@ private struct KinopoiskQRCode: View {
                     .padding(24).background(.white, in: .rect(cornerRadius: 16))
                     .accessibilityHidden(true)
             }
-            if showsURL { Text(verbatim: url.absoluteString).font(.callout.monospaced()) }
+            if showsURL {
+                Text(verbatim: url.absoluteString)
+                    .font(.callout.monospaced())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            }
             Button("common.done") { dismiss() }.buttonStyle(.glass).foregroundStyle(.primary)
         }
+        .padding(.horizontal, 64)
+        .padding(.vertical, 48)
+        .frame(maxWidth: 1120)
     }
 }
 #endif

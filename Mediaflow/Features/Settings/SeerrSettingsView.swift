@@ -161,15 +161,13 @@ struct SeerrSettingsView: View {
                     connectedProfile.padding(22)
                     myRequestsToggle
                 }
-                HStack(spacing: 18) {
+                VStack(spacing: 12) {
                     Button("multiServer.urls.edit", systemImage: "link.badge.plus") { showEditURLs = true }
                     Button("settings.seerr.logout", systemImage: "rectangle.portrait.and.arrow.right") {
                         Task { await logout() }
                     }
                 }
-                .buttonStyle(.glass)
-                .tint(.primary)
-                .foregroundStyle(.primary)
+                .buttonStyle(TVSettingsActionStyle())
             } else {
                 TVSettingsGroup("settings.seerr.section.server") {
                     if let discoveredServer {
@@ -296,8 +294,7 @@ struct SeerrSettingsView: View {
             }
             // Primary action of the step: prominent so it is not lost against the backdrop.
             #if os(tvOS)
-            .buttonStyle(.glassProminent)
-            .tint(.primary)
+            .buttonStyle(TVSettingsActionStyle())
             #else
             .buttonStyle(SettingsTileButtonStyle(isProminent: true))
             #endif
@@ -406,8 +403,7 @@ struct SeerrSettingsView: View {
             }
             #if os(tvOS)
             .focused($connectionFocus, equals: .signIn)
-            .buttonStyle(.glassProminent)
-            .tint(.primary)
+            .buttonStyle(TVSettingsActionStyle())
             #else
             .buttonStyle(SettingsTileButtonStyle(isProminent: true))
             #endif
@@ -652,8 +648,8 @@ struct SeerrSettingsView: View {
     private var myRequestsToggle: some View {
         Group {
         #if os(iOS)
-            SettingsToggleRow(icon: "bell", title: "catalog.notify.mine.toggle.title",
-                              subtitle: "catalog.notify.mine.toggle.subtitle", value: myRequestsBinding)
+            SettingsToggleRow(icon: "bell", title: "catalog.premiere.notifications",
+                              subtitle: "catalog.premiere.notificationsHint", value: myRequestsBinding)
             if myRequestsDenied {
                 Text("catalog.notify.mine.denied.hint")
                     .font(.footnote)
@@ -661,8 +657,13 @@ struct SeerrSettingsView: View {
                     .mobileSettingsRow()
             }
         #else
+        #if os(tvOS)
+        SettingsToggleRow(icon: "bell", title: "catalog.premiere.notifications",
+                          subtitle: "catalog.premiere.notificationsHint", value: myRequestsBinding)
+        #else
         SettingsToggleRow(icon: "bell", title: "catalog.notify.mine.toggle.title",
                           subtitle: "catalog.notify.mine.toggle.subtitle", value: myRequestsBinding)
+        #endif
         if myRequestsDenied {
             Text("catalog.notify.mine.denied.hint")
                 .font(.caption)

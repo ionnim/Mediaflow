@@ -113,6 +113,8 @@ final class RecordingPlaybackService: JellyfinPlaybackServiceProtocol, @unchecke
     var transcodingURLWhenUnpinned: String?
     /// Item ids whose PlaybackInfo answers only after a short delay, so a test can act in between.
     var delayedItemIDs: Set<String> = []
+    /// Simulate a gateway refusing PlaybackInfo before a play session exists.
+    var playbackInfoHTTPStatus: Int?
     /// Item ids whose PlaybackInfo never answers (until the caller's task is cancelled).
     var hangingItemIDs: Set<String> = []
     /// Item ids whose PlaybackInfo answers late and ignores cancellation, like a request already on
@@ -171,6 +173,9 @@ final class RecordingPlaybackService: JellyfinPlaybackServiceProtocol, @unchecke
             _requestedCaps.append(cap)
             _requestedAudioIndexes.append(audioStreamIndex)
             _requestedMediaSourceIDs.append(mediaSourceID)
+        }
+        if let status = playbackInfoHTTPStatus {
+            throw APIError.httpError(statusCode: status, data: nil)
         }
         if delayedItemIDs.contains(itemID) {
             try await Task.sleep(for: .milliseconds(150))

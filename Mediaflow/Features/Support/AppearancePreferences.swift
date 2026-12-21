@@ -67,6 +67,9 @@ final class AppearancePreferences {
         static let accentChoice = "appearance.accentChoice"
         static let backgroundStyle = "appearance.backgroundStyle"
         static let interfaceAppearance = "appearance.interfaceAppearance"
+        #if os(tvOS)
+        static let televisionAppearance = "appearance.tvOS.interfaceAppearance"
+        #endif
         static let showContentLogos = "appearance.showContentLogos"
         static let continueWatchingImage = "appearance.continueWatchingImage"
         static let uprightArtwork = "appearance.uprightArtwork"
@@ -127,6 +130,22 @@ final class AppearancePreferences {
         }
         set { interfaceAppearanceRawValue = newValue.rawValue }
     }
+
+    // The shared profile payload still carries the phone's setting unchanged. A TV can live
+    // in a dark room even when that viewer uses the light interface on their other devices.
+    #if os(tvOS)
+    var platformAppearance: InterfaceAppearance {
+        didSet {
+            guard oldValue != platformAppearance else { return }
+            store.set(platformAppearance.rawValue, forKey: Keys.televisionAppearance)
+        }
+    }
+    #else
+    var platformAppearance: InterfaceAppearance {
+        get { interfaceAppearance }
+        set { interfaceAppearance = newValue }
+    }
+    #endif
 
     /// Shows the logo on detail screens when enabled and artwork is available. Defaults to on.
     var showContentLogos: Bool {
@@ -334,6 +353,10 @@ final class AppearancePreferences {
         self.backgroundStyle = store.string(forKey: Keys.backgroundStyle)
             .flatMap(BackgroundStyle.fromStoredRawValue) ?? .graphiteGlass
         self.interfaceAppearanceRawValue = store.string(forKey: Keys.interfaceAppearance)
+        #if os(tvOS)
+        self.platformAppearance = store.string(forKey: Keys.televisionAppearance)
+            .flatMap(InterfaceAppearance.init(rawValue:)) ?? .dark
+        #endif
         self.showContentLogos = store.object(forKey: Keys.showContentLogos) as? Bool ?? true
         self.continueWatchingImage = store.string(forKey: Keys.continueWatchingImage)
             .flatMap(ContinueWatchingImage.init(rawValue:)) ?? .still
@@ -390,6 +413,9 @@ final class AppearancePreferences {
         #if os(iOS)
         ResolvedAppearanceTheme(background: .graphiteGlass,
                                 colorScheme: interfaceAppearance.colorScheme ?? colorScheme)
+        #elseif os(tvOS)
+        // Keep legacy profile values intact, but give every TV window the same dark surface.
+        ResolvedAppearanceTheme.default
         #else
         ResolvedAppearanceTheme(background: backgroundStyle, colorScheme: .dark)
         #endif

@@ -67,6 +67,12 @@ nonisolated struct LibraryChannelPlaybackContext: Sendable {
     let channel: LibraryChannel
     let schedule: LibraryChannelSchedule
     let logoURL: URL?
+    var store: LibraryChannelStore?
+
+    @MainActor var currentSchedule: LibraryChannelSchedule {
+        guard schedule.isShared, let store else { return schedule }
+        return store.schedule(for: channel)
+    }
 }
 
 nonisolated struct LibraryChannelOption: Identifiable, Sendable {
@@ -81,6 +87,8 @@ nonisolated struct LibraryChannelProgram: Identifiable, Sendable {
     let start: Date
     let end: Date
     var id: Date { start }
+    static let unavailableID = "etv.unavailable"
+    var isUnavailable: Bool { item.id == Self.unavailableID }
     var title: String {
         guard item.type == .episode else { return item.name }
         return EpisodeMetadataFormatter.label(seriesName: item.seriesName, season: item.parentIndexNumber,
@@ -104,20 +112,32 @@ extension LibraryChannelProgram {
             seriesName: item.seriesName, parentIndexNumber: item.parentIndexNumber,
             indexNumber: item.indexNumber, episodeTitle: isEpisode ? item.name : nil,
             timerId: nil, seriesTimerId: nil, productionYear: item.productionYear,
-            serverID: serverID, libraryItemID: item.id)
+            serverID: serverID, libraryItemID: isUnavailable ? nil : item.id)
     }
 }
 
-/// A guide and a playing channel share this immutable snapshot. The cycle starts at Foundation's
-/// fixed UTC reference date and repeats in both directions. All boundaries are represented to a
-/// millisecond, which also makes reopening a channel exactly at a fractional runtime unambiguous.
+/// The guide and player use the same boundaries. ETV has a finite server timeline.
+/// Local channels use a repeating cycle or the viewer's weekly schedule.
 nonisolated struct LibraryChannelSchedule: Sendable {
     let revision = UUID()
     private let slots: [(video: LibraryChannelVideo, endMilliseconds: Double)]
     private let anchor: Date
     private let weeklySchedule: LibraryChannelWeeklySchedule?
-    var itemCount: Int { slots.count }
-    var cycleItems: [JellyfinItem] { slots.map { $0.video.item } }
+    private let broadcasts: [LibraryChannelProgram]?
+    var isShared: Bool { broadcasts != nil }
+    var itemCount: Int { broadcasts?.count ?? slots.count }
+    var cycleItems: [JellyfinItem] {
+        guard let broadcasts else { return slots.map { $0.video.item } }
+        var seen = Set<String>()
+        return broadcasts.compactMap { !$0.isUnavailable && seen.insert($0.item.id).inserted ? $0.item : nil }
+    }
+
+    init(broadcasts: [LibraryChannelProgram]) {
+        self.broadcasts = broadcasts
+        slots = []
+        anchor = .distantPast
+        weeklySchedule = nil
+    }
 
     init(videos: [LibraryChannelVideo], channel: LibraryChannel, anchor: Date = Date(timeIntervalSinceReferenceDate: 0)) {
         let sorted: [LibraryChannelVideo]
@@ -141,6 +161,7 @@ nonisolated struct LibraryChannelSchedule: Sendable {
     }
 
     init(orderedVideos: [LibraryChannelVideo], anchor: Date?, week: LibraryChannelWeek? = nil) {
+        broadcasts = nil
         self.anchor = anchor ?? Date(timeIntervalSinceReferenceDate: 0)
         weeklySchedule = week.map { LibraryChannelWeeklySchedule(week: $0, videos: orderedVideos) }
         var end = 0.0
@@ -166,6 +187,15 @@ nonisolated struct LibraryChannelSchedule: Sendable {
     }
 
     func programs(at date: Date, count: Int, before endDate: Date = .distantFuture) -> [LibraryChannelProgram] {
+        if let broadcasts {
+            guard count > 0 else { return [] }
+            var low = 0, high = broadcasts.count
+            while low < high {
+                let mid = low + (high - low) / 2
+                if broadcasts[mid].end <= date { low = mid + 1 } else { high = mid }
+            }
+            return Array(broadcasts[low...].prefix(count).prefix { $0.start < endDate })
+        }
         if let weeklySchedule { return weeklySchedule.programs(at: date, count: count, before: endDate) }
         guard count > 0, let cycle = slots.last?.endMilliseconds else { return [] }
         var cycleStart = floor(date.timeIntervalSince(anchor) * 1000 / cycle) * cycle
@@ -197,6 +227,17 @@ nonisolated struct LibraryChannelSchedule: Sendable {
         }
         return programs
     }
+}
+
+/// Store the actual server timeline separately from the viewer's repeating local channels.
+/// Redacted slots retain only their time. Never archive playback sources or profile data.
+nonisolated struct ETVScheduleSnapshot: Codable, Sendable {
+    let fetchedAt: Date
+    let clockOffset: TimeInterval
+    let guide: ETVGuide
+    // A cold start may be interrupted after the current programs have been saved.
+    let pendingTitleIDs: Set<String>
+    let items: [String: LibraryChannelScheduleSnapshot.CachedItem]
 }
 
 /// Store one cycle per channel so the two-day guide can still move with the clock on reopening.

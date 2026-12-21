@@ -82,6 +82,7 @@ private struct AdminArchiveView: View {
                 if checking || service.writing { ProgressView() }
                 Button(adminText("Verify archive manifest")) {
                     checking = true
+                    checked = false
                     failure = nil
                     Task {
                         defer { checking = false }
@@ -202,6 +203,34 @@ struct AdminLogsView: View {
     }
 }
 
+#if os(tvOS)
+/// Keep only a page of text and byte offsets. Finish a page at a line break
+/// when possible, so a field and its value reach the redactor together.
+nonisolated struct AdminLogPage: Sendable {
+    let text: String
+    let next: UInt64?
+
+    @concurrent static func read(_ file: URL, from offset: UInt64) async throws -> Self {
+        let reader = try FileHandle(forReadingFrom: file)
+        defer { try? reader.close() }
+        try reader.seek(toOffset: offset)
+        let limit = 192 * 1024
+        let bytes = try reader.read(upToCount: limit + 1) ?? Data()
+        var count = min(limit, bytes.count)
+        if bytes.count > limit {
+            if let newline = bytes.prefix(limit).lastIndex(of: 10) {
+                count = newline + 1
+            } else {
+                while count > 0 && bytes[count] & 0xC0 == 0x80 { count -= 1 }
+                if count == 0 { count = limit }
+            }
+        }
+        let text = LogRedaction.redact(String(decoding: bytes.prefix(count), as: UTF8.self))
+        return Self(text: text, next: count < bytes.count ? offset + UInt64(count) : nil)
+    }
+}
+#endif
+
 private struct AdminLogView: View {
     let service: JellyfinAdministration
     let name: String
@@ -211,6 +240,10 @@ private struct AdminLogView: View {
     @State private var preparing = false
     @State private var failure: AdminFailure?
     @State private var download: Task<Void, Never>?
+    #if os(tvOS)
+    @State private var offsets: [UInt64] = [0]
+    @State private var next: UInt64?
+    #endif
 
     var body: some View {
         AdminForm(service: service, title: name) {
@@ -220,8 +253,31 @@ private struct AdminLogView: View {
                 #if !os(tvOS)
                 Text(adminText("The original log may contain personal data and credentials. Review it before sharing."))
                     .font(.footnote).foregroundStyle(.secondary)
+                #endif
                 if let export {
+                    #if os(tvOS)
+                    Text(adminText("Page") + " " + String(offsets.count))
+                    if offsets.count > 1 {
+                        Button(adminText("Previous page")) { offsets.removeLast() }
+                    }
+                    if let next {
+                        Button(adminText("Next page")) { self.next = nil; offsets.append(next) }
+                    }
+                    Text(adminText("The downloaded file is removed when you leave this log."))
+                        .font(.footnote).foregroundStyle(.secondary)
+                        .task(id: offsets.count) {
+                            do {
+                                let page = try await AdminLogPage.read(export, from: offsets.last ?? 0)
+                                guard !Task.isCancelled, service.active, export == self.export else { return }
+                                truncated = false
+                                next = page.next
+                                preview = page.text
+                                failure = nil
+                            } catch { if !Task.isCancelled { failure = .connection } }
+                        }
+                    #else
                     ShareLink(item: export) { Label(adminText("Export original"), systemImage: "square.and.arrow.up") }
+                    #endif
                 } else if preparing {
                     ProgressView()
                 } else {
@@ -237,9 +293,6 @@ private struct AdminLogView: View {
                         }
                     }
                 }
-                #else
-                Text(adminText("Export the full log on iPhone, iPad or Mac."))
-                #endif
             }
             if let preview {
                 #if os(tvOS)
@@ -255,7 +308,10 @@ private struct AdminLogView: View {
         .task {
             do {
                 let (text, limited) = try await service.preview(log: name)
-                guard service.active else { return }
+                guard service.active, !Task.isCancelled else { return }
+                #if os(tvOS)
+                guard export == nil else { return }
+                #endif
                 preview = LogRedaction.redact(text)
                 truncated = limited
             } catch { failure = error as? AdminFailure ?? .connection }
@@ -267,6 +323,10 @@ private struct AdminLogView: View {
     private func clear() {
         download?.cancel()
         if let export { service.removeExport(export) }
+        #if os(tvOS)
+        next = nil
+        offsets = [0]
+        #endif
         export = nil
         preview = nil
     }

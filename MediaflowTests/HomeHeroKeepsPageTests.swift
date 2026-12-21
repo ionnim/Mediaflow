@@ -8,6 +8,56 @@ import AVFoundation
 /// button (measured on the Apple TV, 2026-11-14).
 @Suite(.serialized)
 struct HomeHeroKeepsPageTests {
+    @Test @MainActor func launchWaitsForVisibleArtworkFromTheCurrentFeed() {
+        let home = HomeLaunchPreparation()
+        let profile = ProfileKey(serverID: "one", userID: "viewer")
+        #expect(!home.needsTime(for: profile))
+        home.feed = .init(profile: profile, rowsFinished: false, heroIDs: nil)
+        #expect(home.needsTime(for: profile))
+        #expect(!home.needsTime(for: ProfileKey(serverID: "two", userID: "viewer")))
+        home.feed = .init(profile: profile, rowsFinished: true, heroIDs: nil)
+        #expect(home.needsTime(for: profile))
+        home.feed = .init(profile: profile, rowsFinished: true, heroIDs: ["today"])
+        home.preparedHeroIDs = ["yesterday"]
+        #expect(home.needsTime(for: profile))
+        home.warmingPosters = true
+        home.preparedHeroIDs = ["today"]
+        #expect(home.needsTime(for: profile))
+        home.warmingPosters = false
+        #expect(!home.needsTime(for: profile))
+    }
+
+    @Test @MainActor func launchSkipsAnEmptyOrDisabledCarouselAndFailedFeed() {
+        let home = HomeLaunchPreparation()
+        let profile = ProfileKey(serverID: "one", userID: "viewer")
+        home.feed = .init(profile: profile, rowsFinished: true, heroIDs: [])
+        #expect(!home.needsTime(for: profile))
+        home.feed = nil
+        home.warmingPosters = true
+        #expect(!home.needsTime(for: profile))
+    }
+
+    #if os(tvOS)
+    @Test @MainActor func detailRevealStartsAtTheExactPreviewCrop() throws {
+        let screen = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        for width in [1280.0, 1920.0, 2560.0, 3840.0] {
+            let size = CGSize(width: width, height: 1080)
+            let crop = HomeHeroTrailerVideoView.autoplayFrame(in: screen, videoSize: size, topInset: 0)
+            let transform = try #require(TVHeroTrailerHandoff.previewTransform(in: screen, picture: size, crop: crop))
+            let fill = max(screen.width / size.width, screen.height / size.height)
+            // CALayer applies the transform around the center of the unzoomed picture.
+            let full = CGRect(x: -size.width * fill / 2, y: -size.height * fill / 2,
+                              width: size.width * fill, height: size.height * fill)
+            let initial = full.applying(transform).offsetBy(dx: screen.midX, dy: screen.midY)
+            #expect(abs(initial.minX - crop.minX) < 0.01)
+            #expect(abs(initial.minY - crop.minY) < 0.01)
+            #expect(abs(initial.width - crop.width) < 0.01)
+            #expect(abs(initial.height - crop.height) < 0.01)
+        }
+        #expect(TVHeroTrailerHandoff.previewTransform(in: screen, picture: .zero, crop: .zero) == nil)
+    }
+    #endif
+
     #if os(iOS)
     /// Simulate a cold launch before the full player has configured the shared session.
     /// A player can be unmuted and connected but still inaudible with the Ring/Silent switch on.

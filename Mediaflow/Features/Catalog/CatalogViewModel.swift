@@ -165,14 +165,9 @@ final class CatalogViewModel {
         guard !isLoadingDiscover else { return }
         isLoadingDiscover = true
         errorMessage = nil
-        defer { isLoadingDiscover = false }
-
-        var sections: [CatalogBrowseSection] = [
+        let sections: [CatalogBrowseSection] = [
             .trending, .hiddenGems, .audienceFavoritesTV
         ]
-        #if os(tvOS)
-        sections += [.popularMovies, .popularTV]
-        #endif
         if let cacheIdentity {
             for section in Self.upcomingSections where mobileSections[section] == nil {
                 let key = CatalogFilter.browse(section).cacheKey
@@ -208,13 +203,15 @@ final class CatalogViewModel {
             }
         }
         _ = await (genres, upcoming)
+        // A slow provider feed should not block Retry on the main shelves.
+        // Provider requests already have their own in-flight guard.
+        isLoadingDiscover = false
         guard !Task.isCancelled else { return }
         finishedFirstDiscover = true
-        #if os(tvOS)
-        await loadProviderBackdrops()
-        #else
+        // The mobile and TV network directories list broadcasters, independent
+        // of a device's regional streaming rights. Keep their thumbnails in
+        // the same cache as the directory's TV results.
         await loadProviderBackdrops(usesTVNetworks: true)
-        #endif
     }
     #endif
 

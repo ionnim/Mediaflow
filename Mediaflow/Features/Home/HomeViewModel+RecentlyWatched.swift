@@ -14,10 +14,11 @@ extension HomeViewModel {
         )
     }
 
-    func loadRecommendedMovies(limit: Int = HomeViewModel.recommendationLimit) async -> [JellyfinItem]? {
+    func loadRecommendedMovies(limit: Int = HomeViewModel.recommendationLimit,
+                               fields: String = JellyfinEndpoint.homeRowFields) async -> [JellyfinItem]? {
         let outcomes = await SourceFanOut.collect(sources, deadline: secondaryDeadline) { source in
             try await source.libraryService.getMovieRecommendations(
-                userID: source.userID, parentID: nil, limit: limit, fields: JellyfinEndpoint.homeRowFields
+                userID: source.userID, parentID: nil, limit: limit, fields: fields
             ).map { group in group.map { $0.stamped(serverID: source.serverID) } }
         }
         let groups = outcomes.compactMap { outcome -> [[JellyfinItem]]? in
@@ -38,7 +39,7 @@ extension HomeViewModel {
 
     func loadRecentlyWatched(limit: Int = HomeViewModel.historyLimit, live: Bool = false) async -> [JellyfinItem]? {
         let outcomes = await SourceFanOut.collect(sources, deadline: secondaryDeadline, limitActive: live) { source in
-            try await Self.completedTitles(source: source, limit: limit)
+            try await self.completedTitles(source: source, limit: limit, requireComplete: live)
         }
         // A series' sort date comes from its episodes. Keep the existing timeline
         // intact if a live read could only reconstruct part of it.
@@ -65,32 +66,36 @@ extension HomeViewModel {
         let playedAt: String?
     }
 
-    private static func completedTitles(source: HomeSource, limit: Int) async throws -> [CompletedTitle] {
+    private func completedTitles(source: HomeSource, limit: Int, requireComplete: Bool) async throws -> [CompletedTitle] {
         let library = source.libraryService
         let userID = source.userID
-        let movieQuery = historyQuery(type: .movie, limit: limit, fields: JellyfinEndpoint.homeRowFields)
-        let episodeQuery = historyQuery(type: .episode, limit: max(80, limit * 2), fields: "")
+        let movieQuery = Self.historyQuery(type: .movie, limit: limit, fields: JellyfinEndpoint.homeRowFields)
         async let movies = library.getItems(userID: userID, query: movieQuery)
-        async let episodes = library.getItems(userID: userID, query: episodeQuery)
+        async let episodes = lastEpisodeDates(source: source, limit: limit)
         let films = try await movies.items
-        let watchedEpisodes = (try? await episodes.items) ?? []
+        let lastEpisodeBySeries: [String: String]
+        do {
+            lastEpisodeBySeries = try await episodes
+        } catch where !requireComplete {
+            lastEpisodeBySeries = [:]
+        }
         var titles = films.filter { $0.userData?.played == true && ($0.userData?.playCount != 0 || $0.userData?.lastPlayedDate != nil) }.map {
             CompletedTitle(item: $0.stamped(serverID: source.serverID), playedAt: $0.userData?.lastPlayedDate)
         }
 
         // The show itself does not consistently carry the last episode's play date.
-        let lastEpisodeBySeries = Dictionary(watchedEpisodes.compactMap { episode -> (String, String)? in
-            guard episode.userData?.played == true, let id = episode.seriesId,
-                  let date = episode.userData?.lastPlayedDate else { return nil }
-            return (id, date)
-        }, uniquingKeysWith: max)
         guard !lastEpisodeBySeries.isEmpty else { return titles }
 
         let seriesQuery = ItemQuery(
             ids: Array(lastEpisodeBySeries.keys), includeItemTypes: [.series], fields: JellyfinEndpoint.homeRowFields,
             bypassesResponseCache: true
         )
-        let shows = (try? await library.getItems(userID: userID, query: seriesQuery).items) ?? []
+        let shows: [JellyfinItem]
+        do {
+            shows = try await library.getItems(userID: userID, query: seriesQuery).items
+        } catch where !requireComplete {
+            return titles
+        }
         titles += shows.filter { $0.userData?.played == true }.map {
             CompletedTitle(item: $0.stamped(serverID: source.serverID), playedAt: lastEpisodeBySeries[$0.id])
         }

@@ -35,7 +35,7 @@ final class SeerrClient {
         self.decoder = decoder
     }
 
-    func request<T: Decodable>(
+    func request<T: Decodable & Sendable>(
         endpoint: APIEndpoint,
         responseType: T.Type,
         sessionIsCurrent: (@MainActor () -> Bool)? = nil
@@ -46,8 +46,8 @@ final class SeerrClient {
         return result
     }
 
-    func request(endpoint: APIEndpoint) async throws {
-        _ = try await send(endpoint)
+    func request(endpoint: APIEndpoint, sessionIsCurrent: (@MainActor () -> Bool)? = nil) async throws {
+        _ = try await send(endpoint, sessionIsCurrent: sessionIsCurrent)
     }
 
     /// Raw variant for endpoints whose 2xx responses aren't always the expected payload (POST /request answers 202 + error JSON when nothing is requestable); caller checks the status before decoding via `decode(_:from:)`.
@@ -56,7 +56,7 @@ final class SeerrClient {
     }
 
     /// Off the main actor (audit NET-204): a Catalog detail response is 60 to 150 KB.
-    func decode<T: Decodable>(_ type: T.Type, from data: Data) async throws -> T {
+    func decode<T: Decodable & Sendable>(_ type: T.Type, from data: Data) async throws -> T {
         do {
             return try await HTTPClient.decodeValue(from: data, using: decoder)
         } catch {
@@ -64,7 +64,7 @@ final class SeerrClient {
         }
     }
 
-    func requestWithResponse<T: Decodable>(
+    func requestWithResponse<T: Decodable & Sendable>(
         endpoint: APIEndpoint,
         responseType: T.Type
     ) async throws -> (T, HTTPURLResponse) {

@@ -15,6 +15,7 @@ struct AdminTasksView: View {
                         } label: {
                             AdminTaskStatus(task: task)
                         }
+                        .accessibilityIdentifier("admin.task." + task["Key"].string)
                     }
                 }
             }
@@ -163,10 +164,10 @@ private struct AdminTriggerEditor: View {
             Section {
                 AdminStatus(model: model)
                 Button(adminText("Save")) { save(remove: false) }.disabled(model.blocked)
-                if index != nil {
+                if let index {
                     Button(adminText("Delete trigger"), role: .destructive) {
                         model.confirm(adminText("Delete trigger"), object: task.name,
-                                      effect: Self.summary(task["Triggers"].rows[index!])) { save(remove: true) }
+                                      effect: Self.summary(task["Triggers"].rows[index])) { save(remove: true) }
                     }.disabled(model.blocked)
                 }
             }

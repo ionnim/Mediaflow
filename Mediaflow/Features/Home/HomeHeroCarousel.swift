@@ -98,6 +98,7 @@ struct HomeHeroCarousel: View {
     #if os(tvOS)
     private enum HeroFocus: Hashable { case play, info, next, sound }
     @Environment(\.focusShellTab) private var focusShellTab
+    @Environment(\.shellPageFocusRequest) private var shellPageFocusRequest
     @FocusState private var focus: HeroFocus?
     @State private var claimedOpeningFocus = false
     /// The info button opened the cover on screen. It stays reachable until focus is back in the
@@ -239,6 +240,7 @@ struct HomeHeroCarousel: View {
     /// Decoded art held for the pages around the one on screen (see `trimHeld`). Held here, not only
     /// in `ImageCache`: that cache may drop an image under memory pressure, and a page read from it on
     /// every redraw then fell back to its placeholder until the banner was rebuilt by scrolling away.
+    @Environment(\.homeLaunchPreparation) private var homeLaunch
     @State private var held: [String: PlatformImage] = [:]
     @State private var palettes: [String: ArtworkPalette] = [:]
     /// One drawn page. Every change adds a new one with an identity of its own, even when it shows a
@@ -317,6 +319,11 @@ struct HomeHeroCarousel: View {
             #endif
         }
         #if os(tvOS)
+        .onChange(of: shellPageFocusRequest) { _, _ in
+            guard !items.isEmpty, !isCovered, pageIsShown else { return }
+            claimedOpeningFocus = true
+            focus = .play
+        }
         // A cached shelf can receive focus while the banner is still loading. Once real controls
         // are available, place the opening focus on Play if the viewer is still on the opening shelf.
         .onChange(of: items.isEmpty, initial: true) { _, isEmpty in
@@ -484,7 +491,11 @@ struct HomeHeroCarousel: View {
                 .task(id: "\(Self.pageMemoryKey(items))|\(isPortrait)|\(uprightArtwork)") {
                     held = [:]
                     palettes = [:]
+                    let launch = homeLaunch
+                    launch?.preparedHeroIDs = []
                     await prepare(current)
+                    guard !Task.isCancelled else { return }
+                    launch?.preparedHeroIDs = items.map(\.originKey)
                     let rest = Array(items.dropFirst(index + 1) + items.prefix(index))
                     if let next = rest.first { await prepare(next) }
                     // The others only into the cache and for their colour; they are held once they
@@ -583,15 +594,17 @@ struct HomeHeroCarousel: View {
     @ViewBuilder
     private var televisionTrailerArtwork: some View {
         if let trailer = currentTelevisionTrailer {
-            TVHeroTrailerSurface(handoff: trailer.handoff, placement: .carousel)
-                .opacity(showsTelevisionTrailer ? 1 : 0)
-                .animation(.easeInOut(duration: 0.5), value: showsTelevisionTrailer)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
+            TVPosterTrailerReveal(handoff: trailer.handoff, ready: showsTelevisionTrailer)
+                .id(ObjectIdentifier(trailer.handoff))
         }
     }
 
     private func prepareTelevisionTrailer(_ item: JellyfinItem, request: TelevisionTrailerRequest) async {
+        // A stopped detail player cannot be reattached. A lone title has no following page
+        // that would ordinarily replace the finished preview when Home becomes visible again.
+        if items.count == 1, televisionTrailer?.handoff.hasEnded == true {
+            stopTelevisionTrailer()
+        }
         guard televisionTrailer?.request != request, televisionTrailer?.handoff.isHandingOff != true else { return }
         let start = ContinuousClock.now.advanced(by: HomeHeroTrailerStream.posterDelay)
         guard let stream = await HomeHeroTrailerStream.resolve(for: item, dependencies: dependencies) else { return }
@@ -711,8 +724,8 @@ struct HomeHeroCarousel: View {
     /// Holds a page's art and its colour, so both appear in one step.
     private func prepare(_ item: JellyfinItem) async {
         let key = item.originKey
-        guard held[key] == nil, let image = await loadArt(for: item) else { return }
-        withAnimation(.easeIn(duration: 0.3)) {
+        guard held[key] == nil, let image = await loadArt(for: item), !Task.isCancelled else { return }
+        withAnimation(homeLaunch == nil ? .easeIn(duration: 0.3) : nil) {
             held[key] = image
         }
     }
@@ -834,13 +847,6 @@ struct HomeHeroCarousel: View {
             if autoplay == .trailers, let trailer = currentTrailer, !trailer.finished {
                 soundButton(trailer.audio)
             }
-            #elseif os(tvOS)
-            if showsTelevisionTrailer, let trailer = currentTelevisionTrailer {
-                soundButton(trailer.handoff.audio)
-                    .focused($focus, equals: .sound)
-                    .focusSuppressed(focus == nil)
-                    .onFocusMoveUp(focusShellTab)
-            }
             #endif
             if let facts = facts(for: item) {
                 Text(verbatim: facts)
@@ -852,27 +858,19 @@ struct HomeHeroCarousel: View {
         }
     }
 
-    #if os(iOS) || os(tvOS)
+    #if os(iOS)
     private func soundButton(_ audio: HeroTrailerAudio) -> some View {
         Button {
             audio.setMuted(!audio.isMuted)
         } label: {
             Image(systemName: audio.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
                 .contentTransition(.symbolEffect(.replace))
-                #if os(iOS)
                 .frame(width: 24)
                 .padding(.vertical, 12).padding(.horizontal, 10)
                 .contentShape(Rectangle())
-                #else
-                .frame(width: 48)
-                #endif
         }
         .buttonStyle(.plain)
-        #if os(iOS)
         .padding(.vertical, -12).padding(.horizontal, -10)
-        #else
-        .scaleEffect(focus == .sound ? 1.2 : 1)
-        #endif
         .accessibilityLabel(audio.isMuted ? Text("home.hero.unmute") : Text("home.hero.mute"))
         .accessibilityIdentifier("home.hero.sound")
     }
@@ -1036,11 +1034,20 @@ struct HomeHeroCarousel: View {
                     .focused($focus, equals: .next)
                     .focusSuppressed(focus == nil)
             }
+            // Keep the action row stable when a trailer starts. Sound is last, so it
+            // can never take the upward move from Play or Info to the Home tab.
+            if showsTelevisionTrailer, let trailer = currentTelevisionTrailer {
+                let audio = trailer.handoff.audio
+                TVHeroActionButton(symbol: audio.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                                   title: audio.isMuted ? "home.hero.unmute" : "home.hero.mute") {
+                    audio.setMuted(!audio.isMuted)
+                }
+                .accessibilityIdentifier("home.hero.sound")
+                .focused($focus, equals: .sound)
+                .focusSuppressed(focus == nil)
+            }
         }
-        .onFocusMoveUp {
-            if showsTelevisionTrailer { focus = .sound }
-            else { focusShellTab?() }
-        }
+        .onFocusMoveUp(focusShellTab)
     }
     #endif
 
@@ -1363,7 +1370,7 @@ struct TVHeroActionButton: View {
         Button(action: action) {
             TitleDetailCircle(symbol: symbol, symbolColor: symbolColor, televisionDiameter: 62)
         }
-        .buttonStyle(BareButtonStyle())
+        .tvIconButtonStyle()
         .accessibilityLabel(Text(title))
     }
 }
@@ -1479,6 +1486,7 @@ struct HomeHeroTrailerStream {
     // during Direct Play. The autoplay framing keeps that portion below the preview bounds.
     static let autoplayBottomInset: CGFloat = 0.26
 
+    let trailerID: String
     let url: URL
     let isCurrent: () -> Bool
     var finish: (() -> Void)?
@@ -1492,7 +1500,8 @@ struct HomeHeroTrailerStream {
         return item
     }
 
-    static func resolve(for item: JellyfinItem, dependencies: DependencyContainer) async -> Self? {
+    static func resolve(for item: JellyfinItem, dependencies: DependencyContainer,
+                        excluding: Set<String> = []) async -> Self? {
         let registry = dependencies.sessionRegistry
         guard let activeProfile = dependencies.activeProfileRef(),
               let session = registry.resolve(serverID: item.serverID), !session.userID.isEmpty,
@@ -1503,8 +1512,31 @@ struct HomeHeroTrailerStream {
                 && session.client.accessToken == token && registry.resolve(serverID: item.serverID) === session
         }
         guard let trailers = try? await session.itemService.getLocalTrailers(userID: userID, itemID: item.id),
-              !Task.isCancelled, isCurrent(), let trailer = trailers.first(where: { !$0.isVirtual }) else { return nil }
+              !Task.isCancelled, isCurrent() else { return nil }
+        // A trailer entry may exist without a compatible source. Ask for the next
+        // one only after the previous negotiation failed, never in parallel.
+        for trailer in candidates(trailers, excluding: excluding) {
+            guard !Task.isCancelled, isCurrent() else { return nil }
+            if let stream = await negotiate(trailer, session: session, dependencies: dependencies,
+                                            userID: userID, isCurrent: isCurrent) {
+                return stream
+            }
+        }
+        return nil
+    }
 
+    static func candidates(_ trailers: [JellyfinItem], excluding: Set<String>) -> [JellyfinItem] {
+        var seen = excluding
+        let available = trailers.filter { !$0.isVirtual && seen.insert($0.id).inserted }
+        #if os(tvOS)
+        return Array(available.prefix(3))
+        #else
+        return Array(available.prefix(1))
+        #endif
+    }
+
+    private static func negotiate(_ trailer: JellyfinItem, session: ServerSession, dependencies: DependencyContainer,
+                                  userID: String, isCurrent: @escaping () -> Bool) async -> Self? {
         let service = session.playbackService
         let reporter = dependencies.sessionBoundReportService(for: service)
         // Jellyfin honors SubtitleStreamIndex = -1 for a named media source. Local trailer
@@ -1525,22 +1557,25 @@ struct HomeHeroTrailerStream {
         if source.supportsDirectPlay == true,
            let url = service.buildStreamURL(itemID: trailer.id, mediaSourceID: source.id,
                                           container: source.container, isStatic: true) {
-            return Self(url: url, isCurrent: isCurrent)
+            return Self(trailerID: trailer.id, url: url, isCurrent: isCurrent)
         }
         guard let path = source.transcodingUrl, let url = service.buildTranscodeURL(relativePath: path),
-              url.pathExtension.lowercased() == "m3u8", !includesSubtitles(url) else {
+              allowsPreviewPlaylist(url) else {
             finish?()
             return nil
         }
-        return Self(url: url, isCurrent: isCurrent, finish: finish)
+        return Self(trailerID: trailer.id, url: url, isCurrent: isCurrent, finish: finish)
     }
 
-    private static func includesSubtitles(_ url: URL) -> Bool {
-        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
-        if let index = query.first(where: { $0.name.lowercased() == "subtitlestreamindex" })?.value.flatMap(Int.init) {
-            return index >= 0
+    static func allowsPreviewPlaylist(_ url: URL) -> Bool {
+        // Jellyfin 12.4 also writes SubtitleMethod=Encode on HLS playlists for
+        // trailers with zero text tracks. Only an index selects a subtitle.
+        guard url.pathExtension.lowercased() == "m3u8",
+              let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return false }
+        return (parts.queryItems ?? []).allSatisfy { field in
+            field.name.caseInsensitiveCompare("SubtitleStreamIndex") != .orderedSame ||
+                field.value.flatMap(Int.init) == -1
         }
-        return query.contains { $0.name.lowercased() == "subtitlemethod" && $0.value?.lowercased() == "encode" }
     }
 
     /// Native preview capabilities. The full player negotiates independently with the engine profile.

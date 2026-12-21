@@ -73,8 +73,7 @@ struct DualURLEditSheet: View {
                 ProgressView()
             } else {
                 Button("common.save") { Task { await validateAndSave() } }
-                    .buttonStyle(.glassProminent)
-                    .tint(.primary)
+                    .buttonStyle(TVSettingsActionStyle())
                     .accessibilityIdentifier("tv.settings.urls.save")
             }
         }

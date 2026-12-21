@@ -157,9 +157,16 @@ private struct StatisticsSessionView: View {
                 Spacer()
                 Button { Task { await model.loadSelection() } } label: {
                     Label("common.refresh", systemImage: "arrow.clockwise").labelStyle(.iconOnly)
+                        #if os(tvOS)
+                        .tvIconButtonFace(diameter: 58)
+                        #endif
                 }
+                #if os(tvOS)
+                .tvIconButtonStyle()
+                #else
                 .foregroundStyle(.primary)
                 .buttonStyle(.glass)
+                #endif
                 .disabled(model.isLoading)
                 .accessibilityIdentifier("statistics.refresh")
             }

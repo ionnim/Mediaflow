@@ -295,7 +295,14 @@ struct AdminPage<Content: View>: View {
                 HStack {
                     Text(model.service.serverLabel).foregroundStyle(.secondary)
                     Spacer()
-                    Button { Task { await model.reload() } } label: {
+                    Button {
+                        if model.dirty {
+                            model.confirm(adminText("Reload"), object: title,
+                                          effect: adminText("Unsaved changes on this page will be discarded.")) {
+                                Task { await model.reload() }
+                            }
+                        } else { Task { await model.reload() } }
+                    } label: {
                         Label(adminText("Reload"), systemImage: "arrow.clockwise")
                     }.disabled(model.busy)
                 }

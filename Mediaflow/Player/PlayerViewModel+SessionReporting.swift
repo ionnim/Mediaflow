@@ -63,24 +63,43 @@ extension PlayerViewModel {
         }
     }
 
-    /// Position in Jellyfin ticks from playbackTime (survives player.stop(),
-    /// unlike player.currentTime). Falls back to resumePositionTicks only when
-    /// playbackTime == 0; NOT max(ticks, resumePositionTicks), which clamped a
-    /// rewind past the resume point back up so Jellyfin never recorded it.
-    var currentPositionTicks: Int64 {
-        let ticks = Int64(playbackTime * 10_000_000)
-        return ticks > 0 ? ticks : resumePositionTicks
+    /// Re-read before deciding whether to show pre-rolls. A Retry or a track switch already
+    /// has a more precise in-session target. A deliberate restart always wins over a saved stop.
+    func refreshStreamingPosition() async {
+        guard let (store, profile) = streamingProgress, !isLiveSession, !isLocalSession, libraryChannel == nil,
+              !startFromBeginning, resumeOverrideSeconds == nil, !hasStartedPlaying else { return }
+        let generation = sessionGeneration
+        let id = item.id
+        guard let fresh = await store.latest(for: item, profile: profile), generation == sessionGeneration,
+              item.id == id, !isTearingDown, !startFromBeginning, resumeOverrideSeconds == nil else { return }
+        item.userData = fresh
     }
 
-    /// The playhead sits where the episode is over as far as the viewer is concerned: at or past the
-    /// outro marker, or inside the no-marker end window. Live has no end to reach.
+    typealias SavedPosition = (store: StreamingProgressStore, entry: StreamingProgressStore.Entry)
+
+    @discardableResult
+    func saveStreamingPosition(ticks: Int64, sendingReport: Bool) -> SavedPosition? {
+        guard let (store, profile) = streamingProgress, !isLiveSession, !isLocalSession,
+              libraryChannel == nil, !isPlayingPreroll, !stopReportVetoed else { return nil }
+        let date = lastStreamingPosition.flatMap { $0.key.itemID == item.id && $0.reportedTicks == ticks ? $0.date : nil }
+        let entry = store.save(item: item, profile: profile, ticks: ticks, sendingReport: sendingReport, now: date ?? Date())
+        lastStreamingPosition = entry
+        return (store, entry)
+    }
+
+    /// The clock briefly reads zero while rebuilding the pipeline. Retain the last real sample,
+    /// even across a rewind. Only an explicit restart or an item switch clears that sample.
+    var currentPositionTicks: Int64 {
+        if !isAwaitingBackgroundReload, playbackTime.isFinite, playbackTime > 0 {
+            return Int64(playbackTime * 10_000_000)
+        }
+        return lastPlaybackTicks ?? resumePositionTicks
+    }
+
     var hasReachedEndOfContent: Bool {
-        guard !isLiveSession, hasStartedPlaying else { return false }
-        return NextEpisodePolicy.isInsideTriggerWindow(
-            outroStartSeconds: outroSegment?.startSeconds,
-            sourceTime: player.sourceTime,
-            remainingSeconds: effectiveDuration > 0 ? effectiveDuration - playbackTime : .infinity
-        )
+        guard !isLiveSession, !isPlayingPreroll, hasStartedPlaying else { return false }
+        return player.state == .ended || PlaybackCompletionReport.isFinished(
+            item: item, ticks: currentPositionTicks, outroStart: outroSegment?.startSeconds, sourceTime: player.sourceTime)
     }
 
     /// What a stop report should carry, given where the playhead is. See `PlaybackCompletionReport`:
@@ -141,11 +160,14 @@ extension PlayerViewModel {
         if hapticSceneRun != nil { return }
         #endif
         // The item is the movie while a pre-roll plays, and nothing about the movie happened yet.
-        guard !isPlayingPreroll else { return }
+        guard !isPlayingPreroll, !isTearingDown, !Task.isCancelled, !stopReportVetoed else { return }
         let isLibraryChannel = libraryChannel != nil
-        if isLibraryChannel, !hasReportedStart || isTearingDown || Task.isCancelled { return }
+        if isLibraryChannel, !hasReportedStart { return }
         guard whileHeld || !progressReportsHeldForSuspension || isPlaying else { return }
-        let ticks = currentPositionTicks
+        if !isLibraryChannel, !isLiveSession, !allowsZero {
+            guard !isAwaitingBackgroundReload, playbackTime.isFinite, playbackTime > 0 else { return }
+        }
+        let ticks = allowsZero ? 0 : currentPositionTicks
         guard isLibraryChannel || ticks > 0 || allowsZero else { return }
         if !isLibraryChannel {
             recordLocalProgress(positionTicks: ticks, played: false, allowsZero: allowsZero)
@@ -162,11 +184,14 @@ extension PlayerViewModel {
             subtitleStreamIndex: nil,
             sessionItem: isLibraryChannel ? PlaybackSessionItem(item) : nil
         )
-        let service = playbackService
+        let saved = saveStreamingPosition(ticks: ticks, sendingReport: true)
+        let service = DependencyContainer.shared.sessionBoundReportService(for: playbackService)
         let send: @Sendable () async -> Void = {
             do {
                 try await service.reportPlaybackProgress(report)
+                if let saved { await saved.store.complete(saved.entry, success: true) }
             } catch {
+                if let saved { await saved.store.complete(saved.entry, success: false) }
                 #if DEBUG
                 print("[SessionReport] Progress FAILED: \(type(of: error))")
                 #endif
@@ -180,27 +205,21 @@ extension PlayerViewModel {
     /// (audit PCORE-R201), so the notification shape and the shelf refresh cannot drift again.
     @MainActor static func deliverStop(
         _ report: PlaybackStopReport, seriesID: String?, serverID: String?,
-        service: JellyfinPlaybackServiceProtocol, userID: String? = nil, refreshesShelf: Bool = true
+        service: JellyfinPlaybackServiceProtocol, userID: String? = nil, refreshesShelf: Bool = true,
+        saved: SavedPosition? = nil
     ) async {
         do {
             try await service.reportPlaybackStopped(report)
+            if let saved, !saved.store.complete(saved.entry, success: true) { return }
             guard let itemID = report.itemId else { return }
-            // Payload lets detail/Home patch this item's resume position in
-            // place, race-free, instead of re-fetching (issue #24). The series and server ids let Home
-            // bring a hidden show back and name the right server on a combined Home.
-            var userInfo: [String: Any] = [
-                PlaybackProgressKey.itemID: itemID,
-                PlaybackProgressKey.positionTicks: report.positionTicks
-            ]
-            userInfo[PlaybackProgressKey.seriesID] = seriesID
-            userInfo[PlaybackProgressKey.serverID] = serverID
-            userInfo[PlaybackProgressKey.userID] = userID
-            NotificationCenter.default.post(name: .playbackProgressDidChange, object: nil, userInfo: userInfo)
+            PlaybackProgressKey.notify(itemID: itemID, ticks: report.positionTicks, seriesID: seriesID,
+                                       serverID: serverID, userID: userID)
             // Inside the do: a failed report means the server never learned the new
             // position, so the shelf has nothing new to fetch.
             // Not at an auto-advance seam: Home defers its reload there on purpose (#12).
             if refreshesShelf { TopShelfRefresher.invalidate() }
         } catch {
+            if let saved { saved.store.complete(saved.entry, success: false) }
             #if DEBUG
             print("[SessionReport] Stop FAILED: \(type(of: error))")
             #endif

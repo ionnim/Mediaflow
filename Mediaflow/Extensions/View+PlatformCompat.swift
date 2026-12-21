@@ -1,5 +1,16 @@
 import SwiftUI
 
+/// A callback into a mounted view's state. Rebuilding the same publisher keeps
+/// the action stable, while a different tab or presentation replaces it.
+struct ViewAction<Owner: Equatable>: Equatable {
+    let owner: Owner
+    let perform: () -> Void
+
+    func callAsFunction() { perform() }
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.owner == rhs.owner }
+}
+
 /// What a field holds, for the keyboards that pick a layout from it. See `verbatimTextEntry`.
 enum VerbatimTextEntryKind {
     case plain
@@ -109,6 +120,10 @@ extension View {
         #else
         self
         #endif
+    }
+
+    func onFocusMoveUp<Owner>(_ action: ViewAction<Owner>?) -> some View {
+        onFocusMoveUp(action?.perform)
     }
 
     /// Hands focus back to a caller-chosen control when the viewer moves up out of this view.

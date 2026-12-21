@@ -59,11 +59,11 @@ extension SeerrSeasonRelease {
     }
 }
 
-private struct SeerrErrorBody: Decodable {
+private nonisolated struct SeerrErrorBody: Decodable {
     let message: String?
 }
 
-private struct SeerrDiscardedRequestProbe: Decodable {
+private nonisolated struct SeerrDiscardedRequestProbe: Decodable {
     struct AnyObjectStub: Decodable {}
     let id: Int?
     let type: SeerrMediaType?

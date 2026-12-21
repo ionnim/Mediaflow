@@ -1,7 +1,7 @@
 import Foundation
 
 /// A Live TV channel (server-side a `BaseItemDto` of type `TvChannel`); decodes only the guide's fields.
-struct JellyfinChannel: Codable, Sendable, Identifiable, Equatable {
+struct JellyfinChannel: nonisolated Codable, Sendable, Identifiable, Equatable {
     let id: String
     let name: String
     let channelNumber: String?
@@ -44,7 +44,7 @@ struct JellyfinChannel: Codable, Sendable, Identifiable, Equatable {
 extension JellyfinChannel {
     /// Same XMLTV over-escaping as program text (#182): the name is display-only, so it is decoded
     /// here once rather than on every surface that draws it.
-    init(from decoder: Decoder) throws {
+    nonisolated init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.init(
             id: try c.decode(String.self, forKey: .id),
@@ -70,7 +70,7 @@ struct ChannelUserData: Codable, Sendable, Equatable {
 }
 
 /// A single EPG program. Server-side a `BaseItemDto` of type `Program`.
-struct JellyfinProgram: Codable, Sendable, Identifiable, Equatable {
+struct JellyfinProgram: nonisolated Codable, Sendable, Identifiable, Equatable {
     let id: String
     let channelId: String?
     let channelName: String?
@@ -168,7 +168,7 @@ extension JellyfinProgram {
     /// Decodes the XML entities over-escaping XMLTV feeds leave in the text ("Food &amp; Cooking",
     /// #182) once, here, so no surface has to remember to. Genres stay raw: the guide sends them back
     /// as `Genres`, which the server matches against the stored, still-escaped value.
-    init(from decoder: Decoder) throws {
+    nonisolated init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         func text(_ key: CodingKeys) throws -> String? {
             try c.decodeIfPresent(String.self, forKey: key)?.epgDisplayText
@@ -201,7 +201,7 @@ extension JellyfinProgram {
 }
 
 /// Global EPG bounds from `/LiveTv/GuideInfo`; sets the guide's time axis.
-struct JellyfinGuideInfo: Codable, Sendable, Equatable {
+nonisolated struct JellyfinGuideInfo: Codable, Sendable, Equatable {
     let startDate: Date?
     let endDate: Date?
 
@@ -213,7 +213,7 @@ struct JellyfinGuideInfo: Codable, Sendable, Equatable {
 
 /// `/LiveTv/Channels` and `/LiveTv/Programs` both return the standard
 /// `{ Items, TotalRecordCount }` envelope.
-struct LiveTvChannelsResponse: Codable, Sendable {
+nonisolated struct LiveTvChannelsResponse: Codable, Sendable {
     let items: [JellyfinChannel]
     let totalRecordCount: Int?
     /// Elements `LossyList` threw away. Pagers count them, or a page that lost one reads as the last (audit FR-DAT-1).
@@ -241,7 +241,7 @@ struct LiveTvChannelsResponse: Codable, Sendable {
     }
 }
 
-struct LiveTvProgramsResponse: Codable, Sendable {
+nonisolated struct LiveTvProgramsResponse: Codable, Sendable {
     let items: [JellyfinProgram]
     let totalRecordCount: Int?
     /// Elements `LossyList` threw away. Pagers count them, or a page that lost one reads as the last (audit FR-DAT-1).
@@ -326,7 +326,7 @@ struct LiveTvSeriesTimer: Codable, Sendable, Identifiable, Equatable {
     }
 }
 
-struct LiveTvTimersResponse: Codable, Sendable {
+nonisolated struct LiveTvTimersResponse: Codable, Sendable {
     let items: [LiveTvTimer]
 
     enum CodingKeys: String, CodingKey {
@@ -334,7 +334,7 @@ struct LiveTvTimersResponse: Codable, Sendable {
     }
 }
 
-struct LiveTvSeriesTimersResponse: Codable, Sendable {
+nonisolated struct LiveTvSeriesTimersResponse: Codable, Sendable {
     let items: [LiveTvSeriesTimer]
 
     enum CodingKeys: String, CodingKey {
@@ -373,7 +373,7 @@ nonisolated enum ISODateParser {
 
 /// Decodes a list one element at a time, so an entry that fails (an EPG program with no title) is
 /// dropped and the rest of the page survives (audit NET-206). The generic twin of `FailableJellyfinItem`.
-struct LossyList<Element: Decodable>: Decodable {
+nonisolated struct LossyList<Element: Decodable>: Decodable {
     let elements: [Element]
     let dropped: Int
 

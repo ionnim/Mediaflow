@@ -224,7 +224,8 @@ extension PlayerViewModel {
     ) -> LiveAudioSupport.Decision {
         // An offer the user's policy turns into a stream copy is no offer (#100).
         let serverOffersAudioReencode = canTranscodeAudio && Self.liveServerOffersAudioReencode(
-            transcodeReasons: source.transcodeReasons, transcodingURL: source.transcodingUrl)
+            transcodeReasons: source.transcodeReasons, transcodingURL: source.transcodingUrl,
+            audioStreams: (source.mediaStreams ?? []).filter { $0.type == .audio })
         LogTap.shared.note(LiveAudioSupport.logLine(
             for: source.mediaStreams, serverOffersAudioReencode: serverOffersAudioReencode, pass: pass))
         return LiveAudioSupport.decision(
@@ -456,6 +457,7 @@ extension PlayerViewModel {
             upscalesLowResolutionVideo: effectiveEnhancedUpscaling,
             upscaleScaler: liveUpscaleScaler,
             upscalesFullHDVideo: effectiveFullHDUpscaling,
+            ewaLanczos: Self.ewaLanczos,
             matchContentEnabled: Self.matchContentEnabled,
             panelIsInHDRMode: Self.panelIsInHDRMode,
             audioBridgeMode: preferences.audioBridgeMode,
@@ -474,6 +476,7 @@ extension PlayerViewModel {
             teletextPage: preferences.liveTeletextPage.page,
             audioDelaySeconds: preferences.audioDelaySeconds,
             audioShaping: preferences.audioShaping(),
+            deinterlaceDecomb: preferences.deinterlaceDecomb,
             sharedOutputRole: sharedOutputRole,
             hostRetriesExhaustedLiveReplay: true
         )
@@ -577,7 +580,8 @@ extension PlayerViewModel {
         // Jellyfin re-encodes only for a codec outside liveProfile's copy list. Everything else it
         // offers a TranscodingUrl for is a stream copy, and that copy's input is the tuner file itself.
         let transcodeIsReencode = Self.liveTranscodeIsRealReencode(
-            transcodeReasons: source.transcodeReasons, transcodingURL: source.transcodingUrl)
+            transcodeReasons: source.transcodeReasons, transcodingURL: source.transcodingUrl,
+            audioStreams: (source.mediaStreams ?? []).filter { $0.type == .audio })
 
         let tsURL: URL
         let isTunerFileRoute: Bool
@@ -1393,10 +1397,49 @@ extension PlayerViewModel {
     /// the one route that ends in silence. The cost is real and accepted: Jellyfin's remux maps only
     /// `a:0`, so this trades the extra audio PIDs the raw stream carries (#64) for a track that makes
     /// sound, and it is only reached when the server was told we cannot play the original.
-    static func liveTranscodeIsRealReencode(transcodeReasons: [String]?, transcodingURL: String?) -> Bool {
+    static func liveTranscodeIsRealReencode(transcodeReasons: [String]?, transcodingURL: String?,
+                                            audioStreams: [MediaStream] = []) -> Bool {
         let reasons = liveTranscodeReasons(transcodeReasons: transcodeReasons,
                                            transcodingURL: transcodingURL)
-        return reasons.contains("VideoCodecNotSupported") || reasons.contains("AudioCodecNotSupported")
+        return reasons.contains("VideoCodecNotSupported")
+            || (reasons.contains("AudioCodecNotSupported")
+                && !transcodeCopiesAudio(transcodingURL: transcodingURL, audioStreams: audioStreams))
+    }
+
+    /// Jellyfin can report AudioCodecNotSupported while copying all the audio tracks (#262).
+    /// On reconnect those remuxes replay from the original tune. Prefer the near-live tuner
+    /// file only if every reported track is eligible for copying under the server's options.
+    private static func transcodeCopiesAudio(transcodingURL: String?, audioStreams: [MediaStream]) -> Bool {
+        guard let transcodingURL, !audioStreams.isEmpty,
+              let comps = URLComponents(string: transcodingURL.hasPrefix("http") ? transcodingURL : "http://x" + transcodingURL)
+        else { return false }
+        var query: [String: String] = [:]
+        for item in comps.queryItems ?? [] {
+            query[item.name.lowercased()] = item.value ?? ""
+        }
+        func int(_ key: String) -> Int? { query[key.lowercased()].flatMap { Int($0) } }
+
+        if query["allowaudiostreamcopy"]?.lowercased() == "false"
+            || query["enableautostreamcopy"]?.lowercased() == "false" { return false }
+        // Unknown or incomplete sample-rate and depth metadata can hide a forced encode.
+        if query["audiosamplerate"] != nil || query["audiobitdepth"] != nil
+            || query.keys.contains(where: { $0.hasSuffix("-audiobitdepth") }) { return false }
+        guard let listed = query["audiocodec"] else { return false }
+        let codecs = Set(listed.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces).lowercased() })
+
+        return audioStreams.allSatisfy { stream in
+            guard let codec = stream.codec?.lowercased(), !codec.isEmpty, codecs.contains(codec) else { return false }
+            // Jellyfin's order: the codec's own option, then MaxAudioChannels, AudioChannels,
+            // TranscodingMaxAudioChannels.
+            let channelCap = int("\(codec)-audiochannels") ?? int("MaxAudioChannels")
+                ?? int("AudioChannels") ?? int("TranscodingMaxAudioChannels")
+            if let channelCap {
+                guard let channels = stream.channels, channels > 0, channels <= channelCap else { return false }
+            }
+            // Only a known bitrate over the cap stops the copy, as on the server.
+            if let cap = int("AudioBitrate"), let bitRate = stream.bitRate, bitRate > cap { return false }
+            return true
+        }
     }
 
     // MARK: - Route choices, decided in one place so a test can hold them
@@ -1438,8 +1481,10 @@ extension PlayerViewModel {
     /// soundtrack through untouched and would leave an AC-4 channel just as silent. And the offer
     /// needs a TranscodingUrl to consume: with a reason but no URL the route ranking has nothing but
     /// the tuner file, which is the original stream (#100).
-    static func liveServerOffersAudioReencode(transcodeReasons: [String]?, transcodingURL: String?) -> Bool {
-        guard transcodingURL != nil else { return false }
+    static func liveServerOffersAudioReencode(transcodeReasons: [String]?, transcodingURL: String?,
+                                              audioStreams: [MediaStream] = []) -> Bool {
+        guard transcodingURL != nil,
+              !transcodeCopiesAudio(transcodingURL: transcodingURL, audioStreams: audioStreams) else { return false }
         return liveTranscodeReasons(transcodeReasons: transcodeReasons, transcodingURL: transcodingURL)
             .contains("AudioCodecNotSupported")
     }

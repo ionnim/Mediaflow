@@ -15,6 +15,9 @@ struct MyRequestsMediaLookup: Equatable {
 final class MyRequestsWatcher {
     private(set) var unseenEvents: [MyRequestEvent] = []
     private(set) var hasOwnRequests = false
+    #if os(iOS) || os(tvOS)
+    let premieres: SeasonPremiereInbox
+    #endif
 
     @ObservationIgnored var scope: @MainActor () -> String? = { nil }
     @ObservationIgnored var selfSeerrID: @MainActor () -> Int? = { nil }
@@ -33,6 +36,9 @@ final class MyRequestsWatcher {
 
     init(preferences: SeerrNotificationPreferences) {
         self.preferences = preferences
+        #if os(iOS) || os(tvOS)
+        premieres = SeasonPremiereInbox(preferences: preferences)
+        #endif
     }
 
     var isEnabled: Bool {
@@ -133,6 +139,9 @@ final class MyRequestsWatcher {
         preferences.setMyRequestsSnapshot(nil, scope: scope)
         preferences.setUnseenMyRequestEvents([], scope: scope)
         unseenEvents = []
+        #if os(iOS) || os(tvOS)
+        premieres.reset()
+        #endif
     }
 
     /// Seasons of THIS request that are on the server. The request list carries no per-season media

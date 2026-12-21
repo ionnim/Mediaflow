@@ -60,6 +60,7 @@ struct PlaylistDetailView: View {
                 .allowsHitTesting(false)
             }
         }
+        .modifier(SeriesRatingAfterPlayback(session: session, isPlaying: showPlayer))
         .onChange(of: appState.requestPlayerDismissal) { _, _ in
             if showPlayer { showPlayer = false }
         }

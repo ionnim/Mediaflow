@@ -167,8 +167,7 @@ struct PlayerOverlayView: View {
                             .multilineTextAlignment(.center)
                             .frame(maxWidth: 720)
                         HStack(spacing: 20) {
-                            // Only a confirmed server outage offers this: the server is expected back and
-                            // nothing about the item changed, so one press resumes where it stopped.
+                            // The view model owns both eligibility and the remote's initial focus.
                             if viewModel.canRetryAfterOutage {
                                 ErrorActionButton(
                                     titleKey: "player.error.retry",
@@ -840,7 +839,7 @@ struct PlayerOverlayView: View {
 
             if !viewModel.isDropdownOpen, !viewModel.isScrubbing, !viewModel.statsOverlayCapturesInput,
                !viewModel.subtitleSearchVisible, !viewModel.isSubtitleDeletePromptVisible {
-                tvOSPlayPauseControl
+                PlayerCenterControls(viewModel: viewModel, size: .television)
             }
 
             VStack {
@@ -891,25 +890,97 @@ struct PlayerOverlayView: View {
         .transition(.opacity)
     }
 
-    private var tvOSPlayPauseControl: some View {
-        let isFocused = viewModel.controlsFocus == .playPauseButton
-        return Image(systemName: viewModel.isPlaying ? "pause.fill" : "play.fill")
-            .font(.system(size: 36, weight: .semibold))
-            .foregroundStyle(isFocused ? AnyShapeStyle(.black) : AnyShapeStyle(.primary))
-            .frame(width: 96, height: 96)
-            .background {
-                if isFocused { Circle().fill(.white) }
+    #endif
+}
+
+/// Keep the middle of the row over the middle of the picture, even in a narrow iPad window.
+struct PlayerCenterControls: View {
+    struct Size {
+        let playDiameter: CGFloat
+        let playSymbol: CGFloat
+        var skipDiameter: CGFloat { max(44, playDiameter * 0.73) }
+
+        static let phone = Self(playDiameter: 64 * 1.10, playSymbol: 28 * 1.10)
+        static let pad = Self(playDiameter: 76 * 1.20, playSymbol: 28 * 1.20)
+        static let folded = Self(playDiameter: 44 * 1.10, playSymbol: 17 * 1.10)
+        static let television = Self(playDiameter: 96 * 1.30, playSymbol: 36 * 1.30)
+    }
+
+    let viewModel: PlayerViewModel
+    let size: Size
+
+    var body: some View {
+        let order = viewModel.centerControlOrder
+        HStack(spacing: 0) {
+            ForEach(order, id: \.self) { control in
+                if control != order.first { Spacer(minLength: 8) }
+                button(control)
             }
-            .glassEffect(isFocused ? .identity : .regular, in: .circle)
-            .environment(\.colorScheme, .dark)
-            .focusResponse(.pill, isFocused: isFocused)
-            .animation(.smooth(duration: 0.25), value: isFocused)
+        }
+        .frame(maxWidth: size.playDiameter * 3.85)
+        .environment(\.layoutDirection, .leftToRight)
+        .environment(\.colorScheme, .dark)
+        #if os(tvOS)
+        .onChange(of: order, initial: true) {
+            if viewModel.controlsFocus.isCenterControl && !order.contains(viewModel.controlsFocus) {
+                viewModel.controlsFocus = .playPauseButton
+            }
+        }
+        #endif
+    }
+
+    @ViewBuilder
+    private func button(_ control: PlayerViewModel.ControlsFocus) -> some View {
+        if let direction = control.centerSkipDirection {
+            let seconds = viewModel.preferences.skipSeconds(direction: direction)
+            let diameter = size.skipDiameter
+            circle(control, diameter: diameter) {
+                Image(systemName: SkipGlyph.name(seconds: seconds, direction: direction))
+                    .font(.system(size: diameter * 0.52, weight: .semibold))
+                    .overlay {
+                        // Older profiles can contain an interval without a numbered SF Symbol.
+                        if !SkipGlyph.numbered.contains(seconds) {
+                            Text(verbatim: String(seconds))
+                                .font(.system(size: diameter * 0.20, weight: .bold, design: .rounded))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.6)
+                                .frame(width: diameter * 0.32)
+                                .offset(y: diameter * 0.04)
+                        }
+                    }
+            }
+            .accessibilityLabel(Text(direction < 0 ? "settings.playback.skipBackward" : "settings.playback.skipForward"))
+            .accessibilityValue(Text(Duration.seconds(seconds).formatted(.units(allowed: [.seconds], width: .wide))))
+            .accessibilityIdentifier(direction < 0 ? "player.transport.skipBackward" : "player.transport.skipForward")
+        } else {
+            circle(control, diameter: size.playDiameter) {
+                Image(systemName: viewModel.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: size.playSymbol, weight: .semibold))
+            }
             .accessibilityLabel(Text(viewModel.isPlaying ? "player.mini.pause" : "player.mini.play"))
+            .accessibilityIdentifier("player.transport.playPause")
+        }
+    }
+
+    @ViewBuilder
+    private func circle<Icon: View>(_ control: PlayerViewModel.ControlsFocus, diameter: CGFloat,
+                                    @ViewBuilder icon: () -> Icon) -> some View {
+        #if os(tvOS)
+        let isFocused = viewModel.controlsFocus == control
+        icon()
+            .tvIconButtonFace(diameter: diameter, isFocused: isFocused, response: .pill)
+            .animation(.smooth(duration: 0.25), value: isFocused)
             .accessibilityAddTraits(.isButton)
             .accessibilityAddTraits(isFocused ? .isSelected : [])
-            .accessibilityIdentifier("player.transport.playPause")
+            .accessibilityAction { viewModel.activateControl(control) }
+        #else
+        Button { viewModel.activateControl(control) } label: {
+            icon().frame(width: diameter, height: diameter).foregroundStyle(.primary).contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .circle)
+        #endif
     }
-    #endif
 }
 
 // MARK: - Top-Right Info Column

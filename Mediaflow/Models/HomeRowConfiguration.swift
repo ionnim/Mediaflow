@@ -3,8 +3,8 @@ import SwiftUI
 enum HomeRowType: String, Codable, Sendable, CaseIterable, Identifiable {
     // Declaration order = default display order for fresh installs / Reset (defaultConfig uses allCases.enumerated()); existing users keep their saved order.
     case continueWatching
-    case watchlist
     case nextUp
+    case watchlist
     /// Announced episodes of the shows the profile is caught up on (upstream #198). Off by default:
     /// it needs a metadata plugin that lists unaired episodes, or Seerr.
     case upcoming
@@ -200,6 +200,14 @@ struct HomeRowConfig: Codable, Sendable, Identifiable, Equatable {
             .map { index, type in
                 HomeRowConfig(type: type, isEnabled: type.defaultEnabled, sortOrder: index)
             }
+    }
+
+    /// Use the displayed shelves, since an empty or hidden shelf takes no space on Home.
+    static func canMergeNextUp<Section: Identifiable>(in sections: [Section], at index: Int) -> Bool where Section.ID == String {
+        guard sections.indices.contains(index), sections[index].id == HomeRowType.nextUp.rawValue else { return false }
+        return [index - 1, index + 1].contains { neighbor in
+            sections.indices.contains(neighbor) && sections[neighbor].id == HomeRowType.continueWatching.rawValue
+        }
     }
 }
 
@@ -419,19 +427,19 @@ struct MobileHomeLayout: Codable, Equatable, Sendable {
     }
 
     private static let shownByDefault: [MobileHomeSection] = [
-        .row(.continueWatching), .row(.watchlist), .row(.recentlyAdded), .assistant,
-        .row(.topRatedShows), .recommendedMovies, .recentlyWatched,
+        .row(.continueWatching), .row(.nextUp), .row(.watchlist), .assistant,
+        .row(.recentlyAdded), .row(.favorites), .recommendedMovies, .row(.topRatedShows), .recentlyWatched,
     ]
 
     private static let optionalSections: [MobileHomeSection] = [
-        .requests, .row(.nextUp), .row(.upcoming), .row(.favorites), .row(.latestShows),
+        .requests, .row(.upcoming), .row(.latestShows),
         .row(.recentlyReleasedMovies), .row(.recentlyReleasedShows), .row(.discoverProviders),
         .row(.genres), .row(.topRatedMovies),
     ]
 
     private var entries: [Entry] = []
 
-    func options(libraries: [JellyfinLibrary]) -> [Option] {
+    func options(libraries: [JellyfinLibrary], mergingNextUp: Bool = false) -> [Option] {
         let videoLibraries = libraries.filter { $0.collectionType == "movies" || $0.collectionType == "tvshows" }
         let available = Self.shownByDefault.map { Option(section: $0, isEnabled: true) }
             + Self.optionalSections.map { Option(section: $0, isEnabled: false) }
@@ -445,7 +453,8 @@ struct MobileHomeLayout: Codable, Equatable, Sendable {
             return option
         }
         ordered += available.compactMap { remaining.removeValue(forKey: $0.id) }
-        return ordered
+        // Keep the original slot and visibility for when the viewer separates the two shelves.
+        return mergingNextUp ? ordered.filter { $0.section != .row(.nextUp) } : ordered
     }
 
     mutating func update(_ options: [Option]) {

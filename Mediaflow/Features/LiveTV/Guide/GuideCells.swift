@@ -5,9 +5,8 @@ import UIKit
 
 // MARK: - SwiftUI content
 
-/// One program block. Focus fills tinted with black text, the app's convention for a focused
-/// surface (see PopoverActionButton); an airing program keeps a tinted outline while unfocused so
-/// the live column reads at a glance.
+/// One program block. On TV the neutral focus fill stays distinct from the tint
+/// marking a currently airing program.
 ///
 /// Title only (#137). The block used to carry "8:15 PM - 9:45 PM" under the title, a line the ruler
 /// above and the block's own left edge already state. The window is spelled out where it is asked
@@ -36,7 +35,7 @@ struct GuideProgramCellContent: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 10)
-                .fill(isFocused ? tint : Self.surface)
+                .fill(isFocused ? focusFill : Self.surface)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 10)
@@ -60,6 +59,14 @@ struct GuideProgramCellContent: View {
         #endif
     }()
 
+    private var focusFill: Color {
+        #if os(tvOS)
+        .white
+        #else
+        tint
+        #endif
+    }
+
     /// Two sizes, never a continuum (#137 round 2). This used to be `minimumScaleFactor(0.85)`,
     /// which is not a second size but a floor: SwiftUI shrinks each cell by whatever fraction makes
     /// it fit, and it does that per cell, so the band from 32.3 to 38pt was open and a sample row
@@ -82,11 +89,7 @@ struct GuideProgramCellContent: View {
     }
 }
 
-/// Channel column cell. Card-shaped, so it takes the semantic focus ring rather than the program
-/// block's tint fill.
-/// Focus fills tinted with black text, the same convention as a program block. It used to draw a
-/// rectangular focus ring instead, which on a full-width row reads as two stray lines running across
-/// the column rather than as a selection.
+/// The channel and the program use the same focus fill.
 struct GuideChannelCellContent: View {
     let name: String
     let number: String?
@@ -102,7 +105,7 @@ struct GuideChannelCellContent: View {
             if let libraryChannel {
                 PersonalChannelLogo(channel: libraryChannel, size: metrics.channelLogoSize)
             } else {
-                AsyncCachedImage(url: logoURL) { image in
+                AsyncCachedImage(url: logoURL, trimsTransparentMargin: true) { image, _ in
                     image.resizable().aspectRatio(contentMode: .fit)
                 } placeholder: {
                     Image(systemName: "tv")
@@ -133,7 +136,12 @@ struct GuideChannelCellContent: View {
         .background(Color.primary.opacity(0.08), in: .rect(cornerRadius: 10))
         .padding(4)
         #else
-        .background(isFocused ? tint : Color.Theme.surface)
+        // Inset only the surface to keep the full height for a two-line name and number.
+        .background {
+            RoundedRectangle(cornerRadius: 16)
+                .fill(isFocused ? Color.white : Color.primary.opacity(0.08))
+                .padding(4)
+        }
         #endif
     }
 

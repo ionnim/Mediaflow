@@ -100,6 +100,9 @@ struct TitleReviewsSection: View {
                 }
             }
             .contentMargins(.horizontal, inset, for: .scrollContent)
+            #if os(tvOS)
+            .contentMargins(.vertical, 12, for: .scrollContent)
+            #endif
             .scrollIndicators(.hidden)
             .focusSectionCompat()
         }
@@ -120,7 +123,12 @@ private struct TitleReviewsPage: View {
 
     var body: some View {
         #if os(tvOS)
-        MobileBrowsePage(title: Text("reviews.feed.title")) {
+        let refresh: MobileBrowseAction? = model.map { model in
+            MobileBrowseAction(title: "reviews.feed.refresh", symbol: "arrow.clockwise") {
+                Task { await model.refresh() }
+            }
+        }
+        MobileBrowsePage(title: Text("reviews.feed.title"), action: refresh) {
             hero
             reviewList
         }
@@ -148,6 +156,9 @@ private struct TitleReviewsPage: View {
         let contentWidth: CGFloat = 680
         #endif
         return LazyVStack(alignment: .leading, spacing: 12) {
+            #if os(tvOS)
+            if model?.isRefreshing == true { ProgressView("reviews.feed.loading") }
+            #endif
             if let error = model?.refreshError {
                 Text(error).font(.callout).foregroundStyle(.secondary)
             }
@@ -320,7 +331,7 @@ private struct TitleReviewCard: View {
             if let review = entry.review {
                 let content = review.content ?? ""
                 if (isPreview && entry.privateRating == nil) || !content.isEmpty {
-                    ReviewSpoilerText(text: content, isSpoiler: review.isSpoiler, isPreview: isPreview)
+                    ReviewSpoilerText(text: content, isSpoiler: review.isSpoiler, isPreview: isPreview).readableReview
                         .font(.callout)
                 }
             }
@@ -329,7 +340,8 @@ private struct TitleReviewCard: View {
         #if os(tvOS)
         .focusStroke(cornerRadius: 18, isFocused: isFocused)
         .focusResponse(.row, isFocused: isFocused)
-        .focusableSurface(!isPreview && !(entry.review?.isSpoiler == true && dependencies.appearancePreferences.spoilerHideReviews))
+        .focusableSurface(!isPreview && !ReviewSpoilerText.needsReader(entry.review?.content)
+            && !(entry.review?.isSpoiler == true && dependencies.appearancePreferences.spoilerHideReviews))
         .focused($isFocused)
         #endif
     }
@@ -354,6 +366,56 @@ struct ReviewAuthorHeader: View {
         return dependencies.jellyfinImageService.userProfileImageURL(
             userID: userID, tag: nil, serverID: serverID, allowMissingTag: true
         )
+    }
+}
+#endif
+
+extension ReviewSpoilerText {
+    @ViewBuilder var readableReview: some View {
+        #if os(tvOS)
+        if !isPreview && Self.needsReader(text) {
+            TVReviewReader(text: text, isSpoiler: isSpoiler)
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
+    }
+
+    #if os(tvOS)
+    static func needsReader(_ text: String?) -> Bool {
+        guard let text else { return false }
+        return text.utf16.count > 180 || text.lazy.filter(\.isNewline).prefix(4).count == 4
+    }
+    #endif
+}
+
+#if os(tvOS)
+/// Long reviews can extend below the last focusable item in a feed. Reuse the
+/// biography reader so each remote move exposes another block, including the end.
+private struct TVReviewReader: View {
+    let text: String
+    let isSpoiler: Bool
+    @Environment(\.dependencies) private var dependencies
+    @State private var showsText = false
+
+    var body: some View {
+        let protected = isSpoiler && dependencies.appearancePreferences.spoilerHideReviews
+        VStack(alignment: .leading, spacing: 10) {
+            ReviewSpoilerText(text: text, isSpoiler: isSpoiler, isPreview: true)
+            Button { showsText = true } label: {
+                Label(protected ? "reviews.spoiler.reveal" : "detail.title.more",
+                      systemImage: protected ? "eye" : "text.alignleft")
+                    .font(.subheadline.weight(.semibold))
+            }
+            .buttonStyle(.glass)
+            .tint(.primary)
+            .accessibilityIdentifier(protected ? "reviews.spoiler.visibility" : "reviews.read")
+        }
+        .fullScreenCover(isPresented: $showsText) {
+            TextOverlay(text: text, isPresented: $showsText, usesTextOnlyFocus: true)
+        }
     }
 }
 #endif

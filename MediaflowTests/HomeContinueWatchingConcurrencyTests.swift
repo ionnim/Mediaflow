@@ -20,6 +20,7 @@ struct HomeContinueWatchingConcurrencyTests {
 
         let resumeItems: [JellyfinItem]
         let nextUpItems: [JellyfinItem]
+        let watchedEpisodes: [JellyfinItem]
         /// Long enough that a serialized pair could not overlap by accident, short enough to keep
         /// the suite fast.
         let resumeDelay: Duration
@@ -29,12 +30,14 @@ struct HomeContinueWatchingConcurrencyTests {
         init(
             resumeItems: [JellyfinItem],
             nextUpItems: [JellyfinItem],
+            watchedEpisodes: [JellyfinItem] = [],
             resumeDelay: Duration = .milliseconds(200),
             resumeFails: Bool = false,
             nextUpFails: Bool = false
         ) {
             self.resumeItems = resumeItems
             self.nextUpItems = nextUpItems
+            self.watchedEpisodes = watchedEpisodes
             self.resumeDelay = resumeDelay
             self.resumeFails = resumeFails
             self.nextUpFails = nextUpFails
@@ -47,7 +50,9 @@ struct HomeContinueWatchingConcurrencyTests {
 
         func getResumeItems(userID: String, mediaType: String, limit: Int) async throws -> JellyfinItemsResponse {
             note("resume:start")
-            try? await Task.sleep(for: resumeDelay)
+            // A zero-delay source must answer inline. Even sleep(.zero) yields to the scheduler
+            // and can turn the fast source into a second timeout on a busy simulator.
+            if resumeDelay > .zero { try? await Task.sleep(for: resumeDelay) }
             note("resume:end")
             if resumeFails { throw Unused() }
             return JellyfinItemsResponse(items: resumeItems, totalRecordCount: resumeItems.count)
@@ -60,7 +65,11 @@ struct HomeContinueWatchingConcurrencyTests {
         }
 
         func getLibraries(userID: String) async throws -> [JellyfinLibrary] { [] }
-        func getItems(userID: String, query: ItemQuery) async throws -> JellyfinItemsResponse { throw Unused() }
+        func getItems(userID: String, query: ItemQuery) async throws -> JellyfinItemsResponse {
+            guard query.includeItemTypes == [.episode], query.sortBy == "DatePlayed",
+                  query.sortOrder == "Descending", query.filters == ["IsPlayed"] else { throw Unused() }
+            return JellyfinItemsResponse(items: watchedEpisodes, totalRecordCount: watchedEpisodes.count)
+        }
         func getLatestMedia(userID: String, parentID: String?, includeItemTypes: [ItemType]?, limit: Int) async throws -> [JellyfinItem] { [] }
         func getGenres(userID: String) async throws -> [NamedItem] { [] }
     }
@@ -107,6 +116,26 @@ struct HomeContinueWatchingConcurrencyTests {
 
     private var config: HomeRowConfig {
         HomeRowConfig(type: .continueWatching, isEnabled: true, sortOrder: 0)
+    }
+
+    @Test func mobileHomeCombinesAndRestoresNextUpWithoutChangingSavedOrder() async {
+        let server = "mobile-merge-\(UUID().uuidString)"
+        defer { forget(serverID: server) }
+        let vm = HomeViewModel(libraryService: makeService(), imageService: JellyfinImageService(baseURLProvider: { nil }),
+                               userID: "u1", serverID: server, surface: .mobileHome)
+        let initial = vm.mobileHomeOptions.map(\.id)
+        #expect(vm.playbackPlan.map(\.type) == [.continueWatching, .nextUp])
+        HomeRowConfig.setMergeContinueWatchingNextUp(true, scope: vm.homeScope)
+        vm.reloadConfig()
+        #expect(vm.playbackPlan.map(\.type) == [.continueWatching])
+        let combined = await vm.loadRow(config: config)
+        #expect(combined?.items.map(\.id) == ["resumed", "next"])
+        HomeRowConfig.setMergeContinueWatchingNextUp(false, scope: vm.homeScope)
+        vm.reloadConfig()
+        #expect(vm.mobileHomeOptions.map(\.id) == initial)
+        #expect(vm.playbackPlan.map(\.type) == [.continueWatching, .nextUp])
+        let resumed = await vm.loadRow(config: config)
+        #expect(resumed?.items.map(\.id) == ["resumed"])
     }
 
     @Test("the merged row issues Next Up while resume items are still outstanding")
@@ -190,6 +219,79 @@ extension HomeContinueWatchingConcurrencyTests {
         var item = try JSONDecoder().decode(JellyfinItem.self, from: Data(json.utf8))
         item.serverID = server
         return item
+    }
+
+    private func episode(_ id: String, series: String, playedAt: String? = nil) throws -> JellyfinItem {
+        let data = playedAt.map { #""Played":true,"LastPlayedDate":"\#($0)""# } ?? #""Played":false"#
+        let json = #"{"Id":"\#(id)","Name":"test","Type":"Episode","SeriesId":"\#(series)","UserData":{"PlaybackPositionTicks":0,\#(data)}}"#
+        return try JSONDecoder().decode(JellyfinItem.self, from: Data(json.utf8))
+    }
+
+    @Test func fullShelfTransfersImmediatelyAndKeepsWatchDatesAfterRefreshAndRelaunch() async throws {
+        let server = "mobile-merge-\(UUID().uuidString)"
+        let movies = try (1...12).reversed().map { day in
+            try movie("movie-\(day)", 100, date: String(format: "2026-12-%02dT10:00:00Z", day))
+        }
+        let service = PairedService(resumeItems: movies,
+                                    nextUpItems: [try episode("older", series: "A"), movies[0],
+                                                  try episode("latest", series: "B"), try episode("unknown", series: "C")],
+                                    watchedEpisodes: [
+                                        try episode("b1", series: "B", playedAt: "2026-12-13T10:00:00Z"),
+                                        try episode("a2", series: "A", playedAt: "2026-12-11T12:00:00Z"),
+                                        try episode("a1", series: "A", playedAt: "2026-11-11T12:00:00Z")
+                                    ], resumeDelay: .zero)
+        func makeHome() -> HomeViewModel {
+            HomeViewModel(libraryService: service, imageService: JellyfinImageService(baseURLProvider: { nil }),
+                          userID: "u1", serverID: server, surface: .mobileHome)
+        }
+        let vm = makeHome()
+        defer {
+            forget(serverID: server)
+            FilterCache.shared.evict(identity: vm.feedIdentity)
+        }
+        await vm.refreshPlaybackRows()
+        let calls = service.events
+        let expected = ["latest", "movie-12", "older"] + movies.dropFirst().map(\.id) + ["unknown"]
+        HomeRowConfig.setMergeContinueWatchingNextUp(true, scope: vm.homeScope)
+        vm.reloadConfig()
+        #expect(service.events == calls)
+        #expect(!vm.rows.contains { $0.type == .nextUp })
+        let combined = try #require(vm.rows.first { $0.type == .continueWatching })
+        #expect(combined.items.map(\.id) == expected)
+        let first = try #require(combined.items.first)
+        #expect(first.userData?.played == false)
+        #expect(first.userData?.lastPlayedDate == nil)
+        #expect(first.userData?.playbackPositionTicks == 0)
+        #expect(vm.currentPlaybackItem(first)?.id == "latest")
+        #expect(HomeMerger.combinedPlayback([combined], limit: 3).items.map(\.id) == Array(expected.prefix(3)))
+        FilterCache.shared.flush()
+        #expect(makeHome().rows.first { $0.type == .continueWatching }?.items.map(\.id) == expected)
+        await vm.refreshPlaybackRows()
+        #expect(vm.rows.first { $0.type == .continueWatching }?.items.map(\.id) == expected)
+        let restored = try JSONDecoder().decode(HomeRowData.self, from: JSONEncoder().encode(combined))
+        HomeRowConfig.setMergeContinueWatchingNextUp(false, scope: vm.homeScope)
+        vm.rows = [restored]
+        vm.reloadConfig()
+        #expect(vm.rows.first { $0.type == .continueWatching }?.items.map(\.id) == movies.map(\.id))
+        #expect(vm.rows.first { $0.type == .nextUp }?.items.map(\.id) == ["latest", "older", "unknown"])
+    }
+
+    @Test func mergeDuringRefreshRejectsOldResponsesAndRetainsEpisodesOnNetworkFailure() async throws {
+        let service = PairedService(resumeItems: [item("film")], nextUpItems: [], nextUpFails: true)
+        let (vm, server) = makeViewModel(service: service, merged: false)
+        defer { forget(serverID: server) }
+        vm.rowConfigs = [config, .init(type: .nextUp, isEnabled: true, sortOrder: 1)]
+        vm.rows = [.init(type: .continueWatching, items: [item("film").stamped(serverID: server)]),
+                   .init(type: .nextUp, items: [item("next").stamped(serverID: server)])]
+        let read = Task { await vm.refreshPlaybackRows() }
+        try await waitUntil { service.events.contains("resume:start") }
+        HomeRowConfig.setMergeContinueWatchingNextUp(true, scope: vm.homeScope)
+        vm.reloadConfig()
+        let accepted = await read.value
+        #expect(!accepted)
+        #expect(vm.rows.flatMap(\.items).map(\.id) == ["film", "next"])
+        let refreshed = await vm.loadRow(config: config)
+        #expect(refreshed?.items.map(\.id) == ["film", "next"])
     }
 
     @Test func userDataIsAnInvalidationOnlyForTheRightUser() throws {
@@ -332,13 +434,14 @@ extension HomeContinueWatchingConcurrencyTests {
         let (vm, server) = makeViewModel(service: service, merged: false)
         defer { forget(serverID: server) }
         vm.rowConfigs = [config]
-        vm.rows = [.init(type: .continueWatching, items: [try movie("old", 100)])]
+        // Keep both positions inside the resume interval so the assertion tests the race.
+        vm.rows = [.init(type: .continueWatching, items: [try movie("old", 400)])]
         let stale = Task { await vm.refreshPlaybackRows() }
         try await waitUntil { !service.events.isEmpty }
-        vm.applyPlaybackPosition(itemID: "old", ticks: 200)
+        vm.applyPlaybackPosition(itemID: "old", ticks: 500)
         let result = await stale.value
         #expect(!result)
-        #expect(vm.rows.first?.items.first?.userData?.playbackPositionTicks == 200)
+        #expect(vm.rows.first?.items.first?.userData?.playbackPositionTicks == 500)
         var sameProfile = true
         let pending = Task { await vm.refreshPlaybackRows { sameProfile } }
         try await waitUntil { service.events.count >= 3 }

@@ -344,8 +344,10 @@ struct LogActionButton: View {
 
     var body: some View {
         LogActionLabel(titleKey: titleKey, systemImage: systemImage, isFocused: isFocused, fillsWidth: fillsWidth)
+            #if !os(tvOS)
             .focusStroke(cornerRadius: 14, isFocused: isFocused)
             .focusResponse(.tile.flat, isFocused: isFocused)
+            #endif
             .opacity(isEnabled ? 1 : 0.4)
             .focusableSurface(isEnabled)
             .focused($isFocused)

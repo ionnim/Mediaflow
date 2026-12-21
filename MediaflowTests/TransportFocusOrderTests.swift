@@ -1,9 +1,38 @@
+import AetherEngine
+import Foundation
 import Testing
 @testable import Mediaflow
 
 @Suite("Transport focus order")
 @MainActor
 struct TransportFocusOrderTests {
+    @Test("The centre row stays on Play without DVR and has two bounded stops when seeking is available")
+    func centerFocusWithLiveWindow() throws {
+        let suite = "test.centerFocus.\(UUID())"
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let channel = JellyfinChannel(id: "c", name: "Live", channelNumber: nil, imageTags: nil,
+                                      currentProgram: nil, userData: nil)
+        let vm = PlayerViewModel(item: JellyfinItem(liveChannel: channel, program: nil), startFromBeginning: true,
+                                 playbackService: RecordingPlaybackService(), userID: "test",
+                                 preferences: PlaybackPreferences(store: try #require(UserDefaults(suiteName: suite))),
+                                 isLiveSession: true, liveChannel: channel, engine: try AetherEngine())
+        func step(_ current: PlayerViewModel.ControlsFocus, _ direction: Int) -> PlayerViewModel.ControlsFocus? {
+            PlayerViewModel.steppedTransportFocus(order: vm.centerControlOrder, current: current, direction: direction)
+        }
+        #expect(vm.centerControlOrder == [.playPauseButton])
+        #expect(step(.playPauseButton, -1) == nil)
+        vm.liveSeekableRange = 0...120
+        #expect(step(.playPauseButton, -1) == .skipBackwardButton)
+        #expect(step(.playPauseButton, 1) == .skipForwardButton)
+        #expect(step(.skipBackwardButton, -1) == nil)
+        #expect(step(.skipForwardButton, 1) == nil)
+        #expect(step(.skipBackwardButton, 1) == .playPauseButton)
+        #expect(step(.skipForwardButton, -1) == .playPauseButton)
+        for control in vm.centerControlOrder { #expect(control.isCenterControl) }
+        vm.liveSeekableRange = nil
+        #expect(step(.skipForwardButton, -1) == .playPauseButton)
+    }
+
     private func order(hasSkippableSegment: Bool = false, hasNextEpisodePrompt: Bool = false,
                        episodeCount: Int = 1, chapterCount: Int = 0,
                        hasAudioTracks: Bool = true, hasSubtitles: Bool = true,
@@ -86,6 +115,12 @@ struct TransportFocusOrderTests {
     /// the same order the bar renders from is what keeps that landing on a button that exists.
     @Test("the up-from-scrub-bar landing is the leftmost control that is not restart")
     func upFromProgressBarLanding() {
+        #if os(tvOS)
+        let fixed: [PlayerViewModel.ControlsFocus] = [.detailsButton, .musicButton]
+        #expect(PlayerViewModel.upLanding(in: fixed + [.skipSegmentButton, .nextEpisodeButton]) == .skipSegmentButton)
+        #expect(PlayerViewModel.upLanding(in: fixed + [.nextEpisodeButton]) == .nextEpisodeButton)
+        #expect(PlayerViewModel.upLanding(in: fixed) == .detailsButton)
+        #endif
         #expect(PlayerViewModel.upLanding(in: order(episodeCount: 12, chapterCount: 40)) == .episodeButton)
         #expect(PlayerViewModel.upLanding(in: order(episodeCount: 1, chapterCount: 40)) == .chapterButton)
         #expect(PlayerViewModel.upLanding(in: order(hasSkippableSegment: true, episodeCount: 12, chapterCount: 40)) == .skipSegmentButton)
@@ -124,6 +159,15 @@ struct TransportFocusOrderTests {
 @Suite("Live transport focus order")
 @MainActor
 struct LiveTransportFocusOrderTests {
+    #if os(tvOS)
+    @Test func programDetailsFollowReturnToLive() {
+        let actions = PlayerViewModel.liveTransportFocusOrder(
+            controls: [.audio], isAtLiveEdge: false, hasAudioTracks: true, hasSubtitles: false,
+            isPiPAvailable: false, offersMultiview: false, offersDetails: true)
+        #expect(actions == [.returnToLiveButton, .detailsButton, .audioButton])
+    }
+    #endif
+
     private func order(isAtLiveEdge: Bool = true, hasAudioTracks: Bool = false,
                        hasSubtitles: Bool = false, isPiPAvailable: Bool = false,
                        offersMultiview: Bool = false, offersUpscaleToggle: Bool = false,

@@ -25,13 +25,27 @@ struct SeerrMediaCard: View {
             if presentation == .standard || showsReleaseDetails { itemInfo }
         }
         .frame(width: cardWidth)
+        #if os(tvOS)
+        .accessibilityElement(children: .combine)
+        #endif
         .accessibilityLabel(Text(verbatim: media.displayTitle), isEnabled: presentation != .standard)
     }
 
+    func posterSources(using images: SeerrImageURL) -> (primary: URL?, fallback: URL?) {
+        let poster = posterURL ?? images.poster(path: media.posterPath, size: .covering(ImageWidth.card))
+        #if os(tvOS)
+        // A series may only have a landscape image. Make it the primary cache
+        // key so returning to the row can show the decoded image immediately.
+        if poster == nil { return (images.backdrop(path: media.backdropPath, size: .w780), nil) }
+        #endif
+        return (poster, showsReleaseDetails ? images.backdrop(path: media.backdropPath, size: .w780) : nil)
+    }
+
     private var posterImage: some View {
-        AsyncCachedImage(
-            url: posterURL ?? dependencies.seerrImageURLs.poster(path: media.posterPath, size: .covering(ImageWidth.card)),
-            fallbackURL: showsReleaseDetails ? dependencies.seerrImageURLs.backdrop(path: media.backdropPath, size: .w780) : nil,
+        let sources = posterSources(using: dependencies.seerrImageURLs)
+        return AsyncCachedImage(
+            url: sources.primary,
+            fallbackURL: sources.fallback,
             showsLoadingArtwork: true
         ) { image in
             image

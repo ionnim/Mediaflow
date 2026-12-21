@@ -24,8 +24,8 @@ enum SuspendedSessionReturn: Equatable {
         }
     }
 
-    /// Long enough that a trip to the Home screen keeps the player, short enough that a night does not.
-    static let closeAfterSeconds: TimeInterval = 600
+    /// Only consulted on a real background return that needs a fresh playback pipeline.
+    static let closeAfterSeconds: TimeInterval = 60 * 60
 
     /// Our own reports land a moment after the suspension began (the Top Shelf refresh sends the
     /// position on the way out), and the two clocks are not the same clock.

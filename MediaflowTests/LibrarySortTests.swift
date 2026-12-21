@@ -1,5 +1,8 @@
 import Testing
 import Foundation
+#if os(tvOS)
+import SwiftUI
+#endif
 @testable import Mediaflow
 
 /// The library grids' sort choice (upstream #78): what it sends to Jellyfin, what it stores, and what
@@ -55,6 +58,21 @@ struct LibrarySortTests {
         }
     }
 
+    @Test("Library releases exclude unaired entries without widening the caller's date window")
+    func libraryReleaseWindow() {
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        let newest = LibrarySort(key: .releaseDate, descending: true)
+        var movies = ItemQuery(includeItemTypes: [.movie], fields: "")
+        #expect(newest.applied(to: movies, libraryDate: date).maxPremiereDate == date)
+        #expect(newest.applied(to: movies).maxPremiereDate == nil)
+        #expect(newest.toggled(to: .releaseDate).applied(to: movies, libraryDate: date).maxPremiereDate == nil)
+        #expect(LibrarySort.default.applied(to: movies, libraryDate: date).maxPremiereDate == nil)
+        movies.maxPremiereDate = date.addingTimeInterval(-3600)
+        #expect(newest.applied(to: movies, libraryDate: date).maxPremiereDate == movies.maxPremiereDate)
+        let sets = ItemQuery(includeItemTypes: [.boxSet], fields: "")
+        #expect(newest.applied(to: sets, libraryDate: date).maxPremiereDate == nil)
+    }
+
     /// A missing value is a fresh install, an unreadable one a key written by a newer build. Neither
     /// may fail the read: the grid has to render something.
     @Test("unreadable stored values fall back to the default")
@@ -100,6 +118,125 @@ struct LibrarySortTests {
         #expect(RussianLibraryTitles.sorted(items, descending: false).map(\.name) == expected)
         #expect(RussianLibraryTitles.sorted(items, descending: true).map(\.name) == Array(expected.reversed()))
         #expect(RussianLibraryTitles.letter(for: "«Ёж»") == "Ё")
+    }
+
+    #if os(tvOS)
+    @Test("the TV rail follows displayed names, skips empty letters and jumps to the first result")
+    @MainActor
+    func tvLibraryLetters() throws {
+        let names = ["42", "Яма", "Zebra", "Жук", "Йод", "Ива", "Акт 10", "«Ёж»", "ель", "Акт 2", "Alien", "«7 дней»"]
+        let movies = try names.enumerated().map { index, name in
+            let data = try JSONSerialization.data(withJSONObject: [
+                "Id": String(index), "Type": "Movie", "Name": name, "SortName": "Z \(index)"
+            ])
+            return try JSONDecoder().decode(JellyfinItem.self, from: data)
+        }
+        let index = LibraryTitleIndex(movies, descending: false)
+        #expect(index.letters == ["#", "А", "Е", "Ё", "Ж", "И", "Й", "Я", "A", "Z"])
+        #expect(index.items.map(\.name) == ["«7 дней»", "42", "Акт 2", "Акт 10", "ель", "«Ёж»", "Жук", "Ива",
+                                           "Йод", "Яма", "Alien", "Zebra"])
+        #expect(index.firstPosition(for: "#") == 0)
+        #expect(index.firstPosition(for: "Ё") == 5)
+        #expect(index.firstPosition(for: "Б") == nil)
+        #expect(index.firstPosition(for: "А") == 2)
+        #expect(index.firstPosition(for: "A") == 10)
+        #expect(index.item(withKey: movies[4].originKey)?.name == "Йод")
+        let reverse = LibraryTitleIndex(movies, descending: true)
+        #expect(reverse.letters == ["#", "Я", "Й", "И", "Ж", "Ё", "Е", "А", "Z", "A"])
+        #expect(reverse.items.first?.name == "42")
+        #expect(reverse.firstPosition(for: "А") == 8)
+        #expect(reverse.items[8].name == "Акт 10")
+        #expect(LibraryTitleIndex([], descending: true).letters.isEmpty)
+    }
+
+    @Test("the TV index stays in the gutter beside the visible part of the grid")
+    func tvLibraryAlphabetLayout() {
+        let viewport = CGSize(width: 1920, height: 1080)
+        let grid = CGRect(x: 108, y: 380, width: 1656, height: 4800)
+        let first = TVLibraryAlphabetLayout(grid: grid, viewport: viewport, count: 60, selection: 0)
+        #expect(first.frame.midX == (grid.maxX + viewport.width) / 2)
+        #expect(first.frame.midY == (grid.minY + viewport.height - 34) / 2)
+        #expect(first.frame.minX > grid.maxX)
+        #expect(first.frame.minY >= grid.minY)
+        #expect(first.frame.maxY <= viewport.height - 34)
+        #expect(first.visible.lowerBound == 0)
+        #expect(first.visible.count == 14)
+
+        let more = TVLibraryAlphabetLayout(grid: grid.offsetBy(dx: 0, dy: -610), viewport: viewport,
+                                           count: 60, selection: 33)
+        #expect(more.frame.midX == first.frame.midX)
+        #expect(more.frame.midY == viewport.height / 2)
+        #expect(more.visible.count > first.visible.count)
+        #expect(more.visible.contains(33) && more.visible.contains(34))
+    }
+
+    @Test("one window follows every initial without wrapping or moving the strip")
+    func tvAlphabetFollowsSelection() {
+        let viewport = CGSize(width: 1920, height: 1080)
+        let grid = CGRect(x: 108, y: -120, width: 1656, height: 2600)
+        let first = TVLibraryAlphabetLayout(grid: grid, viewport: viewport, count: 60, selection: 0)
+        var previous = first.visible
+        for index in 0..<60 {
+            let item = TVLibraryAlphabetLayout(grid: grid, viewport: viewport, count: 60, selection: index)
+            #expect(item.frame == first.frame)
+            #expect(item.visible.contains(index))
+            #expect(item.visible.count == first.visible.count)
+            #expect((0...1).contains(item.visible.lowerBound - previous.lowerBound))
+            previous = item.visible
+        }
+        #expect(previous.upperBound == 60)
+    }
+
+    @Test("a short TV index is centred on the posters and disappears when no row fits")
+    func tvAlphabetShortGrid() {
+        let viewport = CGSize(width: 1920, height: 1080)
+        let grid = CGRect(x: 108, y: 355, width: 1656, height: 388)
+        let short = TVLibraryAlphabetLayout(grid: grid, viewport: viewport, count: 3, selection: 1)
+        #expect(short.visible == 0..<3)
+        #expect(short.frame.midY == grid.midY)
+        #expect(TVLibraryAlphabetLayout(grid: grid, viewport: viewport, count: 0, selection: 0).visible.isEmpty)
+        let hidden = grid.offsetBy(dx: 0, dy: 680)
+        #expect(TVLibraryAlphabetLayout(grid: hidden, viewport: viewport, count: 60, selection: 9).frame == .zero)
+    }
+
+    @Test("the selected TV library filter is white even before the remote reaches it")
+    @MainActor
+    func tvLibraryFilterSelection() {
+        let selected = TVLibraryFilterPill(isSelected: true)
+        #expect(selected.fill == .white)
+        #expect(selected.foreground == .black)
+        let inactive = TVLibraryFilterPill()
+        #expect(inactive.fill == nil)
+        #expect(inactive.foreground == .primary)
+    }
+
+    @Test("a restored TV sort selects the menu only when no shortcut matches")
+    func tvLibraryInitialSortMenu() {
+        #expect(!LibrarySort.newest.selectsMenuOnEntry(isCollection: false))
+        #expect(!LibrarySort.default.selectsMenuOnEntry(isCollection: false))
+        #expect(!LibrarySort.default.selectsMenuOnEntry(isCollection: true))
+        #expect(LibrarySort.newest.selectsMenuOnEntry(isCollection: true))
+        #expect(LibrarySort.default.toggled(to: .title).selectsMenuOnEntry(isCollection: false))
+        #expect(LibrarySort.default.toggled(to: .dateAdded).selectsMenuOnEntry(isCollection: false))
+        #expect(LibrarySort.default.toggled(to: .rating).selectsMenuOnEntry(isCollection: false))
+    }
+    #endif
+
+    @Test("scroll markers follow the visible titles in grid order, with distinct servers")
+    @MainActor
+    func visibleAlphabeticalTitles() throws {
+        let movies = try ["Ёж", "Бег", "Яма"].enumerated().map { offset, name in
+            let data = try JSONSerialization.data(withJSONObject: [
+                "Id": "same-item", "Type": "Movie", "Name": name
+            ])
+            return try JSONDecoder().decode(JellyfinItem.self, from: data).stamped(serverID: "server-\(offset)")
+        }
+        let visible: Set<String> = [movies[0].originKey, movies[1].originKey, "missing"]
+        let forward = LibraryTitleIndex(movies, descending: false)
+        let reverse = LibraryTitleIndex(movies, descending: true)
+        #expect(forward.visible(visible).map(\.name) == ["Бег", "Ёж"])
+        #expect(reverse.visible(visible).map(\.name) == ["Ёж", "Бег"])
+        #expect(forward.visible([]).isEmpty)
     }
 }
 

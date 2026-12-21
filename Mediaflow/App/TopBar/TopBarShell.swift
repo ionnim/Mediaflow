@@ -16,6 +16,7 @@ struct TopBarShell<Content: View>: View {
     let tabs: [ShellTab]
     @Binding var selectedTab: ShellTab
     let isProfileOverlayPresented: Bool
+    let onOpenCatalogSearch: () -> Void
     @ViewBuilder let content: (ShellTab) -> Content
 
     @FocusState private var focus: TopBarFocus?
@@ -36,7 +37,7 @@ struct TopBarShell<Content: View>: View {
     /// Bumped per tab when Menu brings the viewer up to the bar, which the page answers by
     /// scrolling to its top (see `drivesShellBar`).
     @State private var scrollToTopRequests: [ShellTab: Int] = [:]
-    /// Bumped per tab when a click on the bar hands focus to the page (see `shellPageFocusRequest`).
+    /// Select and Down share the same first control, regardless of the tab's horizontal position.
     @State private var pageFocusRequests: [ShellTab: Int] = [:]
     /// The page on screen. It trails `selectedTab` by one update so the switch can run in an
     /// animation that knows its direction, including the first visit that builds the page.
@@ -61,7 +62,8 @@ struct TopBarShell<Content: View>: View {
 
     private var exitOutcome: SidebarExitPolicy.Outcome {
         // Back from the profile shortcut returns to the selected tab, as it does from the page.
-        SidebarExitPolicy.next(focusIsInRail: focusIsInBar && barFocus != .profile, selectedTab: selectedTab)
+        let isTabFocused = if case .item = barFocus { true } else { false }
+        return SidebarExitPolicy.next(focusIsInRail: isTabFocused, selectedTab: selectedTab)
     }
 
     var body: some View {
@@ -155,7 +157,7 @@ struct TopBarShell<Content: View>: View {
             .environment(\.shellProvidesProfileButton, true)
             .environment(\.shellBarScroll, ShellBarScroll(ride: ride, tab: tab))
             .environment(\.shellBarScrollToTop, scrollToTopRequests[tab] ?? 0)
-            .environment(\.focusShellTab, { focusBar(for: tab) })
+            .environment(\.focusShellTab, ViewAction(owner: tab) { focusBar(for: tab) })
             .environment(\.shellPageFocusRequest, pageFocusRequests[tab] ?? 0)
             .environment(\.shellPageIsShown, isShown)
             .onPreferenceChange(ShellChromeHiddenKey.self) { hidden in
@@ -198,10 +200,19 @@ struct TopBarShell<Content: View>: View {
                 .accessibilityElement(children: .contain)
                 .frame(maxWidth: .infinity)
 
-            if showsProfileButton {
-                TVProfileButton(topBarFocus: $focus)
-                    .padding(.trailing, 24)
+            HStack(spacing: 10) {
+                if selectedTab == .catalog, appState.isSeerrConnected {
+                    CatalogSearchButton(action: onOpenCatalogSearch)
+                        .focused($focus, equals: .catalogSearch)
+                }
+                if showsProfileButton {
+                    TVProfileButton(topBarFocus: $focus)
+                        .onMoveCommand { direction in
+                            if direction == .right, !isProfileOverlayPresented { focus = .item(.home) }
+                        }
+                }
             }
+            .padding(.trailing, 24)
         }
         // The entire row forms a focus section, including the space to either side of the tabs.
         .focusSectionCompat()
@@ -216,14 +227,15 @@ struct TopBarShell<Content: View>: View {
                     showsTitle: tabs.count <= 8 && [.home, .mediaLibrary, .catalog, .liveTV, .search].contains(tab),
                     barIsFocused: focusIsInBar,
                     focus: $focus,
-                    onClick: {
-                        // A click hands focus to the page under it. Clearing the binding alone left
-                        // focus on the tab (measured); a reset in the shell's scope lands on the
-                        // page that prefers default focus, which is the selected one.
-                        resetFocus(in: shellFocus)
-                        pageFocusRequests[tab, default: 0] += 1
-                    }
+                    onClick: { enterPage(tab, resetDefaultFocus: true) }
                 )
+                .onMoveCommand { direction in
+                    if direction == .down { enterPage(tab, resetDefaultFocus: false) }
+                    if tab == selectedTab, showsProfileButton, !isProfileOverlayPresented,
+                       (direction == .left && tab == .home || direction == .right && tab == .settings) {
+                        focus = .profile
+                    }
+                }
             }
         }
         .padding(TopBarMetrics.panelPadding)
@@ -233,6 +245,18 @@ struct TopBarShell<Content: View>: View {
         .animation(.smooth(duration: 0.32), value: focus)
         .animation(.smooth(duration: 0.32), value: selectedTab)
         .animation(.smooth(duration: 0.32), value: focusIsInBar)
+    }
+
+    private func enterPage(_ tab: ShellTab, resetDefaultFocus: Bool) {
+        guard tab == selectedTab, !selectedHidesChrome, !isProfileOverlayPresented else { return }
+        // Select doesn't move the focus engine down like the directional
+        // press does. Release the tab before UIKit requests its keyboard.
+        if tab == .search && resetDefaultFocus { focus = nil }
+        // Avoid competing with the page's explicit focus target on the same update.
+        if resetDefaultFocus && (tab == .profiles || tab == .downloads || tab == .music) {
+            resetFocus(in: shellFocus)
+        }
+        pageFocusRequests[tab, default: 0] += 1
     }
 }
 
@@ -291,7 +315,7 @@ extension EnvironmentValues {
     @Entry var shellBarScroll: ShellBarScroll?
     /// Changes when the top bar asks the page under it to scroll back to its top.
     @Entry var shellBarScrollToTop = 0
-    /// Changes when a click on the top bar hands focus to the page. The shell's focus reset only
+    /// Changes when Select or Down hands focus to the page. The shell's focus reset only
     /// reaches SwiftUI views, so a page whose first stop is UIKit (the search keyboard) takes it here.
     @Entry var shellPageFocusRequest = 0
     /// The room the top bar takes above a tab's root page, zero everywhere else. Claimed once, by
@@ -302,7 +326,7 @@ extension EnvironmentValues {
     /// The top bar hosts the profile button for its pages. Sidebar pages keep their header button.
     @Entry var shellProvidesProfileButton = false
     /// Lets controls beyond the tab strip's horizontal bounds move focus up to the selected tab.
-    @Entry var focusShellTab: (() -> Void)?
+    @Entry var focusShellTab: ViewAction<ShellTab>?
     #endif
     /// False while a kept tab page sits hidden behind the one on screen. Kept pages stay mounted,
     /// so anything that animates on a clock (the Home banner's dwell line) has to stop by itself:
@@ -336,8 +360,8 @@ extension View {
     /// system bar picked that scroll view by itself; a hand-drawn bar has to be told. A page that does
     /// not say keeps the bar in place, which costs nothing but the ride. It is also the scroll view
     /// Menu sends back to the top.
-    func drivesShellBar() -> some View {
-        modifier(DrivesShellBar())
+    func drivesShellBar(position: Binding<ScrollPosition>? = nil) -> some View {
+        modifier(DrivesShellBar(pagePosition: position))
     }
 }
 
@@ -352,6 +376,7 @@ private struct ReservesShellBar: ViewModifier {
 }
 
 private struct DrivesShellBar: ViewModifier {
+    let pagePosition: Binding<ScrollPosition>?
     @Environment(\.shellBarScroll) private var shellBarScroll
     @Environment(\.shellBarScrollToTop) private var scrollToTop
     @State private var position = ScrollPosition(edge: .top)
@@ -359,7 +384,7 @@ private struct DrivesShellBar: ViewModifier {
     func body(content: Content) -> some View {
         #if os(tvOS)
         content
-            .scrollPosition($position)
+            .scrollPosition(pagePosition ?? $position)
             // Clamped here as well, so the action stops firing once the bar is fully up.
             .onScrollGeometryChange(for: CGFloat.self) { geometry in
                 min(max(geometry.contentOffset.y + geometry.contentInsets.top, 0), TopBarMetrics.travel)
@@ -368,7 +393,7 @@ private struct DrivesShellBar: ViewModifier {
             }
             .onChange(of: scrollToTop) {
                 withAnimation(.easeOut(duration: 0.25)) {
-                    position.scrollTo(edge: .top)
+                    (pagePosition ?? $position).wrappedValue.scrollTo(edge: .top)
                 }
             }
         #else

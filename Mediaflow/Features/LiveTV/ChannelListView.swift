@@ -88,7 +88,7 @@ struct ChannelListView: View {
             #else
             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             #endif
-        } else if model.channels.isEmpty, let error = model.loadError {
+        } else if model.channels.isEmpty, let error = model.loadError, !model.stoppedPartway {
             ContentUnavailableView {
                 Label("livetv.loadFailed.title", systemImage: "tv.slash")
             } description: {
@@ -116,6 +116,17 @@ struct ChannelListView: View {
                             .listRowSeparator(.hidden)
                     }
                     #endif
+                    if model.stoppedPartway {
+                        Button {
+                            Task { await model.recover() }
+                        } label: {
+                            Label("livetv.channels.loadRemaining", systemImage: "arrow.clockwise")
+                                .foregroundStyle(.primary)
+                        }
+                        .accessibilityIdentifier("liveTV.list.loadRemaining")
+                        .listRowInsets(EdgeInsets(top: 8, leading: pageInset, bottom: 8, trailing: pageInset))
+                        .listRowBackground(Color.clear)
+                    }
                 }
                 if model.channels.isEmpty {
                     if model.genres.isResolving || model.categories.isResolving {
@@ -442,6 +453,9 @@ private struct ChannelScheduleSheet: View {
                 }
             }
         }
+        #if os(macOS)
+        .frame(minWidth: 460, minHeight: 560)
+        #endif
     }
 }
 #endif

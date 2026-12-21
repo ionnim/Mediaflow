@@ -2,6 +2,17 @@ import AetherEngine
 import Foundation
 
 extension PlayerViewModel {
+    #if !os(macOS)
+    var canShowSkipButtons: Bool {
+        libraryPlayback == nil && scrubReferenceDuration > 0
+    }
+
+    /// The touch overlay and Siri Remote use the same row, including when a live DVR window disappears.
+    var centerControlOrder: [ControlsFocus] {
+        canShowSkipButtons ? [.skipBackwardButton, .playPauseButton, .skipForwardButton] : [.playPauseButton]
+    }
+    #endif
+
     /// Where one left or right press moves focus along a transport row. A focus that is no longer in the
     /// row (the skip segment ended, a chip vanished after a retune) re-seats on the row start; the
     /// press that finds it so is spent on that (upstream #103, audit PUI-206). nil at either end.
@@ -63,11 +74,15 @@ extension PlayerViewModel {
         hasSubtitles: Bool,
         offersUpscaleToggle: Bool = false,
         isPiPAvailable: Bool,
-        offersMultiview: Bool
+        offersMultiview: Bool,
+        offersDetails: Bool = false
     ) -> [ControlsFocus] {
         var order: [ControlsFocus] = []
         // Return to Live exists only while behind the edge; at the edge there is nothing to return to.
         if !isAtLiveEdge { order.append(.returnToLiveButton) }
+        #if os(tvOS)
+        if offersDetails { order.append(.detailsButton) }
+        #endif
         for control in controls {
             switch control {
             case .audio where hasAudioTracks: order.append(.audioButton)
@@ -83,11 +98,11 @@ extension PlayerViewModel {
         return order
     }
 
-    /// Where Up from the scrub bar lands: the leftmost control, unless that is "From Start", which
-    /// discards the resume position and is an unwanted first stop for a single press. nil when the
-    /// viewer has hidden every control and no prompt is up.
+    /// Time-sensitive prompts take precedence over permanent controls such as Details.
+    /// Otherwise avoid landing on Restart if there is another target.
     static func upLanding(in order: [ControlsFocus]) -> ControlsFocus? {
-        order.first(where: { $0 != .restartButton }) ?? order.first
+        order.first(where: { $0 == .skipSegmentButton || $0 == .nextEpisodeButton })
+            ?? order.first(where: { $0 != .restartButton }) ?? order.first
     }
 
     /// The VOD order for the current session, gated exactly as TransportBar renders. Reading the
@@ -123,6 +138,7 @@ extension PlayerViewModel {
             hasSubtitles: !displaySubtitleStreams.isEmpty,
             offersUpscaleToggle: upscaleToggleState != nil,
             isPiPAvailable: isPiPAvailable,
-            offersMultiview: offersMultiview)
+            offersMultiview: offersMultiview,
+            offersDetails: true)
     }
 }

@@ -75,6 +75,757 @@ struct MobileHomeRecommendations: View {
     }
 }
 
+#if os(tvOS)
+enum TVBrowseHighlights {
+    static func firstPage<Item>(_ items: [Item]) -> [Item] { Array(items.prefix(8)) }
+}
+
+/// Keep the neighbouring slots mounted through the wrap so the page being brought
+/// to the centre is the same view that was peeking in from the edge.
+struct TVPosterPages<Item> {
+    let key: KeyPath<Item, String>
+    let openedOnPoster: Bool
+    private(set) var items: [Item]
+    private(set) var position = 0
+    private var pendingPositions: [HomeViewModel.PositionKey: Int64] = [:]
+
+    init(items: [Item], selected: Item?, key: KeyPath<Item, String>) {
+        self.items = items
+        self.key = key
+        self.openedOnPoster = selected != nil
+        if let selected {
+            if let index = items.firstIndex(where: { $0[keyPath: key] == selected[keyPath: key] }) {
+                position = index
+            } else {
+                self.items.insert(selected, at: 0)
+            }
+        }
+    }
+
+    var slots: ClosedRange<Int> {
+        items.count > 1 ? (position - 1)...(position + 1) : position...position
+    }
+
+    var current: Item? { movie(at: position) }
+    var pageNumber: Int { index(for: position).map { $0 + 1 } ?? 0 }
+
+    func movie(at slot: Int) -> Item? {
+        index(for: slot).map { items[$0] }
+    }
+
+    private func index(for slot: Int) -> Int? {
+        guard !items.isEmpty else { return nil }
+        let index = slot % items.count
+        return index < 0 ? items.count + index : index
+    }
+
+    mutating func move(by step: Int) {
+        guard items.count > 1 else { return }
+        position += step
+    }
+}
+
+typealias TVRecommendationPages = TVPosterPages<JellyfinItem>
+
+extension TVPosterPages where Item == JellyfinItem {
+    init(items: [JellyfinItem], selected: JellyfinItem? = nil) {
+        self.init(items: items, selected: selected, key: \.originKey)
+    }
+
+    mutating func applyPlaybackPosition(_ note: Notification, profile: ProfileKey, loading: Bool,
+                                        sessionUserID: (String) -> String?) {
+        guard let itemID = note.userInfo?[PlaybackProgressKey.itemID] as? String,
+              let ticks = note.userInfo?[PlaybackProgressKey.positionTicks] as? Int64 else { return }
+        let serverID = note.userInfo?[PlaybackProgressKey.serverID] as? String ?? profile.serverID
+        let userID = note.userInfo?[PlaybackProgressKey.userID] as? String
+        guard let viewer = sessionUserID(serverID), !viewer.isEmpty,
+              serverID != profile.serverID || viewer == profile.userID,
+              userID == nil || userID == viewer else { return }
+
+        // A stop can precede the expanded response, even for an item absent from the shelf.
+        if loading { pendingPositions[.init(serverID: serverID, itemID: itemID)] = ticks }
+        for index in items.indices where items[index].id == itemID
+            && (items[index].serverID ?? profile.serverID) == serverID {
+            items[index].setResumePosition(ticks)
+        }
+    }
+
+    mutating func refresh(_ expanded: [JellyfinItem], primaryServerID: String? = nil) {
+        // The shelf cache lacks credits and synopsis. Even when the IDs match,
+        // use the expanded response and retain the selection across reordering.
+        let selected = current
+        let selectionIndex = pageNumber - 1
+        items = expanded
+        // A poster opened by the viewer can drop off a rotating shelf before the
+        // expanded response. An unselected list should just reflect the server.
+        if openedOnPoster, let selected, !items.contains(where: { $0.originKey == selected.originKey }) {
+            items.insert(selected, at: min(max(0, selectionIndex), items.count))
+        }
+        for index in items.indices {
+            guard let serverID = items[index].serverID ?? primaryServerID,
+                  let ticks = pendingPositions[.init(serverID: serverID, itemID: items[index].id)] else { continue }
+            items[index].setResumePosition(ticks)
+        }
+        pendingPositions.removeAll()
+        position = items.firstIndex { $0.originKey == selected?.originKey } ?? 0
+    }
+}
+
+struct TVRecommendedMoviesPage: View {
+    static var fields: String {
+        HomeViewModel.heroQuery(.discover, mobile: true).fields + ",Tags,People"
+    }
+
+    @Environment(\.appState) private var appState
+    @Environment(\.dependencies) private var dependencies
+    @State private var pages: TVRecommendationPages
+    @State private var loaded = false
+    private let bannerItems: [JellyfinItem]?
+    private let covered: Bool
+    private let canOpen: (JellyfinItem) -> Bool
+    private let loadItems: (() async -> [JellyfinItem]?)?
+
+    init(items: [JellyfinItem], selected: JellyfinItem?, canOpen: @escaping (JellyfinItem) -> Bool,
+         covered: Bool = false,
+         loadItems: (() async -> [JellyfinItem]?)? = nil) {
+        _pages = State(initialValue: TVRecommendationPages(items: items, selected: selected))
+        bannerItems = selected == nil ? items : nil
+        self.covered = covered
+        self.canOpen = canOpen
+        self.loadItems = loadItems
+    }
+
+    var body: some View {
+        TVPosterCarousel(pages: $pages, title: \.name, artwork: artwork,
+                         trailerSource: pages.current, canOpen: canOpen, playTitle: playTitle,
+                         isBanner: bannerItems != nil, covered: covered) { movie in
+            description(movie)
+        } credits: { movie in
+            let people = movie.people ?? []
+            TVPosterCredits(actors: people.filter { $0.type == "Actor" }.prefix(3).map(\.name),
+                            directors: people.filter { $0.type == "Director" }.prefix(2).map(\.name))
+        } watchlist: { movie in
+            if canOpen(movie), let session = dependencies.sessionRegistry.resolve(serverID: movie.serverID) {
+                TitleWatchlistButton(item: movie, session: session, tmdbID: movie.tmdbID, isReady: true)
+                    .focusEffectDisabled()
+            }
+        } detail: { movie, play in
+            DetailRouterView(item: movie, autoPlay: play)
+        }
+        .onChange(of: bannerItems) { _, updated in
+            // The first page may already be visible when Jellyfin returns the
+            // expanded fields. Keep its focus and the playing title across that update.
+            if let updated { pages.refresh(updated, primaryServerID: appState.profileKey?.serverID) }
+        }
+        .task {
+            guard !loaded, let loadItems else { return }
+            let result = await loadItems()
+            guard !Task.isCancelled else { return }
+            if let result { pages.refresh(result, primaryServerID: appState.profileKey?.serverID) }
+            loaded = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .playbackProgressDidChange)) { note in
+            guard let profile = appState.profileKey else { return }
+            pages.applyPlaybackPosition(note, profile: profile, loading: !loaded && loadItems != nil) { serverID in
+                dependencies.sessionRegistry.resolve(serverID: serverID)?.userID
+            }
+        }
+    }
+
+    private func artwork(_ item: JellyfinItem) -> TVPosterArtwork {
+        let service = dependencies.jellyfinImageService
+        return TVPosterArtwork(backdrop: service.backdropURL(for: item),
+                               poster: service.posterURL(for: item, maxWidth: ImageWidth.fullBleed))
+    }
+
+    private func description(_ movie: JellyfinItem) -> some View {
+        TVPosterSummary(isMovie: true, genres: movie.displayGenres, certification: movie.officialRating) {
+            ContentLogoTitle(itemID: movie.id, logo: .from(imageTags: movie.imageTags, hasFullDetail: true),
+                             maximumLogoHeight: 170) {
+                Text(verbatim: movie.name)
+            }
+            .environment(\.serverSession, dependencies.sessionRegistry.session(for: movie))
+        } synopsis: {
+            if let text = movie.overview?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+                Text(verbatim: text).spoilerVeil(for: movie, style: .text)
+            }
+        } metadata: {
+            ItemMetadataRow(item: movie)
+                .environment(\.tvGenreCertification, movie.officialRating)
+        }
+    }
+
+    private func playTitle(_ movie: JellyfinItem) -> LocalizedStringKey {
+        switch PlayActionState.resolve(positionTicks: movie.userData?.playbackPositionTicks,
+                                       isPlayed: movie.userData?.played == true) {
+        case .fresh: "detail.play"
+        case .resume: "detail.resume"
+        case .again: "detail.playAgain"
+        }
+    }
+}
+
+struct TVPosterArtwork {
+    let backdrop: URL?
+    let poster: URL?
+
+    var cached: UIImage? {
+        backdrop.flatMap { ImageCache.shared.image(for: $0) } ?? poster.flatMap { ImageCache.shared.image(for: $0) }
+    }
+}
+
+struct TVPosterSummary<Title: View, Synopsis: View, Metadata: View>: View {
+    let isMovie: Bool
+    let genres: [String]
+    let certification: String?
+    @ViewBuilder let title: () -> Title
+    @ViewBuilder let synopsis: () -> Synopsis
+    @ViewBuilder let metadata: () -> Metadata
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            title().font(.system(size: 54, weight: .bold)).lineLimit(2)
+            HStack(spacing: 10) {
+                Image(systemName: isMovie ? "film" : "tv")
+                Text(isMovie ? "catalog.mobile.movie" : "catalog.mobile.series")
+                ForEach(genres.prefix(2), id: \.self) { genre in Text(verbatim: "· \(genre)") }
+                if let rating = certification?.trimmingCharacters(in: .whitespacesAndNewlines), !rating.isEmpty {
+                    Text(verbatim: "· \(rating)").fixedSize()
+                }
+            }
+            .font(.subheadline.weight(.medium))
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
+            synopsis()
+                .font(.subheadline)
+                .foregroundStyle(.white.opacity(0.85))
+                .lineLimit(4)
+                .multilineTextAlignment(.leading)
+            metadata().lineLimit(1).minimumScaleFactor(0.75)
+        }
+        .foregroundStyle(.white)
+        .shadow(color: .black.opacity(0.7), radius: 4, y: 2)
+    }
+}
+
+struct TVPosterCredits: View {
+    let actors: [String]
+    var directors: [String] = []
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if !actors.isEmpty {
+                Text("\(Text("home.recommendations.cast").foregroundStyle(.secondary)) \(actors.joined(separator: ", "))")
+                    .lineLimit(3)
+            }
+            if !directors.isEmpty {
+                Text("\(Text("home.recommendations.director").foregroundStyle(.secondary)) \(directors.joined(separator: ", "))")
+                    .lineLimit(2)
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.white.opacity(0.9))
+        .shadow(radius: 3)
+    }
+}
+
+/// A poster can fill the gap while the detail route resolves a library match.
+/// Keep the image on screen until the actual detail artwork has loaded, with
+/// a bounded fallback for offline titles or a failed request.
+@MainActor @Observable
+final class TVPosterReveal {
+    var artworkReady = false
+}
+
+private enum TVPosterLayout {
+    static let radius: CGFloat = 34
+    static func size(in screen: CGSize) -> CGSize {
+        CGSize(width: screen.width * 0.885, height: screen.height * 0.93)
+    }
+}
+
+private struct TVPosterIntro: ViewModifier {
+    let image: UIImage?
+    @State private var reveal = TVPosterReveal()
+    @State private var expanded = false
+    @State private var visible = true
+    @State private var expansionComplete = false
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.tvPosterReveal, image != nil && visible ? reveal : nil)
+            .overlay {
+                if visible, let image {
+                    GeometryReader { proxy in
+                        let size = expanded ? proxy.size : TVPosterLayout.size(in: proxy.size)
+                        ZStack {
+                            Color(white: 0.18)
+                            Image(uiImage: image).resizable().scaledToFill()
+                                .frame(width: size.width, height: size.height)
+                                .clipShape(.rect(cornerRadius: expanded ? 0 : TVPosterLayout.radius))
+                        }
+                        .frame(width: proxy.size.width, height: proxy.size.height)
+                    }
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .transition(.opacity)
+                    .task {
+                        withAnimation(.easeInOut(duration: 0.32)) { expanded = true }
+                        try? await Task.sleep(for: .milliseconds(350))
+                        guard !Task.isCancelled else { return }
+                        expansionComplete = true
+                        if !reveal.artworkReady {
+                            try? await Task.sleep(for: .seconds(2))
+                        }
+                        guard !Task.isCancelled else { return }
+                        finish()
+                    }
+                    .onChange(of: reveal.artworkReady) { _, ready in
+                        if ready && expansionComplete { finish() }
+                    }
+                }
+            }
+    }
+
+    private func finish() {
+        withAnimation(TVHeroTrailerHandoff.revealAnimation) { visible = false }
+    }
+}
+
+/// Keep the actual video surface mounted while the poster is visible. The
+/// soft edge shade peaks just before the first frame dissolves over the poster.
+struct TVPosterTrailerReveal: View {
+    let handoff: TVHeroTrailerHandoff
+    let ready: Bool
+    @State private var opacity: Double = 0
+    @State private var shade: Double = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ZStack {
+            TVHeroTrailerSurface(handoff: handoff, placement: .carousel)
+                .opacity(opacity)
+            GeometryReader { proxy in
+                let radius = max(proxy.size.width, proxy.size.height)
+                RadialGradient(colors: [.clear, .black.opacity(0.35), .black],
+                               center: .center, startRadius: radius * 0.13, endRadius: radius * 0.56)
+            }
+            .opacity(shade)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .task(id: ready) {
+            guard !reduceMotion else { opacity = ready ? 1 : 0; shade = 0; return }
+            guard ready else {
+                withAnimation(.easeOut(duration: 0.4)) { opacity = 0; shade = 0 }
+                return
+            }
+            withAnimation(.easeInOut(duration: 0.36)) { shade = 0.82 }
+            try? await Task.sleep(for: .milliseconds(130))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.72)) { opacity = 1 }
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.72)) { shade = 0 }
+        }
+    }
+}
+
+struct TVPosterCarousel<Item, Summary: View, Credits: View, Watchlist: View, Detail: View>: View {
+    @Binding var pages: TVPosterPages<Item>
+    let title: KeyPath<Item, String>
+    let artwork: (Item) -> TVPosterArtwork
+    let trailerSource: JellyfinItem?
+    let canOpen: (Item) -> Bool
+    let playTitle: ((Item) -> LocalizedStringKey)?
+    var isBanner = false
+    var covered = false
+    @ViewBuilder let description: (Item) -> Summary
+    @ViewBuilder let credits: (Item) -> Credits
+    @ViewBuilder let watchlist: (Item) -> Watchlist
+    @ViewBuilder let detail: (Item, Bool) -> Detail
+
+    private enum Focus: Hashable { case movie, play, info, watchlist, next, sound }
+    private struct Destination: Identifiable {
+        let id: String
+        let item: Item
+        let play: Bool
+        let trailer: TVHeroTrailerHandoff?
+        let image: UIImage?
+    }
+    private struct Preview: Equatable {
+        let profile: ProfileKey
+        let key: String
+        let revision: Int
+    }
+
+    @Environment(\.appState) private var appState
+    @Environment(\.dependencies) private var dependencies
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.layoutDirection) private var layoutDirection
+    @FocusState private var focus: Focus?
+    @State private var returnFocus = Focus.movie
+    @State private var destination: Destination?
+    @State private var visible = false
+    @State private var playerActive = PlayerModalPresence.isPlayerActive
+    @State private var trailer: TVHeroTrailerHandoff?
+    @State private var previewRevision = 0
+    @State private var bannerVisible = false
+    @State private var dwellStart: Date?
+    @State private var playingID: String?
+    @State private var failedIDs = Set<String>()
+
+    private var active: Bool {
+        visible && !covered && (!isBanner || bannerVisible) && destination == nil &&
+            !playerActive && scenePhase == .active && !reduceMotion
+    }
+
+    private struct Dwell: Equatable {
+        let key: String
+        let revision: Int
+        let seconds: TimeInterval
+    }
+
+    private var dwell: Dwell? {
+        guard isBanner, active, pages.items.count > 1, let movie = pages.current else { return nil }
+        let mode = HomeHeroCarousel.Autoplay(isHeld: false, showTrailers: preview != nil)
+        let poster = mode.posterDwell(hasLocalTrailer: (trailerSource?.localTrailerCount ?? 0) > 0)
+        let ended = trailer?.isReadyForDisplay == true ? trailer?.hasEnded : nil
+        let duration = mode.advanceDelay(itemCount: pages.items.count, posterRemaining: poster,
+                                         trailerFinished: ended) ?? HomeHeroTrailerStream.previewDuration
+        return Dwell(key: movie[keyPath: pages.key], revision: previewRevision, seconds: duration)
+    }
+
+    private var primary: Focus { playTitle == nil ? .info : .play }
+    private var prefix: String {
+        if isBanner { return playTitle == nil ? "catalog.banner" : "home.recommendations.banner" }
+        return playTitle == nil ? "catalog.preview" : "home.recommendations"
+    }
+
+    var body: some View {
+        Group {
+            if let movie = pages.current {
+                if isBanner {
+                    banner(movie)
+                        .environment(\.colorScheme, .dark)
+                        .onScrollVisibilityChange(threshold: 0.60) { bannerVisible = $0 }
+                        .task(id: dwell) {
+                            guard let timing = dwell else { dwellStart = nil; return }
+                            dwellStart = Date()
+                            try? await Task.sleep(for: .seconds(timing.seconds))
+                            guard !Task.isCancelled, dwell == timing else { return }
+                            if showsTrailer { trailer?.finishPreview() }
+                            else { advance() }
+                        }
+                } else {
+                    carousel(movie)
+                        .environment(\.colorScheme, .dark)
+                        .ignoresSafeArea()
+                        .defaultFocus($focus, .movie)
+                        .onPlayPauseCommand { open(movie, play: playTitle != nil) }
+                }
+            }
+        }
+        .hidesNavigationBarChrome()
+        .onAppear {
+            playerActive = PlayerModalPresence.isPlayerActive
+            visible = true
+        }
+        .onDisappear {
+            visible = false
+            stopTrailer()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .playerModalPresenceDidChange)) { _ in
+            playerActive = PlayerModalPresence.isPlayerActive
+        }
+        .onChange(of: appState.profileKey) { _, _ in
+            visible = false
+            stopTrailer(includingDetail: true)
+            dismiss()
+        }
+        .task(id: preview) { await prepareTrailer() }
+        .onChange(of: trailer?.hasEnded) { _, ended in
+            // AVPlayer can reject a stream after Jellyfin returned valid playback info.
+            // Never retry a completed clip or one belonging to a page we just left.
+            guard ended == true, let trailer, !trailer.isReadyForDisplay, !trailer.isHandingOff,
+                  let id = playingID, let source = trailerSource, preview != nil,
+                  trailer.matches(source, profile: appState.profileKey), failedIDs.count < 2 else { return }
+            failedIDs.insert(id)
+            previewRevision &+= 1
+        }
+        .task(id: showsTrailer) {
+            guard (!isBanner || pages.items.count == 1), showsTrailer, let trailer else { return }
+            try? await Task.sleep(for: .seconds(HomeHeroTrailerStream.previewDuration))
+            guard !Task.isCancelled, self.trailer === trailer else { return }
+            trailer.finishPreview()
+        }
+        .onChange(of: showsTrailer) { _, showing in
+            if !showing, focus == .sound { focus = primary }
+        }
+        .onExitCommandIfEnabled(!isBanner && destination == nil) {
+            visible = false
+            stopTrailer(includingDetail: true)
+            dismiss()
+        }
+        .detailCoverModal(item: $destination, onDismiss: {
+            trailer?.returnToCarousel()
+            playerActive = PlayerModalPresence.isPlayerActive
+            focus = returnFocus
+        }) { route in
+            detail(route.item, route.play)
+                .environment(\.tvHeroTrailerHandoff, route.trailer)
+                .modifier(TVPosterIntro(image: route.image))
+        }
+    }
+
+    private var preview: Preview? {
+        guard active,
+              dependencies.devicePreferences.showCarouselTrailers,
+              let profile = appState.profileKey, let movie = pages.current, canOpen(movie),
+              let source = trailerSource,
+              !SpoilerReveal.isHidden(source, dependencies: dependencies, appState: appState) else { return nil }
+        return Preview(profile: profile, key: source.originKey, revision: previewRevision)
+    }
+
+    private var showsTrailer: Bool {
+        guard let source = trailerSource, let trailer, preview != nil else { return false }
+        return trailer.matches(source, profile: appState.profileKey) && trailer.isReadyForDisplay && !trailer.hasEnded
+    }
+
+    private func prepareTrailer() async {
+        guard !Task.isCancelled, trailer?.isHandingOff != true else { return }
+        if showsTrailer { return }
+        stopTrailer()
+        guard let request = preview, let source = trailerSource else { return }
+        // Start negotiation as the incoming poster settles. Network time counts
+        // towards the poster dwell, just as on Home. A fast swipe cancels both.
+        let start = ContinuousClock.now.advanced(by: failedIDs.isEmpty ? HomeHeroTrailerStream.posterDelay : .zero)
+        try? await Task.sleep(for: .milliseconds(210))
+        guard !Task.isCancelled, preview == request,
+              let stream = await HomeHeroTrailerStream.resolve(for: source, dependencies: dependencies,
+                                                               excluding: failedIDs) else { return }
+        try? await Task.sleep(until: start, clock: .continuous)
+        guard !Task.isCancelled, preview == request, stream.isCurrent(), !PlayerModalPresence.isPlayerActive else {
+            stream.finish?()
+            return
+        }
+        let playback = TVHeroTrailerHandoff(item: source, profile: request.profile, url: stream.url, finish: stream.finish)
+        playingID = stream.trailerID
+        trailer = playback
+        playback.play()
+    }
+
+    private func stopTrailer(includingDetail: Bool = false) {
+        guard includingDetail || trailer?.isHandingOff != true else { return }
+        playingID = nil
+        trailer?.stop()
+        trailer = nil
+    }
+
+    private func open(_ item: Item, play: Bool) {
+        let key = item[keyPath: pages.key]
+        guard destination == nil, key == pages.current?[keyPath: pages.key], canOpen(item) else { return }
+        returnFocus = focus == .sound ? primary : focus ?? .movie
+        let handoff = !play && showsTrailer && trailer?.beginDetailTransition() == true ? trailer : nil
+        let poster = play || reduceMotion || handoff != nil ? nil : artwork(item).cached
+        stopTrailer()
+        var transaction = Transaction()
+        transaction.disablesAnimations = poster != nil || handoff != nil
+        withTransaction(transaction) {
+            destination = Destination(id: key, item: item, play: play, trailer: handoff, image: poster)
+        }
+    }
+
+    private func carousel(_ movie: Item) -> some View {
+        GeometryReader { geometry in
+            let size = TVPosterLayout.size(in: geometry.size)
+            let stride = size.width + 22
+            ZStack {
+                Color(white: 0.18)
+                ForEach(pages.slots, id: \.self) { slot in
+                    if let item = pages.movie(at: slot) {
+                        backdrop(item, selected: slot == pages.position, size: size)
+                            .offset(x: CGFloat(slot - pages.position) * stride * direction)
+                    }
+                }
+                VStack(alignment: .leading, spacing: 26) {
+                    // Keep the focus and accessibility element mounted even if the viewer
+                    // reverses direction before the outgoing summary has finished fading.
+                    Button { open(movie, play: false) } label: {
+                        VStack(spacing: 0) {
+                            Image(systemName: "chevron.compact.up").font(.title3)
+                            Text("home.recommendations.controls").font(.caption2)
+                        }
+                        .foregroundStyle(.white.opacity(0.82))
+                        .shadow(radius: 3)
+                        .opacity(focus == .movie ? 1 : 0)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(BareButtonStyle())
+                    .focusEffectDisabled()
+                    .focused($focus, equals: .movie)
+                    .accessibilityLabel(Text(verbatim: movie[keyPath: title]))
+                    .accessibilityValue(Text("home.mobile.assistant.diagnostics.position \(pages.pageNumber) \(pages.items.count)"))
+                    .accessibilityHint(Text("home.recommendations.controls"))
+                    .accessibilityAdjustableAction { adjustment in
+                        let forward = adjustment == .increment
+                        move(forward == (layoutDirection == .leftToRight) ? .right : .left)
+                    }
+                    .accessibilityIdentifier("\(prefix).movie")
+                    .onMoveCommand(perform: move)
+                    .overlay(alignment: .bottomLeading) {
+                        description(movie)
+                            .frame(width: size.width * 0.47, alignment: .leading)
+                            .id(previewRevision)
+                            .transition(.opacity)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                    actions(movie)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .focusSection()
+                        .onMoveCommand { if $0 == .down { focus = .movie } }
+                }
+                .padding(.horizontal, 44)
+                .padding(.top, 18)
+                .padding(.bottom, 88)
+                .frame(width: size.width, height: size.height)
+                .overlay(alignment: .bottomTrailing) {
+                    credits(movie)
+                        .frame(width: size.width * 0.25, alignment: .leading)
+                        .padding(.bottom, 88)
+                        .padding(.trailing, 44)
+                        .allowsHitTesting(false)
+                }
+            }
+            .frame(width: geometry.size.width, height: geometry.size.height)
+            .clipped()
+        }
+    }
+
+    private var direction: CGFloat { layoutDirection == .rightToLeft ? -1 : 1 }
+
+    private func move(_ command: MoveCommandDirection) {
+        switch command {
+        case .up, .down:
+            focus = primary
+        case .left, .right:
+            guard pages.items.count > 1 else { return }
+            advance(by: (command == .right ? 1 : -1) * Int(direction))
+        default: break
+        }
+    }
+
+    private func advance(by step: Int = 1) {
+        guard pages.items.count > 1 else { return }
+        stopTrailer()
+        failedIDs.removeAll()
+        dwellStart = nil
+        // Two fast steps can land back on the same movie in a single render.
+        previewRevision &+= 1
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.36)) {
+            pages.move(by: step)
+        }
+    }
+
+    private func banner(_ movie: Item) -> some View {
+        GeometryReader { geometry in
+            let size = geometry.size
+            ZStack(alignment: .bottomLeading) {
+                backdrop(movie, selected: true, size: size)
+                    .id(movie[keyPath: pages.key])
+                    .transition(.opacity)
+                VStack(alignment: .leading, spacing: 18) {
+                    description(movie)
+                        .frame(maxWidth: size.width * 0.55, alignment: .leading)
+                        .id(movie[keyPath: pages.key])
+                        .transition(.opacity)
+                    actions(movie)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.leading, 44)
+                .padding(.bottom, 54)
+                .focusSection()
+                TVHeroPager(count: pages.items.count, index: pages.pageNumber - 1, isTiming: dwellStart != nil) { now in
+                    guard let dwellStart, let dwell else { return 0 }
+                    return min(1, max(0, now.timeIntervalSince(dwellStart) / dwell.seconds))
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.bottom, 16)
+            }
+        }
+        .containerRelativeFrame(.vertical) { height, _ in max(510, height * 0.61) }
+        .focusSection()
+    }
+
+    private func backdrop(_ item: Item, selected: Bool, size: CGSize) -> some View {
+        let urls = artwork(item)
+        return ZStack {
+            AsyncCachedImage(url: urls.backdrop ?? urls.poster, fallbackURL: urls.backdrop == nil ? nil : urls.poster) { image in
+                image.resizable().scaledToFill()
+                    .frame(width: size.width, height: size.height)
+                    .clipped()
+            } placeholder: {
+                Color(white: 0.11)
+            }
+            if selected, let source = trailerSource, let trailer, trailer.matches(source, profile: appState.profileKey) {
+                TVPosterTrailerReveal(handoff: trailer, ready: showsTrailer)
+                    .id(ObjectIdentifier(trailer))
+            }
+            LinearGradient(colors: [.black.opacity(0.36), .clear, .clear, .black.opacity(0.44), .black.opacity(0.86)],
+                           startPoint: .top, endPoint: .bottom)
+            LinearGradient(colors: [.black.opacity(0.56), .clear], startPoint: .bottomLeading, endPoint: .center)
+            Color.black.opacity(selected ? 0 : 0.60)
+        }
+        .frame(width: size.width, height: size.height)
+        .clipShape(.rect(cornerRadius: TVPosterLayout.radius))
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func actions(_ movie: Item) -> some View {
+        HStack(spacing: 20) {
+            if let playTitle {
+                GlassActionButton(title: playTitle(movie), systemImage: "play.fill", isProminent: true,
+                                  usesNeutralFill: true, artworkGlass: .play) {
+                    open(movie, play: true)
+                }
+                .focused($focus, equals: .play)
+                .accessibilityIdentifier("\(prefix).play")
+                TVHeroActionButton(symbol: "info", title: "detail.episode.showDetails") { open(movie, play: false) }
+                    .focused($focus, equals: .info)
+                    .accessibilityIdentifier("\(prefix).info")
+            } else {
+                GlassActionButton(title: "detail.moreDetails", systemImage: "info.circle", isProminent: true,
+                                  usesNeutralFill: true, artworkGlass: .play) {
+                    open(movie, play: false)
+                }
+                .focused($focus, equals: .info)
+                .accessibilityIdentifier("\(prefix).info")
+            }
+            watchlist(movie).focused($focus, equals: .watchlist)
+            if isBanner && pages.items.count > 1 {
+                TVHeroActionButton(symbol: "chevron.forward", title: "home.hero.next") { advance() }
+                    .focused($focus, equals: .next)
+                    .accessibilityIdentifier("\(prefix).next")
+            }
+            if showsTrailer, let audio = trailer?.audio {
+                TVHeroActionButton(symbol: audio.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                                   title: audio.isMuted ? "home.hero.unmute" : "home.hero.mute") {
+                    audio.setMuted(!audio.isMuted)
+                }
+                .focused($focus, equals: .sound)
+                .accessibilityIdentifier("\(prefix).sound")
+            }
+        }
+    }
+}
+#endif
+
 struct MobileRankedPosterShelf<Cards: View>: View {
     let title: Text
     let subtitle: LocalizedStringKey?
@@ -368,6 +1119,11 @@ final class MobileHomeRequests {
         case unavailable
     }
 
+    func waitingForResults(for account: WatchlistRequestAccount?) -> Bool {
+        guard let account else { return false }
+        return batch?.account != account
+    }
+
     func content(for account: WatchlistRequestAccount?, restoring: Bool, connected: Bool) -> Content? {
         guard let account else {
             if restoring { return nil }
@@ -517,12 +1273,16 @@ struct MobileHomeMediaMenu: View {
         } label: {
             Image(systemName: "ellipsis")
                 .font(.body.weight(.semibold))
+                #if os(tvOS)
+                .tvIconButtonFace(diameter: 56)
+                #else
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
+                #endif
         }
         #if os(tvOS)
-        .buttonStyle(.glass)
-        .tint(.primary)
+        .menuStyle(.button)
+        .tvIconButtonStyle()
         #else
         .buttonStyle(.plain)
         #endif
@@ -539,7 +1299,6 @@ struct MobileHomeAssistant: View {
     let imageURL: (JellyfinItem) -> URL?
     let onSelect: (JellyfinItem) -> Void
 
-    @Environment(\.dependencies) private var dependencies
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
@@ -672,38 +1431,15 @@ struct MobileHomeAssistant: View {
     private func suggestionArtwork(_ item: JellyfinItem) -> some View {
         GeometryReader { geometry in
             let size = geometry.size
-            let art = MediaCard(item: item, imageURL: imageURL(item), presentation: .imageOnly,
-                                artworkSize: size)
             Button { onSelect(item) } label: {
                 if usesTabletBanner {
-                    let spoilerPolicy = dependencies.spoilerPolicy(userID: profile.userID)
-                    let synopsis = spoilerPolicy.isHidden(item, surface: .text) ? nil
-                        : item.overview?.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let runtime = item.runTimeTicks.flatMap { $0 > 0 ? $0.ticksToDurationDisplay : nil }
-                    art
-                        .overlay(alignment: .bottomLeading) {
-                            tabletSuggestionDetails(item, synopsis: synopsis, runtime: runtime, size: size)
-                                .accessibilityHidden(true)
-                        }
-                        .accessibilityValue(Text(verbatim: [runtime, synopsis].compactMap { $0 }.joined(separator: "\n")))
+                    HomeAssistantWideSuggestion(item: item, imageURL: imageURL(item), profile: profile, size: size)
                 } else {
-                    art
+                    MediaCard(item: item, imageURL: imageURL(item), presentation: .imageOnly, artworkSize: size)
                 }
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("home.assistant.suggestion")
-        }
-    }
-
-    private func tabletSuggestionDetails(_ item: JellyfinItem, synopsis: String?, runtime: String?, size: CGSize) -> some View {
-        HomeAssistantSuggestionDetails(synopsis: synopsis, runtime: runtime, size: size) {
-            ContentLogoTitle(itemID: item.id, logo: .from(imageTags: item.imageTags, hasFullDetail: true),
-                             maximumLogoHeight: min(96, size.height * 0.42), alignsLeading: true) {
-                Text(verbatim: item.name)
-                    .font(.title2.bold())
-                    .lineLimit(2)
-            }
-            .environment(\.serverSession, dependencies.sessionRegistry.session(for: item))
         }
     }
 
@@ -1007,58 +1743,26 @@ struct MobileAssistantDiagnostics: View {
 
     private func details(_ data: AssistantRunMetrics.Snapshot?) -> some View {
         let usesHarrier = batch?.usedHarrier ?? ((data?.vectors ?? 0) > 0)
+        #if os(tvOS)
+        return TVSettingsGroup {
+            Group(subviews: diagnosticValues(data, usesHarrier: usesHarrier)) { rows in
+                ForEach(rows) { row in
+                    TVAssistantDiagnosticRow { row }
+                }
+            }
+            if let resetFeedback {
+                Button(action: resetFeedback) {
+                    Text("home.mobile.assistant.feedback.reset")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(SettingsTileButtonStyle())
+            }
+        }
+        #else
         return VStack(alignment: .leading, spacing: 8) {
-            LabeledContent("home.mobile.assistant.diagnostics.model") {
-                Text(verbatim: batch?.model.provider.name ?? selectedModel?.asset.name ?? MobileMovieRecommendations.Engine.automatic.provider.name)
-                    .multilineTextAlignment(.trailing)
-            }
-            if let data, let backend = data.rankingBackend {
-                LabeledContent("home.mobile.assistant.diagnostics.engine", value: backend)
-            }
-            if usesHarrier {
-                LabeledContent("home.mobile.assistant.diagnostics.candidateSource") {
-                    Text("settings.assistant.index.server")
-                }
-            } else if batch != nil {
-                LabeledContent("home.mobile.assistant.diagnostics.candidateSource") {
-                    Text("settings.assistant.index.jellyfin")
-                }
-            }
-            if let data {
-                if let fromCache = data.catalogueFromCache {
-                    LabeledContent("home.mobile.assistant.diagnostics.catalogueSource") {
-                        Text(fromCache ? "home.mobile.assistant.diagnostics.catalogueCache" : "home.mobile.assistant.diagnostics.catalogueServer")
-                    }
-                }
-                count("home.mobile.assistant.diagnostics.libraryMovies", data.movies)
-                if data.movies > 0 {
-                    count("home.mobile.assistant.diagnostics.vectors", data.vectors)
-                }
-            }
-            if let batch {
-                if batch.importedMoodCount > 0 {
-                    count("home.mobile.assistant.diagnostics.knownMoods", batch.importedMoodCount)
-                }
-                count("home.mobile.assistant.diagnostics.candidates", batch.candidateCount)
-                count("home.mobile.assistant.diagnostics.jellyfin", batch.jellyfinCandidateCount)
-                count("home.mobile.assistant.diagnostics.picks", batch.model.selection == nil ? 0 : 1)
-            }
-            if batch != nil || data != nil {
-                count("home.mobile.assistant.diagnostics.modelCandidates",
-                      data?.candidates ?? batch?.model.input?.candidates ?? 0)
-            }
-            if let input = batch?.model.input {
-                count("home.mobile.assistant.diagnostics.history", input.history)
-                Text("home.mobile.assistant.diagnostics.signals \(input.watched) \(input.favorites) \(input.rated) \(input.reactions)")
-            }
-            if let batch, case .fallback(let reason) = batch.model.outcome, reason != .metadataOnly {
-                Text(explanation(for: reason))
-            }
-            if let data {
-                measurements(data)
-            } else if let batch {
-                LabeledContent("home.mobile.assistant.diagnostics.elapsed", value: batch.elapsedMilliseconds.formatted())
-            }
+            diagnosticValues(data, usesHarrier: usesHarrier)
             if let resetFeedback {
                 Button("home.mobile.assistant.feedback.reset", action: resetFeedback)
                     .foregroundStyle(.primary)
@@ -1067,6 +1771,61 @@ struct MobileAssistantDiagnostics: View {
         .font(.footnote)
         .foregroundStyle(.secondary)
         .padding(.top, 6)
+        #endif
+    }
+
+    @ViewBuilder private func diagnosticValues(_ data: AssistantRunMetrics.Snapshot?, usesHarrier: Bool) -> some View {
+        LabeledContent("home.mobile.assistant.diagnostics.model") {
+            Text(verbatim: batch?.model.provider.name ?? selectedModel?.asset.name ?? MobileMovieRecommendations.Engine.automatic.provider.name)
+                .multilineTextAlignment(.trailing)
+        }
+        if let data, let backend = data.rankingBackend {
+            LabeledContent("home.mobile.assistant.diagnostics.engine", value: backend)
+        }
+        if usesHarrier {
+            LabeledContent("home.mobile.assistant.diagnostics.candidateSource") {
+                Text("settings.assistant.index.server")
+            }
+        } else if batch != nil {
+            LabeledContent("home.mobile.assistant.diagnostics.candidateSource") {
+                Text("settings.assistant.index.jellyfin")
+            }
+        }
+        if let data {
+            if let fromCache = data.catalogueFromCache {
+                LabeledContent("home.mobile.assistant.diagnostics.catalogueSource") {
+                    Text(fromCache ? "home.mobile.assistant.diagnostics.catalogueCache" : "home.mobile.assistant.diagnostics.catalogueServer")
+                }
+            }
+            count("home.mobile.assistant.diagnostics.libraryMovies", data.movies)
+            if data.movies > 0 {
+                count("home.mobile.assistant.diagnostics.vectors", data.vectors)
+            }
+        }
+        if let batch {
+            if batch.importedMoodCount > 0 {
+                count("home.mobile.assistant.diagnostics.knownMoods", batch.importedMoodCount)
+            }
+            count("home.mobile.assistant.diagnostics.candidates", batch.candidateCount)
+            count("home.mobile.assistant.diagnostics.jellyfin", batch.jellyfinCandidateCount)
+            count("home.mobile.assistant.diagnostics.picks", batch.model.selection == nil ? 0 : 1)
+        }
+        if batch != nil || data != nil {
+            count("home.mobile.assistant.diagnostics.modelCandidates",
+                  data?.candidates ?? batch?.model.input?.candidates ?? 0)
+        }
+        if let input = batch?.model.input {
+            count("home.mobile.assistant.diagnostics.history", input.history)
+            Text("home.mobile.assistant.diagnostics.signals \(input.watched) \(input.favorites) \(input.rated) \(input.reactions)")
+        }
+        if let batch, case .fallback(let reason) = batch.model.outcome, reason != .metadataOnly {
+            Text(explanation(for: reason))
+        }
+        if let data {
+            measurements(data)
+        } else if let batch {
+            LabeledContent("home.mobile.assistant.diagnostics.elapsed", value: batch.elapsedMilliseconds.formatted())
+        }
     }
 
     @ViewBuilder
@@ -1150,6 +1909,9 @@ struct MobileHomeMediaPage: View {
     var showsSeriesArtwork = false
     var loadItems: (() async -> [JellyfinItem]?)? = nil
     var verbatimTitle: String? = nil
+    #if os(tvOS)
+    var recommendationAccess: ((JellyfinItem) -> Bool)? = nil
+    #endif
 
     @Environment(\.appState) private var appState
     @Environment(\.dependencies) private var dependencies
@@ -1225,8 +1987,13 @@ struct MobileHomeMediaPage: View {
         #if os(tvOS)
         .onExitCommandIfEnabled(televisionDestination.wrappedValue == nil) { dismiss() }
         .detailCover(item: televisionDestination) { destination in
-            DetailRouterView(item: destination.item, autoPlay: destination.autoPlay,
-                             autoPlayFromBeginning: destination.fromBeginning)
+            if !destination.autoPlay, let recommendationAccess {
+                TVRecommendedMoviesPage(items: shownItems, selected: destination.item,
+                                        canOpen: recommendationAccess)
+            } else {
+                DetailRouterView(item: destination.item, autoPlay: destination.autoPlay,
+                                 autoPlayFromBeginning: destination.fromBeginning)
+            }
         }
         #else
         .detailCover(item: $selectedItem) { DetailRouterView(item: $0) }
@@ -1276,8 +2043,20 @@ struct MobileHomeMediaPage: View {
     private func artworkGrid(_ items: [JellyfinItem]) -> some View {
         let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let filtered = matchingItems(items, search: search)
-        return MobileHomeArtworkGrid(title: displayTitle, style: cardStyle, search: $query,
-                                     emptyQuery: filtered.isEmpty ? search : nil) { size in
+        #if os(tvOS)
+        let searchField = recommendationAccess == nil ? $query : nil
+        let banner = recommendationAccess.flatMap { access -> AnyView? in
+            let highlights = TVBrowseHighlights.firstPage(filtered)
+            guard !highlights.isEmpty else { return nil }
+            return AnyView(TVRecommendedMoviesPage(items: highlights, selected: nil, canOpen: access,
+                                                    covered: televisionDestination.wrappedValue != nil))
+        }
+        #else
+        let banner: AnyView? = nil
+        let searchField = $query
+        #endif
+        return MobileHomeArtworkGrid(title: displayTitle, style: cardStyle, search: searchField,
+                                     emptyQuery: filtered.isEmpty ? search : nil, banner: banner) { size in
             ForEach(filtered, id: \.originKey) { item in
                 FocusableCard(opensMenuOnHold: true, action: { selectedItem = item },
                               exposesButtonSemantics: true) { focused in
@@ -1396,6 +2175,8 @@ struct MobileHomeArtworkGrid<Content: View>: View {
     var searchFocus: FocusState<Bool>.Binding? = nil
     var emptyContent: AnyView? = nil
     var footer: AnyView? = nil
+    var banner: AnyView? = nil
+    var queueHeader: AnyView? = nil
     var isLoading = false
     @ViewBuilder let content: (CGSize) -> Content
 
@@ -1421,6 +2202,14 @@ struct MobileHomeArtworkGrid<Content: View>: View {
             let columns = Array(repeating: GridItem(.fixed(width), spacing: spacing), count: count)
 
             MobileBrowsePage(title: title, search: search, action: action, searchFocus: searchFocus) {
+                #if os(tvOS)
+                // The loading transition overlays its children. The rotating artwork
+                // owns a separate row above the posters, even during a refresh.
+                if !isLoading, let banner {
+                    banner.padding(.horizontal, metrics.rowInset)
+                }
+                #endif
+                queueHeader?.padding(.horizontal, metrics.rowInset)
                 Group {
                     if isLoading {
                         MobileLoadingGrid(style: style, columns: columns, spacing: spacing)
@@ -1469,6 +2258,7 @@ struct MobileHomeRequestsGrid: View {
                               searchFocus: searchFocus,
                               emptyContent: requests.isEmpty ? results.map { AnyView($0.emptyState) } : nil,
                               footer: state?.narrowsResults == true ? results.map { AnyView($0.paginationControl) } : nil,
+                              queueHeader: dependencies.seerrQueue.hasContent ? AnyView(SeerrQueueBlock()) : nil,
                               isLoading: viewModel.myRequests.isEmpty && viewModel.isLoadingRequests) { size in
             ForEach(Array(requests.enumerated()), id: \.element.id) { index, request in
                 if let id = request.media?.tmdbId {

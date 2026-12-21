@@ -3,7 +3,7 @@ import Foundation
 /// One result row from Jellyfin's subtitle RemoteSearch
 /// (`GET /Items/{id}/RemoteSearch/Subtitles/{lang}`). Requires a
 /// server-side subtitle provider plugin (OpenSubtitles).
-struct RemoteSubtitleInfo: Codable, Sendable, Identifiable, Equatable {
+nonisolated struct RemoteSubtitleInfo: Codable, Sendable, Identifiable, Equatable {
     /// Provider-scoped id, URL-encoded when passed to download; not a plain int, can contain slashes.
     let id: String
     let providerName: String?

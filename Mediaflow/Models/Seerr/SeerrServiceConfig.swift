@@ -1,7 +1,7 @@
 import Foundation
 
 /// A Radarr/Sonarr instance from `/service/radarr|sonarr`; `isDefault` marks the one used when the request body omits `serverId`.
-struct SeerrServiceServer: Codable, Sendable, Identifiable, Equatable {
+struct SeerrServiceServer: nonisolated Codable, Sendable, Identifiable, Equatable {
     let id: Int
     let name: String
     let isDefault: Bool?
@@ -14,7 +14,7 @@ struct SeerrServiceServer: Codable, Sendable, Identifiable, Equatable {
     var activeTags: [Int]? = nil
 }
 
-struct SeerrServiceDetails: Codable, Sendable {
+nonisolated struct SeerrServiceDetails: Codable, Sendable {
     let server: SeerrServiceServer
     let profiles: [SeerrQualityProfile]
     let rootFolders: [SeerrRootFolder]

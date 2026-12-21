@@ -11,15 +11,14 @@ import Observation
 /// beneath it.
 @MainActor
 final class GuideGridViewController: UIViewController,
-    UICollectionViewDataSource, UICollectionViewDelegate, GuideGridLayoutDelegate {
+    UICollectionViewDataSource, UICollectionViewDelegate {
 
     struct Row {
         let channel: JellyfinChannel
         let libraryChannel: LibraryChannel?
         let programs: [JellyfinProgram]
         /// Content-space geometry per program, computed once per rebuild with overlaps resolved.
-        /// The layout asks for this per cell, so deriving it from dates on every call would be the
-        /// same walk repeated for every visible column.
+        /// Shared by focus navigation and the layout.
         let spans: [(x: CGFloat, width: CGFloat)]
 
         /// What airs now, never a gap placeholder: that one has no program to hand the player.
@@ -136,7 +135,6 @@ final class GuideGridViewController: UIViewController,
         slots = model.axis.slots
         lastScrollRequestVersion = model.scrollRequestVersion
 
-        gridLayout.delegate = self
         gridLayout.rowHeight = metrics.rowHeight
         gridLayout.totalWidth = model.axis.totalWidth
         gridLayout.nowX = max(0, model.axis.x(for: Date()))
@@ -556,11 +554,14 @@ final class GuideGridViewController: UIViewController,
     }
 
     private func rebuildRows() {
+        let axis = model.axis
         rows = model.channels.map { channel in
             let programs = withGapPlaceholders(model.programs(for: channel.id), channel: channel)
             return Row(channel: channel, libraryChannel: model.libraryChannel(for: channel.id), programs: programs,
-                       spans: GuideRowMath.spans(programs.map(\.guideTimeRange), axis: model.axis))
+                       spans: GuideRowMath.spans(programs.map(\.guideTimeRange), axis: axis))
         }
+        let placeholders = (0..<placeholderCount).map { placeholderXWidth(item: $0) }
+        gridLayout.rowSpans = rows.map { $0.programs.isEmpty ? placeholders : $0.spans }
     }
 
     /// The row's programs with placeholder entries where the EPG says nothing for half an hour or
@@ -600,9 +601,7 @@ final class GuideGridViewController: UIViewController,
         }
     }
 
-    // MARK: - Layout delegate
-
-    func guideRowCount() -> Int { rows.count }
+    // MARK: - Layout
 
     func guideItemCount(section: Int) -> Int {
         guard section < rows.count else { return 0 }
@@ -620,19 +619,17 @@ final class GuideGridViewController: UIViewController,
         return max(1, Int(ceil(minutes / Double(Self.placeholderMinutes))))
     }
 
-    func guideItemXWidth(section: Int, item: Int) -> (x: CGFloat, width: CGFloat) {
-        programXWidth(section: section, item: item)
+    private func placeholderXWidth(item: Int) -> (x: CGFloat, width: CGFloat) {
+        let slot = CGFloat(Self.placeholderMinutes) * model.axis.pointsPerMinute
+        let x = CGFloat(item) * slot
+        return (x, min(slot, max(0, model.axis.totalWidth - x)))
     }
 
-    /// Content-space geometry of a cell. A channel with no EPG data gets one full-width placeholder.
+    /// Content-space geometry of a cell. A channel with no EPG data gets hourly placeholders.
     func programXWidth(section: Int, item: Int) -> (x: CGFloat, width: CGFloat) {
         guard section < rows.count else { return (0, gridLayout.totalWidth) }
         let row = rows[section]
-        if row.programs.isEmpty {
-            let slot = CGFloat(Self.placeholderMinutes) * model.axis.pointsPerMinute
-            let x = CGFloat(item) * slot
-            return (x, min(slot, max(0, gridLayout.totalWidth - x)))
-        }
+        if row.programs.isEmpty { return placeholderXWidth(item: item) }
         guard item < row.spans.count else { return (0, gridLayout.totalWidth) }
         return row.spans[item]
     }

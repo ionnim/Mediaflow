@@ -12,6 +12,34 @@ import SwiftUI
 /// the relationship to its neighbours, and nobody sees that until they point a remote at a TV.
 struct FocusResponseTests {
 
+    #if os(tvOS)
+    @Test("remote focus replaces a semantic glyph and leaves the resting glass transparent")
+    @MainActor
+    func symbolContrast() {
+        for color in [Color.primary, .secondary, .yellow, .red] {
+            let resting = TVIconButtonPalette(isFocused: false, color: color)
+            let focused = TVIconButtonPalette(isFocused: true, color: color)
+            #expect(resting.foreground == color)
+            #expect(resting.fill == nil)
+            #expect(focused.foreground == .black)
+            #expect(focused.fill == .white)
+        }
+    }
+
+    @Test("an active player control reverts to its own colors after focus moves")
+    @MainActor
+    func activeTransportColors() {
+        let sequence = [false, true, false].map {
+            TVIconButtonPalette(isFocused: $0, color: .white, fill: .indigo)
+        }
+        #expect(sequence[0].foreground == .white)
+        #expect(sequence[0].fill == .indigo)
+        #expect(sequence[1].foreground == .black)
+        #expect(sequence[1].fill == .white)
+        #expect(sequence[2] == sequence[0])
+    }
+    #endif
+
     // MARK: values
 
     @Test("every role keeps the scale it was pinned at")

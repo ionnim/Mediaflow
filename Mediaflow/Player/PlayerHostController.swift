@@ -35,6 +35,11 @@ final class PlayerHostController: AVPlayerViewController {
     var onEnterMultiview: ((PlayerViewModel) -> Bool)?
 
     private var hasLaunched = false
+    /// Only reset the launcher's binding if a sheet took this player with it. Running the
+    /// normal dismissal from here would close the next screen underneath (#278).
+    var onTakenAway: (() -> Void)?
+    private var dismissSent = false
+    private var owesTakenAway = false
     /// Set by handOffToMultiview so the dismiss that follows leaves the view model playing.
     private var handingOff = false
     /// An off-screen controller whose view model plays on elsewhere: its engine sinks must not take the surface back.
@@ -63,7 +68,7 @@ final class PlayerHostController: AVPlayerViewController {
         }
     }
 
-    func closeMobilePlayer() { dismissPlayer() }
+    func closeMobilePlayer(animated: Bool = true) { dismissPlayer(animated: animated) }
 
     /// AVPlayerViewController exposes a PiP permission, not a public stop command. Temporarily
     /// revoke that permission for its native window; software has our explicit AVKit controller.
@@ -107,6 +112,7 @@ final class PlayerHostController: AVPlayerViewController {
     #if os(tvOS)
     /// Remote silence before the press being handled; see `LiveZapInput.wakeIdle`.
     private var remoteIdleBeforePress: TimeInterval = 0
+    var postPlaySource: TVPostPlaySource?
     #endif
 
     #if os(tvOS)
@@ -401,6 +407,17 @@ final class PlayerHostController: AVPlayerViewController {
         // End-of-content auto-dismiss: natural end-of-stream (state .idle after hasStartedPlaying, no next episode) leaves a black no-focus screen; route through dismissPlayer. Error paths take state .error (own overlay) and never reach here.
         viewModel.onPlaybackReachedEnd = { [weak self] in
             Task { @MainActor in
+                #if os(tvOS)
+                if let self, let screen = self.presentedViewController as? TVPostPlayController {
+                    guard screen.rootView.item.id == self.viewModel.item.id else { return }
+                    guard screen.finish() else { self.dismissPlayer(); return }
+                    // A manual successor still needs the in-place item switch. Otherwise
+                    // release the engine and report the stop while the viewer browses.
+                    if self.viewModel.nextEpisode == nil { self.stopForPostPlay() }
+                    else { self.viewModel.stopProgressReporting() }
+                    return
+                }
+                #endif
                 self?.dismissPlayer()
             }
         }
@@ -423,7 +440,7 @@ final class PlayerHostController: AVPlayerViewController {
             self.viewModel.hideControls()
             // Same closure the normal exit uses: resets the launcher binding and dismisses this VC
             // (VOD tearDownPlayer / live host.dismiss); playback continues because pipActive is set.
-            self.onDismiss()
+            self.sendDismiss()
             LogTap.shared.note("[PiP] handoff: after onDismiss presenting=\(self.presentingViewController != nil) beingDismissed=\(self.isBeingDismissed)")
             // The launcher holds this VC only weakly (and not at all after a coordinator re-present), so
             // the closure above may be a no-op; the handoff must never depend on it. Same fallback as
@@ -1018,6 +1035,9 @@ final class PlayerHostController: AVPlayerViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        // A PiP restore can present the same controller again.
+        dismissSent = false
+        owesTakenAway = false
         PlayerModalPresence.notifyDidChange()
         suppressAVKitGestures()
         suppressAVKitChrome()
@@ -1028,6 +1048,11 @@ final class PlayerHostController: AVPlayerViewController {
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        if owesTakenAway {
+            owesTakenAway = false
+            LogTap.shared.note("[NowPlaying] host \(diagnosticID) left with its presenter, releasing the launcher")
+            onTakenAway?()
+        }
         PlayerModalPresence.notifyDidChange()
         #if os(tvOS)
         remoteSurface.stop()
@@ -1069,6 +1094,7 @@ final class PlayerHostController: AVPlayerViewController {
         #endif
         let stops = mode.stopsOnDismiss && !handingOff
         unbindForDismissal(path: "viewWillDisappear", stops: stops)
+        if stops, !dismissSent { owesTakenAway = true }
         // A tile or a hand-off leaves the view model playing; dropping this surface lets the grid's take the layer back.
         guard stops else {
             detached = true
@@ -1618,6 +1644,9 @@ final class PlayerHostController: AVPlayerViewController {
             viewModel.scheduleControlsHide()
             return
         }
+        #if os(tvOS)
+        if showPostPlayIfAvailable() { return }
+        #endif
         // Cancel next-episode countdown only hijacks Menu when transport is hidden; with controls open Menu behaves normally and the countdown keeps running.
         if viewModel.showNextEpisodeOverlay && !viewModel.showControls && !viewModel.isDropdownOpen {
             viewModel.cancelNextEpisode()
@@ -1646,6 +1675,61 @@ final class PlayerHostController: AVPlayerViewController {
             dismissPlayer()
         }
     }
+
+    #if os(tvOS)
+    /// Only a bare Back during credits enters post-play. The transport, sheets,
+    /// scrubbing and diagnostics keep their normal dismissal order.
+    private func showPostPlayIfAvailable() -> Bool {
+        let model = viewModel
+        guard let source = postPlaySource, mode == .standalone, source.isCurrent(),
+              !dismissSent, !isBeingDismissed, presentedViewController == nil,
+              !pipActive, !model.player.pictureInPictureActive, !model.isTearingDown,
+              model.libraryChannel == nil, !model.isLiveSession, !model.isPlayingPreroll,
+              model.hasStartedPlaying, model.errorMessage == nil,
+              !model.showControls, !model.isDropdownOpen, !model.isScrubbing, !model.showStatsOverlay,
+              model.player.state == .playing || model.player.state == .paused,
+              TVPostPlayPolicy.isInCredits(type: model.item.type, outro: model.outroSegment,
+                                           sourceTime: model.player.sourceTime,
+                                           position: model.playbackTime, duration: model.effectiveDuration,
+                                           chapters: model.chapters)
+        else { return false }
+
+        // Silences the countdown for this pass only. The existing policy still
+        // advances at the real end when autoplay is enabled.
+        model.cancelNextEpisode()
+        let content = TVPostPlayView(
+            model: model, source: source, theme: theme, layout: TVPostPlayLayout(canvas: view.bounds),
+            item: model.item.stamped(serverID: source.serverID),
+            expand: { [weak self] in
+                guard let self, let screen = presentedViewController as? TVPostPlayController else { return }
+                screen.expand(self)
+            },
+            stop: { [weak self] in
+                guard let self, let screen = presentedViewController as? TVPostPlayController,
+                      screen.finish() else { return }
+                stopForPostPlay()
+            },
+            leave: { [weak self] title in self?.leavePostPlay(opening: title) }
+        )
+        TVPostPlayController(rootView: content).reveal(over: self)
+        return true
+    }
+
+    private func stopForPostPlay() {
+        postPlaySource?.claimRating()
+        viewModel.stopPlayback()
+    }
+
+    private func leavePostPlay(opening title: JellyfinItem?) {
+        guard let screen = presentedViewController as? TVPostPlayController,
+              !dismissSent, !screen.isBeingDismissed, !isBeingDismissed else { return }
+        postPlaySource?.claimRating()
+        // Dismiss both presentations together. Dismissing just the overlay first
+        // briefly exposes the scaled-down, empty player over Home.
+        dismissPlayer()
+        if let title, let source = postPlaySource, source.isCurrent() { source.openDetail(title.id) }
+    }
+    #endif
 
     @objc private func leftPressed() {
         if viewModel.isSubtitleDeletePromptVisible { viewModel.subtitleDeletePromptToggleFocus(); return }
@@ -1783,17 +1867,16 @@ final class PlayerHostController: AVPlayerViewController {
 
     /// Step focus through transport buttons, built dynamically so a stream missing audio/subtitle tracks has no dead stops.
     private func stepTransportFocus(direction: Int) {
-        #if os(tvOS)
-        guard viewModel.controlsFocus != .playPauseButton else { return }
-        #endif
+        let current = viewModel.controlsFocus
+        let order = current.isCenterControl ? viewModel.centerControlOrder : transportOptions
         if let next = PlayerViewModel.steppedTransportFocus(
-            order: transportOptions, current: viewModel.controlsFocus, direction: direction) {
+            order: order, current: current, direction: direction) {
             viewModel.controlsFocus = next
         }
     }
 
     #if os(tvOS)
-    private var playPauseReturnFocus: PlayerViewModel.ControlsFocus?
+    private var centerRowReturnFocus: PlayerViewModel.ControlsFocus?
 
     private func routeLiveZap(_ key: LiveZapInput.Key) -> Bool {
         let action = LiveZapInput.action(
@@ -1839,10 +1922,10 @@ final class PlayerHostController: AVPlayerViewController {
             #if os(tvOS)
             guard !viewModel.isScrubbing, !viewModel.isLoading else { return }
             if viewModel.controlsFocus == .progressBar {
-                playPauseReturnFocus = nil
+                centerRowReturnFocus = nil
                 viewModel.controlsFocus = transportOptionsLanding ?? .playPauseButton
-            } else if viewModel.controlsFocus != .playPauseButton {
-                playPauseReturnFocus = viewModel.controlsFocus
+            } else if !viewModel.controlsFocus.isCenterControl {
+                centerRowReturnFocus = viewModel.controlsFocus
                 viewModel.controlsFocus = .playPauseButton
             }
             #else
@@ -1890,8 +1973,8 @@ final class PlayerHostController: AVPlayerViewController {
         } else if viewModel.showControls {
             #if os(tvOS)
             guard !viewModel.isScrubbing, !viewModel.isLoading else { return }
-            if viewModel.controlsFocus == .playPauseButton {
-                let previous = playPauseReturnFocus.flatMap { transportOptions.contains($0) ? $0 : nil }
+            if viewModel.controlsFocus.isCenterControl {
+                let previous = centerRowReturnFocus.flatMap { transportOptions.contains($0) ? $0 : nil }
                 viewModel.controlsFocus = previous ?? transportOptionsLanding ?? .progressBar
                 viewModel.scheduleControlsHide()
                 return
@@ -1961,11 +2044,31 @@ final class PlayerHostController: AVPlayerViewController {
         }
     }
 
-    private func dismissPlayer() {
+    private func sendDismiss() {
+        dismissSent = true
+        owesTakenAway = false
+        onDismiss()
+    }
+
+    /// The slide can finish before the fade. An interrupted slide or a direct
+    /// close takes this same path synchronously, without stopping twice.
+    func stopForDismissal() {
         #if os(iOS)
+        guard !detached else { return }
+        detached = true
+        #endif
+        unbindForDismissal(path: "dismissPlayer", stops: true)
+        viewModel.stopPlayback()
+        PlayerHostDiagnostics.noteAftermath("stop")
+    }
+
+    private func dismissPlayer(animated: Bool = true) {
+        #if os(iOS)
+        guard !dismissSent else { return }
         viewModel.endDoubleSpeedHold()
-        MobilePlayerCoordinator.shared.willClose(self)
         endKeyboardTransport()
+        if animated, MobilePlayerCoordinator.shared.animateDismissal(of: self) { return }
+        MobilePlayerCoordinator.shared.willClose(self)
         // End the orientation session before the dismissal starts. The mask itself stays in force until
         // the modal is off screen, so this VC and the app root keep agreeing on an orientation for the
         // whole transition (a disagreement there stalls the rotation, leaving the video black + the modal up).
@@ -1973,28 +2076,41 @@ final class PlayerHostController: AVPlayerViewController {
         viewModel.stopVolumeObservation()
         #endif
         let stops = mode.stopsOnDismiss && !handingOff
-        unbindForDismissal(path: "dismissPlayer", stops: stops)
+        #if os(tvOS)
+        let fade = animated && stops && mode == .standalone && !dismissSent && !isBeingDismissed &&
+            !pipActive && !viewModel.player.pictureInPictureActive && !viewModel.isLiveSession &&
+            viewModel.libraryChannel == nil && (viewModel.item.type == .movie || viewModel.item.type == .episode)
+        let reveal = fade ? viewIfLoaded?.window?.holdPlaybackFrame() : nil
+        defer { reveal?() }
+        #endif
         // A tile's full screen: Back returns to the grid with the tile still playing. A handed-off
         // controller was already given away, its dismiss belongs to the coordinator.
         guard stops else {
+            unbindForDismissal(path: "dismissPlayer", stops: false)
             detached = true
-            if !handingOff { onDismiss() }
+            if !handingOff { sendDismiss() }
             // The coordinator may be zooming back to the grid, or waiting for the zoom in to land first.
             if presentingViewController != nil, !isBeingDismissed, !isBeingPresented { dismiss(animated: false) }
             return
         }
-        // stopPlayback fire-and-forgets the reportStop call (DrHurt #12); called inline so synchronous teardown finishes before onDismiss and the back press hits the dismiss animation immediately.
-        viewModel.stopPlayback()
-        PlayerHostDiagnostics.noteAftermath("stop")
+        stopForDismissal()
         #if os(iOS)
         MobilePlayerCoordinator.shared.didClose(self)
         #endif
-        onDismiss()
+        sendDismiss()
         #if os(tvOS)
         PiPSessionCoordinator.shared.playerDidDismiss(self)
         #endif
         // Fallback: if the host-driven dismiss above did not take (a stale captured launcher host after a
         // tvOS PiP restore, or a stale host reference on iOS), dismiss self via its real presenter.
+        #if os(tvOS)
+        if presentedViewController is TVPostPlayController {
+            if !isBeingDismissed, let presenter = presentingViewController, presenter.presentedViewController === self {
+                presenter.dismiss(animated: false)
+            }
+            return
+        }
+        #endif
         if presentingViewController != nil { dismiss(animated: false) }
     }
 

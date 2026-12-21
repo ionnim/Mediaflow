@@ -15,6 +15,39 @@ import UIKit
 struct MobilePlayerCoordinatorTests {
     private let coordinator = MobilePlayerCoordinator.shared
 
+    @Test("The centre buttons apply separate intervals immediately and keep the controls available")
+    func centerSkipButtons() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanUp() }
+        let model = try fixture.makeSession().model
+        model.isLoading = false
+        model.showControls = true
+        model.preferences.skipBackwardSeconds = 5
+        model.preferences.skipForwardSeconds = 15
+        model.progress = 0.5
+        #expect(model.centerControlOrder == [.skipBackwardButton, .playPauseButton, .skipForwardButton])
+        model.activateControl(.skipBackwardButton)
+        #expect(abs(model.progress - 0.45) < 0.001)
+        #expect(!model.isPlaying && !model.isScrubbing && model.showControls)
+        model.isPlaying = true
+        model.activateControl(.skipForwardButton)
+        model.activateControl(.skipForwardButton)
+        #expect(abs(model.progress - 0.75) < 0.001)
+        #expect(model.isPlaying && !model.isScrubbing && model.showControls)
+        #expect(model.hudKind == nil)
+
+        model.progress = 0.99
+        model.activateControl(.skipForwardButton)
+        #expect(model.progress == 1)
+        model.progress = 0.02
+        model.activateControl(.skipBackwardButton)
+        #expect(model.progress == 0)
+        model.isPlayingPreroll = true
+        #expect(model.centerControlOrder == [.playPauseButton])
+        model.activateControl(.skipForwardButton)
+        #expect(model.progress == 0)
+    }
+
     @Test("Double tap reports the configured jump and the distance to either boundary")
     func doubleTapSkipReportsClampedMovement() throws {
         let fixture = try Fixture()
@@ -220,6 +253,54 @@ struct MobilePlayerCoordinatorTests {
         #expect(session.model.activePlaybackSource == nil)
         #expect(session.model.errorMessage == nil)
         #expect(session.engine.state == .idle)
+    }
+
+    @Test("Full-screen exit keeps the video mounted until the page is revealed and ignores a second close")
+    func animatedExit() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanUp() }
+        let session = try fixture.makeSession()
+        coordinator.present(session.host, in: fixture.scene)
+        session.model.hasStartedPlaying = true
+        session.model.isLoading = false
+        let viewport = try #require(session.host.view.superview)
+        let playerWindow = try #require(viewport.window)
+        session.host.closeMobilePlayer()
+        session.host.closeMobilePlayer()
+        #expect(coordinator.presentation.isEnded)
+        #expect(PlayerModalPresence.isPlayerActive)
+        #expect(!session.model.didStopPlayback)
+        #expect(session.host.overlayHostingView?.alpha == 0)
+        if !UIAccessibility.isReduceMotionEnabled {
+            #expect(viewport.transform.ty == playerWindow.bounds.height)
+        }
+        for _ in 0..<100 where coordinator.owns(session.host) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(!PlayerModalPresence.isPlayerActive)
+        #expect(session.model.didStopPlayback)
+        #expect(playerWindow.isHidden)
+        #expect(fixture.sourceWindow.isKeyWindow)
+        #expect(fixture.sourceWindow.rootViewController?.presentedViewController == nil)
+    }
+
+    @Test("A new player replaces an exiting player without waiting for its animation")
+    func replacementDuringAnimatedExit() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanUp() }
+        let first = try fixture.makeSession()
+        let second = try fixture.makeSession(id: "replacement")
+        coordinator.present(first.host, in: fixture.scene)
+        first.model.hasStartedPlaying = true
+        first.host.closeMobilePlayer()
+        #expect(coordinator.owns(first.host))
+        coordinator.present(second.host, in: fixture.scene)
+        #expect(first.model.didStopPlayback)
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(coordinator.owns(second.host))
+        #expect(!coordinator.presentation.isEnded)
+        #expect(!second.model.didStopPlayback)
+        #expect(second.host.view.window?.isKeyWindow == true)
     }
 
     @Test("Bitrate and audio changes while PlaybackInfo is pending keep the latest selection")

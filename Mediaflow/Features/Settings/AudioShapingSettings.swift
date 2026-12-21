@@ -4,17 +4,35 @@ import AetherEngine
 /// AetherEngine#923 and #1044: the audio shaping settings, as the viewer picks them. Device values: they
 /// describe the room and the speakers behind this box, so every profile on it shares them.
 
-/// How many channels the box sends at most. Auto leaves the route to decide.
+/// Headphones needs the entire bed, including heights, before rendering binaural stereo.
 enum SpeakerLayout: String, CaseIterable, Sendable, Identifiable {
-    case auto, stereo, surround51
+    case auto, stereo, surround51, headphones
     var id: String { rawValue }
     var titleKey: String { "settings.playback.speakers.\(rawValue)" }
     var maxChannels: Int? {
         switch self {
-        case .auto:       return nil
-        case .stereo:     return 2
-        case .surround51: return 6
+        case .auto, .headphones: return nil
+        case .stereo:            return 2
+        case .surround51:        return 6
         }
+    }
+    var binaural: Bool { self == .headphones }
+}
+
+/// Tracks eligible for delivery to an HDMI receiver on Apple TV. AetherEngine checks
+/// the route, playback rate and active audio processing before enabling passthrough.
+enum BitstreamPassthroughMode: String, CaseIterable, Sendable, Identifiable {
+    case off, compressed, lossless
+    var id: String { rawValue }
+    var titleKey: String { "settings.playback.bitstream.\(rawValue)" }
+}
+
+extension LoadOptions {
+    func withBitstreamPassthrough(_ mode: BitstreamPassthroughMode) -> LoadOptions {
+        var options = self
+        options.audioBitstreamPassthrough = mode != .off
+        options.audioBitstreamPassthroughLossless = mode == .lossless
+        return options
     }
 }
 
@@ -71,7 +89,8 @@ struct AudioShapingSettings: Equatable, Sendable {
                      dialogueGainDB: dialogue.gainDB,
                      compressor: nightModeActive(at: date, calendar: calendar) ? .night : nil,
                      // 0 dB is libswresample's lfe_mix_level, so each side gets the LFE 3 dB down.
-                     lfeMixDB: lfeInStereoDownmix ? 0 : nil)
+                     lfeMixDB: lfeInStereoDownmix ? 0 : nil,
+                     binaural: speakers.binaural)
     }
 
     /// "22:00" in the viewer's locale, for the schedule rows.

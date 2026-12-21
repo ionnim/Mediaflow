@@ -1,7 +1,7 @@
 import Foundation
 
 protocol HTTPClientProtocol: Sendable {
-    func request<T: Decodable>(
+    func request<T: Decodable & Sendable>(
         baseURL: URL,
         endpoint: APIEndpoint,
         headers: [String: String],
@@ -45,6 +45,7 @@ final class HTTPClient: HTTPClientProtocol, @unchecked Sendable {
 
     /// Jellyfin and Seerr each have six permits, with at most two occupied by background work.
     private let inFlightLimiter = AsyncSemaphore(limit: 6, backgroundLimit: 2)
+    nonisolated var hasInteractiveWork: Bool { inFlightLimiter.hasInteractiveWork }
 
     /// Optional per-request transport timing, already rendered to text. Only the discovery client
     /// sets it (see `HTTPClient.discovery()`); nil keeps the delegate out of every other request.
@@ -108,7 +109,7 @@ final class HTTPClient: HTTPClientProtocol, @unchecked Sendable {
         decoder.dateDecodingStrategy = .iso8601
     }
 
-    func request<T: Decodable>(
+    func request<T: Decodable & Sendable>(
         baseURL: URL,
         endpoint: APIEndpoint,
         headers: [String: String],
@@ -129,19 +130,18 @@ final class HTTPClient: HTTPClientProtocol, @unchecked Sendable {
     }
 
     /// The decoded value itself, for the callers outside this class (audit NET-204).
-    static func decodeValue<T: Decodable>(from data: Data, using decoder: JSONDecoder) async throws -> T {
-        let decoded: DecodedResponse<T> = try await decode(from: data, using: decoder)
-        return decoded.value
+    static func decodeValue<T: Decodable & Sendable>(from data: Data, using decoder: JSONDecoder) async throws -> T {
+        try await decode(from: data, using: decoder)
     }
 
     /// Off the main thread. This client is MainActor, so decoding in `request` put every Jellyfin
     /// response on it: 15 ms for one 145 KB Home row on an Apple TV 4K (2022), about 30 ms for the
-    /// rows of one Home load, more for a library grid. The value comes back in `DecodedResponse` so
-    /// the response types need not all be Sendable.
+    /// rows of one Home load, more for a library grid. Both the value and its decoding conformance
+    /// must be usable from the concurrent executor.
     @concurrent nonisolated private static func decode<T: Decodable>(
         from data: Data, using decoder: JSONDecoder
-    ) async throws -> DecodedResponse<T> {
-        DecodedResponse(value: try decoder.decode(T.self, from: data))
+    ) async throws -> T where T: Sendable {
+        try decoder.decode(T.self, from: data)
     }
 
     func request(
@@ -291,7 +291,10 @@ final class HTTPClient: HTTPClientProtocol, @unchecked Sendable {
             request.setValue("no-cache, no-store", forHTTPHeaderField: "Cache-Control")
         }
 
-        if let body = endpoint.body {
+        if let payload = endpoint.rawBody {
+            request.setValue(payload.contentType, forHTTPHeaderField: "Content-Type")
+            request.httpBody = payload.data
+        } else if let body = endpoint.body {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try encoder.encode(AnyEncodable(body))
         }
@@ -430,10 +433,4 @@ private struct AnyEncodable: Encodable {
     func encode(to encoder: Encoder) throws {
         try _encode(encoder)
     }
-}
-
-/// Carries a freshly decoded response from the decode thread back to the caller. Unchecked because
-/// the value is created there, handed over once and never touched by the decode side again.
-private nonisolated struct DecodedResponse<T>: @unchecked Sendable {
-    let value: T
 }

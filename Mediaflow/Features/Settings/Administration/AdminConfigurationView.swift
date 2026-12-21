@@ -3,6 +3,7 @@ import SwiftUI
 enum AdminConfigTab: String, CaseIterable {
     case general = "General", transcoding = "Transcoding", streaming = "Streaming", resume = "Resume playback"
     case trickplay = "Trickplay previews", recordings = "Recording settings"
+    case display = "Library display", dateAdded = "Date added", metadata = "Default metadata", nfo = "NFO"
 
     var route: String {
         switch self {
@@ -12,6 +13,9 @@ enum AdminConfigTab: String, CaseIterable {
         case .resume: "playback/resume"
         case .trickplay: "playback/trickplay"
         case .recordings: "livetv/recordings"
+        case .display, .dateAdded: "libraries/display"
+        case .metadata: "libraries/metadata"
+        case .nfo: "libraries/nfo"
         }
     }
 
@@ -19,6 +23,8 @@ enum AdminConfigTab: String, CaseIterable {
         switch self {
         case .transcoding: .encoding
         case .recordings: .liveTV
+        case .dateAdded: .dateAdded
+        case .nfo: .nfo
         default: .configuration
         }
     }
@@ -33,6 +39,31 @@ enum AdminConfigTab: String, CaseIterable {
                 .init("MetadataPath", "Metadata folder", .directory),
                 .init("LibraryScanFanoutConcurrency", "Parallel library scans (0 for automatic)", .number(0...2147483647)),
                 .init("ParallelImageEncodingLimit", "Parallel image encodes (0 for automatic)", .number(0...2147483647))
+            ]
+        case .display:
+            return [
+                .init("EnableFolderView", "Show a folder view"),
+                .init("DisplaySpecialsWithinSeasons", "Show specials within seasons"),
+                .init("EnableGroupingMoviesIntoCollections", "Group movies into collections"),
+                .init("EnableGroupingShowsIntoCollections", "Group shows into collections"),
+                .init("EnableExternalContentInSuggestions", "Include external content in suggestions")
+            ]
+        case .dateAdded:
+            return [.init("UseFileCreationTimeForDateAdded", "Use file creation time as date added")]
+        case .metadata:
+            return [
+                .init("PreferredMetadataLanguage", "Metadata language code", .text),
+                .init("MetadataCountryCode", "Metadata country code", .text),
+                .init("DummyChapterDuration", "Automatic chapter interval in seconds (0 to disable)", .number(0...2147483647)),
+                .init("ChapterImageResolution", "Chapter image resolution", .choice([
+                    "MatchSource", "P144", "P240", "P360", "P480", "P720", "P1080", "P1440", "P2160"
+                ]))
+            ]
+        case .nfo:
+            return [
+                .init("SaveImagePathsInNfo", "Save image paths in NFO"),
+                .init("EnablePathSubstitution", "Enable path substitution"),
+                .init("EnableExtraThumbsDuplication", "Duplicate artwork in extrathumbs")
             ]
         case .streaming:
             return [.init("RemoteClientBitrateLimit", "Remote bitrate limit in bit/s (0 for unlimited)", .number(0...2147250000))]
@@ -168,6 +199,7 @@ struct AdminConfigurationView: View {
     let service: JellyfinAdministration
     let tab: AdminConfigTab
     @State private var languages: [AdminJSON] = []
+    @State private var users: [AdminJSON] = []
 
     var body: some View {
         AdminPage(service, tab.resource, .general, title: adminText(tab.rawValue), route: tab.route) { model in
@@ -190,6 +222,7 @@ struct AdminConfigurationView: View {
                 }
                 Section {
                     if tab == .general { languagePicker(model) }
+                    if tab == .nfo { nfoUser(model) }
                     AdminFields(service: service, draft: draft, fields: fields)
                 }
                 if tab == .transcoding { codecs(model) }
@@ -204,7 +237,13 @@ struct AdminConfigurationView: View {
                         let action = AdminAction.configuration(tab.resource, original: model.original, draft: model.draft)
                         let paths = fields.filter { if case .directory = $0.kind { true } else { false } }
                             .filter { model.original[$0.id] != model.draft[$0.id] }
-                        if !paths.isEmpty || model.original["HardwareAccelerationType"] != model.draft["HardwareAccelerationType"] {
+                        if tab == .nfo, model.draft["UserId"] != model.original["UserId"], !model.draft["UserId"].string.isEmpty {
+                            let name = users.first { $0.id == model.draft["UserId"].string }?.name ?? ""
+                            model.confirm(adminText("Save"), object: name,
+                                          effect: adminText("This user's play state may be written to shared NFO files.")) {
+                                model.perform(action)
+                            }
+                        } else if !paths.isEmpty || model.original["HardwareAccelerationType"] != model.draft["HardwareAccelerationType"] {
                             let changes = (paths + fields.filter { $0.id == "HardwareAccelerationType" }).map {
                                 adminText($0.label) + " → " + (model.draft[$0.id].string.isEmpty ? adminText("Default") : model.draft[$0.id].string)
                             }
@@ -227,6 +266,25 @@ struct AdminConfigurationView: View {
 
     private func validResume(_ doc: AdminJSON) -> Bool {
         tab != .resume || doc["MinResumePct"].int < doc["MaxResumePct"].int
+    }
+
+    private func nfoUser(_ model: AdminPageModel) -> some View {
+        let currentID = model.draft["UserId"].string
+        return Picker(adminText("Save play state for"), selection: Binding(get: { model.draft["UserId"].string },
+                      set: { model.draft["UserId"] = .text($0) })) {
+            Text(adminText("None")).tag("")
+            if !currentID.isEmpty && !users.contains(where: { $0.id == currentID }) {
+                Text(adminText("Current user selection")).tag(currentID)
+            }
+            ForEach(users, id: \.id) { Text($0.name).tag($0.id) }
+        }
+        .task {
+            do {
+                users = try await service.read(.init(path: "Users")).rows.map {
+                    .object(["Id": $0["Id"], "Name": $0["Name"]])
+                }
+            } catch { if !Task.isCancelled { model.failure = error as? AdminFailure ?? .connection } }
+        }
     }
 
     private func languagePicker(_ model: AdminPageModel) -> some View {

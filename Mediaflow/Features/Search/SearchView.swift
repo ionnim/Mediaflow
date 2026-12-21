@@ -222,6 +222,7 @@ struct SearchView: View {
     @Environment(\.shellPageIsShown) private var pageIsShown
     @Environment(\.scenePhase) private var scenePhase
     @State private var televisionShelves: TelevisionShelves?
+    @State private var isLoadingShelves = true
     @State private var televisionPopularity: TelevisionPopularity?
     @State private var selectedPopularity = Popularity.movies
     @State private var televisionPremieres: MobileSearchPremiere.Feed?
@@ -250,12 +251,12 @@ struct SearchView: View {
         let userID: Int?
     }
 
-    private struct TelevisionShelves {
+    private struct TelevisionShelves: Sendable {
         let profile: ProfileKey
-        let loadedAt: Date
-        let unwatched: [JellyfinItem]
-        let newReleases: [JellyfinItem]
-        let genres: [JellyfinGenre]
+        var loadedAt: Date?
+        var watchNext: FilterCache.SearchShelfEntry?
+        var newReleases: [JellyfinItem] = []
+        var genres: [JellyfinGenre] = []
     }
 
     private var televisionShelfProfile: ProfileKey? {
@@ -331,14 +332,6 @@ struct SearchView: View {
                 // linear and the grid layout alike (measured in the tvOS 26.5 simulator, also with a
                 // bare container in a UIHostingController; tvOS 27 fixed it). `.searchable` is not
                 // affected on either version.
-                Text("tab.search")
-                    .font(.largeTitle.bold())
-                    .accessibilityAddTraits(.isHeader)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.leading, leadingInset)
-                    .padding(.trailing, metrics.rowInset)
-                    .padding(.vertical, 8)
-
                 if let vm = viewModel {
                     resultsArea(vm: vm)
                         .searchable(
@@ -457,10 +450,11 @@ struct SearchView: View {
             isSearchFieldEditing = true
         }
         #endif
-        // Who takes part changed (Combine servers, a server muted or back): the next search uses it (upstream #85).
+        // A running search must not publish titles from a server that just left.
         .onChange(of: dependencies.sessionRegistry.participantsRevision) { _, _ in
             guard let vm = viewModel, let userID = appState.activeUser?.id else { return }
             vm.sources = dependencies.searchSources(activeUserID: userID)
+            if !vm.query.isEmpty { vm.scheduleSearch() }
         }
         // Reactive Seerr hookup: bootstrap captures the flag once, so hitting Search before restoreSession finishes the Seerr part would pin a nil service for the session. Re-sync on change keeps the catalog half live, and it follows the Catalog tab's visibility too (upstream #62).
         .onChange(of: seerrBrowsingEnabled) { _, enabled in
@@ -471,8 +465,10 @@ struct SearchView: View {
         .onReceive(NotificationCenter.default.publisher(for: .seerrRequestsDidChange)) { _ in
             if seerrBrowsingEnabled { viewModel?.scheduleSearch() }
         }
-        .onChange(of: appState.activeUser?.id) { _, newValue in
+        .onChange(of: appState.profileKey) { _, newValue in
             // Profile switch: drop the VM so .onAppear rebuilds for the new user (mirrors HomeView); keeping it pins the old userID into /Users/{id}/Items searches, 403ing the new token.
+            destination = nil
+            prefetchTask?.cancel()
             viewModel = nil
             guard newValue != nil else { return }
             bootstrap()
@@ -584,6 +580,15 @@ struct SearchView: View {
         // the safe area: the field slid behind the top bar and the line above the keys (measured on an
         // Apple TV: field at y=0 instead of 157 after the hits gave way to an empty state).
         ScrollView(.vertical, showsIndicators: false) {
+            Text("tab.search")
+                .font(.largeTitle.bold())
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("search.heading")
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, leadingInset)
+                .padding(.trailing, metrics.rowInset)
+                .padding(.vertical, 8)
+
             if query.isEmpty, let profile = appState.profileKey {
                 televisionDiscovery(shelves, profile: profile)
             } else if query.count == 1 {
@@ -610,7 +615,7 @@ struct SearchView: View {
                                           shelves: TelevisionShelves?) -> [JellyfinItem] {
         guard query.count >= 2, let shelves else { return results }
         var seen = Set(results.map(\.originKey))
-        let additional = (shelves.unwatched + shelves.newReleases).filter { item in
+        let additional = ((shelves.watchNext?.items ?? []) + shelves.newReleases).filter { item in
             let matches = item.overview?.localizedStandardContains(query) == true
                 || item.genres?.contains(where: { $0.localizedStandardContains(query) }) == true
                 || item.displayGenres.contains { $0.localizedStandardContains(query) }
@@ -620,9 +625,10 @@ struct SearchView: View {
     }
 
     private func televisionDiscovery(_ shelves: TelevisionShelves?, profile: ProfileKey) -> some View {
-        LazyVStack(alignment: .leading, spacing: 32) {
-            if let items = shelves?.unwatched, !items.isEmpty {
-                televisionSuggestions(items)
+        let suggestions = shelves?.watchNext?.items ?? []
+        return LazyVStack(alignment: .leading, spacing: 32) {
+            if !suggestions.isEmpty || isLoadingShelves && shelves?.watchNext == nil {
+                televisionSuggestions(suggestions)
             }
             televisionPopularityShelf
             if let visiblePremieres, visiblePremieres.showsShelf {
@@ -639,6 +645,23 @@ struct SearchView: View {
                     genres: genres, profile: profile, onOpenSection: { destination = .genres },
                     onSelect: { destination = .librarySection(.genre($0)) }
                 )
+            }
+            if !isLoadingShelves, let popularity = currentPopularity, popularity.items?.isEmpty != false,
+               suggestions.isEmpty, shelves?.genres.isEmpty != false, shelves?.newReleases.isEmpty != false,
+               visiblePremieres?.showsShelf != true, premiereIdentity == nil || visiblePremieres != nil {
+                if shelves?.loadedAt == nil && shelves?.watchNext == nil {
+                    ContentUnavailableView {
+                        Label("tab.search", systemImage: "wifi.exclamationmark")
+                    } description: {
+                        Text("search.error.connection")
+                    } actions: {
+                        Button("home.retry") { Task { await retryDiscovery(profile) } }
+                            .buttonStyle(.glass)
+                            .tint(.primary)
+                    }
+                } else {
+                    ContentUnavailableView("search.mobile.discovery.empty", systemImage: "film.stack")
+                }
             }
         }
         .padding(.vertical, 22)
@@ -683,6 +706,7 @@ struct SearchView: View {
             }
             .padding(.leading, leadingInset)
             .padding(.trailing, metrics.rowInset)
+            .focusSection()
 
             if let feed, items.isEmpty {
                 Text(feed.unavailableMessage ?? "search.mobile.popular.empty")
@@ -720,14 +744,21 @@ struct SearchView: View {
             MediaRowHeading(
                 title: Text(MobileSearchLibrarySection.unwatched.title),
                 subtitle: "search.mobile.watchNext.subtitle",
-                action: { destination = .librarySection(.unwatched) }
+                action: items.isEmpty ? nil : { destination = .librarySection(.unwatched) }
             )
             .padding(.leading, leadingInset)
             .padding(.trailing, metrics.rowInset)
 
             RowScrollView(leading: leadingInset, trailing: metrics.rowInset, vertical: metrics.rowVerticalPadding) {
                 LazyHStack(spacing: metrics.itemSpacing) {
-                    ForEach(items, id: \.originKey) { item in
+                    if items.isEmpty {
+                        ForEach(0..<3, id: \.self) { _ in
+                            MobileLoadingArtwork()
+                                .frame(width: posterSize.width, height: posterSize.height)
+                                .clipShape(.rect(cornerRadius: ArtworkCorner.radius))
+                        }
+                    }
+                    ForEach(items.prefix(MobileBrowse.rankedPreviewLimit), id: \.originKey) { item in
                         let open = { destination = .library(item) }
                         FocusableCard(opensMenuOnHold: true, action: open, exposesButtonSemantics: true) { isFocused in
                             MediaCard(
@@ -874,40 +905,76 @@ struct SearchView: View {
         .accessibilityLabel(Text(verbatim: title))
     }
 
-    private func loadTelevisionShelves(_ profile: ProfileKey) async {
-        if let shelves = televisionShelves, shelves.profile == profile,
-           Date.now.timeIntervalSince(shelves.loadedAt) < 300 { return }
+    private func retryDiscovery(_ profile: ProfileKey) async {
+        guard televisionShelfProfile == profile, !isLoadingShelves else { return }
+        async let library: Void = loadTelevisionShelves(profile, force: true)
+        async let monthly: Void = loadTelevisionPopularity(profile, force: true)
+        if let identity = premiereIdentity { await loadTelevisionPremieres(identity) }
+        _ = await (library, monthly)
+    }
+
+    private func loadTelevisionShelves(_ profile: ProfileKey, force: Bool = false) async {
         let identity = CacheIdentity(serverID: profile.serverID, userID: profile.userID)
         let library = dependencies.jellyfinLibraryService
         let client = dependencies.jellyfinClient
         let token = client.accessToken
         func sessionIsCurrent() -> Bool {
-            !Task.isCancelled && appState.profileKey == profile && client.accessToken == token
+            !Task.isCancelled && televisionShelfProfile == profile && client.accessToken == token
         }
 
         guard sessionIsCurrent() else { return }
-        // Genre metadata does not depend on either title shelf. Start it alongside them,
-        // keeping artwork requests lazy until their tiles approach the viewport.
-        async let genreCatalog = try? library.getGenreCatalogSource(userID: profile.userID)
-        let unwatchedItems = try? await library.getItems(userID: profile.userID,
-            query: MobileSearchLibrarySection.unwatched.query(limit: 10, includesDescription: true)).items
-        guard sessionIsCurrent() else { return }
-        let recentItems = try? await library.getItems(userID: profile.userID,
+        isLoadingShelves = true
+        defer { if sessionIsCurrent() { isLoadingShelves = false } }
+
+        var shelves: TelevisionShelves
+        if let previous = televisionShelves, previous.profile == profile {
+            shelves = previous
+            if !force, let loaded = previous.loadedAt, Date.now.timeIntervalSince(loaded) < 300,
+               previous.watchNext?.isFresh(for: .watchNext) == true { return }
+        } else {
+            // Paint both cached rows before waiting for a slow or unavailable server.
+            shelves = await Self.cachedShelves(identity: identity, profile: profile)
+            guard sessionIsCurrent() else { return }
+            televisionShelves = shelves
+        }
+
+        async let genres = try? library.getGenreCatalogSource(userID: profile.userID)
+        async let recent = try? library.getItems(userID: profile.userID,
             query: MobileSearchLibrarySection.newReleases.query(limit: MobileBrowse.posterPreviewLimit,
-                                                               includesDescription: true)).items
+                                                                includesDescription: true)).items
+        if force || shelves.watchNext?.isFresh(for: .watchNext) != true {
+            let query = MobileSearchLibrarySection.unwatched.query(limit: MobileBrowse.rankedPreviewLimit,
+                                                                   includesDescription: true)
+            let items = try? await library.getItems(userID: profile.userID, query: query).items
+            guard sessionIsCurrent() else { return }
+            if let items {
+                let entry = FilterCache.SearchShelfEntry(fetchedAt: .now, items: items)
+                FilterCache.shared.setSearchShelf(entry, shelf: .watchNext, identity: identity)
+                shelves.watchNext = entry
+                televisionShelves = shelves
+            }
+        }
+        let recentItems = await recent
         guard sessionIsCurrent() else { return }
-        let genreItems = await genreCatalog
-        guard sessionIsCurrent() else { return }
-        guard unwatchedItems != nil || recentItems != nil || genreItems != nil else { return }
-        let genres = genreItems.map { FilterCache.shared.prepareGenreCatalog($0, identity: identity) }
-            ?? FilterCache.shared.genreCatalog(identity: identity) ?? []
-        let previous = televisionShelves?.profile == profile ? televisionShelves : nil
-        televisionShelves = TelevisionShelves(profile: profile, loadedAt: .now,
-            unwatched: unwatchedItems ?? previous?.unwatched ?? [],
-            newReleases: recentItems ?? previous?.newReleases ?? [], genres: genres)
+        if let recentItems {
+            shelves.newReleases = recentItems
+            shelves.loadedAt = .now
+            televisionShelves = shelves
+        }
+        let genreItems = await genres
+        guard sessionIsCurrent(), let genreItems else { return }
+        shelves.genres = FilterCache.shared.prepareGenreCatalog(genreItems, identity: identity)
+        shelves.loadedAt = .now
+        televisionShelves = shelves
     }
 
-    private func loadTelevisionPopularity(_ profile: ProfileKey) async {
+    @concurrent private static func cachedShelves(identity: CacheIdentity, profile: ProfileKey) async -> TelevisionShelves {
+        let cached = FilterCache.shared.searchShelf(.watchNext, identity: identity)
+        return TelevisionShelves(profile: profile, watchNext: cached?.canDisplay() == true ? cached : nil,
+                                 genres: FilterCache.shared.genreCatalog(identity: identity) ?? [])
+    }
+
+    private func loadTelevisionPopularity(_ profile: ProfileKey, force: Bool = false) async {
         let client = dependencies.jellyfinClient
         let token = client.accessToken
         let identity = CacheIdentity(serverID: profile.serverID, userID: profile.userID)
@@ -919,7 +986,7 @@ struct SearchView: View {
             televisionPopularity = TelevisionPopularity(profile: profile, loadedAt: cached.fetchedAt, items: cached.items)
         }
         guard sessionIsCurrent() else { return }
-        if let feed = currentPopularity {
+        if !force, let feed = currentPopularity {
             let interval = feed.items == nil ? HomeViewModel.refreshStaleSeconds
                 : FilterCache.SearchShelf.monthlyPopular.refreshInterval
             guard Date.now.timeIntervalSince(feed.loadedAt) >= interval else { return }
@@ -929,7 +996,8 @@ struct SearchView: View {
         let reporting = JellyfinPlaybackReporting(client: client)
         let feed: TelevisionPopularity
         do {
-            let items = try await reporting.monthlyPopularTitles(for: profile, isCurrent: sessionIsCurrent)
+            let items = try await reporting.monthlyPopularTitles(for: profile,
+                isAdministrator: appState.activeUser?.policy?.isAdministrator == true, isCurrent: sessionIsCurrent)
             guard sessionIsCurrent() else { return }
             cache.setSearchShelf(.init(fetchedAt: .now, items: items), shelf: .monthlyPopular, identity: identity)
             feed = TelevisionPopularity(profile: profile, loadedAt: .now, items: items)
@@ -939,8 +1007,8 @@ struct SearchView: View {
             guard sessionIsCurrent() else { return }
             cache.removeSearchShelf(.monthlyPopular, identity: identity)
             feed = TelevisionPopularity(profile: profile, loadedAt: .now, items: nil,
-                unavailableMessage: error.isUnauthorized ? "search.mobile.popular.administrator"
-                    : "search.mobile.popular.playbackReportingRequired")
+                unavailableMessage: error.isNotFound ? "search.mobile.popular.pluginRequired"
+                    : "search.mobile.popular.unavailable")
         } catch {
             guard sessionIsCurrent(), currentPopularity?.items == nil else { return }
             feed = TelevisionPopularity(profile: profile, loadedAt: .now, items: nil,
@@ -1113,6 +1181,11 @@ struct SearchView: View {
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 500)
+                #if os(tvOS)
+                Button("home.retry") { vm.scheduleSearch() }
+                    .buttonStyle(.glass)
+                    .tint(.primary)
+                #endif
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if vm.query.trimmingCharacters(in: .whitespacesAndNewlines).count < 2 {

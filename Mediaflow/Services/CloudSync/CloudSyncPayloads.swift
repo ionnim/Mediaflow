@@ -23,6 +23,9 @@ enum CloudSyncStoreKey: String, CaseIterable, Codable {
 
 enum CloudSyncRecordName {
     static let securitySingleton = "security"
+    // Independent of both the legacy appearance store and the active profile. Older builds
+    // ignore this name. Reuse the deployed SyncSettingsStore type and encrypted payload field.
+    static let appIcon = "settings-appIcon"
 
     static func server(id: String) -> String { "server-\(id)" }
     static func settings(_ key: CloudSyncStoreKey) -> String { "settings-\(key.rawValue)" }
@@ -57,11 +60,18 @@ enum CloudSyncRecordName {
     /// Moved here from CloudSyncService so it can be pinned. Anything unrecognised used to fall
     /// through to the security type, which is exactly where a profile record must not land.
     static func recordType(forRecordName name: String) -> String {
+        if name == appIcon { return CloudSyncRecordType.settings }
         if serverID(fromRecordName: name) != nil { return CloudSyncRecordType.server }
         if storeKey(fromRecordName: name) != nil { return CloudSyncRecordType.settings }
         if profileRecord(fromRecordName: name) != nil { return CloudSyncRecordType.settings }
         return CloudSyncRecordType.security
     }
+}
+
+struct AppIconSyncPayload: Codable, Equatable {
+    var schemaVersion = 1
+    let updatedAt: Date
+    let iconID: String
 }
 
 /// Per-server home row customization. configsJSON stays opaque raw JSON of

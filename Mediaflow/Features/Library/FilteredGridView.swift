@@ -177,6 +177,14 @@ struct LibraryGridSelector {
     let onSelect: (String) -> Void
     let onEdit: () -> Void
 
+    static func mobileEntries(_ libraries: [JellyfinLibrary], serverLabel: (JellyfinLibrary) -> String?) -> [Entry] {
+        var entries = libraries.map { Entry(id: $0.originKey, title: $0.name, serverName: serverLabel($0)) }
+        let insertion = libraries.firstIndex(where: MyMediaLibraries.isFavorites).map { $0 + 1 } ?? entries.endIndex
+        entries.insert(Entry(id: downloadsID, title: String(localized: "library.mobile.downloads"), serverName: nil),
+                       at: insertion)
+        return entries
+    }
+
     #if os(iOS) || os(tvOS)
     func titleMenu(_ title: String) -> some View {
         Menu {
@@ -285,7 +293,12 @@ struct FilteredGridView: View {
     /// non-default sort must not paint the cached default order), and .task runs a frame too late.
     @State private var sort: LibrarySort
     #if os(tvOS)
-    @State private var isSortMenuSelected = false
+    @Environment(\.focusShellTab) private var focusShellTab
+    @Environment(\.shellPageFocusRequest) private var pageFocusRequest
+    @Environment(\.shellBarScrollToTop) private var shellScrollToTop
+    @FocusState private var libraryPickerFocused: Bool
+    @FocusState private var libraryPresetFocus: LibrarySortKey?
+    @State private var isSortMenuSelected: Bool
     private let televisionLibraryDefaultSort: LibrarySort
     #endif
     @State private var showSortSheet = false
@@ -335,6 +348,7 @@ struct FilteredGridView: View {
     @State private var didPaginate = false
     @State private var hasCompleteTitleList = false
     @State private var visibleTitleItems: [JellyfinItem] = []
+    @State private var titleIndex: LibraryTitleIndex?
     @State private var titleResultsCache = LibraryTitleResultsCache()
 
     let title: String
@@ -365,24 +379,17 @@ struct FilteredGridView: View {
     let showsMobileMediaList: Bool
     private let usesBackdropFallback: Bool
     private let titleSelection: TitleSelection?
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     @State private var libraryIsScrolling = false
     @State private var scrollMarker: String?
     @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #endif
-    private var isMobileLibrary: Bool {
-        #if os(iOS)
-        librarySelector != nil || titleSelection != nil || usesLibraryFilters
+    private var usesLibraryHeader: Bool {
+        #if os(iOS) || os(tvOS)
+        isTabRoot || librarySelector != nil || titleSelection != nil || usesLibraryFilters
         #else
         false
-        #endif
-    }
-    private var usesLibraryHeader: Bool {
-        #if os(tvOS)
-        librarySelector != nil || usesLibraryFilters
-        #else
-        isMobileLibrary
         #endif
     }
 
@@ -394,7 +401,7 @@ struct FilteredGridView: View {
     }
     private var showsSortControls: Bool { sortScope != nil || titleSelection != nil || usesLibraryFilters }
     private var usesNeutralSelection: Bool {
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         titleSelection != nil
         #else
         false
@@ -403,7 +410,7 @@ struct FilteredGridView: View {
     private var filterTint: Color {
         usesNeutralSelection ? .primary : dependencies.appearancePreferences.effectiveTint
     }
-    private var usesLocalTitleOrder: Bool { isMobileLibrary && sort.key == .title }
+    private var usesLocalTitleOrder: Bool { usesLibraryHeader && sort.key == .title }
     private var isCollectionsLibrary: Bool { query.includeItemTypes == [.boxSet] }
     private var isPlaylistsLibrary: Bool { query.includeItemTypes == [.playlist] }
     @State private var mergedGrid = MergedGridState()
@@ -475,12 +482,13 @@ struct FilteredGridView: View {
         self.hidesAudioPlaylists = hidesAudioPlaylists
         self.sources = sources
         #if os(tvOS)
-        let fallback = (librarySelector != nil || usesLibraryFilters) && query.recursive
+        let fallback = (isTabRoot || librarySelector != nil || usesLibraryFilters) && query.recursive
             && query.includeItemTypes != [.boxSet] && query.includeItemTypes != [.playlist]
-            ? LibrarySort(key: .releaseDate, descending: true)
+            ? LibrarySort.newest
             : initialSort
         televisionLibraryDefaultSort = fallback
         let storedSort = sortScope.map { LibrarySortStore.sort($0, fallback: fallback) } ?? fallback
+        _isSortMenuSelected = State(initialValue: storedSort.selectsMenuOnEntry(isCollection: query.includeItemTypes == [.boxSet]))
         #else
         let storedSort = sortScope.map(LibrarySortStore.sort) ?? initialSort
         #endif
@@ -488,13 +496,14 @@ struct FilteredGridView: View {
         // Hydrate from FilterCache in init so the first render paints the cached grid; doing it in .task means a frame with isLoading=true first (the brief loading flash on every tap).
         // Only the default sort: the cache holds one order per key, so a custom sort would paint the
         // alphabetical list and then reshuffle it once the fetch lands.
-        #if os(iOS)
-        let localTitles = (librarySelector != nil || usesLibraryFilters) && storedSort.key == .title
+        #if os(iOS) || os(tvOS)
+        let localTitles = (isTabRoot || librarySelector != nil || usesLibraryFilters) && storedSort.key == .title
+        let firstPaintScope = localTitles ? RussianLibraryTitles.cacheScope(cacheScope) : cacheScope
         #else
         let localTitles = false
+        let firstPaintScope = cacheScope
         #endif
         let sparse = !localTitles && Self.usesSparseGrid(sources: sources, smartProviderID: smartProviderID, query: query)
-        let firstPaintScope = localTitles ? RussianLibraryTitles.cacheScope(cacheScope) : cacheScope
         if let titleSelection {
             _items = State(initialValue: titleSelection.eligibleItems)
             _store = State(initialValue: SparseGridStore(pageSize: query.limit ?? 50))
@@ -560,6 +569,7 @@ struct FilteredGridView: View {
                 .allowsHitTesting(false)
             }
         }
+        .modifier(SeriesRatingAfterPlayback(session: session, isPlaying: showPlayer))
         .onChange(of: appState.requestPlayerDismissal) { _, _ in
             if showPlayer { showPlayer = false }
         }
@@ -600,7 +610,7 @@ struct FilteredGridView: View {
                 facets: facets,
                 isLoadingFacets: facetsLoading,
                 tintColor: filterTint,
-                fixedHeight: isMobileLibrary
+                fixedHeight: usesLibraryHeader
             )
         }
         // The fix for an off-network server, offered where the failure is (upstream #122).
@@ -614,6 +624,7 @@ struct FilteredGridView: View {
             didPaginate = false
             hasCompleteTitleList = cached?.isComplete ?? false
             visibleTitleItems = []
+            titleIndex = nil
             mergedGrid.reset()
             store.reset()
             storeKey = nil
@@ -623,8 +634,8 @@ struct FilteredGridView: View {
             pendingFocusSlot = nil
             pendingFocusKey = nil
             heldLanding = nil
-            #if os(iOS)
-            if isMobileLibrary {
+            #if os(iOS) || os(tvOS)
+            if usesLibraryHeader {
                 scrollMarker = nil
             }
             #endif
@@ -643,7 +654,7 @@ struct FilteredGridView: View {
                     return
                 }
             }
-            guard let slot, let item = store.item(at: slot) else { return }
+            guard showsRail, let slot, let item = store.item(at: slot) else { return }
             gridLetter = AlphabetIndex.letter(for: item.sortName ?? item.name)
         }
         .onChange(of: focusedItemID) { _, key in
@@ -651,7 +662,15 @@ struct FilteredGridView: View {
                 Task { focusedItemID = target }
                 return
             }
-            guard let key, let item = items.first(where: { $0.originKey == key }) else { return }
+            #if os(tvOS)
+            if usesLocalTitleOrder {
+                if let key, let item = titleIndex?.item(withKey: key) {
+                    gridLetter = RussianLibraryTitles.letter(for: item.name)
+                }
+                return
+            }
+            #endif
+            guard showsRail, let key, let item = items.first(where: { $0.originKey == key }) else { return }
             gridLetter = AlphabetIndex.letter(for: item.sortName ?? item.name)
         }
         .onChange(of: store.firstPage) { _, state in
@@ -673,6 +692,12 @@ struct FilteredGridView: View {
                 }
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .itemMetadataDidChange)) { _ in
+            #if os(iOS) || os(tvOS)
+            if usesLibraryHeader { titleResultsCache.invalidate() }
+            #endif
+            contentRevision &+= 1
+        }
         .task(id: reloadKey) {
             await loadItems()
             // No forced first-item focus: the Picker (always rendered) plus each state's own focusable anchor means back never closes the app. Nudging to item 0 was harmful: a Picker switch clears items, dropping focusedItemID to nil, and this keyed task would yank focus off the Picker mid-browse.
@@ -681,15 +706,16 @@ struct FilteredGridView: View {
         .task {
             if usesLibraryHeader { await loadFacets() }
         }
-        #endif
-        #if os(iOS)
+        .onReceive(NotificationCenter.default.publisher(for: .homeFavoritesDidChange)) { _ in
+            if query.isFavorite == true { contentRevision &+= 1 }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .homePlayedDidChange).merge(
             with: NotificationCenter.default.publisher(for: .homeFavoritesDidChange),
             NotificationCenter.default.publisher(for: .playbackProgressDidChange),
             NotificationCenter.default.publisher(for: .homeItemDidDelete),
             NotificationCenter.default.publisher(for: .libraryItemDidReplace)
         )) { _ in
-            if isMobileLibrary { titleResultsCache.invalidate() }
+            if usesLibraryHeader { titleResultsCache.invalidate() }
         }
         #endif
     }
@@ -787,12 +813,13 @@ struct FilteredGridView: View {
 
                 Group {
                     if isLoading {
-                        #if os(iOS)
+                        #if os(iOS) || os(tvOS)
                         Group {
                             if showsMobileMediaList { MobileLoadingRows() }
                             else { MobileLoadingGrid(style: style, columns: layout?.columns, spacing: gridSpacing) }
                         }
                         .padding(.horizontal, contentInset)
+                        .padding(.trailing, libraryRailInset)
                         .padding(.top, gridTopPadding)
                         #else
                         VStack(spacing: 16) {
@@ -864,7 +891,7 @@ struct FilteredGridView: View {
                                         .focused($focusedItemID, equals: item.originKey)
                                         .mediaContextMenu(for: item, enabled: titleSelection == nil) { open($0) }
                                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                                            if viewportWidth == nil, gridGeometry.cellHeight != height {
+                                            if viewportWidth == nil || libraryRailInset > 0, gridGeometry.cellHeight != height {
                                                 gridGeometry.cellHeight = height
                                             }
                                         }
@@ -879,25 +906,31 @@ struct FilteredGridView: View {
                             }
                             #endif
                         }
+                        #if os(tvOS)
+                        .anchorPreference(key: TVLibraryGridBounds.self, value: .bounds) { usesLocalTitleOrder ? $0 : nil }
+                        #endif
                         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.gridSpace)) } action: { frame in
-                            guard viewportWidth == nil else { return }
+                            guard viewportWidth == nil || libraryRailInset > 0 else { return }
                             gridGeometry.gridTop = frame.minY
                             gridGeometry.gridWidth = frame.width
-                            gridGeometry.columnMinimum = columnMinimum
+                            gridGeometry.columnMinimum = layout?.artworkSize.width ?? columnMinimum
                             gridGeometry.spacing = gridSpacing
                         }
                         .padding(.horizontal, contentInset)
-                        .padding(.trailing, showsRail ? Self.railClearance : 0)
+                        .padding(.trailing, showsRail ? Self.railClearance : libraryRailInset)
                         .padding(.top, gridTopPadding)
-                        .padding(.bottom, isMobileLibrary ? 30 : 40)
-                        #if os(iOS)
+                        .padding(.bottom, usesLibraryHeader ? 30 : 40)
+                        #if os(tvOS)
+                        .scrollTargetLayout(isEnabled: usesLibraryHeader)
+                        .focusSection()
+                        #elseif os(iOS)
                         .scrollTargetLayout()
                         .onScrollTargetVisibilityChange(idType: Int.self) { ids in
-                            guard !isMobileLibrary, let top = ids.min(), let item = store.item(at: top) else { return }
+                            guard !usesLibraryHeader, let top = ids.min(), let item = store.item(at: top) else { return }
                             gridLetter = AlphabetIndex.letter(for: item.sortName ?? item.name)
                         }
                         .onScrollTargetVisibilityChange(idType: String.self) { ids in
-                            guard !isMobileLibrary else { return }
+                            guard !usesLibraryHeader else { return }
                             let visible = Set(ids)
                             guard let item = items.first(where: { visible.contains($0.originKey) }) else { return }
                             gridLetter = AlphabetIndex.letter(for: item.sortName ?? item.name)
@@ -929,37 +962,82 @@ struct FilteredGridView: View {
         }
         return Group {
             if usesLibraryHeader || usesMobileBrowseStyle {
-                // An unbound scroll view keeps its horizontal offset when filters replace the grid.
-                scroll
+                // Only the library tab owns the shell's vertical position. A nested title
+                // picker, genre page or folder should never move the bar on the page behind it.
+                if isTabRoot {
+                    #if os(tvOS)
+                    // An initial .top edge on the grid targets its first row and
+                    // scrolls the title under the bar. Start at the content origin.
+                    scroll.drivesShellBar(position: $scrollPosition)
+                        .onChange(of: pageFocusRequest) {
+                            // Entering from the tab returns to the header, even after an index jump.
+                            if usesLocalTitleOrder { gridLetter = nil }
+                        }
+                        .onChange(of: shellScrollToTop) {
+                            jumpTask?.cancel()
+                            pendingFocusKey = nil
+                            gridLetter = nil
+                        }
+                    #else
+                    scroll.drivesShellBar()
+                    #endif
+                } else {
+                    #if os(tvOS)
+                    scroll.scrollPosition($scrollPosition)
+                    #else
+                    scroll
+                    #endif
+                }
             } else {
                 scroll.scrollPosition($scrollPosition)
             }
         }
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         .onScrollPhaseChange { _, phase in
-            if isMobileLibrary { libraryIsScrolling = phase.isScrolling }
+            if usesLibraryHeader { libraryIsScrolling = phase.isScrolling }
         }
         .onScrollTargetVisibilityChange(idType: Int.self, threshold: 0.35) { ids in
-            guard isMobileLibrary, usesSparseGrid else { return }
+            guard usesLibraryHeader, usesSparseGrid else { return }
             updateScrollMarker(ids.sorted().lazy.compactMap(store.item(at:)).first)
         }
         .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.35) { ids in
-            guard isMobileLibrary, !usesSparseGrid else { return }
+            guard usesLibraryHeader, !usesSparseGrid else { return }
             let visible = Set(ids)
             if usesLocalTitleOrder {
-                visibleTitleItems = items.filter { visible.contains($0.originKey) }
+                // Cached previews have only a first page until the full index is ready.
+                visibleTitleItems = titleIndex?.visible(visible) ?? items.filter { visible.contains($0.originKey) }
                 updateScrollMarker(visibleTitleItems.first)
+                #if os(tvOS)
+                if let key = pendingFocusKey, visible.contains(key) {
+                    focusLibraryTitle(key)
+                }
+                #endif
             } else {
                 updateScrollMarker(items.first(where: { visible.contains($0.originKey) }))
             }
         }
         .overlay {
-            if isMobileLibrary { libraryScrollBadge }
+            if usesLibraryHeader && libraryRailInset == 0 { libraryScrollBadge }
         }
         #endif
         .overlay(alignment: .trailing) {
             if showsRail { rail }
         }
+        #if os(tvOS)
+        .overlayPreferenceValue(TVLibraryGridBounds.self) { anchor in
+            if usesLocalTitleOrder, let anchor, let titleIndex, !titleIndex.letters.isEmpty {
+                GeometryReader { viewport in
+                    TVLibraryAlphabetRail(
+                        grid: viewport[anchor], viewport: viewport.size,
+                        letters: titleIndex.letters, highlighted: gridLetter ?? scrollMarker,
+                        onLetter: { jumpToLibraryLetter($0, commit: false) },
+                        onCommit: { jumpToLibraryLetter($0, commit: true) }
+                    )
+                }
+                .ignoresSafeArea(.container, edges: [.trailing, .vertical])
+            }
+        }
+        #endif
     }
 
     private func shuffle() {
@@ -1022,13 +1100,24 @@ struct FilteredGridView: View {
             } else {
                 HStack(alignment: .top, spacing: 8) {
                     VStack(alignment: .leading, spacing: 4) {
-                        if let selector { selector.titleMenu(title) }
-                        else { Text(verbatim: title).font(.largeTitle.weight(.bold)) }
+                        if let selector {
+                            selector.titleMenu(title)
+                                #if os(tvOS)
+                                .focused($libraryPickerFocused)
+                                .onFocusMoveUp(isTabRoot ? focusShellTab : nil)
+                                .onChange(of: pageFocusRequest) {
+                                    if isTabRoot { libraryPickerFocused = true }
+                                }
+                                #endif
+                        } else {
+                            Text(verbatim: title).font(.largeTitle.weight(.bold))
+                        }
                         libraryCount
                     }
                     Spacer(minLength: 0)
                     if !usesTabletLibraryFilters { libraryFilterMenu }
                 }
+                .focusSectionCompat()
             }
 
             if usesTabletLibraryFilters {
@@ -1064,8 +1153,16 @@ struct FilteredGridView: View {
         .lineLimit(1)
     }
 
+    private var filterSpacing: CGFloat {
+        #if os(tvOS)
+        14
+        #else
+        8
+        #endif
+    }
+
     private var libraryPresets: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: filterSpacing) {
             libraryPreset("library.mobile.bestUnwatched", key: .rating, watch: .unwatched)
             if !isCollectionsLibrary {
                 libraryPreset("library.mobile.new", key: .releaseDate)
@@ -1093,23 +1190,42 @@ struct FilteredGridView: View {
             Text(title)
                 .lineLimit(1)
                 .minimumScaleFactor(0.65)
+                #if os(tvOS)
+                .modifier(TVLibraryFilterPill(isSelected: active))
+                #else
                 .modifier(LibraryGlassPill(isSelected: active))
+                #endif
         }
+        #if os(tvOS)
+        .tvIconButtonStyle()
+        #else
         .libraryToolbarButtonStyle(showsFocusOutline: false)
+        #endif
         .accessibilityAddTraits(active ? .isSelected : [])
         #if os(tvOS)
+        .focused($libraryPresetFocus, equals: key)
         .accessibilityIdentifier("library.preset.\(key.rawValue)")
         #endif
     }
 
     private var tabletLibraryFilterRow: some View {
         #if os(tvOS)
-        HStack(spacing: 8) {
+        HStack(spacing: filterSpacing) {
             tabletLibraryFilterControls
             resetLibraryFiltersButton(showsTitle: false)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 2)
+        .padding(.vertical, 8)
+        .focusSection()
+        .onFocusMoveUp(active: isTabRoot) {
+            if librarySelector != nil { libraryPickerFocused = true }
+            else { focusShellTab?() }
+        }
+        .onChange(of: pageFocusRequest) {
+            // Pinned tabs have the same controls but no library selector.
+            guard isTabRoot, librarySelector == nil else { return }
+            libraryPresetFocus = sort.key == .releaseDate && !isCollectionsLibrary ? .releaseDate : .rating
+        }
         .onChange(of: watchFilter) { isSortMenuSelected = false }
         .onChange(of: filterSelection) { isSortMenuSelected = false }
         #else
@@ -1137,7 +1253,7 @@ struct FilteredGridView: View {
     private var tabletLibraryFilterControls: some View {
         let groups = LibraryFilterGroups.visible(for: query, facets: facets)
         let favoritesOnly = filterSelection.states.contains(.favorites)
-        return HStack(spacing: 8) {
+        return HStack(spacing: filterSpacing) {
             libraryPresets
 
             tabletFilterMenu("library.filter.group.genres", isSelected: !filterSelection.genres.isEmpty) {
@@ -1173,17 +1289,27 @@ struct FilteredGridView: View {
             .disabled(!groups.contains(.videoType))
             .accessibilityIdentifier("library.filters.videoType")
 
-            Button {
-                filterSelection.states.formSymmetricDifference([.favorites])
-            } label: {
-                Image(systemName: favoritesOnly ? "star.fill" : "star")
-                    .foregroundStyle(favoritesOnly ? Color.yellow : Color.primary)
-                    .modifier(LibraryGlassPill(isSelected: favoritesOnly))
+            if query.isFavorite != true {
+                Button {
+                    filterSelection.states.formSymmetricDifference([.favorites])
+                } label: {
+                    Image(systemName: favoritesOnly ? "star.fill" : "star")
+                        #if os(tvOS)
+                        .modifier(TVLibraryFilterPill(color: favoritesOnly ? .yellow : .primary))
+                        #else
+                        .foregroundStyle(favoritesOnly ? Color.yellow : Color.primary)
+                        .modifier(LibraryGlassPill(isSelected: favoritesOnly))
+                        #endif
+                }
+                #if os(tvOS)
+                .tvIconButtonStyle()
+                #else
+                .libraryToolbarButtonStyle(showsFocusOutline: false)
+                #endif
+                .accessibilityLabel(Text("library.filter.favorites"))
+                .accessibilityAddTraits(favoritesOnly ? .isSelected : [])
+                .accessibilityIdentifier("library.favorites")
             }
-            .libraryToolbarButtonStyle(showsFocusOutline: false)
-            .accessibilityLabel(Text("library.filter.favorites"))
-            .accessibilityAddTraits(favoritesOnly ? .isSelected : [])
-            .accessibilityIdentifier("library.favorites")
         }
     }
 
@@ -1198,9 +1324,9 @@ struct FilteredGridView: View {
             watchFilter = watchFilter == .watched ? .unwatched : .watched
         } label: {
             Image(systemName: symbol)
-                .modifier(LibraryGlassPill(isSelected: watchFilter != .all))
+                .modifier(TVLibraryFilterPill(isSelected: watchFilter != .all))
         }
-        .libraryToolbarButtonStyle(showsFocusOutline: false)
+        .tvIconButtonStyle()
         .accessibilityLabel(Text("library.mobile.watchStatus"))
         .accessibilityValue(Text(watchFilter.localizedTitle))
         .accessibilityAddTraits(watchFilter == .all ? [] : .isSelected)
@@ -1212,12 +1338,16 @@ struct FilteredGridView: View {
         Button {
             clearFilters()
             #if os(tvOS)
-            isSortMenuSelected = false
+            isSortMenuSelected = televisionLibraryDefaultSort.selectsMenuOnEntry(isCollection: isCollectionsLibrary)
             if sort != televisionLibraryDefaultSort { applySort(televisionLibraryDefaultSort) }
             #else
             if sort != .default { applySort(.default) }
             #endif
         } label: {
+            #if os(tvOS)
+            Image(systemName: "arrow.counterclockwise")
+                .modifier(TVLibraryFilterPill())
+            #else
             Group {
                 if showsTitle {
                     Text("library.filter.reset").lineLimit(1)
@@ -1227,9 +1357,12 @@ struct FilteredGridView: View {
             }
             .modifier(LibraryGlassPill())
             .fixedSize(horizontal: true, vertical: false)
+            #endif
         }
+        #if os(tvOS)
+        .tvIconButtonStyle()
+        #else
         .libraryToolbarButtonStyle(showsFocusOutline: false)
-        #if !os(tvOS)
         .disabled(!hasActiveFilter && sort == .default)
         #endif
         .accessibilityLabel(Text("library.filter.clearAll"))
@@ -1250,15 +1383,19 @@ struct FilteredGridView: View {
                     .font(.caption2.weight(.semibold))
                     .accessibilityHidden(true)
             }
+            #if os(tvOS)
+            .modifier(TVLibraryFilterPill(isSelected: isSelected))
+            #else
             .modifier(LibraryGlassPill(isSelected: isSelected))
-            #if !os(tvOS)
             .fixedSize(horizontal: true, vertical: false)
             #endif
         }
         #if os(tvOS)
         .menuStyle(.button)
-        #endif
+        .tvIconButtonStyle()
+        #else
         .libraryToolbarButtonStyle(showsFocusOutline: false)
+        #endif
         .accessibilityLabel(Text(title))
     }
 
@@ -1268,9 +1405,10 @@ struct FilteredGridView: View {
 
     private var sortMenuOptions: some View {
         #if os(tvOS)
-        LibrarySortMenuOptions(sort: sort, onSelect: applyMenuSort, onShuffle: shuffle)
+        let shuffleAction: (() -> Void)? = titleSelection == nil ? { shuffle() } : nil
+        return LibrarySortMenuOptions(sort: sort, onSelect: applyMenuSort, onShuffle: shuffleAction)
         #else
-        LibrarySortMenuOptions(sort: sort, onSelect: applyMenuSort)
+        return LibrarySortMenuOptions(sort: sort, onSelect: applyMenuSort)
         #endif
     }
 
@@ -1300,7 +1438,7 @@ struct FilteredGridView: View {
 
     #endif
 
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     private func updateScrollMarker(_ item: JellyfinItem?) {
         scrollMarker = item.flatMap { item in
             switch sort.key {
@@ -1360,6 +1498,16 @@ struct FilteredGridView: View {
             && AlphabetIndex.showsRail(sortKey: sort.key, total: usesSparseGrid ? store.slots.count : items.count)
     }
 
+    // Reserve room while the index loads, so completing a page cannot resize
+    // every poster or move the last column underneath the rail.
+    private var libraryRailInset: CGFloat {
+        #if os(tvOS)
+        usesLocalTitleOrder ? 48 : 0
+        #else
+        0
+        #endif
+    }
+
     private var hasActiveFilter: Bool {
         !filterSelection.isEmpty || ((usesLibraryHeader || titleSelection != nil) && watchFilter != .all)
     }
@@ -1368,12 +1516,12 @@ struct FilteredGridView: View {
         #if os(tvOS)
         if usesLibraryHeader { return 24 }
         #endif
-        return isMobileLibrary || usesMobileBrowseStyle ? (hSizeClass == .compact ? 12 : 16) : metrics.gridSpacing
+        return usesLibraryHeader || usesMobileBrowseStyle ? (hSizeClass == .compact ? 12 : 16) : metrics.gridSpacing
     }
 
     private func libraryLayout(style: MediaCardStyle, viewportWidth: CGFloat) -> (columns: [GridItem], artworkSize: CGSize) {
         // The header, loading state and grid share the scroll viewport's width.
-        let contentWidth = max(1, viewportWidth - 2 * libraryContentInset)
+        let contentWidth = max(1, viewportWidth - 2 * libraryContentInset - libraryRailInset)
         #if os(tvOS)
         let minimum = metrics.gridColumnMinimum(for: style, cardScale: dependencies.appearancePreferences.cardScale)
         let count = max(1, min(6, GridScrollGeometry.columns(width: contentWidth, minimum: minimum, spacing: gridSpacing)))
@@ -1408,6 +1556,40 @@ struct FilteredGridView: View {
 
     #if os(tvOS)
     private static let railClearance: CGFloat = 48
+
+    private func jumpToLibraryLetter(_ letter: String, commit: Bool) {
+        jumpTask?.cancel()
+        pendingFocusKey = nil
+        jumpTask = Task {
+            if !commit { try? await Task.sleep(for: .milliseconds(160)) }
+            guard !Task.isCancelled, let index = titleIndex, let position = index.firstPosition(for: letter) else { return }
+            let key = index.items[position].originKey
+            gridLetter = letter
+            if commit { pendingFocusKey = key }
+            // Align just the vertical axis. Centering an item by ID would
+            // also shift its column sideways into the index on tvOS.
+            if let top = gridGeometry.rowTop(forPosition: position) {
+                scrollPosition.scrollTo(y: max(0, top - Self.jumpTopMargin))
+            }
+            guard commit else { return }
+            // The first poster can be outside the lazy grid. When it mounts,
+            // visibility completes the transfer. An already visible row won't
+            // send another visibility change.
+            if visibleTitleItems.contains(where: { $0.originKey == key }) {
+                focusLibraryTitle(key)
+            }
+            try? await Task.sleep(for: .seconds(1))
+            if !Task.isCancelled, pendingFocusKey == key { pendingFocusKey = nil }
+        }
+    }
+
+    private func focusLibraryTitle(_ key: String) {
+        deferOnMain {
+            guard pendingFocusKey == key else { return }
+            focusedItemID = key
+            pendingFocusKey = nil
+        }
+    }
     #else
     private static let railClearance: CGFloat = 24
     #endif
@@ -1686,12 +1868,15 @@ struct FilteredGridView: View {
     /// Anything that invalidates the loaded page set: a filter flip, a menu change and a sort change
     /// need the same reset (grid, pagination cursor, end marker) before the keyed task refetches.
     /// The alphabet rail counts against the query built under this key, so it follows too.
+    @State private var contentRevision = 0
+
     private struct ReloadKey: Equatable {
         let filter: WatchStatusFilter
         let menu: LibraryFilterSelection
         let sort: LibrarySort
         let titleScope: FilterCacheScope?
         let genreFacetRevision: Int
+        let contentRevision: Int
         let searchTerm: String?
     }
 
@@ -1699,6 +1884,7 @@ struct FilteredGridView: View {
         ReloadKey(filter: watchFilter, menu: filterSelection, sort: sort,
                   titleScope: usesLocalTitleOrder ? cacheScope : nil,
                   genreFacetRevision: filterSelection.genres.isEmpty ? 0 : genreFacetRevision,
+                  contentRevision: contentRevision,
                   searchTerm: query.searchTerm)
     }
 
@@ -1798,12 +1984,9 @@ struct FilteredGridView: View {
 
     /// Both provider phases and the alphabetical grid send the watch filter to Jellyfin.
     private var gridQuery: ItemQuery {
-        var effectiveQuery = sort.applied(to: query)
+        var effectiveQuery = sort.applied(to: query, libraryDate: usesLibraryHeader ? .now : nil)
         if let filter = watchFilter.jellyfinFilter {
             effectiveQuery.filters = [filter]
-        }
-        if isMobileLibrary, !isCollectionsLibrary, sort.key == .releaseDate, sort.descending {
-            effectiveQuery.maxPremiereDate = .now
         }
         return effectiveQuery
     }
@@ -1814,13 +1997,22 @@ struct FilteredGridView: View {
         let generation = loadGeneration
 
         if let titleSelection, sort.key == .title, watchFilter == .all, filterSelection.isEmpty {
-            let eligible = if let term = query.searchTerm {
-                titleSelection.eligibleItems.filter { $0.name.localizedCaseInsensitiveContains(term)
-                    || $0.originalTitle?.localizedCaseInsensitiveContains(term) == true }
-            } else {
-                titleSelection.eligibleItems
-            }
-            items = RussianLibraryTitles.sorted(eligible, descending: sort.descending)
+            let key = reloadKey
+            let candidates = titleSelection.eligibleItems
+            let term = key.searchTerm
+            let descending = key.sort.descending
+            let index = await Task.detached(priority: .userInitiated) {
+                let eligible = if let term {
+                    candidates.filter { $0.name.localizedCaseInsensitiveContains(term)
+                        || $0.originalTitle?.localizedCaseInsensitiveContains(term) == true }
+                } else {
+                    candidates
+                }
+                return LibraryTitleIndex(eligible, descending: descending)
+            }.value
+            guard !Task.isCancelled, generation == loadGeneration, key == reloadKey else { return }
+            titleIndex = index
+            items = index.items
             hasCompleteTitleList = true
             loadFailed = false
             isLoading = false
@@ -2057,17 +2249,22 @@ struct FilteredGridView: View {
             return seen.insert(key).inserted
         }
         let ordered: [JellyfinItem]
+        let index: LibraryTitleIndex?
         if usesLocalTitleOrder {
             let descending = key.sort.descending
-            ordered = await Task.detached(priority: .userInitiated) {
-                RussianLibraryTitles.sorted(available, descending: descending)
+            let sorted = await Task.detached(priority: .userInitiated) {
+                LibraryTitleIndex(available, descending: descending)
             }.value
+            index = sorted
+            ordered = sorted.items
         } else {
+            index = nil
             ordered = available.sorted { lhs, rhs in
                 key.sort.orders(lhs, before: rhs) ?? (lhs.originKey < rhs.originKey)
             }
         }
         guard !Task.isCancelled, generation == loadGeneration, key == reloadKey else { return }
+        titleIndex = index
         items = ordered
         hasCompleteTitleList = isComplete
         loadFailed = false
@@ -2222,6 +2419,29 @@ extension View {
 }
 
 #if os(tvOS)
+struct TVLibraryFilterPill: ViewModifier {
+    var isSelected = false
+    var color: Color = .primary
+    @State private var width: CGFloat = 0
+    @Environment(\.isEnabled) private var isEnabled
+
+    // Selection survives moving the remote away, including the first render
+    // when the default or a saved preset was applied before focus entered.
+    var foreground: Color { isSelected ? .black : color }
+    var fill: Color? { isSelected ? .white : nil }
+
+    func body(content: Content) -> some View {
+        content
+            .font(.subheadline.weight(.semibold))
+            .padding(.horizontal, 16)
+            .frame(minWidth: 54, minHeight: 54)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+            .tvIconButtonFace(color: foreground, fill: fill,
+                              response: FocusResponse.chip.capped(toLift: 5, width: width))
+            .opacity(isEnabled ? 1 : 0.4)
+    }
+}
+
 private struct TVLibraryToolbarButtonStyle: ButtonStyle {
     let showsFocusOutline: Bool
     @Environment(\.isFocused) private var isFocused

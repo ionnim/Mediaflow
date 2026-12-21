@@ -531,6 +531,11 @@ final class PlaybackPreferences {
         set { device.preferLosslessAudioBridge = newValue }
     }
 
+    var bitstreamPassthrough: BitstreamPassthroughMode {
+        get { device.bitstreamPassthrough }
+        set { device.bitstreamPassthrough = newValue }
+    }
+
     var trueHDAtmosHeights: Bool {
         get { device.trueHDAtmosHeights }
         set { device.trueHDAtmosHeights = newValue }
@@ -628,6 +633,11 @@ final class PlaybackPreferences {
     var fullHDUpscaling: Bool {
         get { device.fullHDUpscaling }
         set { device.fullHDUpscaling = newValue }
+    }
+
+    var deinterlaceDecomb: Bool {
+        get { device.deinterlaceDecomb }
+        set { device.deinterlaceDecomb = newValue }
     }
 
     /// The settings picker's view of the two switches.

@@ -155,7 +155,7 @@ extension HomeViewModel {
                         unresolved[item.serverID ?? serverID]?.remove(JellyfinUserDataMessage.normalized(item.id))
                     }
                     if let index = rows.firstIndex(where: { $0.id == row.id }) {
-                        if rows[index].items != row.items {
+                        if rows[index].items != row.items || rows[index].nextEpisodes != row.nextEpisodes {
                             rows[index] = row
                             changed = true
                         }

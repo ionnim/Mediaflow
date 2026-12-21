@@ -100,7 +100,15 @@ struct AppearanceThemeTests {
         defaults.set(background, forKey: "appearance.backgroundStyle")
 
         let preferences = AppearancePreferences(store: defaults)
+        #if os(tvOS)
+        // A legacy profile can carry an OLED or light preference. Preserve both
+        // decoded values while presenting the same dark surface on this TV.
+        #expect(preferences.backgroundStyle == expectedBackground)
+        #expect(preferences.resolvedTheme(for: .dark) == .default)
+        #expect(preferences.resolvedTheme(for: .light) == .default)
+        #else
         #expect(preferences.resolvedTheme(for: .dark) == ResolvedAppearanceTheme(background: expectedBackground, colorScheme: .dark))
+        #endif
         #expect(preferences.storedAccentRawValue == expectedAccent.rawValue)
         #expect(preferences.storedBackgroundRawValue == expectedBackground.rawValue)
     }
@@ -172,6 +180,31 @@ struct AppearanceThemeTests {
         #expect(automatic.interfaceAppearance == .automatic)
         #expect(automatic.interfaceAppearance.colorScheme == nil)
     }
+
+    #if os(tvOS)
+    @Test("TV uses a fixed dark theme without rewriting viewer or phone preferences")
+    @MainActor
+    func televisionAppearance() {
+        let suite = "AppearanceThemeTests.tv.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let first = AppearancePreferences(store: defaults, scope: "server:first")
+        #expect(first.resolvedTheme(for: .light).colorScheme == .dark)
+        first.backgroundStyle = .oledBlack
+        first.platformAppearance = .light
+        let restored = AppearancePreferences(store: defaults, scope: "server:first")
+        #expect(restored.resolvedTheme(for: .dark) == .default)
+        #expect(restored.backgroundStyle == .oledBlack)
+        let second = AppearancePreferences(store: defaults, scope: "server:second")
+        second.interfaceAppearance = .dark
+        ProfileAppearancePayload(collecting: second, stamp: .now).apply(to: restored)
+        #expect(restored.platformAppearance == .light)
+        #expect(second.platformAppearance == .dark)
+        restored.platformAppearance = .automatic
+        #expect(restored.resolvedTheme(for: .dark).colorScheme == .dark)
+        #expect(restored.resolvedTheme(for: .light) == .default)
+    }
+    #endif
 
     @Test("accents and backgrounds expose localized titles")
     func localizedTitles() {

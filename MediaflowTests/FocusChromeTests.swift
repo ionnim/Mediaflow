@@ -46,6 +46,35 @@ struct FocusChromeTests {
         #expect(FocusStroke.width != MediaFocusRing<RoundedRectangle>.outset)
     }
 
+    #if os(tvOS)
+    @MainActor
+    @Test("The top highlight is brighter than the symmetric edges and leaves artwork untouched in the centre")
+    func raisedEdgeLighting() throws {
+        for size in [CGSize(width: 400, height: 225), CGSize(width: 240, height: 360)] {
+            let rendered = ImageRenderer(content: Color.black
+                .frame(width: size.width, height: size.height)
+                .overlay(MediaFocusRing(cornerRadius: 16, isFocused: true))
+                .padding(4).background(.black))
+            rendered.scale = 2
+            let image = try #require(rendered.cgImage)
+            let w = image.width, h = image.height
+            var pixels = [UInt8](repeating: 0, count: w * h)
+            let ctx = try #require(CGContext(data: &pixels, width: w, height: h,
+                                            bitsPerComponent: 8, bytesPerRow: w,
+                                            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0))
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+            func light(_ x: Int, _ y: Int) -> Int { Int(pixels[y * w + x]) }
+            let left = light(9, h / 2)
+            #expect(light(w / 2, 9) > left)
+            #expect(abs(left - light(w - 10, h / 2)) <= 3)
+            #expect(left > light(20, h / 2))
+            #expect(light(20, h / 2) > 0)
+            #expect(light(48, h / 2) == 0)
+            #expect(light(w / 2, h / 2) == 0)
+        }
+    }
+    #endif
+
     // MARK: artwork corners
 
     @Test("every artwork surface rounds at one radius")

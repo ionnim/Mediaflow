@@ -38,12 +38,12 @@ struct DetailHeroSynopsis: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
-                    .glassEffect(.regular, in: .capsule)
-                    .focusStroke(Capsule(), isFocused: isFocused)
+                    .glassEffect(.titleDetailDark, in: .capsule)
+                    .focusResponse(.pill.flat, isFocused: isFocused)
                     #endif
             }
             #if os(tvOS)
-            .buttonStyle(.plain)
+            .buttonStyle(BareButtonStyle())
             #else
             .foregroundStyle(.white)
             .catalogArtworkGlass(size: .small)

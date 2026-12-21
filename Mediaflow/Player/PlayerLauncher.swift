@@ -49,9 +49,11 @@ struct PlayerLauncher: UIViewControllerRepresentable {
     /// Read here for the same reason as the theme above: below the UIKit modal there is no
     /// environment left to read it from (upstream #126).
     @Environment(\.appState) private var appState
+    @Environment(\.dependencies) private var dependencies
 
     /// The server the item plays from, which in a combined Home need not be the active one (upstream #85).
     @Environment(\.serverSession) private var serverSession
+    @Environment(\.episodeRating) private var episodeRating
 
     private var serverName: String { serverSession?.server?.name ?? appState.activeServer?.name ?? "" }
 
@@ -74,6 +76,11 @@ struct PlayerLauncher: UIViewControllerRepresentable {
             host.isLaunching = true
             host.pendingMeasurement = measurement
             let isPresentedBinding = _isPresented
+            // A combined Home may play from another account. Capture both identities
+            // before presentation, including the origin of an offline copy.
+            let profile = appState.profileKey
+            let sourceID = localDownload?.manifest.originServerID ?? serverSession?.server?.id ?? profile?.serverID
+            let source = sourceID.map { ProfileKey(serverID: $0, userID: localDownload?.manifest.originUserID ?? userID) }
             #if os(iOS)
             // A launch is a request, not ownership by this navigation page. Consume it once
             // accepted so rebuilding the source view cannot restart the retained session.
@@ -100,9 +107,28 @@ struct PlayerLauncher: UIViewControllerRepresentable {
                     localDownload: localDownload,
                     downloadStore: downloadStore
                 )
+                if let source, localDownload == nil, libraryPlayback == nil {
+                    vm.streamingProgress = (dependencies.streamingProgress, source)
+                }
                 vm.measurements.play = measurement?.take()
                 host?.pendingMeasurement = nil
-                vm.onFinishedMovie = onFinishedMovie
+                let finishWatchlist: (JellyfinItem) -> Void = { [dependencies] movie in
+                    if let profile, let source {
+                        dependencies.watchlistMovieDidFinish(movie, from: source, for: profile)
+                    }
+                }
+                vm.onFinishedMovie = { [onFinishedMovie] movie in
+                    finishWatchlist(movie)
+                    onFinishedMovie?(movie)
+                }
+                vm.onFinishedEpisode = { [dependencies] episode in
+                    if let profile, let source {
+                        dependencies.watchlistEpisodeDidFinish(episode, from: source, for: profile)
+                    }
+                }
+                if let episodeRating, episodeRating.source == source {
+                    vm.onFinishedEpisodeAtExit = episodeRating.finish
+                }
                 let playerVC = PlayerHostController(
                     viewModel: vm,
                     theme: appearanceTheme,
@@ -116,6 +142,40 @@ struct PlayerLauncher: UIViewControllerRepresentable {
                         host?.tearDownPlayer(nil)
                     }
                 )
+                #if os(tvOS)
+                if let profile, let source {
+                    let session = ServerSession.forDetail(serverSession, dependencies)
+                    let dismissal = appState.requestPlayerDismissal
+                    let token = session.client.accessToken
+                    playerVC.postPlaySource = TVPostPlaySource(
+                        serverID: source.serverID,
+                        items: itemService ?? serverSession?.itemService ?? dependencies.jellyfinItemService,
+                        images: dependencies.jellyfinImageService,
+                        session: session, profile: source, dependencies: dependencies, appState: appState,
+                        claimRating: { [weak vm] in
+                            // Only the player that actually stops in post-play owns the prompt.
+                            // Keep both watchlist callbacks, including on natural EOF.
+                            vm?.onFinishedMovie = finishWatchlist
+                            vm?.onFinishedEpisodeAtExit = nil
+                        },
+                        isCurrent: { [appState] in
+                            appState.profileKey == profile && appState.requestPlayerDismissal == dismissal &&
+                                session.server?.id == source.serverID &&
+                                session.detailUserID(appState: appState) == source.userID &&
+                                session.client.accessToken == token
+                        },
+                        openDetail: { [appState] id in
+                            guard appState.profileKey == profile else { return }
+                            appState.openDeepLink(.item(DeepLinkRoute(itemID: id, autoPlay: false,
+                                                                     serverID: source.serverID)))
+                        }
+                    )
+                }
+                #endif
+                playerVC.onTakenAway = { [weak host, weak playerVC] in
+                    guard let host, let playerVC, host.release(playerVC) else { return }
+                    isPresentedBinding.wrappedValue = false
+                }
                 playerVC.modalPresentationStyle = .fullScreen
                 #if os(iOS)
                 // Engage the orientation mode BEFORE presenting: the system validates the player VC's
@@ -163,6 +223,9 @@ final class PlayerLauncherHostVC: UIViewController {
     /// Bumped on every launch request and on cancel so a stale, queued present
     /// attempt bails instead of presenting a player the user no longer wants.
     private var launchGeneration = 0
+    /// Watch Live may close a sheet in the same action. Wait until two polls see the same
+    /// settled presenter so that the player cannot leave with that sheet (#278).
+    private weak var candidatePresenter: UIViewController?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -179,6 +242,7 @@ final class PlayerLauncherHostVC: UIViewController {
     /// on the scene's top-most view controller settling, then presents from it.
     func presentWhenContextIsFree(_ build: @escaping () -> UIViewController) {
         launchGeneration &+= 1
+        candidatePresenter = nil
         attemptPresent(generation: launchGeneration, build: build, attempts: 0)
     }
 
@@ -187,10 +251,20 @@ final class PlayerLauncherHostVC: UIViewController {
         pendingMeasurement?.cancel()
         pendingMeasurement = nil
         launchGeneration &+= 1
+        candidatePresenter = nil
         isLaunching = false
         #if os(iOS)
         onMobileLaunchAccepted = nil
         #endif
+    }
+
+    /// External dismissal releases only the original player. The presenter may already be
+    /// showing another screen or a newer playback session.
+    func release(_ player: UIViewController) -> Bool {
+        guard presentedPlayer === player else { return false }
+        presentedPlayer = nil
+        isLaunching = false
+        return true
     }
 
     /// Dismisses the presented player (from whatever VC presented it) and clears
@@ -210,7 +284,10 @@ final class PlayerLauncherHostVC: UIViewController {
             return
         }
         #endif
-        let presenter = player.presentingViewController ?? player
+        guard let presenter = player.presentingViewController, presenter.presentedViewController === player else {
+            completion?()
+            return
+        }
         presenter.dismiss(animated: false) {
             PlayerModalPresence.notifyDidChange()
             completion?()
@@ -229,14 +306,17 @@ final class PlayerLauncherHostVC: UIViewController {
         // first player is dismissed.
         if sceneHasPlayer() {
             pendingMeasurement?.cancel()
+            candidatePresenter = nil
             isLaunching = false
             return
         }
 
-        guard let presenter = settledTopPresenter() else {
-            // Chain busy (a sheet is presenting/dismissing) or no window yet. Poll,
-            // bounded to ~3s so a wedged chain can't spin forever.
+        let found = settledTopPresenter()
+        guard let presenter = found, presenter === candidatePresenter else {
+            candidatePresenter = found
+            // Bound the poll to ~3s so a wedged presentation chain cannot spin forever.
             guard attempts < 60 else {
+                candidatePresenter = nil
                 pendingMeasurement?.take()?.finish(.failed)
                 isLaunching = false
                 return
@@ -247,6 +327,7 @@ final class PlayerLauncherHostVC: UIViewController {
             return
         }
 
+        candidatePresenter = nil
         // Second video while PiP runs: close the PiP session first (progress reported), Netflix behavior.
         #if os(tvOS)
         PiPSessionCoordinator.shared.endActiveSession()

@@ -124,6 +124,7 @@ final class PerformanceIntervals {
     }
 
     private var active: [PerformanceOperation: PerformanceSpan] = [:]
+    var hasActiveOperation: Bool { active.values.contains(where: \.isOpen) }
     private let deliver: @MainActor (PerformanceReport) -> Void
     private var launched = false
     private var targetProfile: ProfileKey?

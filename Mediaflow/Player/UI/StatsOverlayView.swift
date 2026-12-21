@@ -571,7 +571,8 @@ struct StatsOverlayView: View {
                 row("player.stats.upscaling", value: Self.upscaleLabel(
                     sourceSize: upscale.sourceSize, mlScale: upscale.mlScale, targetSize: upscale.targetSize,
                     degraded: upscale.degraded, disabledReason: upscale.disabledReason,
-                    lineArt: upscale.scaler == .lineArt, lanczos: upscale.scaler == .lanczos))
+                    lineArt: upscale.scaler == .lineArt, lanczos: upscale.scaler == .lanczos,
+                    ewa: upscale.ewaLanczos != nil))
             }
         }
     }
@@ -806,18 +807,23 @@ struct StatsOverlayView: View {
         return profile.isEmpty ? name : "\(name) \(profile)"
     }
 
-    /// AetherEngine#846: the stage chain, source to delivered size. MetalFX runs unless the stage degraded
-    /// or the VideoToolbox pass alone already lands on the target (the ML-only route of a slower GPU).
+    /// AetherEngine#846: the stage chain, source to delivered size. SD runs the VideoToolbox ML pass, then
+    /// Lanczos the rest of the way unless the ML output already is the target. The engine stopped using
+    /// MetalFX there, and a stage that dropped its ML pass reports itself as Lanczos.
     /// AetherEngine#1039: the line-art scaler restores, then upscales 2x, then resamples bilinearly where 2x
     /// misses. A degraded line-art stage has dropped the restore pass. Lanczos is one pass to the target.
     static func upscaleLabel(
         sourceSize: CGSize, mlScale: Float?, targetSize: CGSize, degraded: Bool, disabledReason: String?,
-        lineArt: Bool = false, lanczos: Bool = false
+        lineArt: Bool = false, lanczos: Bool = false, ewa: Bool = false
     ) -> String {
         if let disabledReason { return "off (\(disabledReason))" }
         func size(_ s: CGSize) -> String { "\(Int(s.width.rounded()))×\(Int(s.height.rounded()))" }
         var steps = [size(sourceSize)]
-        if lanczos { return (steps + ["Lanczos", size(targetSize)]).joined(separator: " → ") }
+        if lanczos {
+            // degraded on a Lanczos plan means a heavier stage gave way to it: EWA, line art or the ML pass.
+            let scaler = ewa ? "EWA Lanczos" : degraded ? "Lanczos (fallback)" : "Lanczos"
+            return (steps + [scaler, size(targetSize)]).joined(separator: " → ")
+        }
         if lineArt {
             if !degraded { steps.append("Restore") }
             steps.append("Line Art 2x")
@@ -827,15 +833,13 @@ struct StatsOverlayView: View {
             steps.append(size(targetSize))
             return steps.joined(separator: " → ")
         }
-        var runsMetalFX = !degraded
+        var reached = sourceSize
         if let mlScale {
             steps.append("ML \(String(format: "%g", Double(mlScale)))x")
-            let mlWidth = sourceSize.width * CGFloat(mlScale)
-            let mlHeight = sourceSize.height * CGFloat(mlScale)
-            let landsOnTarget = abs(mlWidth - targetSize.width) <= 1 && abs(mlHeight - targetSize.height) <= 1
-            if landsOnTarget { runsMetalFX = false }
+            reached = CGSize(width: sourceSize.width * CGFloat(mlScale), height: sourceSize.height * CGFloat(mlScale))
         }
-        if runsMetalFX { steps.append("MetalFX") }
+        let landsOnTarget = abs(reached.width - targetSize.width) <= 1 && abs(reached.height - targetSize.height) <= 1
+        if !landsOnTarget { steps.append("Lanczos") }
         steps.append(size(targetSize))
         return steps.joined(separator: " → ")
     }

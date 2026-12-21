@@ -36,6 +36,8 @@ extension EnvironmentValues {
     var pageBackground: Color {
         #if os(iOS)
         appearanceTheme.background.mobileSurface
+        #elseif os(tvOS)
+        appearanceTheme.colorScheme == .dark ? .black : .white
         #else
         .black
         #endif

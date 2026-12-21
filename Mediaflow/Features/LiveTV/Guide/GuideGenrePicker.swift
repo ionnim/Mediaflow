@@ -1,10 +1,11 @@
 import SwiftUI
 
-#if os(iOS)
-struct MobileGuideGenreMenu: View {
+/// A new guide window invalidates the available names, even while the menu
+/// remains open. Use the same refresh policy for iPad and the remote picker.
+private struct GuideGenreOptions<Content: View>: View {
     let genres: GuideGenreController
-    let channelIDs: Set<String>
     let isActive: Bool
+    @ViewBuilder let content: () -> Content
 
     private struct NamesRequest: Equatable {
         let controller: ObjectIdentifier
@@ -13,28 +14,39 @@ struct MobileGuideGenreMenu: View {
         let isActive: Bool
     }
 
-    private var scope: GuideGenreFilter.Scope { genres.filter.scope }
-
     var body: some View {
+        let scope = genres.filter.scope
         Group {
             if isActive, scope == .now, !genres.hasExternalChannels {
-                TimelineView(.everyMinute) { _ in menu }
+                TimelineView(.everyMinute) { _ in content() }
             } else {
-                menu
+                content()
             }
         }
         .task(id: NamesRequest(controller: ObjectIdentifier(genres), scope: scope,
                                revision: genres.namesRevision, isActive: isActive)) {
             guard isActive, genres.hasExternalChannels else { return }
-            let requestedScope = scope
-            await genres.loadNames(for: requestedScope)
-            guard requestedScope == .now else { return }
+            await genres.loadNames(for: scope)
+            guard scope == .now else { return }
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(60)) }
                 catch { return }
-                await genres.loadNames(for: requestedScope)
+                await genres.loadNames(for: scope)
             }
         }
+    }
+}
+
+#if os(iOS)
+struct MobileGuideGenreMenu: View {
+    let genres: GuideGenreController
+    let channelIDs: Set<String>
+    let isActive: Bool
+
+    private var scope: GuideGenreFilter.Scope { genres.filter.scope }
+
+    var body: some View {
+        GuideGenreOptions(genres: genres, isActive: isActive) { menu }
     }
 
     private var menu: some View {
@@ -99,9 +111,11 @@ struct MobileGuideGenreMenu: View {
 struct GuideGenrePicker: View {
     let genres: GuideGenreController
     let tint: Color
+    var channelIDs: Set<String>? = nil
 
     @FocusState private var focusedRow: String?
     @Environment(\.horizontalSizeClass) private var hSizeClass
+    @Environment(\.scenePhase) private var scenePhase
     private var isCompact: Bool { hSizeClass == .compact }
 
     /// The row id for "All genres", which no EPG genre can collide with: names never start with a
@@ -122,7 +136,7 @@ struct GuideGenrePicker: View {
                 }
             }
 
-            content
+            GuideGenreOptions(genres: genres, isActive: scenePhase == .active) { content }
                 .frame(maxWidth: 760, maxHeight: .infinity)
         }
         .padding(isCompact ? 24 : 80)
@@ -132,13 +146,14 @@ struct GuideGenrePicker: View {
         .background(.thinMaterial)
         .presentationDetents([.medium, .large])
         #endif
-        .task(id: scope) { await genres.loadNames(for: scope) }
     }
 
     @ViewBuilder
     private var content: some View {
-        if let choices = genres.availableGenres(for: scope) {
-            if choices.isEmpty {
+        if let choices = genres.availableGenres(for: scope, channelIDs: channelIDs) {
+            // A search or a favorites filter can hide every selected genre.
+            // Keep "All genres" reachable in that state so the viewer can reset.
+            if choices.isEmpty && !genres.filter.isActive && genres.error == nil {
                 ContentUnavailableView("livetv.guide.genre.empty", systemImage: "tag.slash")
             } else {
                 VStack(spacing: 16) {
@@ -147,6 +162,7 @@ struct GuideGenrePicker: View {
                         Label(error, systemImage: "exclamationmark.triangle")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
+                        Button("home.retry") { Task { await genres.loadNames(for: scope) } }
                     }
                     list(choices)
                 }
@@ -156,6 +172,11 @@ struct GuideGenrePicker: View {
                 Label("livetv.loadFailed.title", systemImage: "tv.slash")
             } description: {
                 Text(error)
+            } actions: {
+                Button("home.retry") { Task { await genres.loadNames(for: scope) } }
+                if genres.filter.isActive {
+                    Button("livetv.guide.genre.all") { apply { $0.genres = [] } }
+                }
             }
         } else {
             ProgressView()
@@ -209,12 +230,23 @@ struct GuideGenrePicker: View {
         .frame(maxWidth: .infinity)
         .background(
             RoundedRectangle(cornerRadius: 14)
-                .fill(isFocused ? tint : Color.primary.opacity(0.08))
+                .fill(isFocused ? focusFill : Color.primary.opacity(0.08))
         )
         .foregroundStyle(isFocused ? Color.black : Color.primary)
         .focusable(true)
+        #if os(tvOS)
+        .focusEffectDisabled()
+        #endif
         .focused($focusedRow, equals: id)
         .stableTap(isFocused: isFocused, perform: action)
+    }
+
+    private var focusFill: Color {
+        #if os(tvOS)
+        .white
+        #else
+        tint
+        #endif
     }
 
     private func scopeButton(_ option: GuideGenreFilter.Scope) -> some View {
@@ -225,6 +257,10 @@ struct GuideGenrePicker: View {
             .font(.callout)
             .fontWeight(.semibold)
             .lineLimit(1)
+            #if os(tvOS)
+            .modifier(LibraryGlassPill(isSelected: isOn))
+            .focusResponse(.pill.flat, isFocused: isFocused)
+            #else
             .foregroundStyle(isFocused ? Color.black : Color.primary)
             .padding(.horizontal, 24)
             .padding(.vertical, 10)
@@ -234,7 +270,11 @@ struct GuideGenrePicker: View {
                     : AnyShapeStyle(isOn ? tint.opacity(0.24) : Color.primary.opacity(0.08)))
             )
             .overlay(Capsule().strokeBorder(isOn ? tint : Color.clear, lineWidth: isFocused ? 0 : 2))
+            #endif
             .focusable(true)
+            #if os(tvOS)
+            .focusEffectDisabled()
+            #endif
             .focused($focusedRow, equals: id)
             .stableTap(isFocused: isFocused) {
                 guard !isOn else { return }

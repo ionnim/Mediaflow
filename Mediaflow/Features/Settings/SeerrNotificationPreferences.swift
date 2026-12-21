@@ -81,6 +81,17 @@ final class SeerrNotificationPreferences {
         encode(events.isEmpty ? nil : events, Keys.unseenMyRequests(scope))
     }
 
+    #if os(iOS) || os(tvOS)
+    func seenPremieres(for account: WatchlistRequestAccount) -> Set<String> {
+        decode(Set<String>.self, account.premiereKey) ?? []
+    }
+
+    func markPremieresSeen(_ ids: Set<String>, for account: WatchlistRequestAccount) {
+        guard !ids.isEmpty else { return }
+        encode(seenPremieres(for: account).union(ids), account.premiereKey)
+    }
+    #endif
+
     private func decode<T: Decodable>(_ type: T.Type, _ key: String) -> T? {
         defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(T.self, from: $0) }
     }

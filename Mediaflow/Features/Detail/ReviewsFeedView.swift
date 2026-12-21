@@ -194,7 +194,7 @@ struct MobileReviewsFeedSheet: View {
                 artwork
             }
             if let content = review.content, !content.isEmpty {
-                ReviewSpoilerText(text: content, isSpoiler: review.isSpoiler)
+                ReviewSpoilerText(text: content, isSpoiler: review.isSpoiler).readableReview
                     .font(.callout)
             }
         }

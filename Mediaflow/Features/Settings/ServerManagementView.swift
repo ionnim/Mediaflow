@@ -109,9 +109,7 @@ struct ServerManagementView: View {
             }
             if servers.count > 1 { combineSection }
             Button("multiServer.settings.add", systemImage: "plus.circle") { showAddServerFlow = true }
-                .buttonStyle(.glass)
-                .tint(.primary)
-                .foregroundStyle(.primary)
+                .buttonStyle(TVSettingsActionStyle())
         }
         #else
         ScrollView {
@@ -382,10 +380,14 @@ private struct ServerManagementRow: View {
         #else
         .padding(.horizontal, 24)
         .padding(.vertical, 20)
+        #if os(tvOS)
+        .tvSettingsRowFocus(.row, isFocused: focused)
+        #else
         .background(rowFill)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .focusStroke(RoundedRectangle(cornerRadius: 14, style: .continuous), isFocused: focused)
         .focusResponse(.row, isFocused: focused)
+        #endif
         #endif
         #if os(tvOS)
         .accessibilityElement(children: .combine)
@@ -532,10 +534,14 @@ private struct AddServerSettingsRow: View {
         }
         .padding(.horizontal, 24)
         .padding(.vertical, 18)
+        #if os(tvOS)
+        .tvSettingsRowFocus(.row, isFocused: focused)
+        #else
         .background(focused ? Color.Theme.focusFill : Color.Theme.restFillFaint)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .focusStroke(RoundedRectangle(cornerRadius: 14, style: .continuous), isFocused: focused)
         .focusResponse(.row, isFocused: focused)
+        #endif
         .focusableSurface(true)
         .focused($focused)
         .stableTap(isFocused: focused, perform: onTap)

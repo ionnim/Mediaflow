@@ -4,7 +4,7 @@ struct AppearanceSettingsView: View {
 
     @Environment(\.dependencies) private var dependencies
     @Environment(\.appState) private var appState
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     @Environment(\.colorScheme) private var colorScheme
     #endif
     @State private var confirmHideReveals = false
@@ -34,6 +34,7 @@ struct AppearanceSettingsView: View {
         #if os(iOS)
         MobileSettingsForm(title: "settings.appearance.title") {
             interfaceAppearanceSection
+            appIconSection
             carouselSection
             cardsSection
             detailPagesSection
@@ -42,8 +43,7 @@ struct AppearanceSettingsView: View {
         }
         #elseif os(tvOS)
         TVSettingsPage(title: Text("settings.appearance.title")) {
-            TVSettingsGroup { backgroundRow }
-            carouselSection
+            appIconSection
             cardsSection
             detailPagesSection
             spoilersSection
@@ -62,6 +62,7 @@ struct AppearanceSettingsView: View {
 
                 header
                 backgroundRow
+                appIconSection
                 cardsSection
                 detailPagesSection
                 spoilersSection
@@ -148,6 +149,22 @@ struct AppearanceSettingsView: View {
 
     // MARK: - Header
 
+    private var appIconSection: some View {
+        group("appearance.appIcon.title") {
+            AppIconPicker(icons: dependencies.appIconPreferences)
+                #if os(iOS)
+                .padding(.vertical, 12)
+                .mobileSettingsRow()
+                #elseif os(tvOS)
+                .padding(18)
+                .focusSectionCompat()
+                #else
+                .padding(16)
+                .background(Color.Theme.restFillFaint, in: .rect(cornerRadius: 16))
+                #endif
+        }
+    }
+
     private var header: some View {
         VStack(spacing: 12) {
             Image(systemName: "paintpalette.fill")
@@ -166,7 +183,7 @@ struct AppearanceSettingsView: View {
         .frame(maxWidth: .infinity)
     }
 
-    #if os(iOS) || os(tvOS)
+    #if os(iOS)
     private var carouselSection: some View {
         @Bindable var device = dependencies.devicePreferences
         return group("home.customize.carousel") {
@@ -265,28 +282,28 @@ struct AppearanceSettingsView: View {
     private var spoilersSection: some View {
         @Bindable var preferences = appearance
         return group("settings.appearance.section.spoilers") {
-            spoilerToggle(
+            SettingsSwitchRow(
                 icon: "tv",
                 title: "settings.appearance.spoilerEpisodes",
                 subtitle: "settings.appearance.spoilerEpisodes.subtitle",
                 value: $preferences.spoilerHideEpisodes
             )
 
-            spoilerToggle(
+            SettingsSwitchRow(
                 icon: "film",
                 title: "settings.appearance.spoilerMovies",
                 subtitle: "settings.appearance.spoilerMovies.subtitle",
                 value: $preferences.spoilerHideMovies
             )
 
-            spoilerToggle(
+            SettingsSwitchRow(
                 icon: "textformat",
                 title: "settings.appearance.spoilerEpisodeTitles",
                 subtitle: "settings.appearance.spoilerEpisodeTitles.subtitle",
                 value: $preferences.spoilerHideEpisodeTitles
             )
 
-            spoilerToggle(
+            SettingsSwitchRow(
                 icon: "text.bubble",
                 title: "settings.appearance.spoilerReviews",
                 subtitle: "settings.appearance.spoilerReviews.subtitle",
@@ -296,35 +313,6 @@ struct AppearanceSettingsView: View {
 
             hideRevealsRow
         }
-    }
-
-    @ViewBuilder
-    private func spoilerToggle(icon: String, title: LocalizedStringKey, subtitle: LocalizedStringKey,
-                               value: Binding<Bool>) -> some View {
-        #if os(macOS)
-        Toggle(isOn: value) {
-            Label {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(title).font(.body.weight(.medium))
-                    Text(subtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            } icon: {
-                Image(systemName: icon)
-                    .frame(width: 40)
-                    .foregroundStyle(.tint)
-            }
-        }
-        .toggleStyle(.switch)
-        .padding(.horizontal, 22)
-        .padding(.vertical, 16)
-        .background(Color.Theme.restFillFaint, in: .rect(cornerRadius: 16))
-        #else
-        SettingsToggleRow(icon: icon, title: title, subtitle: subtitle, value: value)
-        #endif
     }
 
     /// upstream #222. Same shape as the clear row in Cached Data. Last in the section, so on tvOS a

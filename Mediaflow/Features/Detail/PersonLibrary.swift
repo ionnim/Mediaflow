@@ -8,13 +8,20 @@ nonisolated struct LibraryPerson: Codable, Hashable, Sendable {
     let providers: [String: String]?
     let imageTag: String?
 
+    init(id: String, name: String, originalName: String?, birthDate: String?,
+         providers: [String: String]?, imageTag: String?) {
+        self.id = id
+        self.name = name
+        self.originalName = originalName
+        self.birthDate = birthDate
+        self.providers = providers
+        self.imageTag = imageTag
+    }
+
     init(_ item: JellyfinItem) {
-        id = item.id
-        name = item.name
-        originalName = item.originalTitle
-        birthDate = item.premiereDate.map { String($0.prefix(10)) }
-        providers = item.providerIds
-        imageTag = item.imageTags?.primary
+        self.init(id: item.id, name: item.name, originalName: item.originalTitle,
+                  birthDate: item.premiereDate.map { String($0.prefix(10)) },
+                  providers: item.providerIds, imageTag: item.imageTags?.primary)
     }
 
     var names: [String] { [name] + (originalName.map { [$0] } ?? []) }

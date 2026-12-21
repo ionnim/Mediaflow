@@ -69,10 +69,11 @@ struct CloudSyncSettingsParityTests {
     @Test func everyAppearanceSettingIsInThePayload() {
         let defaults = scratchDefaults("appearance")
         let device = legacyDeviceNames(defaults)
-        // These settings postdate the legacy record and travel in the profile record alone.
+        // The newer fields travel only in the profile record. The television's local
+        // platformAppearance is intentionally in neither payload (see the round trip below).
         let profile = storedSettingNames(of: AppearancePreferences(store: defaults))
             .subtracting(["pinnedLibraryTabs", "uprightArtwork", "showPosterRating", "tabOrder",
-                          "interfaceAppearanceRawValue", "spoilerHideReviews"])
+                          "interfaceAppearanceRawValue", "spoilerHideReviews", "platformAppearance"])
         let payload = payloadFieldNames(.appearance)
         #expect(profile.isDisjoint(with: device))
         // Older builds need the master switch derived from the three independent filters.
@@ -129,11 +130,18 @@ struct CloudSyncSettingsParityTests {
         sender.appearancePreferences.spoilerHideEpisodes = false
         sender.appearancePreferences.spoilerHideReviews = true
         let target = receiver.profileSettings.legacy.appearance
+        #if os(tvOS)
+        sender.appearancePreferences.platformAppearance = .light
+        target.platformAppearance = .automatic
+        #endif
         target.spoilerHideMovies = false
         target.spoilerHideEpisodes = true
         target.spoilerHideReviews = false
         let appearance = try sender.collectSettingsPayload(.appearance, stamp: .distantPast).encoded()
         receiver.applySettingsPayload(try SettingsSyncPayload.decode(appearance, key: .appearance))
+        #if os(tvOS)
+        #expect(target.platformAppearance == .automatic)
+        #endif
         #expect(target.spoilerHideMovies)
         #expect(!target.spoilerHideEpisodes)
         #expect(!target.spoilerHideReviews)
@@ -145,8 +153,15 @@ struct CloudSyncSettingsParityTests {
             Issue.record("Missing profile appearance record")
             return
         }
-        decoded.apply(to: AppearancePreferences(store: destination, scope: "s:u"))
+        let destinationProfile = AppearancePreferences(store: destination, scope: "s:u")
+        #if os(tvOS)
+        destinationProfile.platformAppearance = .automatic
+        #endif
+        decoded.apply(to: destinationProfile)
         let reloaded = AppearancePreferences(store: destination, scope: "s:u")
+        #if os(tvOS)
+        #expect(reloaded.platformAppearance == .automatic)
+        #endif
         #expect(reloaded.spoilerHideReviews)
         #expect(reloaded.spoilerHideMovies)
         #expect(!reloaded.spoilerHideEpisodes)
@@ -155,16 +170,17 @@ struct CloudSyncSettingsParityTests {
 
     /// Named exemptions: the two streaming-quality rungs (upstream #87), the TrueHD Atmos heights
     /// switch (AetherEngine#731) and its bed layout, the live delay (AetherEngine 7.45.0) and the six audio shaping values
-    /// (AetherEngine#923, #1044), the upscaling switches (AetherEngine#846, #1039, the 1080p one) and the audio delay
-    /// (AetherEngine#464), HDR10+ (upstream #245), playback haptics and carousel energy saving postdate the legacy records.
+    /// (AetherEngine#923, #1044), the upscaling switches (AetherEngine#846, #1039, the 1080p one), Decomb and the audio delay
+    /// (AetherEngine#464), HDR10+ (upstream #245), playback haptics, carousel energy saving and receiver passthrough
+    /// postdate the legacy records.
     /// Those records exist only for builds that already read them, and no such build knows any of them.
     @Test func everyDeviceValueTravelsInOneLegacyRecord() {
         let device = legacyDeviceNames(scratchDefaults("device"))
             .subtracting(["streamingQualityWifi", "streamingQualityCellular", "trueHDAtmosHeights", "objectAudioLayout", "liveDelay",
                           "speakerLayout", "dialogueBoost", "nightMode", "nightModeStartHour", "nightModeEndHour", "lfeInStereoDownmix",
-                          "enhancedUpscaling", "lineArtUpscaling", "fullHDUpscaling", "audioDelayMilliseconds",
+                          "enhancedUpscaling", "lineArtUpscaling", "fullHDUpscaling", "deinterlaceDecomb", "audioDelayMilliseconds",
                           "preferHDR10PlusOverForcedDolbyVision", "playbackHapticsEnabled", "playbackHapticsStrength",
-                          "carouselEnergySaving"])
+                          "carouselEnergySaving", "bitstreamPassthrough"])
         let playback = device.intersection(payloadFieldNames(.playback))
         let appearance = device.intersection(payloadFieldNames(.appearance))
         #expect(playback.isDisjoint(with: appearance))

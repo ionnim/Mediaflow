@@ -148,7 +148,7 @@ enum LiveTVChannelGenre {
     }
 }
 
-extension String {
+nonisolated extension String {
     /// XMLTV feeds escape their text once too often, so Jellyfin stores "Food &amp; Cooking" verbatim.
     /// Display only: the server matches `Genres` against the stored value, entity and all, so a
     /// query has to keep sending the raw name. Repeats while it changes, for feeds that escaped twice.

@@ -33,6 +33,31 @@ struct AudioShapingSettingsTests {
         #expect(SpeakerLayout.auto.maxChannels == nil)
     }
 
+    @Test("Only headphones render binaural stereo and keep the full input layout")
+    func headphonesIsBinaural() {
+        let shaping = AudioShapingSettings(speakers: .headphones).shaping(at: at(hour: 12), calendar: calendar)
+        #expect(shaping.binaural)
+        #expect(shaping.maxChannels == nil)
+        #expect(shaping.isActive, "binaural rendering needs decoded audio")
+        #expect(SpeakerLayout.allCases.filter(\.binaural) == [.headphones])
+        #expect(!AudioShapingSettings(speakers: .stereo).shaping(at: at(hour: 12), calendar: calendar).binaural)
+    }
+
+    @Test("Switching receiver mode resets both flags and preserves audio processing")
+    func receiverOptions() {
+        let original = LoadOptions(audioShaping: AudioShaping(binaural: true))
+        let lossless = original.withBitstreamPassthrough(.lossless)
+        #expect(lossless.audioBitstreamPassthrough)
+        #expect(lossless.audioBitstreamPassthroughLossless)
+        #expect(lossless.audioShaping.binaural)
+        let compressed = lossless.withBitstreamPassthrough(.compressed)
+        #expect(compressed.audioBitstreamPassthrough)
+        #expect(!compressed.audioBitstreamPassthroughLossless)
+        let disabled = lossless.withBitstreamPassthrough(.off)
+        #expect(!disabled.audioBitstreamPassthrough)
+        #expect(!disabled.audioBitstreamPassthroughLossless)
+    }
+
     @Test("the LFE switch asks for 0 dB, and stays out of isActive on its own (AetherEngine#1044)")
     func lfeInStereoDownmix() {
         #expect(AudioShapingSettings().shaping(at: at(hour: 12), calendar: calendar).lfeMixDB == nil)

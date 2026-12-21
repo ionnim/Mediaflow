@@ -13,6 +13,7 @@ extension DependencyContainer {
     /// hands them straight back; nothing turns it on by itself. With it, there is nothing left to
     /// come back from.
     func resetToFactoryState(deleteCloudCopy: Bool) async {
+        streamingProgress.reset()
         sessionNote("reset: starting, deleteCloudCopy=\(deleteCloudCopy).")
 
         // Before the local wipe: deleting the zone needs the engine that clearSession tears down.
@@ -54,6 +55,7 @@ extension DependencyContainer {
         // Per-profile stores are cached in memory like every other store here; without this the next
         // edit in a cached profile writes its pre-reset values back into the wiped domain.
         profileSettings.resetAll()
+        appIconPreferences.receive(nil)
         watchlistStore.invalidateCache()
         profileSettings.device.reloadFromStore()
 

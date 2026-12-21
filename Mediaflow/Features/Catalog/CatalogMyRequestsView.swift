@@ -32,6 +32,7 @@ struct CatalogMyRequestsView: View {
             classicContent
             #endif
         }
+        .observingSeerrQueue()
         // Full-screen cover (over the tab bar) instead of a push: the bar is never hidden/removed, so it is never re-templated gray on return (tvOS 26). See detailCover.
         .catalogCover(item: $selectedMedia) { media in
             CatalogDetailView(media: media, opensLibraryDetail: opensLibraryDetail)
@@ -73,8 +74,13 @@ struct CatalogMyRequestsView: View {
                         .frame(maxWidth: 420)
                 }
             }
+            if dependencies.seerrQueue.hasContent {
+                ScrollView {
+                    SeerrQueueBlock().padding(.horizontal, metrics.rowInset)
+                }.frame(maxHeight: 380)
+            }
             if viewModel.myRequests.isEmpty {
-                requestStatus
+                if !dependencies.seerrQueue.hasContent || viewModel.myRequestsError != nil { requestStatus }
             } else if requests.isEmpty {
                 results.emptyState
             } else {
@@ -109,7 +115,7 @@ struct CatalogMyRequestsView: View {
                 .accessibilityLabel(Text("catalog.tab.allRequests"))
                 .accessibilityIdentifier("catalog.myRequests.allRequests")
                 #if os(tvOS)
-                .libraryToolbarButtonStyle()
+                .tvIconButtonStyle()
                 #else
                 .buttonStyle(.plain)
                 #endif
@@ -117,7 +123,13 @@ struct CatalogMyRequestsView: View {
         })) : nil
         if viewModel.myRequests.isEmpty && !viewModel.isLoadingRequests {
             MobileBrowsePage(title: title, search: browsing.showsSearch ? $browsing.searchText : nil,
-                             action: action, searchFocus: $searchFocused) { requestStatus.padding(.top, 32) }
+                             action: action, searchFocus: $searchFocused) {
+                if dependencies.seerrQueue.hasContent {
+                    SeerrQueueBlock().padding(.horizontal, metrics.rowInset)
+                } else {
+                    requestStatus.padding(.top, 32)
+                }
+            }
         } else {
             MobileHomeRequestsGrid(viewModel: viewModel, title: title, action: action,
                                    browsing: usesCatalogControls ? $browsing : nil,

@@ -20,6 +20,8 @@ enum SystemCaptionWindow {
     struct State: Equatable {
         /// The track this window switched on, so closing can never disable a different one.
         var streamIndex: Int
+        /// A single hardware step out of silence can still be inside the low-volume band.
+        var reachedSilence = false
     }
 
     /// "Muted or very low" is the system's own wording for the trigger, so the band has to be a
@@ -27,9 +29,8 @@ enum SystemCaptionWindow {
     static let mutedVolumeCeiling: Float = 0.1
 
     /// An automatic-caption request opens a window only while the output is muted or very low, and
-    /// only when nothing is on screen already: a subtitle the user (or an earlier automatic pick)
-    /// chose stays untouched, and a request at normal volume belongs to one of the other two
-    /// triggers, which the app answers elsewhere.
+    /// only when there is no permanent selection. A temporary foreign-language track can be
+    /// shared by both triggers, so neither trigger clears it while the other still applies.
     static func shouldOpen(subtitlesActive: Bool, volume: Float) -> Bool {
         guard !subtitlesActive else { return false }
         return volume <= mutedVolumeCeiling
@@ -39,8 +40,8 @@ enum SystemCaptionWindow {
     /// same point, but it cannot tell us so: the engine deselected its option when the request
     /// arrived, so there is no selection left to change back.
     static func shouldClose(state: State?, volume: Float) -> Bool {
-        guard state != nil else { return false }
-        return volume > mutedVolumeCeiling
+        guard let state else { return false }
+        return volume > (state.reachedSilence ? 0 : mutedVolumeCeiling)
     }
 
     /// The app's own settings decide the language, not the system's pick. iOS resolves the caption

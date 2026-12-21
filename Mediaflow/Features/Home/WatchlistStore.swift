@@ -122,6 +122,35 @@ struct WatchlistState: Codable, Equatable, Sendable {
         self = merging(Self(changes: [change]))
     }
 
+    #if os(iOS) || os(tvOS)
+    /// Accepting a new season is a new intent even if the series was imported years ago.
+    /// Capture just this change at tap time. Seerr can answer several taps out of order.
+    func premiereChange(_ title: WatchlistTitle, saved: Bool, at date: Date) -> Self {
+        let previous = latest(matching: title.aliases)
+        // Keep the original Jellyfin destination and any provider IDs learned since the first save.
+        let bookmark = if let saved = previous?.title, saved.library != nil { saved } else { title }
+        let change = Change(id: UUID(), aliases: previous?.aliases ?? title.aliases, title: saved ? bookmark : nil,
+                            changedAt: nextChangeDate(at: date), isRequestImport: nil)
+        return Self(changes: [change])
+    }
+
+    /// Only a new movie completion counts. A bookmark on a previously watched movie
+    /// is an intent to rewatch it, even when Jellyfin still reports Played.
+    @discardableResult
+    mutating func removeFinishedMovie(_ movie: WatchlistTitle, at finishedAt: Date) -> Bool {
+        movie.type == .movie && removeFinishedTitle(movie, at: finishedAt)
+    }
+
+    mutating func removeFinishedTitle(_ title: WatchlistTitle, at finishedAt: Date) -> Bool {
+        guard let change = latest(matching: title.aliases),
+              let saved = change.title, saved.type == title.type, change.changedAt < finishedAt else { return false }
+        if let savedID = saved.tmdbID, let playbackID = title.tmdbID, savedID != playbackID { return false }
+        // Carry the ID learned during playback into the removal, including for Seerr imports.
+        setSaved(false, title: title, at: finishedAt)
+        return true
+    }
+    #endif
+
     @discardableResult
     mutating func removeSaved(ids: Set<UUID>, at date: Date) -> Int {
         let changedAt = nextChangeDate(at: date)
@@ -221,6 +250,37 @@ struct WatchlistRequestAccount: Equatable {
     let userID: Int
 }
 
+enum WatchlistFinale {
+    /// Lack of a next-up suggestion is not proof: the user may have disabled
+    /// autoplay, or the next episode lookup may have failed.
+    static func confirmed(_ episode: JellyfinItem, seasons: JellyfinItemsResponse,
+                          episodes: JellyfinItemsResponse) -> Bool {
+        guard episode.type == .episode, !episode.isVirtual, let seasonID = episode.seasonId,
+              let number = episode.parentIndexNumber, number > 0,
+              let index = episode.indexNumber, index > 0,
+              seasons.items.count == seasons.totalRecordCount, episodes.items.count == episodes.totalRecordCount,
+              seasons.items.allSatisfy({ $0.type == .season && $0.indexNumber != nil }),
+              seasons.items.contains(where: { $0.id == seasonID && $0.indexNumber == number && !$0.isVirtual }),
+              episodes.items.allSatisfy({ $0.type == .episode && $0.indexNumber != nil }),
+              episodes.items.contains(where: { $0.id == episode.id && $0.indexNumber == index && !$0.isVirtual })
+        else { return false }
+        return EpisodeSuccession.season(after: seasonID, in: seasons.items) == nil
+            && EpisodeSuccession.next(after: episode, in: episodes.items, includingVirtual: true) == nil
+    }
+
+    static func hasMoreEpisodes(after episode: JellyfinItem, in catalog: SeerrTVDetail,
+                                today: ReleaseDay = ReleaseDay()) -> Bool {
+        guard let season = episode.parentIndexNumber, let number = episode.indexNumber else { return true }
+        if let next = catalog.nextEpisodeToAir, next.seasonNumber == season, next.episodeNumber > number { return true }
+        return (catalog.seasons ?? []).contains { candidate in
+            if candidate.seasonNumber == season { return (candidate.episodeCount ?? 0) > number }
+            // A newer season may already be airing before Jellyfin gets its first file.
+            guard candidate.seasonNumber > season, let premiere = ReleaseDay(candidate.airDate) else { return false }
+            return premiere <= today
+        }
+    }
+}
+
 /// Foreground notifications can arrive in quick succession (Control Center, app switching).
 /// Only a complete import can suppress another automatic refresh. Explicit changes always win.
 struct WatchlistImportPolicy {
@@ -313,6 +373,7 @@ extension DependencyContainer {
     #if os(iOS) || os(tvOS)
     var watchlistRequestAccount: WatchlistRequestAccount? {
         guard let appState, appState.isAuthenticated, let profile = activeProfileKey,
+              appState.activeSeerrProfile == ProfileRef(serverID: profile.serverID, userID: profile.userID),
               let serverID = appState.activeSeerrServer?.id, seerrClient.serverID == serverID,
               let userID = myRequestsSeerrUserID else { return nil }
         return WatchlistRequestAccount(profile: profile, serverID: serverID, userID: userID)
@@ -334,8 +395,14 @@ extension DependencyContainer {
         }
     }
 
+    func commitPremiereChange(_ change: WatchlistState, for profile: ProfileKey) throws {
+        guard isCurrentWatchlistProfile(profile) else { throw CancellationError() }
+        let latest = try watchlistStore.state(for: profile)
+        try commitWatchlistChange(latest.merging(change), for: profile)
+    }
+
     /// Backfill past requests even if the Home requests row is hidden or limited to its preview.
-    func refreshWatchlistRequests(for account: WatchlistRequestAccount) async -> Bool {
+    func refreshWatchlistRequests(for account: WatchlistRequestAccount, requestedSeries: inout Set<Int>) async -> Bool {
         var skip = 0
         var complete = true
         while !Task.isCancelled, watchlistRequestAccount == account {
@@ -343,6 +410,8 @@ extension DependencyContainer {
                   !Task.isCancelled, watchlistRequestAccount == account else { return false }
             if page.results.isEmpty { return complete && skip >= page.pageInfo.results }
             let requests = WatchlistRequest.titles(in: page.results, userID: account.userID)
+            // A previously requested series still qualifies after removal from the local list.
+            requestedSeries.formUnion(requests.compactMap { $0.media.mediaType == .tv ? $0.media.id : nil })
             guard recordWatchlistRequests(requests, for: account),
                   let state = try? watchlistStore.state(for: account.profile) else { return false }
             let pending = requests.filter { state.needsRequestDetails(for: $0.title) }
@@ -484,6 +553,64 @@ extension DependencyContainer {
         activeProfileKey == profile && isActiveProfile(ProfileRef(serverID: profile.serverID, userID: profile.userID))
     }
 
+    func watchlistMovieDidFinish(_ item: JellyfinItem, from source: ProfileKey, for profile: ProfileKey) {
+        guard activeProfileKey == profile, source.serverID != profile.serverID || source == profile,
+              HomeRowConfig.autoRemoveWatchedMovies(scope: profile.storageScope),
+              !item.isVirtual, let movie = WatchlistTitle(item: item, profile: source) else { return }
+        do {
+            var state = try watchlistStore.state(for: profile)
+            if state.removeFinishedMovie(movie, at: .now) {
+                try commitWatchlistChange(state, for: profile)
+            }
+        } catch {
+            LogTap.shared.note("[Watchlist] Could not update the list after playback.")
+        }
+    }
+
+    @discardableResult
+    func watchlistEpisodeDidFinish(_ episode: JellyfinItem, from source: ProfileKey, for profile: ProfileKey,
+                                   finishedAt: Date = .now) -> Task<Void, Never>? {
+        guard activeProfileKey == profile, source.serverID != profile.serverID || source == profile,
+              episode.type == .episode, !episode.isVirtual, episode.serverID == nil || episode.serverID == source.serverID,
+              let seriesID = episode.seriesId, !seriesID.isEmpty, let seasonID = episode.seasonId,
+              (episode.parentIndexNumber ?? 0) > 0, (episode.indexNumber ?? 0) > 0,
+              HomeRowConfig.autoRemoveWatchedMovies(scope: profile.storageScope),
+              let state = try? watchlistStore.state(for: profile),
+              state.changes.contains(where: { $0.title?.type == .series }),
+              let session = watchlistSession(for: source) else { return nil }
+        let account = watchlistRequestAccount
+        return Task(priority: .utility) {
+            @MainActor func stillCurrent() -> Bool {
+                !Task.isCancelled && isCurrentWatchlistProfile(profile) && watchlistSession(for: source) === session
+                    && HomeRowConfig.autoRemoveWatchedMovies(scope: profile.storageScope)
+            }
+            do {
+                guard stillCurrent() else { return }
+                let service = session.itemService
+                let parent = try await service.getItemDetail(userID: source.userID, itemID: seriesID)
+                guard stillCurrent(), parent.id == seriesID, parent.type == .series, !parent.isVirtual,
+                      let title = WatchlistTitle(item: parent, profile: source), state.isSaved(title) else { return }
+                let episodes = try await service.getEpisodes(seriesID: seriesID, seasonID: seasonID, userID: source.userID)
+                guard stillCurrent(), EpisodeSuccession.next(after: episode, in: episodes.items, includingVirtual: true) == nil else { return }
+                let seasons = try await service.getSeasons(seriesID: seriesID, userID: source.userID)
+                guard stillCurrent(), WatchlistFinale.confirmed(episode, seasons: seasons, episodes: episodes) else { return }
+                guard watchlistRequestAccount == account else { return }
+                if let account, let id = title.tmdbID {
+                    let catalog = try await seerrMediaService.tvDetail(tmdbID: id)
+                    guard stillCurrent(), watchlistRequestAccount == account, catalog.id == id,
+                          !WatchlistFinale.hasMoreEpisodes(after: episode, in: catalog) else { return }
+                }
+                // Reread after the lookups. A fresh save made in the meantime must survive.
+                var latest = try watchlistStore.state(for: profile)
+                if latest.removeFinishedTitle(title, at: finishedAt) {
+                    try commitWatchlistChange(latest, for: profile)
+                }
+            } catch {
+                LogTap.shared.note("[Watchlist] Could not confirm or save series completion.")
+            }
+        }
+    }
+
     /// Cleanup and both watch filters use Jellyfin's explicit played flag, including whole series.
     func watchedWatchlistIDs(_ entries: [WatchlistState.Change], for profile: ProfileKey) async -> Set<UUID> {
         let matches = await watchlistLibraryMatches(entries, for: profile, onlyPlayedAliases: true)
@@ -551,7 +678,14 @@ extension DependencyContainer {
     /// A vanished library item stays saved. Open an exact Catalog identity if this profile has
     /// access to it, or let the shelf show its unavailable state.
     func watchlistDestination(for title: WatchlistTitle, profile: ProfileKey) async -> WatchlistDestination? {
-        guard activeProfileKey == profile else { return nil }
+        guard !Task.isCancelled, activeProfileKey == profile else { return nil }
+        #if os(iOS) || os(tvOS)
+        // A Catalog-only save already has an exact destination. Its detail page handles
+        // newly available files, so do not search Jellyfin twice before showing the page.
+        if title.library == nil, canOpenWatchlistCatalog(for: profile), let media = title.catalogMedia {
+            return .catalog(media)
+        }
+        #endif
         if let library = title.library, let session = watchlistSession(for: library) {
             let item = try? await session.itemService.getItemDetail(userID: library.profile.userID, itemID: library.itemID)
             guard !Task.isCancelled, activeProfileKey == profile else { return nil }

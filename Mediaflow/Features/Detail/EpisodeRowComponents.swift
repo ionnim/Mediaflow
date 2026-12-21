@@ -111,6 +111,7 @@ struct SeasonEpisodeList: View {
         }
         .detailCover(item: $details) { DetailRouterView(item: $0) }
         .overlay { launcher.allowsHitTesting(false) }
+        .modifier(SeriesRatingAfterPlayback(session: .forDetail(serverSession, dependencies), isPlaying: playback != nil))
         .onChange(of: appState.requestPlayerDismissal) { _, _ in playback = nil }
         .onReceive(NotificationCenter.default.publisher(for: .playbackProgressDidChange)) { note in
             guard let id = note.userInfo?[PlaybackProgressKey.itemID] as? String,
@@ -492,9 +493,7 @@ struct SeasonTabButtonStyle: ButtonStyle {
             // Not `.focusStroke`: this stroke carries its own asymmetric timing, which the shared
             // modifier has no place for. It still uses the shared stroke style.
             .overlay(
-                RoundedRectangle(cornerRadius: 12)
-                    .strokeBorder(FocusStroke.style, lineWidth: FocusStroke.width)
-                    .opacity(isFocused ? 1 : 0)
+                FocusEdge(shape: RoundedRectangle(cornerRadius: 12), isFocused: isFocused)
                     .animation(
                         isFocused
                             ? .easeIn(duration: 0.15).delay(0.05)
@@ -508,7 +507,160 @@ struct SeasonTabButtonStyle: ButtonStyle {
 
 // MARK: - Episode Landscape Card
 
-/// Loading placeholder mirroring EpisodeLandscapeCard's 360x202 thumbnail + caption lines, with one sweeping highlight.
+#if os(tvOS)
+/// The picture and its caption are independent remote targets. Reserve their
+/// maximum lift in the row itself so a move never displaces a neighbour.
+enum TVEpisodeLayout {
+    static let spacing: CGFloat = 40
+    static let rowPadding: CGFloat = 20
+    static let textGap: CGFloat = 24
+    static let captionHeight: CGFloat = 256
+    static let radius: CGFloat = 17
+    static let captionScale: CGFloat = 1.05
+    static let still = FocusResponse(
+        scale: 1.11, shadow: .init(opacity: 0.38, radius: 16, y: 8),
+        animation: FocusResponse.card.animation
+    )
+
+    static func size(scale: CGFloat) -> CGSize {
+        CGSize(width: 400 * scale, height: 225 * scale)
+    }
+
+    static func number(_ number: Int) -> String {
+        String(localized: "detail.tv.episode \(number)")
+    }
+}
+
+/// Native focus scrolls just far enough to show the play target. Reveal the
+/// whole season once on entry, leaving horizontal movement to the inner row.
+struct TVEpisodeViewport: ViewModifier {
+    // Resolve focus here so a horizontal move does not rebuild the detail
+    // page, including its credits and technical metadata.
+    let enteredRow: () -> Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        ScrollViewReader { page in
+            content.onChange(of: enteredRow()) { _, entered in
+                guard entered else { return }
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.30)) {
+                    // Keep the season picker in view and the previous action
+                    // row fully above the screen, including with larger stills.
+                    page.scrollTo("episodeRow", anchor: UnitPoint(x: 0.5, y: 0.2))
+                }
+            }
+        }
+    }
+}
+
+struct TVEpisodeStill: View {
+    let size: CGSize
+    let imageURL: URL?
+    let fallbackURL: URL?
+    let duration: String?
+    var progress: Double? = nil
+    var isVeiled = false
+    var isFavorite = false
+    var isPlayed = false
+    let isFocused: Bool
+
+    var body: some View {
+        AsyncCachedImage(url: imageURL, fallbackURL: fallbackURL) { image in
+            image.resizable().scaledToFill()
+        } placeholder: {
+            Color.Theme.surface.overlay(Image(systemName: "play.rectangle").foregroundStyle(.secondary))
+        }
+        .frame(width: size.width, height: size.height)
+        .spoilerVeil(isHidden: isVeiled, style: .image)
+        .overlay(alignment: .bottom) {
+            LinearGradient(colors: [.clear, .black.opacity(0.56)], startPoint: .top, endPoint: .bottom)
+                .frame(height: size.height * 0.40)
+        }
+        .overlay(alignment: .bottomLeading) {
+            HStack(spacing: 8) {
+                Image(systemName: "play.fill").font(.system(size: 14))
+                if let progress {
+                    Capsule().fill(.white.opacity(0.36))
+                        .frame(width: 40, height: 5)
+                        .overlay(alignment: .leading) {
+                            Capsule().fill(.white).frame(width: max(5, 40 * progress))
+                        }
+                        .accessibilityLabel(Text(progress, format: .percent))
+                }
+                if let duration { Text(verbatim: duration).font(.system(size: 20, weight: .medium)) }
+            }
+            .foregroundStyle(.white.opacity(isFocused ? 1 : 0.8))
+            .shadow(color: .black.opacity(0.65), radius: 4, y: 1)
+            .padding(.horizontal, 16).padding(.bottom, 12)
+        }
+        .overlay(alignment: .topTrailing) {
+            ArtworkStateBadges(isFavorite: isFavorite, isPlayed: isPlayed,
+                               posterWidth: LayoutMetrics.tv.posterSize.width)
+        }
+        .clipShape(.rect(cornerRadius: TVEpisodeLayout.radius))
+        .overlay(MediaFocusRing(cornerRadius: TVEpisodeLayout.radius, isFocused: isFocused))
+        .focusResponse(TVEpisodeLayout.still, isFocused: isFocused)
+    }
+}
+
+struct TVEpisodeCaption: View {
+    let width: CGFloat
+    let number: Int?
+    let title: String?
+    let synopsis: String
+    let premiere: String?
+    let rating: String?
+    var isVeiled = false
+    let stillFocused: Bool
+    var textFocused = false
+
+    private var active: Bool { stillFocused || textFocused }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            if let number {
+                Text(verbatim: TVEpisodeLayout.number(number))
+                    .textCase(.uppercase).font(.system(size: 19, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.67))
+            }
+            if let title, !title.isEmpty {
+                Text(verbatim: title).font(.system(size: 24, weight: .semibold)).lineLimit(1)
+            }
+            Group {
+                if synopsis.isEmpty { Text("detail.noDescription").italic() }
+                else { Text(verbatim: synopsis) }
+            }
+            .font(.system(size: 22))
+            .foregroundStyle(.white.opacity(textFocused ? 1 : 0.77))
+            .lineLimit(4)
+            .spoilerVeil(isHidden: isVeiled, style: .text)
+            Spacer(minLength: 4)
+            HStack(spacing: 10) {
+                if let premiere { Text(verbatim: premiere).font(.system(size: 20)) }
+                if let rating, !rating.isEmpty {
+                    Text(verbatim: rating).font(.system(size: 16, weight: .semibold))
+                        .padding(.horizontal, 5).padding(.vertical, 1)
+                        .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(.foreground, lineWidth: 1))
+                }
+            }
+            .lineLimit(1)
+            .foregroundStyle(.white.opacity(0.72))
+        }
+        .multilineTextAlignment(.leading)
+        .foregroundStyle(.white)
+        .padding(.horizontal, 17).padding(.vertical, 15)
+        .frame(width: width, height: TVEpisodeLayout.captionHeight, alignment: .topLeading)
+        .background(.white.opacity(textFocused ? 0.23 : (stillFocused ? 0.12 : 0)),
+                    in: .rect(cornerRadius: TVEpisodeLayout.radius))
+        .scaleEffect(active ? TVEpisodeLayout.captionScale : 1, anchor: .top)
+        .animation(FocusResponse.card.animation, value: active)
+        .animation(FocusResponse.card.animation, value: textFocused)
+        .contentShape(.rect(cornerRadius: TVEpisodeLayout.radius))
+    }
+}
+#endif
+
+/// Match the loaded episode row during the initial fetch.
 struct EpisodeSkeletonCard: View {
     @State private var shimmer = false
 
@@ -520,6 +672,8 @@ struct EpisodeSkeletonCard: View {
         #if os(iOS)
         let width = MobileEpisodeTile<EmptyView>.width(metrics: metrics, scale: scale)
         return CGSize(width: width, height: width * 0.52)
+        #elseif os(tvOS)
+        return TVEpisodeLayout.size(scale: scale)
         #else
         return metrics.tileSize(cardScale: scale)
         #endif
@@ -534,6 +688,15 @@ struct EpisodeSkeletonCard: View {
             .frame(width: cardSize.width, height: cardSize.height + 114)
             .overlay(shimmerOverlay.clipShape(RoundedRectangle(cornerRadius: 13)))
             .onAppear(perform: startShimmer)
+        #elseif os(tvOS)
+        VStack(alignment: .leading, spacing: TVEpisodeLayout.textGap) {
+            RoundedRectangle(cornerRadius: TVEpisodeLayout.radius)
+                .fill(Color.Theme.surface)
+                .frame(width: cardSize.width, height: cardSize.height)
+                .overlay(shimmerOverlay.clipShape(.rect(cornerRadius: TVEpisodeLayout.radius)))
+            Color.clear.frame(width: cardSize.width, height: TVEpisodeLayout.captionHeight)
+        }
+        .onAppear(perform: startShimmer)
         #else
         VStack(alignment: .leading, spacing: 10) {
             RoundedRectangle(cornerRadius: 12)
@@ -607,8 +770,12 @@ struct EpisodeLandscapeCard: View {
         dependencies.spoilerPolicy(userID: appState.activeUser?.id)
     }
     private var cardSize: CGSize {
+        #if os(tvOS)
+        TVEpisodeLayout.size(scale: dependencies.appearancePreferences.cardScale)
+        #else
         LayoutMetrics.current(hSizeClass)
             .tileSize(cardScale: dependencies.appearancePreferences.cardScale)
+        #endif
     }
 
     /// What is left for the artwork once the ring has its margin. The CARD keeps `cardSize`, so the
@@ -619,6 +786,18 @@ struct EpisodeLandscapeCard: View {
     }
 
     var body: some View {
+        #if os(tvOS)
+        let duration = remainingLabel ?? episode.runTimeTicks.flatMap { $0 > 0 ? $0.ticksToDurationDisplay : nil }
+        let number = episode.indexNumber.map(TVEpisodeLayout.number)
+        let title = spoilerPolicy.visibleTitle(of: episode)
+        TVEpisodeStill(size: cardSize, imageURL: imageURL,
+                       fallbackURL: dependencies.jellyfinImageService.parentBackdropURL(for: episode),
+                       duration: duration, progress: resumeFraction,
+                       isVeiled: spoilerPolicy.isHidden(episode, surface: .artwork),
+                       isFavorite: isFavorite, isPlayed: isPlayed, isFocused: isFocused)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: [number, title, duration].compactMap { $0 }.joined(separator: ", ")))
+        #else
         VStack(alignment: .leading, spacing: 8) {
             ZStack(alignment: .bottomLeading) {
                 AsyncCachedImage(url: imageURL) { image in
@@ -694,6 +873,7 @@ struct EpisodeLandscapeCard: View {
             .padding(.horizontal, 12)
             .frame(width: cardSize.width, alignment: .leading)
         }
+        #endif
     }
 
     /// Capsule and label go together, and both read the session's own mark-watched rather than
@@ -715,11 +895,7 @@ struct EpisodeLandscapeCard: View {
     }
 
     private var strokeStyle: Color {
-        #if os(tvOS)
-        isFocused ? FocusStroke.artworkColor : .clear
-        #else
         isFocused ? appearanceTheme.palette.focus.color : .clear
-        #endif
     }
 
     private var strokeWidth: CGFloat { stroke.lineWidth }
@@ -727,10 +903,13 @@ struct EpisodeLandscapeCard: View {
 
 // MARK: - Episode Synopsis Box
 
-/// Navigable per-card synopsis box (mirrors ExpandableTextBox). Always reserves three lines so columns stay equal height; an overview-less episode renders non-focusable reserved space, no focusable-but-empty dead end.
+/// The synopsis has its own focus target only when there is text to expand.
+/// Its reserved space keeps columns aligned even when the overview is missing.
 struct EpisodeSynopsisBox: View {
     let episode: JellyfinItem
     let text: String
+    var stillFocused = false
+    var seriesRating: String? = nil
     @State private var showFullText = false
     @FocusState private var isFocused: Bool
 
@@ -751,7 +930,27 @@ struct EpisodeSynopsisBox: View {
 
     private var hasText: Bool { !text.isEmpty }
 
-    var body: some View {
+    #if os(tvOS)
+    /// Only the reader writes this binding, on Menu. Let the next directional
+    /// press reach the row immediately, even when the opening dissolve just ended.
+    private var readerPresentation: Binding<Bool> {
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        return $showFullText.transaction(transaction)
+    }
+    #endif
+
+    @ViewBuilder
+    private var caption: some View {
+        #if os(tvOS)
+        let policy = dependencies.spoilerPolicy(userID: appState.activeUser?.id)
+        TVEpisodeCaption(width: TVEpisodeLayout.size(scale: dependencies.appearancePreferences.cardScale).width,
+                         number: episode.indexNumber, title: policy.visibleTitle(of: episode),
+                         synopsis: text, premiere: TechFacts.premiereText(episode.premiereDate),
+                         rating: episode.officialRating ?? seriesRating, isVeiled: isSpoilerHidden,
+                         stillFocused: stillFocused, textFocused: isFocused)
+            .accessibilityElement(children: .combine)
+        #else
         Group {
             if hasText {
                 Text(text)
@@ -781,7 +980,16 @@ struct EpisodeSynopsisBox: View {
             )
             .focusStroke(cornerRadius: 12, isFocused: isFocused)
             .focusResponse(.inline, isFocused: isFocused)
+        #endif
+    }
+
+    var body: some View {
+        caption
             .focusableSurface(hasText)
+            #if os(tvOS)
+            .focusEffectDisabled()
+            .accessibilityIdentifier("series.synopsis.\(episode.indexNumber ?? 0)")
+            #endif
             .focused($isFocused)
             .accessibilityAddTraits(hasText ? .isButton : [])
             .stableTap(isFocused: isFocused) {
@@ -794,9 +1002,19 @@ struct EpisodeSynopsisBox: View {
                 }
                 showFullText = true
             }
+            #if os(tvOS)
+            .fullScreenCoverCompat(isPresented: $showFullText, onDismiss: {
+                // The system can pick the first visible synopsis when the viewer
+                // moves during dismissal. Restore this cell before the next move.
+                if hasText && !isFocused { isFocused = true }
+            }) {
+                TextOverlay(text: text, isPresented: readerPresentation)
+            }
+            #else
             .fullScreenCoverCompat(isPresented: $showFullText) {
                 TextOverlay(text: text, isPresented: $showFullText)
             }
+            #endif
     }
 }
 

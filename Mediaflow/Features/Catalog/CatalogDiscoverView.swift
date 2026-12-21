@@ -8,9 +8,11 @@ struct CatalogDiscoverView: View {
     var isCovered = false
     var onOpenWatchlist: (() -> Void)? = nil
 
-    #if os(tvOS)
     var onOpenRequests: (() -> Void)? = nil
+    #if os(tvOS)
     var onOpenDirectory: ((TVCatalogDirectory) -> Void)? = nil
+    var onOpenPreview: ((TVCatalogSelection) -> Void)? = nil
+    var onOpenSearch: (() -> Void)? = nil
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.shellPaysLeadingInset) private var shellPaysLeading
     private var metrics: LayoutMetrics { LayoutMetrics.current(sizeClass) }
@@ -44,6 +46,9 @@ struct CatalogDiscoverView: View {
                                 },
                                 onOpenSection: { onSelectFilter(.browse(.trending)) }
                             )
+                        }
+                        if let onOpenRequests, dependencies.seerrQueue.hasContent {
+                            QueueShelf(viewModel: viewModel, open: onOpenRequests, select: onSelect)
                         }
                         if !viewModel.upcomingMovies.items.isEmpty {
                             SeerrHorizontalMediaRow(
@@ -162,12 +167,21 @@ struct CatalogDiscoverView: View {
     private var televisionDiscover: some View {
         let sections = viewModel.mobileSections
         let trending = sections[.trending] ?? []
-        if sections.isEmpty, viewModel.isLoadingDiscover || viewModel.errorMessage == nil {
-            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-                .overlay(alignment: .topTrailing) { TVProfileButton().padding(.trailing, metrics.rowInset) }
-        } else if let error = viewModel.errorMessage, sections.values.allSatisfy(\.isEmpty) {
+        if sections.isEmpty, viewModel.watchlist.isEmpty, viewModel.myRequests.isEmpty, !dependencies.seerrQueue.hasContent,
+           !viewModel.finishedFirstDiscover || viewModel.isLoadingDiscover {
+            MobileLoadingGrid(rows: 2)
+                .padding(.leading, leadingInset)
+                .padding(.trailing, metrics.rowInset)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .overlay(alignment: .topTrailing) {
+                    TVCatalogHeaderActions(onSearch: onOpenSearch).padding(.trailing, metrics.rowInset)
+                }
+        } else if let error = viewModel.errorMessage, sections.values.allSatisfy(\.isEmpty),
+                  viewModel.watchlist.isEmpty, viewModel.myRequests.isEmpty, !dependencies.seerrQueue.hasContent {
             errorState(message: error)
-                .overlay(alignment: .topTrailing) { TVProfileButton().padding(.trailing, metrics.rowInset) }
+                .overlay(alignment: .topTrailing) {
+                    TVCatalogHeaderActions(onSearch: onOpenSearch).padding(.trailing, metrics.rowInset)
+                }
         } else {
             GeometryReader { geometry in
                 ScrollView {
@@ -179,9 +193,18 @@ struct CatalogDiscoverView: View {
                                                   + geometry.safeAreaInsets.bottom,
                                               onSelect: onSelect)
                         } else {
-                            Text("tab.catalog").font(.largeTitle.bold())
-                                .accessibilityAddTraits(.isHeader)
-                                .padding(.leading, leadingInset)
+                            VStack(alignment: .leading, spacing: 14) {
+                                Text("tab.catalog").font(.largeTitle.bold())
+                                    .accessibilityAddTraits(.isHeader)
+                                if let error = viewModel.errorMessage, !viewModel.isLoadingDiscover {
+                                    Text(error).font(.subheadline).foregroundStyle(.secondary)
+                                    Button("home.retry") { Task { await viewModel.loadMobileDiscover() } }
+                                        .buttonStyle(.glass)
+                                        .tint(.primary)
+                                }
+                            }
+                            .padding(.leading, leadingInset)
+                            .padding(.trailing, metrics.rowInset)
                         }
                         watchlistPreview
                         televisionRow(.trending, subtitle: "catalog.mobile.trending.subtitle", showsRanks: true)
@@ -203,7 +226,7 @@ struct CatalogDiscoverView: View {
                 .drivesShellBar()
             }
             .overlay(alignment: .topTrailing) {
-                TVProfileButton().padding(.top, 14).padding(.trailing, 24)
+                TVCatalogHeaderActions(onSearch: onOpenSearch).padding(.top, 14).padding(.trailing, 24)
             }
         }
     }
@@ -240,7 +263,9 @@ struct CatalogDiscoverView: View {
 
     @ViewBuilder
     private var recentRequests: some View {
-        if let onOpenRequests {
+        if let onOpenRequests, dependencies.seerrQueue.hasContent {
+            QueueShelf(viewModel: viewModel, open: onOpenRequests, select: onSelect)
+        } else if let onOpenRequests {
             let requests = viewModel.myRequests.lazy.filter { $0.media?.tmdbId != nil }
                 .prefix(MobileBrowse.posterPreviewLimit)
             VStack(alignment: .leading, spacing: 12) {
@@ -296,12 +321,20 @@ struct CatalogDiscoverView: View {
                                showsRanks: Bool = false, showsRatings: Bool = false) -> some View {
         let openSection = { onSelectFilter(.browse(section)) }
         if let items = viewModel.mobileSections[section], !items.isEmpty {
+            let select: (SeerrMedia) -> Void = { media in
+                if let onOpenPreview,
+                   let selection = TVCatalogSelection(filter: .browse(section), items: items, selected: media) {
+                    onOpenPreview(selection)
+                } else {
+                    onSelect(media)
+                }
+            }
             if showsRanks {
                 MobileRankedPosterShelf(title: Text(section.title), subtitle: subtitle, isShown: !isCovered,
                                         onOpenSection: openSection) { width, animated in
                     ForEach(Array(items.prefix(MobileBrowse.rankedPreviewLimit).enumerated()), id: \.element.stableKey) { index, media in
                         MobileRankedPosterCard(rank: index + 1, title: media.displayTitle, width: width,
-                                               animated: animated, onSelect: { onSelect(media) }) {
+                                               animated: animated, onSelect: { select(media) }) {
                             SeerrMediaCard(media: media, presentation: .artworkOnly, artworkWidth: width)
                         }
                     }
@@ -316,7 +349,7 @@ struct CatalogDiscoverView: View {
                             ForEach(items.prefix(MobileBrowse.posterPreviewLimit), id: \.stableKey) { media in
                                 MobileCatalogPoster(media: media, width: metrics.posterSize.width,
                                                    showsRating: showsRatings, showsReleaseDetails: section.isUpcoming,
-                                                   onSelect: onSelect)
+                                                   onSelect: select)
                             }
                         }
                     }
@@ -404,6 +437,187 @@ struct CatalogDiscoverView: View {
 }
 
 #if os(tvOS)
+/// Make the carousel a snapshot of the visible row or filtered grid. TMDB IDs
+/// alone are ambiguous in Trending, where series and movies share the same feed.
+struct TVCatalogSelection: Identifiable {
+    let items: [SeerrMedia]
+    let selected: SeerrMedia
+    var id: String { selected.stableKey }
+
+    init?(filter: CatalogFilter, items: [SeerrMedia], selected: SeerrMedia) {
+        guard case .browse(let section) = filter, section == .trending || section.isUpcoming,
+              selected.mediaType == .movie || selected.mediaType == .tv else { return nil }
+        self.selected = selected
+        self.items = items.filter { $0.mediaType == .movie || $0.mediaType == .tv }
+    }
+}
+
+struct TVCatalogPreview {
+    let key: String
+    let profile: ProfileKey
+    var movie: SeerrMovieDetail?
+    var series: SeerrTVDetail?
+    var libraryItem: JellyfinItem?
+
+    func matches(_ media: SeerrMedia, profile: ProfileKey?) -> Bool {
+        key == media.stableKey && self.profile == profile
+    }
+
+    func linkedID(for media: SeerrMedia) -> String? {
+        movie?.mediaInfo?.jellyfinMediaId ?? series?.mediaInfo?.jellyfinMediaId ?? media.mediaInfo?.jellyfinMediaId
+    }
+
+    func accepts(_ item: JellyfinItem, for media: SeerrMedia) -> Bool {
+        guard key == media.stableKey, !item.isVirtual,
+              item.type == (media.mediaType == .movie ? .movie : .series),
+              item.type != .movie || item.mediaSources?.isEmpty == false else { return false }
+        // A direct Seerr link can lack a provider ID. A title search must have
+        // an exact ID match, and a conflicting ID always rules a candidate out.
+        if let tmdb = item.tmdbID { return tmdb == media.id }
+        return !item.id.isEmpty && item.id == linkedID(for: media)
+    }
+
+    var certification: String? {
+        let region = Locale.current.region?.identifier ?? "US"
+        return movie?.certification(region: region) ?? series?.certification(region: region)
+    }
+}
+
+extension SeerrMedia {
+    func previewArtwork(using images: SeerrImageURL, details: TVCatalogPreview?) -> TVPosterArtwork {
+        // The carousel also renders its neighbours. Only the matching card
+        // can use the detail response, even when a film and series share an ID.
+        let detail = details?.key == stableKey ? details : nil
+        let backdrop = images.backdrop(path: detail?.movie?.backdropPath ?? detail?.series?.backdropPath, size: .w1280)
+        let poster = images.poster(path: detail?.movie?.posterPath ?? detail?.series?.posterPath, size: .w780)
+        return TVPosterArtwork(backdrop: backdrop ?? images.backdrop(path: backdropPath, size: .w1280),
+                               poster: poster ?? images.poster(path: posterPath, size: .w780))
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var tvCatalogPreview: TVCatalogPreview? = nil
+}
+
+struct TVCatalogPosterPage: View {
+    let catalog: CatalogViewModel?
+    @Environment(\.appState) private var appState
+    @Environment(\.dependencies) private var dependencies
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var pages: TVPosterPages<SeerrMedia>
+    @State private var preview: TVCatalogPreview?
+    private let isBanner: Bool
+    private let covered: Bool
+
+    init(selection: TVCatalogSelection, catalog: CatalogViewModel?, isBanner: Bool = false, covered: Bool = false) {
+        self.isBanner = isBanner
+        self.covered = covered
+        self.catalog = catalog
+        _pages = State(initialValue: TVPosterPages(items: selection.items, selected: selection.selected, key: \.stableKey))
+    }
+
+    private var current: TVCatalogPreview? {
+        guard let media = pages.current, let preview, preview.matches(media, profile: appState.profileKey) else { return nil }
+        return preview
+    }
+
+    var body: some View {
+        TVPosterCarousel(pages: $pages, title: \.displayTitle, artwork: artwork,
+                         trailerSource: current?.libraryItem, canOpen: { _ in appState.isSeerrConnected },
+                         playTitle: nil, isBanner: isBanner, covered: covered) { media in
+            summary(media)
+        } credits: { _ in
+            let cast = current?.movie?.credits?.cast ?? current?.series?.credits?.cast ?? []
+            TVPosterCredits(actors: cast.prefix(3).map(\.name))
+        } watchlist: { media in
+            if let catalog, catalog.watchlistIsReady {
+                let saved = catalog.watchlist.contains(media)
+                TVHeroActionButton(symbol: saved ? "star.fill" : "star",
+                                   title: saved ? "catalog.mobile.watchlist.remove" : "catalog.mobile.watchlist.add",
+                                   symbolColor: saved ? .yellow : nil) {
+                    Task { await catalog.toggleWatchlist(media) }
+                }
+                .accessibilityIdentifier("catalog.preview.watchlist")
+                .accessibilityAddTraits(saved ? .isSelected : [])
+            }
+        } detail: { media, _ in
+            CatalogDetailView(media: media, opensLibraryDetail: true)
+                .environment(\.tvCatalogPreview, current)
+        }
+        .task(id: pages.current?.stableKey) { await loadPreview() }
+        .background {
+            if let catalog { Color.clear.seerrWatchlistAlert(catalog, isActive: true) }
+        }
+    }
+
+    private func artwork(_ media: SeerrMedia) -> TVPosterArtwork {
+        media.previewArtwork(using: dependencies.seerrImageURLs, details: current)
+    }
+
+    private func summary(_ media: SeerrMedia) -> some View {
+        let movie = current?.movie
+        let series = current?.series
+        let available = (media.mediaType == .movie ? catalog?.movieGenres : catalog?.tvGenres) ?? []
+        let genres = (movie?.genres ?? series?.genres)?.map(\.name)
+            ?? (media.genreIds ?? []).compactMap { id in available.first { $0.id == id }?.displayName }
+        let overview = movie?.overview ?? series?.overview ?? media.overview
+        return TVPosterSummary(isMovie: media.mediaType == .movie, genres: GenreFilter.displayNames(genres),
+                               certification: current?.certification) {
+            Text(verbatim: media.displayTitle)
+        } synopsis: {
+            if let overview, !overview.isEmpty { Text(verbatim: overview) }
+        } metadata: {
+            SeerrMetadataRow(rating: movie?.voteAverage ?? series?.voteAverage ?? media.voteAverage,
+                             runtimeMinutes: movie?.runtime ?? series?.episodeRunTime?.first(where: { $0 > 0 }),
+                             year: movie?.displayYear ?? series?.displayYear ?? media.displayYear, certification: nil)
+        }
+    }
+
+    private func loadPreview() async {
+        guard let media = pages.current, let profile = appState.profileKey, current?.libraryItem == nil else { return }
+        // Never fan out detail, cast and trailer lookups for the whole grid.
+        try? await Task.sleep(for: .milliseconds(260))
+        func isCurrent() -> Bool {
+            !Task.isCancelled && pages.current == media && appState.profileKey == profile && appState.isSeerrConnected
+        }
+        guard isCurrent() else { return }
+        var result = current ?? TVCatalogPreview(key: media.stableKey, profile: profile)
+        if current == nil {
+            let service = dependencies.seerrMediaService
+            if media.mediaType == .movie {
+                result.movie = try? await service.movieDetail(tmdbID: media.id)
+            } else {
+                result.series = try? await service.tvDetail(tmdbID: media.id)
+            }
+            guard isCurrent() else { return }
+            preview = result
+        }
+
+        guard !reduceMotion, dependencies.devicePreferences.showCarouselTrailers,
+              let session = dependencies.sessionRegistry.resolve(serverID: profile.serverID),
+              session.userID == profile.userID else { return }
+        let service = session.itemService
+        let id: String
+        if let linked = result.linkedID(for: media), !linked.isEmpty {
+            id = linked
+        } else {
+            // Seerr can lag behind Jellyfin. Use a bounded title search only;
+            // scrolling through posters must never enumerate the entire library.
+            let title = media.displayTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            let type: ItemType = media.mediaType == .movie ? .movie : .series
+            guard !title.isEmpty, let match = try? await service.findByProviderIDs(
+                userID: profile.userID, tmdbID: media.id, tvdbID: nil, imdbID: nil,
+                includeItemTypes: [type], searchTerm: title
+            ), isCurrent(), match.type == type, match.tmdbID == media.id else { return }
+            id = match.id
+        }
+        guard let item = try? await service.getItemDetail(userID: profile.userID, itemID: id),
+              isCurrent(), session.userID == profile.userID, result.accepts(item, for: media) else { return }
+        result.libraryItem = item.stamped(serverID: profile.serverID)
+        preview = result
+    }
+}
+
 enum TVCatalogDirectory: Hashable {
     case genres(isMovie: Bool), providers(isStudio: Bool)
 
@@ -415,7 +629,10 @@ enum TVCatalogDirectory: Hashable {
     }
 
     static func providerFilter(_ provider: CatalogProvider, isStudio: Bool) -> CatalogFilter {
-        provider.catalogFilter(isStudio: isStudio)
+        // Search can offer a regional streaming service. This directory
+        // specifically opens the network whose shows supplied the artwork.
+        isStudio ? .movieStudio(id: provider.id, name: provider.name)
+                 : .tvNetwork(id: provider.id, name: provider.name)
     }
 }
 
@@ -449,7 +666,7 @@ struct TVCatalogDirectoryPage: View {
                 let urls = dependencies.seerrImageURLs
                 let providers = browsing.directoryEntries(viewModel.mobileProviders(isStudio: isStudio), named: \.name)
                 MobileHomeArtworkGrid(title: Text(directory.title), style: isStudio ? .landscape : .poster,
-                                      columnCount: isStudio ? 2 : nil, search: search,
+                                      columnCount: isStudio ? 4 : nil, search: search,
                                       emptyQuery: providers.isEmpty && !browsing.query.isEmpty ? browsing.query : nil,
                                       action: action, searchFocus: $searchFocused) { size in
                     ForEach(providers) { provider in
@@ -482,6 +699,7 @@ private struct TVCatalogCarousel: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reducesMotion
     @Environment(\.focusShellTab) private var focusShellTab
+    @Environment(\.shellPageFocusRequest) private var pageFocusRequest
     @FocusState private var focused: Control?
     @State private var currentKey: String?
     @State private var isVisible = false
@@ -528,6 +746,14 @@ private struct TVCatalogCarousel: View {
             }
             .focusSection()
             .onScrollVisibilityChange(threshold: 0.5) { isVisible = $0 }
+            .onChange(of: pageFocusRequest) { _, _ in
+                // A vertical move out of the tab strip should always enter Details,
+                // even if Save or Next was the last focused carousel control.
+                deferOnMain {
+                    guard isShown, !isCovered else { return }
+                    focused = .open
+                }
+            }
             .task(id: rotates ? media.stableKey : nil) {
                 guard rotates else {
                     pauseDwell()
@@ -652,8 +878,34 @@ struct CatalogWatchlistPage: View {
     @FocusState private var searchFocused: Bool
 
     var body: some View {
-        let metrics = LayoutMetrics.current(sizeClass)
         let items = browsing.options.ordered(viewModel.watchlist.filter { browsing.options.includes($0, matching: browsing.query) })
+        return page(items)
+            .catalogCover(item: $selectedMedia) { media in
+                #if os(tvOS)
+                CatalogDetailView(media: media, opensLibraryDetail: true)
+                #else
+                CatalogDetailView(media: media)
+                #endif
+            }
+            .seerrWatchlistAlert(viewModel, isActive: selectedMedia == nil)
+    }
+
+    private func page(_ items: [SeerrMedia]) -> some View {
+        #if os(tvOS)
+        let isLoading = viewModel.watchlist.isEmpty && viewModel.watchlistLoadError == nil
+            && (!viewModel.watchlistIsReady || viewModel.isLoadingWatchlist)
+        return MobileHomeArtworkGrid(
+            title: Text("catalog.mobile.watchlist"), style: .poster,
+            search: browsing.showsSearch ? $browsing.searchText : nil,
+            action: .control(AnyView(CatalogBrowseControls(state: $browsing, sortKeys: [.title], showsMediaType: true))),
+            searchFocus: $searchFocused, emptyContent: items.isEmpty ? AnyView(emptyState) : nil, isLoading: isLoading
+        ) { size in
+            ForEach(items, id: \.stableKey) { media in
+                SeerrSavedCard(media: media, viewModel: viewModel, onSelect: { selectedMedia = $0 }, width: size.width)
+            }
+        }
+        #else
+        let metrics = LayoutMetrics.current(sizeClass)
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("catalog.mobile.watchlist").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
@@ -663,18 +915,12 @@ struct CatalogWatchlistPage: View {
             .padding(.horizontal, metrics.gridInset)
             .padding(.top, 36)
             if browsing.showsSearch {
-                Group {
-                    #if os(tvOS)
-                    MobileBrowseSearchField(text: $browsing.searchText, prompt: "tab.search", focus: $searchFocused)
-                    #else
-                    TextField("tab.search", text: $browsing.searchText)
-                        .textFieldStyle(.roundedBorder)
-                        .focused($searchFocused)
-                    #endif
-                }
-                .task { searchFocused = true }
-                .frame(maxWidth: 480)
-                .padding(.horizontal, metrics.gridInset)
+                TextField("tab.search", text: $browsing.searchText)
+                    .textFieldStyle(.roundedBorder)
+                    .focused($searchFocused)
+                    .task { searchFocused = true }
+                    .frame(maxWidth: 480)
+                    .padding(.horizontal, metrics.gridInset)
             }
             if !items.isEmpty {
                 ScrollView {
@@ -688,33 +934,32 @@ struct CatalogWatchlistPage: View {
                     .padding(.vertical, 36)
                 }
                 .drivesShellBar()
-            } else if !viewModel.watchlist.isEmpty && !browsing.query.isEmpty {
-                ContentUnavailableView.search(text: browsing.query)
-            } else if !viewModel.watchlist.isEmpty && browsing.options.narrowsResults {
-                ContentUnavailableView("library.filter.noMatch", systemImage: "line.3.horizontal.decrease")
-            } else if let error = viewModel.watchlistLoadError {
-                VStack(spacing: 18) {
-                    ContentUnavailableView { Label("catalog.mobile.watchlist.unavailable", systemImage: "star") }
-                        description: { Text(verbatim: error) }
-                    Button("home.retry") { Task { await viewModel.loadWatchlist() } }
-                        .buttonStyle(.glass)
-                        .tint(.primary)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if !viewModel.watchlistIsReady || viewModel.isLoadingWatchlist {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ContentUnavailableView("catalog.mobile.watchlist.empty", systemImage: "star")
+                emptyState
             }
         }
-        .catalogCover(item: $selectedMedia) { media in
-            #if os(tvOS)
-            CatalogDetailView(media: media, opensLibraryDetail: true)
-            #else
-            CatalogDetailView(media: media)
-            #endif
+        #endif
+    }
+
+    @ViewBuilder private var emptyState: some View {
+        if !viewModel.watchlist.isEmpty && !browsing.query.isEmpty {
+            ContentUnavailableView.search(text: browsing.query)
+        } else if !viewModel.watchlist.isEmpty && browsing.options.narrowsResults {
+            ContentUnavailableView("library.filter.noMatch", systemImage: "line.3.horizontal.decrease")
+        } else if let error = viewModel.watchlistLoadError {
+            VStack(spacing: 18) {
+                ContentUnavailableView { Label("catalog.mobile.watchlist.unavailable", systemImage: "star") }
+                    description: { Text(verbatim: error) }
+                Button("home.retry") { Task { await viewModel.loadWatchlist() } }
+                    .buttonStyle(.glass)
+                    .tint(.primary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if !viewModel.watchlistIsReady || viewModel.isLoadingWatchlist {
+            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ContentUnavailableView("catalog.mobile.watchlist.empty", systemImage: "star")
         }
-        .seerrWatchlistAlert(viewModel, isActive: selectedMedia == nil)
     }
 }
 
@@ -735,6 +980,7 @@ private struct SeerrSavedCard: View {
     let media: SeerrMedia
     let viewModel: CatalogViewModel
     let onSelect: (SeerrMedia) -> Void
+    var width: CGFloat? = nil
 
     @Environment(\.dependencies) private var dependencies
     @State private var fallbackPosterPath: String?
@@ -742,7 +988,12 @@ private struct SeerrSavedCard: View {
     var body: some View {
         let poster = dependencies.seerrImageURLs.poster(path: fallbackPosterPath, size: .covering(ImageWidth.card))
         FocusableCard(opensMenuOnHold: true, action: { onSelect(media) }, exposesButtonSemantics: true) { isFocused in
+            #if os(tvOS)
+            SeerrMediaCard(media: media, isFocused: isFocused, posterURL: poster,
+                           presentation: .artworkOnly, artworkWidth: width)
+            #else
             SeerrMediaCard(media: media, isFocused: isFocused, posterURL: poster)
+            #endif
         }
         .contextMenu {
             Button("catalog.mobile.watchlist.remove", systemImage: "star.slash") {

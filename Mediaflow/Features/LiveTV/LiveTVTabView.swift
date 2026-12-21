@@ -31,6 +31,8 @@ struct LiveTVTabView: View {
     #if os(iOS)
     @State private var isEditingGuideSearch = false
     #elseif os(tvOS)
+    @Environment(\.focusShellTab) private var focusShellTab
+    @Environment(\.shellPageFocusRequest) private var pageFocusRequest
     @FocusState private var sectionPickerFocused: Bool
     #endif
 
@@ -128,6 +130,11 @@ struct LiveTVTabView: View {
         return "\(source.serverID)|\(source.userID)|\(chosenServerID != nil)"
     }
 
+    private var libraryRefreshKey: String? {
+        guard isTabSelected, scenePhase == .active, let library, library.profile == appState.profileKey else { return nil }
+        return "\(library.profile.storageScope)|\(libraryReloadRevision)|\(appState.requestContentReload)"
+    }
+
     private var policy: LiveTVPolicy {
         LiveTVPolicy(isActiveSource: source?.isActive ?? true, activeUser: appState.activeUser, sessionUser: sessionUser)
     }
@@ -138,6 +145,10 @@ struct LiveTVTabView: View {
             if appState.profileKey != nil {
                 mobileHeader
             }
+            #elseif os(tvOS)
+            // The guide has a fixed time axis. All other pages carry the picker in
+            // their own scroll instead of leaving a second title over the channels.
+            if section == .guide { scrollingHeader }
             #else
             if appState.profileKey != nil {
                 headerRow
@@ -145,10 +156,8 @@ struct LiveTVTabView: View {
             }
             #endif
             if section == .personal, let library {
-                PersonalChannelsView(store: library, tint: tint, onWatch: watch, onRetry: {
-                    checkedLibraryGuide = false
-                    libraryReloadRevision += 1
-                })
+                PersonalChannelsView(store: library, tint: tint, onWatch: watch,
+                                     onRetry: retryLibraryGuide, sectionHeader: { scrollingHeader })
             } else if section != .personal {
                 scheduleContent
             } else {
@@ -163,6 +172,10 @@ struct LiveTVTabView: View {
         }
         #if os(tvOS)
         .defaultFocus($sectionPickerFocused, true)
+        .onChange(of: pageFocusRequest) {
+            guard isTabSelected, !chromeFocusSuppressed else { return }
+            sectionPickerFocused = true
+        }
         #endif
         #if os(iOS)
         .onChange(of: isTabSelected) { _, selected in
@@ -186,22 +199,23 @@ struct LiveTVTabView: View {
                 onCancel: { isServerPickerPresented = false })
         }
         .task(id: appState.profileKey) {
-            guard let profile = appState.profileKey else { return }
+            guard let profile = appState.profileKey else {
+                library = nil
+                return
+            }
             if library?.profile != profile {
-                let store = LibraryChannelStore(profile: profile, scheduleCache: .shared)
-                await store.restoreSavedSchedule()
-                guard !Task.isCancelled, appState.profileKey == profile else { return }
-                library = store
+                checkedLibraryGuide = false
+                library = LibraryChannelStore(profile: profile, scheduleCache: .shared)
             }
             rememberedServerID = dependencies.rememberedLiveTVServerID()
             rememberedLoadedFor = profile
         }
-        .task(id: [isTabSelected && scenePhase == .active ? 1 : 0,
-                   library == nil ? 0 : 1, libraryReloadRevision, appState.requestContentReload]) {
-            guard let library, isTabSelected, scenePhase == .active else { return }
+        .task(id: libraryRefreshKey) {
+            guard let library, libraryRefreshKey != nil else { return }
+            await library.restoreSavedSchedule()
             while !Task.isCancelled, appState.profileKey == library.profile {
                 await library.reload(using: dependencies.jellyfinLibraryService)
-                do { try await Task.sleep(for: .seconds(30 * 60)) }
+                do { try await Task.sleep(for: .seconds(library.waitingForETV ? 10 : 30 * 60)) }
                 catch { return }
             }
         }
@@ -320,6 +334,11 @@ struct LiveTVTabView: View {
         }
     }
 
+    private func retryLibraryGuide() {
+        checkedLibraryGuide = false
+        libraryReloadRevision += 1
+    }
+
     private func importLibraryGuide(_ library: LibraryChannelStore) async {
         do {
             try await OwnerChannelImport.load(store: library, service: dependencies.jellyfinLiveTvService)
@@ -339,7 +358,8 @@ struct LiveTVTabView: View {
         guard let item = schedule.programs(at: .now, count: 1).first?.item else { return }
         let logoURL = PersonalChannelLogo.imageURL(for: current, using: dependencies.jellyfinImageService,
                                                    serverID: library.profile.serverID, forWatermark: true)
-        let playback = LibraryChannelPlaybackContext(channel: current, schedule: schedule, logoURL: logoURL)
+        let playback = LibraryChannelPlaybackContext(channel: current, schedule: schedule, logoURL: logoURL,
+                                                      store: schedule.isShared ? library : nil)
         libraryLaunch = LibraryLaunch(item: item, playback: playback, userID: library.profile.userID,
                                       service: dependencies.boundPlaybackService())
         isLibraryPlayerPresented = true
@@ -352,6 +372,16 @@ struct LiveTVTabView: View {
         }
         liveContext = context
         isPlayerPresented = true
+    }
+
+    @ViewBuilder private var scrollingHeader: some View {
+        #if os(tvOS)
+        if appState.profileKey != nil {
+            headerRow.padding(.top, 20)
+        }
+        #else
+        EmptyView()
+        #endif
     }
 
     private var scheduleContent: some View {
@@ -393,7 +423,7 @@ struct LiveTVTabView: View {
                         model: guideModel,
                         tint: tint,
                         onWatchLive: watch,
-                        isActive: section == .guide,
+                        isActive: isTabSelected && section == .guide,
                         focusRequest: guideFocusRequest,
                         chromeFocusSuppressed: chromeFocusSuppressed,
                         onGridFocused: releaseChromeFocus
@@ -409,17 +439,20 @@ struct LiveTVTabView: View {
             // Keep the UIKit grid alive across the toggle (scroll + focus state survive); just hide it.
             .opacity(section == .guide ? 1 : 0)
             .allowsHitTesting(section == .guide)
+            #if os(tvOS)
+            .disabled(section != .guide)
+            #endif
             .accessibilityHidden(section != .guide)
 
             #if !os(macOS)
             if section == .channels {
                 if let allChannelsModel {
-                    LiveTVChannelsGrid(model: allChannelsModel, onWatchLive: watch)
+                    LiveTVChannelsGrid(model: allChannelsModel, onWatchLive: watch, sectionHeader: { scrollingHeader })
                 } else {
                     #if os(iOS)
                     mobilePlaceholder()
                     #else
-                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                    televisionPlaceholder()
                     #endif
                 }
             }
@@ -433,7 +466,12 @@ struct LiveTVTabView: View {
                     library: library,
                     isPlayerPresented: isWatching,
                     isTabSelected: isTabSelected,
-                    onWatchLive: watch)
+                    onWatchLive: watch,
+                    onRetryLibrary: retryLibraryGuide,
+                    sectionHeader: { scrollingHeader })
+                #if os(tvOS)
+                .task { await guideModel.load() }
+                #endif
             }
             #if os(iOS)
             if section == .overview, guideModel == nil { mobilePlaceholder() }
@@ -442,7 +480,7 @@ struct LiveTVTabView: View {
             #endif
 
             if section == .recordings, let recordingsModel {
-                RecordingsView(model: recordingsModel)
+                RecordingsView(model: recordingsModel, sectionHeader: { scrollingHeader })
                     .environment(\.serverSession, builtForServerID.flatMap {
                         dependencies.sessionRegistry.session(forServerID: $0)
                     })
@@ -542,14 +580,17 @@ struct LiveTVTabView: View {
     }
     #elseif os(tvOS)
     private func televisionPlaceholder(recordingsUnavailable: Bool = false) -> some View {
-        Group {
+        VStack(spacing: 0) {
+            scrollingHeader
             if recordingsUnavailable {
                 ContentUnavailableView("livetv.recordings.unavailable", systemImage: "record.circle")
             } else {
-                ProgressView()
+                MobileLoadingGrid(style: .landscape, spacing: LayoutMetrics.tv.itemSpacing, rows: 2)
+                    .padding(.horizontal, LayoutMetrics.tv.rowInset)
+                    .padding(.top, 24)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
     private var headerRow: some View {
@@ -580,7 +621,8 @@ struct LiveTVTabView: View {
                 .padding(.vertical, 6)
             }
             .menuOrder(.fixed)
-            .buttonStyle(GhostTileButtonStyle(cornerRadius: 16))
+            .menuStyle(.button)
+            .libraryToolbarButtonStyle(showsFocusOutline: false)
             .disabled(chromeFocusSuppressed)
             .focused($sectionPickerFocused)
             .accessibilityIdentifier("liveTV.sectionPicker")
@@ -596,6 +638,7 @@ struct LiveTVTabView: View {
         .padding(.leading, metrics.rowLeading(shellPaysLeading: shellPaysLeading))
         .padding(.trailing, metrics.rowInset)
         .focusSection()
+        .onFocusMoveUp(focusShellTab)
     }
 
     #else
@@ -694,9 +737,10 @@ extension View {
 #endif
 
 #if !os(macOS)
-private struct LiveTVChannelsGrid: View {
+private struct LiveTVChannelsGrid<Header: View>: View {
     let model: ChannelListViewModel
     let onWatchLive: (LivePlaybackContext) -> Void
+    @ViewBuilder let sectionHeader: () -> Header
 
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dependencies) private var dependencies
@@ -707,28 +751,38 @@ private struct LiveTVChannelsGrid: View {
 
     var body: some View {
         ScrollView {
+            sectionHeader()
             VStack(alignment: .leading, spacing: 14) {
+                if model.stoppedPartway {
+                    // This grid can already contain thousands of tiles. Keep Retry within reach
+                    // and resume at the failed page without replacing the channels on screen.
+                    Button {
+                        Task { await model.recover() }
+                    } label: {
+                        Label("livetv.channels.loadRemaining", systemImage: "arrow.clockwise")
+                            .foregroundStyle(.primary)
+                    }
+                    .buttonStyle(.glass)
+                    .accessibilityIdentifier("liveTV.channels.loadRemaining")
+                }
                 if !model.channels.isEmpty {
                     LazyVGrid(columns: columns, spacing: rowSpacing) {
                         ForEach(model.channels) { channelTile($0) }
                     }
+                    .focusSectionCompat()
                 }
-                if let error = model.loadError {
+                if model.channels.isEmpty, let error = model.loadError {
                     ContentUnavailableView {
                         Label("livetv.loadFailed.title", systemImage: "tv.slash")
                     } description: {
                         Text(error)
                     } actions: {
-                        Button("home.retry") { Task { await model.refresh() } }
+                        Button("home.retry") { Task { await model.recover() } }
                     }
                 } else if model.channels.isEmpty {
                     if model.isLoading || !model.channelsComplete {
-                        #if os(iOS)
-                        MobileLoadingGrid(style: .square, columns: columns, rowSpacing: 20,
+                        MobileLoadingGrid(style: .square, columns: columns, rowSpacing: rowSpacing,
                                           reservesCaptionSpace: true)
-                        #else
-                        ProgressView().frame(maxWidth: .infinity)
-                        #endif
                     } else {
                         ContentUnavailableView("livetv.channels.empty", systemImage: "tv.slash")
                     }
@@ -746,7 +800,11 @@ private struct LiveTVChannelsGrid: View {
         #endif
         .drivesShellBar()
         .task {
-            if !model.channelsComplete { await model.refresh() }
+            if model.loadError != nil {
+                await model.recover()
+            } else if !model.channelsComplete {
+                await model.refresh()
+            }
         }
         #if os(iOS)
         .refreshable {
@@ -760,7 +818,7 @@ private struct LiveTVChannelsGrid: View {
         Array(repeating: GridItem(.flexible(minimum: 0), spacing: 10, alignment: .top),
               count: usesTabletGrid ? 8 : 3)
         #else
-        [GridItem(.adaptive(minimum: 172), spacing: 28, alignment: .top)]
+        Array(repeating: GridItem(.flexible(minimum: 0), spacing: 28, alignment: .top), count: 8)
         #endif
     }
 

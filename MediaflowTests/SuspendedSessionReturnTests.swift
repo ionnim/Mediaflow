@@ -31,6 +31,9 @@ struct SuspendedSessionReturnTests {
     @Test("a long trip closes, and reports only what the server confirmed")
     func longTripCloses() {
         let limit = SuspendedSessionReturn.closeAfterSeconds
+        #expect(limit == 3_600)
+        #expect(SuspendedSessionReturn.decide(awaySeconds: 612, serverMovedOn: false) == .reload)
+        #expect(SuspendedSessionReturn.decide(awaySeconds: 3_599.9, serverMovedOn: true) == .close(reportsStop: false))
         #expect(SuspendedSessionReturn.decide(awaySeconds: limit - 1, serverMovedOn: false) == .reload)
         #expect(SuspendedSessionReturn.decide(awaySeconds: limit, serverMovedOn: false) == .close(reportsStop: true))
         #expect(SuspendedSessionReturn.decide(awaySeconds: limit, serverMovedOn: nil) == .close(reportsStop: false))

@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 
 struct HomeView: View {
@@ -35,7 +36,10 @@ struct HomeView: View {
 
     #elseif os(tvOS)
     @State private var showsSeerrSettings = false
+    @State private var selectedRecommendation: JellyfinItem?
     @State private var presentedHeroTrailer: TVHeroTrailerHandoff?
+    @Environment(\.shellPageFocusRequest) private var shellPageFocusRequest
+    @Environment(\.focusShellTab) private var focusShellTab
 
     private enum TelevisionDestination: Identifiable {
         case detail(JellyfinItem, trailer: TVHeroTrailerHandoff?)
@@ -44,6 +48,7 @@ struct HomeView: View {
         case filter(FilterDestination)
         case genre(JellyfinGenre)
         case section(MobileHomeSection)
+        case recommendation(JellyfinItem)
 
         var id: String {
             switch self {
@@ -53,6 +58,7 @@ struct HomeView: View {
             case .filter(let filter): "filter-\(filter.id)"
             case .genre(let genre): "genre-\(genre.id)"
             case .section(let section): "section-\(section.id)"
+            case .recommendation(let item): "recommendation-\(item.originKey)"
             }
         }
     }
@@ -65,6 +71,7 @@ struct HomeView: View {
             if let selectedFilter { return .filter(selectedFilter) }
             if let selectedHomeGenre { return .genre(selectedHomeGenre) }
             if let selectedHomeSection { return .section(selectedHomeSection) }
+            if let selectedRecommendation { return .recommendation(selectedRecommendation) }
             return nil
         } set: { destination in
             guard destination == nil else { return }
@@ -76,6 +83,7 @@ struct HomeView: View {
             selectedFilter = nil
             selectedHomeGenre = nil
             selectedHomeSection = nil
+            selectedRecommendation = nil
         }
     }
     #endif
@@ -97,6 +105,9 @@ struct HomeView: View {
     @Environment(\.pageBackground) private var pageBackground
     @Environment(\.scenePhase) private var scenePhase
     @State private var viewModel: HomeViewModel?
+    @Namespace private var playbackCards
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var transferringNextUp = false
 
     private var playbackBinding: HomePlaybackBinding? {
         guard scenePhase == .active, !homeIsHidden, !appState.isLoading,
@@ -171,7 +182,7 @@ struct HomeView: View {
         if selectedHomeSection != nil || selectedHomeGenre != nil || showsLibrarySettings { return true }
         #endif
         #if os(tvOS)
-        if showsSeerrSettings { return true }
+        if showsSeerrSettings || selectedRecommendation != nil { return true }
         #endif
         #if os(macOS)
         if showsWatchlist { return true }
@@ -188,12 +199,31 @@ struct HomeView: View {
                                 playerPresented: playerCoverUp)
     }
 
+    @Environment(\.homeLaunchPreparation) private var homeLaunch
+
+    private var launchFeed: HomeLaunchPreparation.Feed? {
+        guard homeLaunch != nil, !showsLibrary, let vm = viewModel, !vm.loadFailedEntirely else { return nil }
+        let hasHeroAnswer = vm.heroLoaded != nil || !vm.heroItems.isEmpty || vm.currentHeroSelection.mode == .off
+        return .init(profile: ProfileKey(serverID: vm.serverID, userID: vm.userID),
+                     rowsFinished: vm.lastLoadedAt != nil,
+                     heroIDs: hasHeroAnswer ? vm.heroItems.map(\.originKey) : nil)
+    }
+
+    private var preparesArtwork: Bool {
+        !homeIsHidden || (homeLaunch != nil && !showsLibrary && !isCovered && !playerCoverUp)
+    }
+
     private var posterPrefetchIDs: [String]? {
-        #if os(iOS)
-        // Skip poster work while navigating away, including rows delivered during a cold launch.
-        guard !homeIsHidden else { return nil }
+        #if os(iOS) || os(tvOS)
+        guard preparesArtwork else { return nil }
         #endif
-        return viewModel?.rows.flatMap { $0.items.map(\.id) }
+        guard let vm = viewModel else { return nil }
+        var keys = vm.rows.flatMap { $0.items.prefix(HomePrefetchPlan.headPerRow).map(\.originKey) }
+        #if os(iOS) || os(tvOS)
+        keys += vm.recentlyWatched.prefix(HomePrefetchPlan.headPerRow).map(\.originKey)
+        keys += (vm.recommendedMovies ?? []).prefix(HomePrefetchPlan.headPerRow).map(\.originKey)
+        #endif
+        return keys
     }
 
     /// Any player modal over the app, whoever presented it (audit FR-BRW-1).
@@ -313,12 +343,19 @@ struct HomeView: View {
                     if let viewModel {
                         mobileHomePage(section, vm: viewModel)
                     }
+                case .recommendation(let item):
+                    if let vm = viewModel {
+                        TVRecommendedMoviesPage(items: vm.recommendedMovies ?? [item], selected: item,
+                                                canOpen: { canOpen($0, in: vm) }) {
+                            await vm.loadRecommendedMovies(limit: 30, fields: TVRecommendedMoviesPage.fields)
+                        }
+                    }
                 }
             }
             .navigationDestination(isPresented: $showsSeerrSettings) {
                 SeerrSettingsView().themedNavigationDestination()
             }
-            .navigationDestination(isPresented: $showsLibrarySettings) { HomeCustomizeView(librariesOnly: true) }
+            .navigationDestination(isPresented: $showsLibrarySettings) { HomeCustomizeView(librariesOnly: showsLibrary) }
             #else
             .detailCover(item: $selectedItem) { item in
                 DetailRouterView(item: item)
@@ -415,8 +452,8 @@ struct HomeView: View {
         }
         #endif
         #if os(iOS) || os(tvOS)
-        .task(id: pageIsShown && scenePhase == .active ? premiereAccount : nil) {
-            if pageIsShown, scenePhase == .active, let account = premiereAccount {
+        .task(id: preparesArtwork && scenePhase == .active ? premiereAccount : nil) {
+            if preparesArtwork, scenePhase == .active, let account = premiereAccount {
                 await loadPremieres(account)
             }
         }
@@ -459,11 +496,21 @@ struct HomeView: View {
         }
         .modifier(PlayerCoverTracker(isUp: $playerCoverUp))
         .onReceive(NotificationCenter.default.publisher(for: .homeConfigDidChange)) { _ in
-            viewModel?.reloadConfig()
-            if homeIsHidden {
-                viewModel?.markDirty()
+            guard let vm = viewModel else { return }
+            if !homeIsHidden, !vm.mergesNextUp, HomeRowConfig.mergeContinueWatchingNextUp(scope: vm.homeScope) {
+                withAnimation(reduceMotion ? nil : .smooth(duration: 0.52), completionCriteria: .removed) {
+                    transferringNextUp = true
+                    vm.reloadConfig()
+                } completion: {
+                    transferringNextUp = false
+                }
             } else {
-                viewModel?.scheduleConfigReload()
+                vm.reloadConfig()
+            }
+            if homeIsHidden {
+                vm.markDirty()
+            } else {
+                vm.scheduleConfigReload()
             }
         }
 
@@ -481,7 +528,9 @@ struct HomeView: View {
                 }
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .homePlayedDidChange)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: .homePlayedDidChange).merge(
+            with: NotificationCenter.default.publisher(for: .itemMetadataDidChange)
+        )) { _ in
             Task { @MainActor in
                 if homeIsHidden {
                     viewModel?.markDirty()
@@ -599,7 +648,10 @@ struct HomeView: View {
             }
             await viewModel?.loadContent()
         }
-        // Pre-warm row artwork as rows land so first focus doesn't pay round-trip + decode. Keyed on the cross-row item-id set so it re-fires whenever row membership changes.
+        .onChange(of: launchFeed, initial: true) { _, feed in
+            if !showsLibrary { homeLaunch?.feed = feed }
+        }
+        // A change beyond the prefetch window needs no cancellation or rescheduling.
         .onChange(of: posterPrefetchIDs) { _, ids in
             guard let vm = viewModel, ids != nil else {
                 prefetchTask?.cancel()
@@ -719,29 +771,51 @@ struct HomeView: View {
 
     /// Hand the head of each row's artwork to `ImageCache.prefetch` so first focus doesn't pay round-trip + decode. Only the head, and only up to half the cache: the whole page was several times the budget and evicted the cards on screen (upstream #212, see `HomePrefetchPlan`). Reuses `vm.imageURL` so prefetched URLs match exactly what the cards request.
     private func prefetchHomePosters(_ vm: HomeViewModel) {
-        let rows: [[URL]] = vm.rows.map { row in
+        var rows: [[URL]] = vm.rows.map { row in
             let cwImage = row.type.usesBackdrop
                 ? dependencies.appearancePreferences.continueWatchingImage
                 : .still
             return row.items.prefix(HomePrefetchPlan.headPerRow).compactMap { item in
+                if vm.surface == .mobileHome && row.type != .continueWatching {
+                    return shelfPoster(item, vm: vm)
+                }
                 let spoilerSafe = needsSpoilerSafeArtwork(item, cwImage: cwImage)
                 return vm.imageURL(
                     for: item, rowType: row.type, cwImage: cwImage, spoilerSafe: spoilerSafe
                 )
             }
         }
+        #if os(iOS) || os(tvOS)
+        if vm.surface == .mobileHome {
+            rows.append(vm.recentlyWatched.prefix(HomePrefetchPlan.headPerRow).compactMap(historyBackdrop(for:)))
+            rows.append((vm.recommendedMovies ?? []).prefix(HomePrefetchPlan.headPerRow).compactMap {
+                vm.imageURL(for: $0, rowType: .recentlyAdded)
+            })
+        }
+        #endif
         let limit = ImageCache.prefetchLimit(costLimit: ImageCache.shared.costLimit)
         let urls = HomePrefetchPlan.urls(rows: rows, limit: limit)
+        let previous = prefetchTask
+        previous?.cancel()
+        let launch = showsLibrary ? nil : homeLaunch
+        launch?.warmingPosters = !urls.isEmpty
         guard !urls.isEmpty else { return }
         let auth = ImageAuth.snapshot(dependencies.sessionRegistry)
         // The cancelled run releases its URL claims as it drains; waiting for it keeps the
         // replacement from skipping them (audit review R-BROWSE-1).
-        let previous = prefetchTask
-        previous?.cancel()
         prefetchTask = Task.detached(priority: .utility) {
             await previous?.value
             guard !Task.isCancelled else { return }
-            let warmed = await ImageCache.prefetch(urls, auth: auth)
+            let head = launch == nil ? 0 : min(urls.count, HomePrefetchPlan.headPerRow)
+            var warmed = 0
+            if let launch {
+                warmed = await ImageCache.prefetch(Array(urls.prefix(head)), auth: auth)
+                await MainActor.run {
+                    if !Task.isCancelled { launch.warmingPosters = false }
+                }
+            }
+            guard !Task.isCancelled else { return }
+            warmed += await ImageCache.prefetch(Array(urls.dropFirst(head)), auth: auth)
             let evicted = ImageCache.shared.takeEvictionCount()
             if warmed > 0 || evicted > 0 {
                 LogTap.shared.note(
@@ -992,7 +1066,7 @@ struct HomeView: View {
                     .focused($focusedRowIndex, equals: idx)
 
                 case .media(let row):
-                    mediaRow(row, vm: vm)
+                    mediaRow(row, vm: vm, canMerge: HomeRowConfig.canMergeNextUp(in: sections, at: idx))
                         .focused($focusedRowIndex, equals: idx)
 
                 case .watchlist:
@@ -1087,8 +1161,19 @@ struct HomeView: View {
         }
     }
 
+    private func episodeTransfer(for row: HomeRowData, vm: HomeViewModel) -> HorizontalMediaRow.EpisodeTransfer? {
+        if row.type == .nextUp {
+            return .init(namespace: playbackCards, origins: Set(row.items.map(\.originKey)))
+        }
+        guard row.type == .continueWatching, vm.mergesNextUp else { return nil }
+        let origins = Set(row.nextUpItems.map(\.originKey))
+        return .init(namespace: playbackCards, origins: origins,
+                     target: transferringNextUp ? row.nextUpItems.first?.originKey : nil)
+    }
+
     private func mediaRow(
         _ row: HomeRowData, vm: HomeViewModel,
+        canMerge: Bool = false,
         mobileTitle: String? = nil,
         onOpenSection: (() -> Void)? = nil
     ) -> some View {
@@ -1151,6 +1236,12 @@ struct HomeView: View {
                 : .standard,
             subtitle: vm.surface == .mobileLibrary ? nil : row.type.subtitle,
             onOpenSection: onOpenSection,
+            onMergeNextUp: canMerge && !vm.mergesNextUp ? {
+                guard vm.homeScope == appState.profileKey?.storageScope else { return }
+                HomeRowConfig.setMergeContinueWatchingNextUp(true, scope: vm.homeScope)
+                NotificationCenter.default.post(name: .homeConfigDidChange, object: nil)
+            } : nil,
+            episodeTransfer: episodeTransfer(for: row, vm: vm),
             showsResumeControls: usesArtworkShelf && row.type == .continueWatching,
             keepsPlaybackFocus: row.type.isPlaybackRow,
             showsContentLogos: row.type == .continueWatching
@@ -1187,7 +1278,7 @@ struct HomeView: View {
         let account = requestsEnabled && SeerrSurfacePolicy.browsingEnabled(appState: appState, appearance: appearance)
             ? dependencies.watchlistRequestAccount : nil
         let refresh = MobileHomeRequests.Refresh(account: account, revision: homeRequests.revision,
-                                                 active: !homeIsHidden && scenePhase == .active)
+                                                 active: preparesArtwork && scenePhase == .active)
         let requests = requestsEnabled ? homeRequests.content(
             for: account, restoring: dependencies.isRestoringSeerrForActiveProfile, connected: appState.isSeerrConnected
         ) : nil
@@ -1198,6 +1289,9 @@ struct HomeView: View {
         let hasContent = !sections.isEmpty || !vm.unreachableServerNames.isEmpty
         #if os(tvOS)
         let spacing: CGFloat = 38
+        let emptyHome = sections.isEmpty && vm.heroItems.isEmpty && vm.heroLoaded != nil
+            && vm.lastLoadedAt != nil && !homeRequests.waitingForResults(for: account)
+            && (premiereAccount == nil || mobilePremieres != nil)
         #else
         let spacing: CGFloat = 26
         #endif
@@ -1205,13 +1299,29 @@ struct HomeView: View {
             if !vm.unreachableServerNames.isEmpty {
                 CombinedHomeNotice(serverNames: vm.unreachableServerNames)
             }
+            #if os(tvOS)
+            if emptyHome {
+                // A TV profile may turn off the carousel as well as every shelf.
+                // Give Down a real destination, including for an empty library.
+                ContentUnavailableView {
+                    Label("home.mobile.section.empty", systemImage: "film.stack")
+                } actions: {
+                    GlassActionButton(title: "settings.home.customize", systemImage: "slider.horizontal.3") {
+                        showsLibrarySettings = true
+                    }
+                    .focused($focusedRowIndex, equals: 0)
+                    .onFocusMoveUp(focusShellTab)
+                    .accessibilityIdentifier("home.empty.customize")
+                }
+                .containerRelativeFrame(.vertical) { height, _ in height * 0.8 }
+            }
+            #endif
             ForEach(Array(sections.enumerated()), id: \.element.id) { index, option in
-                #if os(tvOS)
-                mobileHomeSection(option, vm: vm, profile: profile, requests: requests)
+                mobileHomeSection(option, vm: vm, profile: profile, requests: requests,
+                                  canMerge: HomeRowConfig.canMergeNextUp(in: sections, at: index))
+                    #if os(tvOS)
                     .focused($focusedRowIndex, equals: index)
-                #else
-                mobileHomeSection(option, vm: vm, profile: profile, requests: requests)
-                #endif
+                    #endif
             }
         }
         .task(id: refresh) { await homeRequests.load(refresh, using: dependencies) }
@@ -1220,6 +1330,12 @@ struct HomeView: View {
         }
         #if os(tvOS)
         .padding(.top, hasContent ? 28 : 0)
+        .onChange(of: shellPageFocusRequest) { _, _ in
+            // The carousel handles this move when present. An empty or disabled
+            // carousel must still provide a way down from the selected tab.
+            guard vm.heroItems.isEmpty, emptyHome || !sections.isEmpty, !homeIsHidden else { return }
+            focusedRowIndex = 0
+        }
         #else
         .padding(.top, hasContent ? 23 : 0)
         #endif
@@ -1228,7 +1344,7 @@ struct HomeView: View {
 
     @ViewBuilder
     private func mobileHomeSection(_ option: MobileHomeLayout.Option, vm: HomeViewModel, profile: ProfileKey,
-                                   requests: MobileHomeRequests.Content?) -> some View {
+                                   requests: MobileHomeRequests.Content?, canMerge: Bool) -> some View {
         let section = option.section
         let open = { selectedHomeSection = section }
         switch section {
@@ -1274,16 +1390,23 @@ struct HomeView: View {
             .padding(.horizontal, LayoutMetrics.current(hSizeClass).rowInset)
             #else
             TVHomeAssistantSection(isShown: !homeIsHidden, profile: profile, search: dependencies.mobileAssistantSearch,
-                                   loadSuggestions: load, imageURL: { vm.imageService.backdropURL(for: $0) },
+                                   loadSuggestions: load, imageURL: {
+                                       vm.imageService.backdropURL(for: $0) ?? vm.imageURL(for: $0, rowType: .recentlyAdded)
+                                   },
                                    onSelect: select)
             .id(profile)
             #endif
         case .recommendedMovies:
+            #if os(tvOS)
+            let select: (JellyfinItem) -> Void = { selectedRecommendation = $0 }
+            #else
+            let select: (JellyfinItem) -> Void = { selectedItem = $0 }
+            #endif
             MobileHomeRecommendations(
                 items: vm.recommendedMovies ?? [],
                 isShown: !homeIsHidden,
                 imageURL: { vm.imageURL(for: $0, rowType: .recentlyAdded) },
-                onSelect: { selectedItem = $0 },
+                onSelect: select,
                 onOpenSection: open
             )
         case .recentlyWatched:
@@ -1316,7 +1439,7 @@ struct HomeView: View {
             )
         case .row, .libraryLatest:
             if let row = vm.rows.first(where: { $0.id == option.id }) {
-                mediaRow(row, vm: vm, mobileTitle: option.libraryTitle, onOpenSection: open)
+                mediaRow(row, vm: vm, canMerge: canMerge, mobileTitle: option.libraryTitle, onOpenSection: open)
             }
         }
     }
@@ -1426,6 +1549,15 @@ struct HomeView: View {
                 loadItems: { await expandedHomeRow(.recentlyAdded, vm: vm) }
             )
         case .recommendedMovies:
+            #if os(tvOS)
+            MobileHomeMediaPage(
+                section: section, emptyMessage: "home.mobile.recommended.empty",
+                items: vm.recommendedMovies ?? [], cardStyle: .poster,
+                imageURL: { vm.imageURL(for: $0, rowType: .recentlyAdded) },
+                loadItems: { await vm.loadRecommendedMovies(limit: 30, fields: TVRecommendedMoviesPage.fields) },
+                recommendationAccess: { canOpen($0, in: vm) }
+            )
+            #else
             MobileHomeMediaPage(
                 section: section,
                 emptyMessage: "home.mobile.recommended.empty",
@@ -1434,6 +1566,7 @@ struct HomeView: View {
                 imageURL: { vm.imageURL(for: $0, rowType: .recentlyAdded) },
                 loadItems: { await vm.loadRecommendedMovies(limit: 30) }
             )
+            #endif
         case .recentlyWatched:
             MobileHomeMediaPage(
                 section: section,
@@ -1457,7 +1590,7 @@ struct HomeView: View {
             if let option = vm.mobileHomeOptions.first(where: { $0.section == section }), let config = option.fetchConfig(at: 0) {
                 MobileHomeMediaPage(section: section, emptyMessage: mobileEmptyMessage(section),
                                     items: vm.rows.first { $0.id == option.id }?.items ?? [], cardStyle: .poster,
-                                    imageURL: { vm.imageURL(for: $0, rowType: .recentlyAdded) }, showsSeriesArtwork: true,
+                                    imageURL: { shelfPoster($0, vm: vm) }, showsSeriesArtwork: true,
                                     loadItems: { await expandedHomeRow(config, vm: vm) }, verbatimTitle: option.libraryTitle)
             }
         case .assistant:
@@ -1474,6 +1607,9 @@ struct HomeView: View {
         let limit = 60
         let rows = await vm.fetchAcrossSources(config, limit: limit)
         guard !rows.isEmpty, !Task.isCancelled else { return nil }
+        if config.type == .continueWatching, vm.mergesNextUp {
+            return HomeMerger.combinedPlayback(rows, limit: limit).items
+        }
         let merged = HomeMerger.merge(
             rows.map(\.items), type: config.type,
             mergedContinueWatching: vm.mergesNextUp,
@@ -1495,13 +1631,10 @@ struct HomeView: View {
             ?? libraries.first(where: { !MyMediaLibraries.isAnime($0) })
         let downloadsID = LibraryGridSelector.downloadsID
         let showsDownloads = showsSelectedDownloads || (library == nil && !vm.isLoading)
+        let entries = LibraryGridSelector.mobileEntries(libraries, serverLabel: vm.serverLabel(forLibrary:))
         let selector = LibraryGridSelector(
             selectedID: showsDownloads ? downloadsID : library?.originKey ?? "",
-            libraries: libraries.map {
-                LibraryGridSelector.Entry(id: $0.originKey, title: $0.name, serverName: vm.serverLabel(forLibrary: $0))
-            } + [
-                LibraryGridSelector.Entry(id: downloadsID, title: String(localized: "library.mobile.downloads"), serverName: nil),
-            ],
+            libraries: entries,
             onSelect: { key in
                 if key == downloadsID, !showsDownloads { PerformanceIntervals.shared.begin(.downloads) }
                 if key != downloadsID { PerformanceIntervals.shared.finish(.downloads, .cancelled) }
@@ -1642,6 +1775,15 @@ struct HomeView: View {
     }
 
     private func makeLibraryFilter(for library: JellyfinLibrary) -> FilterDestination {
+        if MyMediaLibraries.isFavorites(library) {
+            let key = HomeRowType.favorites.rawValue
+            return FilterDestination(
+                title: library.name, query: MyMediaLibraries.favoritesQuery(limit: 50),
+                cacheScope: homeTileScope(FilterCacheKey.Home.row(key)),
+                sortScope: sortScopeID.map { LibrarySortScope.homeRow(key, scope: $0) },
+                sources: combinedSources
+            )
+        }
         if MyMediaLibraries.isAnime(library) { return makeGenreFilter(for: .anime()) }
         if let type = MyMediaLibraries.aggregateType(library) { return allItemsFilter(type) }
         let grouping = HomeRowConfig.collectionGrouping(scope: appState.profileKey?.storageScope ?? "")
@@ -1840,45 +1982,50 @@ struct HomeResumeCard: View {
         let width = metrics.landscapeSize.width * 1.32 * dependencies.appearancePreferences.cardScale * tabletScale
         let artworkSize = CGSize(width: width, height: width * 0.75)
         let shape = RoundedRectangle(cornerRadius: ArtworkCorner.radius)
+        let footer = resumeFooter(artworkSize)
         FocusableCard(opensMenuOnHold: true, action: { onOpen(item) }, exposesButtonSemantics: true) { focused in
             MediaCard(item: item, imageURL: imageURL, fallbackURL: fallbackURL, style: .landscape,
                       isFocused: focused, showsSeriesArtwork: showsSeriesArtwork,
                       presentation: .imageOnly, artworkSize: artworkSize)
+                #if os(tvOS)
+                // Lift the whole tile, including the logo, progress and rounded edge.
+                // The remote acts on the card, so the footer never takes its own focus.
+                .overlay(alignment: .bottomLeading) {
+                    footer
+                        .frame(maxHeight: .infinity, alignment: .bottom)
+                        .clipShape(shape)
+                        .allowsHitTesting(false)
+                }
+                .overlay { shape.strokeBorder(.white.opacity(0.14)).allowsHitTesting(false) }
+                #endif
         }
         .mediaContextMenu(for: item, open: onOpen)
-        .overlay(alignment: .bottomLeading) {
-            let footer = VStack(alignment: .leading, spacing: 0) {
-                if showsContentLogo { MediaCardLogo(item: item, artworkSize: artworkSize) }
-                controls
-                    .frame(minHeight: width * 0.20)
-                    .background {
-                        Rectangle()
-                            .fill(.regularMaterial)
-                            .environment(\.colorScheme, .dark)
-                            .overlay(.black.opacity(0.27))
-                            .mask {
-                                LinearGradient(stops: [
-                                    .init(color: .clear, location: 0),
-                                    .init(color: .black, location: 0.43)
-                                ], startPoint: .top, endPoint: .bottom)
-                            }
-                            .allowsHitTesting(false)
-                    }
-            }
-            #if os(tvOS)
-            // The footer is clipped inside the card so its outer focus ring can still lift.
-            footer
-                .frame(maxHeight: .infinity, alignment: .bottom)
-                .clipShape(shape)
-                .allowsHitTesting(false)
-            #else
-            footer
-            #endif
-        }
         #if os(iOS)
+        .overlay(alignment: .bottomLeading) { footer }
         .clipShape(shape)
-        #endif
         .overlay { shape.strokeBorder(.white.opacity(0.14)).allowsHitTesting(false) }
+        #endif
+    }
+
+    private func resumeFooter(_ artworkSize: CGSize) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if showsContentLogo { MediaCardLogo(item: item, artworkSize: artworkSize) }
+            controls
+                .frame(minHeight: artworkSize.width * 0.20)
+                .background {
+                    Rectangle()
+                        .fill(.regularMaterial)
+                        .environment(\.colorScheme, .dark)
+                        .overlay(.black.opacity(0.27))
+                        .mask {
+                            LinearGradient(stops: [
+                                .init(color: .clear, location: 0),
+                                .init(color: .black, location: 0.43)
+                            ], startPoint: .top, endPoint: .bottom)
+                        }
+                        .allowsHitTesting(false)
+                }
+        }
     }
 
     private var controls: some View {

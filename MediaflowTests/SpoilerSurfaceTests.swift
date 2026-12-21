@@ -20,9 +20,15 @@ struct SpoilerSurfaceTests {
 
     @Test("the episode context menu offers a reveal for art-only spoilers")
     func contextMenuReveal() throws {
-        let source = try sourceFile("Mediaflow/Features/Detail/SeriesDetailView.swift")
-        #expect(source.contains("spoiler.reveal"))
-        #expect(source.contains("SpoilerReveal.reveal(episode"))
+        let series = try sourceFile("Mediaflow/Features/Detail/SeriesDetailView.swift")
+        #expect(series.contains(".contextMenu { episodeContextMenu(episode, vm: vm) }"))
+        #expect(series.contains("EpisodeMenu(episode: episode, vm: vm)"))
+        let components = try sourceFile("Mediaflow/Features/Detail/EpisodeRowComponents.swift")
+        let start = try #require(components.range(of: "struct EpisodeMenu: View"))
+        let menu = components[start.lowerBound...].components(separatedBy: "\n}")[0]
+        #expect(menu.contains("spoiler.reveal"))
+        #expect(menu.contains("SpoilerReveal.reveal(episode"))
+        #expect(menu.contains("SpoilerReveal.hide(episode"))
     }
 
     @Test("the shared media card veils episode art")

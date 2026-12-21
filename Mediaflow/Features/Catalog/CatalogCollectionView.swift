@@ -27,6 +27,9 @@ struct CatalogCollectionView: View {
     @State private var isSubmitting = false
     @State private var requestError: String?
     @State private var bulkResult: BulkRequestResult?
+    @State private var queueResult: String?
+    @State private var showQueueResult = false
+    private var queue: SeerrRequestQueue { dependencies.seerrQueue }
 
     /// First-screen focus, seeded onto the action button so nothing below the fold claims it and auto-scrolls the page on open.
     @FocusState private var focusedField: Focus?
@@ -67,9 +70,14 @@ struct CatalogCollectionView: View {
             CatalogDetailView(media: media, opensLibraryDetail: true)
                 .detailCoverPush()
         }
-        .menuPresentation(item: $requestPlan, panel: .plain) { plan in
+        .menuPresentation(item: $requestPlan, panel: .plain, onDismiss: {
+            showQueueResult = queueResult != nil
+        }) { plan in
             requestOptionsSheet(plan)
         }
+        .alert("queue.result", isPresented: $showQueueResult) {
+            Button("common.ok", role: .cancel) { queueResult = nil }
+        } message: { Text(verbatim: queueResult ?? "") }
         .alert("catalog.request.release.title", isPresented: $showUnconfirmedReleases) {
             Button("common.ok", role: .cancel) {}
         } message: {
@@ -206,9 +214,10 @@ struct CatalogCollectionView: View {
     // MARK: - Request options sheet
 
     private func requestOptionsSheet(_ plan: SeerrCollectionRequestPlan) -> some View {
-        SeerrRequestPanel(
+        let movies = queue.missingMovies(plan.movies)
+        return SeerrRequestPanel(
             title: Text(verbatim: detail?.name ?? collection.name),
-            subtitle: Text("catalog.collection.release.eligible \(plan.movies.count)"),
+            subtitle: Text("catalog.collection.release.eligible \(movies.count)"),
             isSubmitting: isSubmitting,
             onCancel: { requestPlan = nil }
         ) {
@@ -218,22 +227,26 @@ struct CatalogCollectionView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if movies.isEmpty { Text("queue.duplicate").font(.callout) }
+            QueueForecast(queue: queue, type: .movie, count: movies.count)
             SeerrRequestOptionsForm(options: options)
         } confirm: {
             SeerrRequestConfirmButton(
-                title: "catalog.button.request",
+                title: !queue.picks.isEmpty ? "queue.confirm" :
+                    queue.snapshot?.immediate(.movie, count: movies.count) == 0 ? "queue.add" : "catalog.button.request",
                 systemImage: "tray.and.arrow.down",
                 isLoading: isSubmitting,
                 action: {
                     Task {
-                        await submitMissing(plan)
-                        requestPlan = nil
+                        await submitMissing(movies)
+                        if queue.error == nil { requestPlan = nil }
                     }
                 }
             )
             .focused($focusedField, equals: .confirm)
-            .disabled(isSubmitting || options.isLoading)
+            .disabled(isSubmitting || options.isLoading || !queue.ready || (movies.isEmpty && queue.picks.isEmpty))
         }
+        .observingSeerrQueue()
         .onAppear { deferOnMain(by: 0.1) { focusedField = .confirm } }
         .onChange(of: appState.activeSeerrUser) { _, requester in options.setRequester(requester) }
         .task { await options.load(service: dependencies.seerrServiceConfigService, mediaType: .movie) }
@@ -332,7 +345,7 @@ struct CatalogCollectionView: View {
     }
 
     /// Seerr accepts one POST per movie. Send the reviewed set in order.
-    private func submitMissing(_ plan: SeerrCollectionRequestPlan) async {
+    private func submitMissing(_ movies: [SeerrCollectionRequestPlan.Movie]) async {
         guard !isSubmitting, !options.isLoading else { return }
         let profile = appState.activeSeerrProfile
         let serverID = appState.activeSeerrServer?.id
@@ -342,10 +355,24 @@ struct CatalogCollectionView: View {
         requestError = nil
         defer { isSubmitting = false }
 
+        guard queue.ready, queue.sessionIsCurrent() else { return }
+        if !queue.isDirect {
+            options.setRequester(appState.activeSeerrUser)
+            let batch = movies.map { movie in
+                SeerrRequestDraft(mediaType: .movie, tmdbID: movie.id,
+                                  movieReleaseDate: movie.releaseDate, options: options).selection
+            }
+            do {
+                queueResult = try await queue.submit(batch)
+                await refreshAfterRequest()
+            } catch { return }
+            return
+        }
+
         var requested = 0
         var firstFailure: String?
 
-        for movie in plan.movies {
+        for movie in movies {
             guard !Task.isCancelled,
                   appState.activeSeerrProfile == profile,
                   appState.activeSeerrServer?.id == serverID,
@@ -368,7 +395,7 @@ struct CatalogCollectionView: View {
             }
         }
 
-        bulkResult = BulkRequestResult(requested: requested, attempted: plan.movies.count)
+        bulkResult = BulkRequestResult(requested: requested, attempted: movies.count)
         requestError = firstFailure
 
         if requested > 0 {
@@ -389,72 +416,5 @@ struct CatalogCollectionView: View {
     private struct BulkRequestResult {
         let requested: Int
         let attempted: Int
-    }
-}
-
-/// Entry point on a Catalog movie detail: backdrop strip carrying the collection name.
-struct SeerrCollectionBanner: View {
-    @Environment(\.dependencies) private var dependencies
-    let collection: SeerrCollectionRef
-    let action: () -> Void
-
-    @Environment(\.horizontalSizeClass) private var hSizeClass
-
-    private var bannerHeight: CGFloat {
-        hSizeClass == .compact ? 120 : 200
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("catalog.collection.partOf")
-                .font(.title3)
-                .fontWeight(.semibold)
-
-            FocusableCard(action: action) { focused in
-                ZStack(alignment: .bottomLeading) {
-                    AsyncCachedImage(url: dependencies.seerrImageURLs.backdrop(path: collection.backdropPath)) { image in
-                        image
-                            .resizable()
-                            .aspectRatio(contentMode: .fill)
-                    } placeholder: {
-                        Rectangle().fill(Color.Theme.surface)
-                    }
-                    .frame(height: bannerHeight)
-                    .frame(maxWidth: .infinity)
-                    .clipped()
-
-                    LinearGradient(
-                        colors: [.clear, .black.opacity(0.5), .black.opacity(0.8)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-
-                    HStack(spacing: 12) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(collection.name)
-                                .font(.headline)
-                                .lineLimit(2)
-                            Text("catalog.collection.view")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer(minLength: 0)
-                        Image(systemName: "chevron.right")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(hSizeClass == .compact ? 12 : 20)
-                }
-                .frame(height: bannerHeight)
-                .frame(maxWidth: .infinity)
-                .clipShape(RoundedRectangle(cornerRadius: ArtworkCorner.radius))
-                .overlay(
-                    MediaFocusRing(
-                        cornerRadius: ArtworkCorner.radius,
-                        isFocused: focused
-                    )
-                )
-            }
-        }
     }
 }

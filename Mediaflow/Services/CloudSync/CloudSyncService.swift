@@ -136,6 +136,16 @@ final class CloudSyncService: CloudSyncServiceProtocol {
             guard let self else { return }
             self.scheduleSettingsUpload(legacy, profile: self.dependencies.activeProfileKey)
         }
+        // A pre-icon build cached every fetched record's identity before dispatching by
+        // name. Its change token already passed this unknown record, but it has no stamp.
+        // Refetch it once on upgrade and don't use the unmerged identity for an offline edit.
+        let icon = CloudSyncRecordName.appIcon
+        if preferences.localStamp(for: icon) == nil, preferences.systemFields(for: icon) != nil {
+            preferences.removeRecordCaches(for: icon)
+            preferences.noteSkippedRecord(icon)
+        }
+        dependencies.appIconPreferences.onLocalEdit = { [weak self] in self?.queueAppIconEdit() }
+        queueAppIconEdit()
     }
 
     // MARK: Lifecycle
@@ -215,6 +225,7 @@ final class CloudSyncService: CloudSyncServiceProtocol {
         preferences.accountChangeLocked = false
         statusLatch.clear()
         if enabled {
+            queueAppIconEdit()
             start()
         } else {
             teardownEngine()
@@ -247,6 +258,9 @@ final class CloudSyncService: CloudSyncServiceProtocol {
     /// Clearing the stored account is what makes that switch clean: the next enable reads as a
     /// first adoption for whoever is signed in now, rather than tripping this guard forever.
     private func lockOutForAccountChange() {
+        // Discard the previous account's suggestion and any unqueued edit. UIKit keeps
+        // the actual installed icon until someone explicitly chooses a different one.
+        dependencies.appIconPreferences.receive(nil)
         preferences.resetForAccountChange()
         preferences.isEnabled = false
         preferences.accountChangeLocked = true
@@ -361,16 +375,18 @@ final class CloudSyncService: CloudSyncServiceProtocol {
             // A start that was superseded while it waited must not overwrite the newer one's status
             // or drop its engine.
             guard observationGeneration == generation else {
-                stash.saves.forEach(preferences.stashPendingSave)
-                stash.deletes.forEach(preferences.stashPendingDelete)
+                // The drain re-stashed each entry synchronously. A later account change
+                // may already have cleared them, so never replay a superseded outbox.
                 return
             }
             status = .error(CloudSyncRecovery.describe(error))
             LogTap.shared.note("[CloudSync] start failed: \(error)")
             handleFetchFailure(error)
-            // A failed adoption fetch must not lose the drained stash: put it back
-            // (both stash methods are idempotent) so a relaunch still replays it.
-            stash.saves.forEach(preferences.stashPendingSave)
+            // Icon edits were persisted again before the fetch. If the cloud has already
+            // won a conflict during a partial fetch, don't resurrect that cancelled save.
+            for name in stash.saves where name != CloudSyncRecordName.appIcon {
+                preferences.stashPendingSave(name)
+            }
             stash.deletes.forEach(preferences.stashPendingDelete)
             recentLocalDeletes.subtract(stash.deletes)
             // A failed adoption fetch must not leave a half-started engine syncing
@@ -382,6 +398,10 @@ final class CloudSyncService: CloudSyncServiceProtocol {
     /// Uploads everything local that adoption's fetch did not already reconcile,
     /// then latches the adoption flag. Internal for tests.
     func completeAdoption() {
+        if preferences.localStamp(for: CloudSyncRecordName.appIcon) == nil,
+           !preferences.skippedRecords.contains(CloudSyncRecordName.appIcon) {
+            queueAppIconEdit(force: true)
+        }
         for server in dependencies.listKnownServers() {
             stampServer(serverID: server.id)
         }
@@ -599,6 +619,16 @@ final class CloudSyncService: CloudSyncServiceProtocol {
         markSettingsDirty(key, profile: nil)
     }
 
+    private func queueAppIconEdit(force: Bool = false) {
+        let icons = dependencies.appIconPreferences
+        guard preferences.tracksLocalEdits, icons.preferredID != nil,
+              force || icons.pendingEdit != nil else { return }
+        let stamp = preferences.nextStamp(now: icons.pendingEdit ?? .now)
+        preferences.setLocalStamp(stamp, for: CloudSyncRecordName.appIcon)
+        addPendingSave(recordName: CloudSyncRecordName.appIcon)
+        icons.pendingEdit = nil
+    }
+
     /// `profile` is the one an edit to a legacy playback/appearance record was made in. It is kept
     /// with the pending save, because the record is built when the engine asks for it, possibly after
     /// a profile switch (audit SYNC-203). nil builds from whichever profile is active at that time.
@@ -640,6 +670,7 @@ final class CloudSyncService: CloudSyncServiceProtocol {
             LogTap.shared.note("[CloudSync] manual settings push skipped, sync is off")
             return
         }
+        queueAppIconEdit(force: true)
         for key in CloudSyncStoreKey.allCases {
             lastSettingsSnapshot[key] = dependencies.collectSettingsPayload(key, stamp: .distantPast)
             markSettingsDirty(key)
@@ -957,6 +988,10 @@ final class CloudSyncService: CloudSyncServiceProtocol {
 
     /// Internal for tests.
     func encodeLocalPayload(recordName: String, stamp: Date) -> Data? {
+        if recordName == CloudSyncRecordName.appIcon {
+            guard let payload = dependencies.collectAppIconPayload(stamp: stamp) else { return nil }
+            return try? JSONEncoder().encode(payload)
+        }
         if let serverID = CloudSyncRecordName.serverID(fromRecordName: recordName) {
             guard let payload = dependencies.collectServerPayload(serverID: serverID, stamp: stamp) else { return nil }
             return try? JSONEncoder().encode(payload)
@@ -967,7 +1002,8 @@ final class CloudSyncService: CloudSyncServiceProtocol {
         if case let (kind, key)? = CloudSyncRecordName.profileRecord(fromRecordName: recordName) {
             return try? dependencies.collectProfilePayload(kind, key: key, stamp: stamp)?.encoded()
         }
-        guard let payload = dependencies.collectSecurityPayload(stamp: stamp) else { return nil }
+        guard recordName == CloudSyncRecordName.securitySingleton,
+              let payload = dependencies.collectSecurityPayload(stamp: stamp) else { return nil }
         return try? JSONEncoder().encode(payload)
     }
 
@@ -982,6 +1018,9 @@ final class CloudSyncService: CloudSyncServiceProtocol {
     }
 
     private func knownFields(forRecordName recordName: String) -> Set<String>? {
+        if recordName == CloudSyncRecordName.appIcon {
+            return CloudSyncForwardCompat.storedPropertyNames(of: AppIconSyncPayload(updatedAt: .distantPast, iconID: ""))
+        }
         if let serverID = CloudSyncRecordName.serverID(fromRecordName: recordName) {
             return dependencies.collectServerPayload(serverID: serverID, stamp: .distantPast)
                 .map(CloudSyncForwardCompat.storedPropertyNames(of:))
@@ -993,6 +1032,7 @@ final class CloudSyncService: CloudSyncServiceProtocol {
         if case let (kind, key)? = CloudSyncRecordName.profileRecord(fromRecordName: recordName) {
             return dependencies.collectProfilePayload(kind, key: key, stamp: .distantPast)?.knownFields
         }
+        guard recordName == CloudSyncRecordName.securitySingleton else { return nil }
         return dependencies.collectSecurityPayload(stamp: .distantPast)
             .map(CloudSyncForwardCompat.storedPropertyNames(of:))
     }
@@ -1015,7 +1055,7 @@ final class CloudSyncService: CloudSyncServiceProtocol {
         return record
     }
 
-    private func applyRemoteRecord(_ record: CKRecord) {
+    func applyRemoteRecord(_ record: CKRecord) {
         // A record we are about to delete (or have queued a delete for while the
         // engine was unavailable) must not resurrect locally via the adoption fetch.
         guard !recentLocalDeletes.contains(record.recordID.recordName) else { return }
@@ -1036,7 +1076,29 @@ final class CloudSyncService: CloudSyncServiceProtocol {
         // Settings, profile and security records: first adoption and a manual pull take the cloud.
         let cloudWins = adopting || forcingCloudWins
 
-        if let serverID = CloudSyncRecordName.serverID(fromRecordName: name) {
+        if name == CloudSyncRecordName.appIcon {
+            guard let cloud = decodeOrSkip(name, "app icon", {
+                try JSONDecoder().decode(AppIconSyncPayload.self, from: data)
+            }) else { return }
+            preferences.clearSkippedRecord(name)
+            preferences.noteRemoteStamp(cloud.updatedAt)
+            // Only explicit edits have a stamp, even before adoption. An offline choice can
+            // therefore win the first fetch. Compare at the precision stored by UserDefaults.
+            if !forcingCloudWins, let local = preferences.localStamp(for: name),
+               local.timeIntervalSince1970 > cloud.updatedAt.timeIntervalSince1970 {
+                addPendingSave(recordName: name)
+                return
+            }
+            // The server breaks exact ties. A losing offline edit must not re-upload the
+            // just-received value, even if the engine already had a save queued.
+            engine?.state.remove(pendingRecordZoneChanges: [.saveRecord(recordID(name))])
+            preferences.unstashPendingSave(name)
+            inFlightStamps[name] = nil
+            preferences.setLocalStamp(cloud.updatedAt, for: name)
+            if dependencies.appIconPreferences.preferredID != cloud.iconID {
+                dependencies.applyAppIconPayload(cloud)
+            }
+        } else if let serverID = CloudSyncRecordName.serverID(fromRecordName: name) {
             guard let cloud = decodeOrSkip(name, "server", { try JSONDecoder().decode(ServerSyncPayload.self, from: data) }) else {
                 return
             }
@@ -1237,7 +1299,7 @@ final class CloudSyncService: CloudSyncServiceProtocol {
     /// their merge, they carry credentials a pull must not roll back.
     func pullSettingsFromCloud() async {
         await fetchNow()
-        guard let database, engine != nil else {
+        guard let database, let engine else {
             LogTap.shared.note("[CloudSync] pull skipped, no engine (status \(status))")
             return
         }
@@ -1247,6 +1309,7 @@ final class CloudSyncService: CloudSyncServiceProtocol {
                 .filter { CloudSyncRecordName.serverID(fromRecordName: $0.recordID.recordName) == nil }
                 .filter { $0.recordID.recordName != CloudSyncRecordName.securitySingleton }
                 .sorted { Self.applyOrder($0.recordID.recordName) < Self.applyOrder($1.recordID.recordName) }
+            guard engine === self.engine else { return }
             forcingCloudWins = true
             for record in records { applyRemoteRecord(record) }
             forcingCloudWins = false
@@ -1289,9 +1352,10 @@ final class CloudSyncService: CloudSyncServiceProtocol {
     /// no delta fetch delivers it again. Asking for it by name on the next start is the retry.
     private func refetchSkippedRecords() async {
         let names = preferences.skippedRecords
-        guard !names.isEmpty, let database else { return }
+        guard !names.isEmpty, let database, let engine else { return }
         do {
             let results = try await database.records(for: names.map(recordID))
+            guard engine === self.engine else { return }
             var recovered = 0
             var abandoned = 0
             for (id, result) in results {

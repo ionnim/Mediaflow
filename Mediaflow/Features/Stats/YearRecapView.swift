@@ -224,9 +224,16 @@ struct YearRecapView: View {
         Button(action: close) {
             Label("common.close", systemImage: "xmark")
                 .labelStyle(.iconOnly)
+                #if os(tvOS)
+                .tvIconButtonFace(diameter: 58)
+                #endif
         }
+        #if os(tvOS)
+        .tvIconButtonStyle()
+        #else
         .buttonStyle(.glass)
         .foregroundStyle(.primary)
+        #endif
         .accessibilityIdentifier("statistics.recap.close")
         #if !os(tvOS)
         .keyboardShortcut(.cancelAction)

@@ -127,6 +127,9 @@ final class JellyfinAdministration {
 
     func load(_ resource: AdminResource) async throws -> AdminJSON {
         let value = try await resource.validated(read(resource.request))
+        if resource == .configuration, !value["ServerName"].string.isEmpty {
+            serverName = value["ServerName"].string
+        }
         if pending == resource, reconcile?(value) == true {
             pending = nil
             reconcile = nil
@@ -217,7 +220,6 @@ final class JellyfinAdministration {
         return (String(decoding: buffer.prefix(limit), as: UTF8.self), buffer.count > limit)
     }
 
-    #if !os(tvOS)
     func export(log: String) async throws -> URL {
         try await verify()
         let request = try await makeRequest(.init(path: "System/Logs/Log", query: ["name": log]))
@@ -228,7 +230,6 @@ final class JellyfinAdministration {
         exports.insert(file)
         return file
     }
-    #endif
 
     func removeExport(_ url: URL) {
         guard exports.remove(url) != nil else { return }

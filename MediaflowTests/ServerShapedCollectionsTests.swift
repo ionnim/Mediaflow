@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import SwiftUI
 @testable import Mediaflow
 
 /// A server that curates its collections (several collection libraries, one per shelf, with
@@ -153,6 +154,33 @@ struct ServerShapedCollectionsTests {
         #expect(sections[0].items.map(\.id) == ["s", "m"])
     }
 
+    @Test func movieShelfHeadingReflectsCollectionMembership() {
+        #expect(MovieRelatedTitles.title(hasCollections: false) == "detail.similar")
+        #expect(MovieRelatedTitles.title(hasCollections: true) == "detail.title.collectionsAndSimilar")
+        #expect(MovieRelatedTitles.subtitle(hasCollections: false, hasSimilar: true) == "detail.title.similar.subtitle")
+        #expect(MovieRelatedTitles.subtitle(hasCollections: true, hasSimilar: false) == "detail.title.collections.subtitle")
+        #expect(MovieRelatedTitles.subtitle(hasCollections: true, hasSimilar: true) == "detail.title.collectionsAndSimilar.subtitle")
+    }
+
+    @Test func movieShelfKeepsTheCollectionPostersFirstAndSimilarMoviesInServerOrder() {
+        let collections = [item("set-b"), item("set-a")].map { $0.stamped(serverID: "owner") }
+        let similar = [item("second", type: "Movie"), item("set-a"), item("first", type: "Movie"),
+                       item("current", type: "Movie"), item("second", type: "Movie")]
+        let shelf = MovieRelatedTitles.libraryItems(movieID: "current", collections: collections, similar: similar)
+        #expect(shelf.map(\.id) == ["set-b", "set-a", "second", "first"])
+        #expect(shelf.prefix(2).map(\.originKey) == collections.map(\.originKey))
+    }
+
+    @Test func movieShelfAcceptsEitherSourceAloneAndOmitsEmptyResults() {
+        let movie = item("movie", type: "Movie")
+        #expect(MovieRelatedTitles.libraryItems(movieID: movie.id, collections: [], similar: [movie]).isEmpty)
+        #expect(MovieRelatedTitles.libraryItems(movieID: movie.id, collections: [], similar: []).isEmpty)
+        let sets = MovieRelatedTitles.libraryItems(movieID: movie.id, collections: [item("set")], similar: [])
+        #expect(sets.map(\.id) == ["set"])
+        let titles = MovieRelatedTitles.libraryItems(movieID: "other", collections: [], similar: [movie])
+        #expect(titles.map(\.id) == [movie.id])
+    }
+
     @Test func movieUsesTheServerLookupWhenAvailable() async throws {
         let http = CollectionHTTPStub(legacy: false)
         let service = makeLookupService(http)
@@ -177,6 +205,15 @@ struct ServerShapedCollectionsTests {
         let calls = http.calls
         #expect(calls.filter { $0 == "/Users/viewer-a/Items?IncludeItemTypes=BoxSet" }.count == 1)
         #expect(calls.contains("/Users/viewer-b/Items?IncludeItemTypes=BoxSet"))
+    }
+
+    @Test func addingAMemberInvalidatesTheLegacyIndex() async throws {
+        let http = CollectionHTTPStub(legacy: true)
+        let service = makeLookupService(http)
+        _ = try await service.collectionsContainingMovie(userID: "viewer-a", itemID: "movie-a")
+        service.invalidateCollectionIndex()
+        _ = try await service.collectionsContainingMovie(userID: "viewer-a", itemID: "movie-a")
+        #expect(http.calls.filter { $0 == "/Users/viewer-a/Items?IncludeItemTypes=BoxSet" }.count == 2)
     }
 
     private func makeLookupService(_ http: CollectionHTTPStub) -> JellyfinItemService {

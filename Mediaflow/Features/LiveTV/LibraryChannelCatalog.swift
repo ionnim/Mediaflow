@@ -22,7 +22,7 @@ struct LibraryChannelCatalog {
     static let fantasyName = "Фантастика"
     static let seriesID = "example.episodes"
 
-    static func load(profile: ProfileKey, service: any JellyfinLibraryServiceProtocol) async throws -> Self {
+    static func load(profile: ProfileKey, service: any JellyfinLibraryServiceProtocol, sharedETV: Bool = false) async throws -> Self {
         let source = HomeSource(serverID: profile.serverID, serverName: "", userID: profile.userID,
                                 libraryService: service, isActive: true)
         let libraries = try await service.getLibraries(userID: profile.userID)
@@ -41,7 +41,7 @@ struct LibraryChannelCatalog {
             catalog.insert(items, from: library)
         }
         try Task.checkCancellation()
-        catalog.finish()
+        catalog.finish(sharedETV: sharedETV)
         return catalog
     }
 
@@ -146,8 +146,8 @@ struct LibraryChannelCatalog {
         return label
     }
 
-    mutating func finish() {
-        archivedLineups = OwnerChannelImport.archivedLineups(items: libraryItems)
+    mutating func finish(sharedETV: Bool = false) {
+        archivedLineups = sharedETV ? [:] : OwnerChannelImport.archivedLineups(items: libraryItems)
         let hasMovies = videos.values.contains { $0.item.type == .movie }
         let hasEpisodes = videos.values.contains { $0.item.type == .episode }
         var grouped: [String: [LibraryChannelVideo]] = [:]
@@ -218,6 +218,36 @@ struct LibraryChannelCatalog {
     }
 
     static let hitsNumber = "10"
+
+    static func etvNumber(for channel: LibraryChannel) -> String? {
+        if case let .automatic(number) = channel.source { return number }
+        // Retain the identity and artwork of presets imported before built-in channels existed.
+        guard channel.sourceChannelID != nil, channel.order == .guideOrder, channel.week == nil,
+              case .lineup = channel.source, let number = channel.sourceNumber,
+              ownerChannels.contains(where: { $0.sourceNumber == number }) else { return nil }
+        return number
+    }
+
+    static func sharedSchedules(_ guide: ETVGuide, clockOffset: TimeInterval, items: [String: JellyfinItem],
+                                pending: Set<String> = []) -> [String: LibraryChannelSchedule] {
+        func date(_ ms: Int64) -> Date { Date(timeIntervalSince1970: Double(ms) / 1000 + clockOffset) }
+        let unavailable = JellyfinItem(id: LibraryChannelProgram.unavailableID, name: "Передача недоступна", type: .unknown)
+        var schedules: [String: LibraryChannelSchedule] = [:]
+        for channel in guide.channels {
+            var programs: [LibraryChannelProgram] = []
+            for slot in channel.programs {
+                let id = slot.itemId.map(ETVGuide.key)
+                // While fetching later titles, show the uninterrupted part already resolved.
+                if let id, pending.contains(id) { break }
+                let item = id.flatMap { items[$0] } ?? unavailable
+                programs.append(.init(item: item, start: date(slot.startMs), end: date(slot.endMs)))
+            }
+            if !programs.isEmpty { schedules[channel.number] = .init(broadcasts: programs) }
+        }
+        return schedules
+    }
+
+    func broadcastItem(id: String) -> JellyfinItem? { videos[id]?.item }
 
     static func automaticGenre(for number: String) -> String? {
         guard let rule = baseRules.first(where: { $0.number == number }), !rule.genres.isEmpty else { return nil }

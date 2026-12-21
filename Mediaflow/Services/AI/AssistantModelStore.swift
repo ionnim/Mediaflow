@@ -80,7 +80,14 @@ final class AssistantModelStore {
 
     private(set) var selected: AssistantModel?
     private var queryProfiles: Set<String>
-    func allowsServerQuery(for profile: ProfileKey) -> Bool { queryProfiles.contains(profile.storageScope) }
+    func allowsServerQuery(for profile: ProfileKey) -> Bool {
+        #if os(tvOS)
+        // The TV uses its Jellyfin server's semantic search when that server supplies an index.
+        true
+        #else
+        queryProfiles.contains(profile.storageScope)
+        #endif
+    }
 
     func setServerQuery(_ enabled: Bool, for profile: ProfileKey) {
         if enabled { queryProfiles.insert(profile.storageScope) }
@@ -94,6 +101,14 @@ final class AssistantModelStore {
         didSet { defaults.set(showsSearchDiagnostics, forKey: Self.searchDiagnosticsKey) }
     }
     private var statuses: [AssistantModel: Status] = [:]
+    var isTransferring: Bool {
+        statuses.values.contains {
+            switch $0 {
+            case .downloading, .verifying: true
+            default: false
+            }
+        }
+    }
     @ObservationIgnored private var attempts: [AssistantModel: UUID] = [:]
     @ObservationIgnored private var verification: [AssistantTransferTag: Task<Void, Never>] = [:]
     @ObservationIgnored private var tasks: [AssistantTransferTag: URLSessionTask] = [:]

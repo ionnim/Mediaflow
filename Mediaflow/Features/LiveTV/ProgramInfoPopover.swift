@@ -48,8 +48,10 @@ struct ProgramInfoPopover: View {
     private var layout: some View {
         let images = dependencies.jellyfinImageService
         let serverID = program.serverID ?? channel.serverID
-        let poster = images.imageURL(itemID: program.libraryItemID ?? program.id, serverID: serverID,
-                                    tag: program.primaryImageTag, maxWidth: ImageWidth.tallHero)
+        let posterID = program.isLibraryProgram ? program.libraryItemID : program.id
+        let poster = posterID.flatMap {
+            images.imageURL(itemID: $0, serverID: serverID, tag: program.primaryImageTag, maxWidth: ImageWidth.tallHero)
+        }
         let backdrop = program.libraryItemID.flatMap {
             images.imageURL(itemID: $0, serverID: serverID, imageType: .backdrop, maxWidth: ImageWidth.fullBleed)
         }

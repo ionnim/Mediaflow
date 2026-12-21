@@ -11,19 +11,54 @@ struct SeerrMetadataRow: View {
     /// IMDb rating (0-10), movies only.
     var imdbRating: Double? = nil
     var compact = false
+    var status: SeerrMediaStatus? = nil
 
     @Environment(\.dependencies) private var dependencies
     @Environment(\.titleDetailLocalScore) private var localScore
+    #if os(tvOS)
+    @Environment(\.tvGenreCertification) private var genreCertification
+    #endif
 
     var body: some View {
+        let fields = segments
+        Group {
+            #if os(iOS) || os(tvOS)
+            if let status {
+                ViewThatFits(in: .horizontal) {
+                    metadata(fields + [Segment(view: AnyView(availability(status)))])
+                        .fixedSize(horizontal: true, vertical: false)
+                    VStack(alignment: .leading, spacing: 6) {
+                        if !fields.isEmpty { metadata(fields) }
+                        availability(status)
+                    }
+                }
+            } else {
+                metadata(fields)
+            }
+            #else
+            metadata(fields)
+            #endif
+        }
+        .font(compact ? .caption : .subheadline)
+        .foregroundStyle(.primary)
+    }
+
+    private func metadata(_ fields: [Segment]) -> some View {
         HStack(spacing: compact ? 6 : 12) {
-            ForEach(Array(segments.enumerated()), id: \.offset) { index, segment in
+            ForEach(Array(fields.enumerated()), id: \.offset) { index, segment in
                 if index > 0 { separator }
                 segment.view
             }
         }
-        .font(compact ? .caption : .subheadline)
-        .foregroundStyle(.primary)
+    }
+
+    private func availability(_ status: SeerrMediaStatus) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: status.systemImage).foregroundStyle(status.color).accessibilityHidden(true)
+            Text(LocalizedStringKey(status.localizationKey))
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("catalog.title.availability")
     }
 
     private struct Segment {
@@ -39,7 +74,13 @@ struct SeerrMetadataRow: View {
             out.append(Segment(view: AnyView(Text(runtimeLabel(runtimeMinutes)))))
         }
         if let certification, !certification.isEmpty {
+            #if os(tvOS)
+            if genreCertification != certification {
+                out.append(Segment(view: AnyView(Text(verbatim: certification))))
+            }
+            #else
             out.append(Segment(view: AnyView(Text(certification).metadataBox())))
+            #endif
         }
         if let rtCriticsScore, dependencies.appearancePreferences.showCriticRating {
             out.append(Segment(view: AnyView(RottenTomatoesLabel(score: rtCriticsScore, iconHeight: 18))))

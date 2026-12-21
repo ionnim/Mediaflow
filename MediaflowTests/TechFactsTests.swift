@@ -8,6 +8,18 @@ import SwiftUI
 /// and four subtitles, and both surfaces now have to describe the version the viewer picked.
 struct TechFactsTests {
 
+    @Test func titleInformationOmitsStreamsAndFileDetails() throws {
+        let movie = try decode(Self.movieJSON)
+        let prices = TechFacts.MovieFinances(budget: 100, revenue: 200)
+        let rows = TechFacts.informationRows(for: movie, movieFinances: prices)
+        let expanded = TechFacts.resolve(item: movie, sourceID: "src", movieFinances: prices)
+        #expect(rows == expanded.sections.first(where: { $0.id == "about" })?.rows)
+        #expect(rows.count >= 2)
+        #expect(!rows.contains { $0.id == "resolution" || $0.id == "filename" || $0.id == "audio" })
+        let series = try decode(#"{"Id":"s","Name":"Title","Type":"Series","ChildCount":3,"ProductionYear":2026}"#)
+        #expect(TechFacts.informationRows(for: series).map(\.id) == ["premiere", "seasons"])
+    }
+
     private func decode(_ json: String) throws -> JellyfinItem {
         try JSONDecoder().decode(JellyfinItem.self, from: Data(json.utf8))
     }

@@ -98,6 +98,10 @@ struct PersonalChannelIdeasView: View {
                 .disabled(selected.isEmpty)
                 .accessibilityIdentifier("personalChannels.ideas.next")
                 .padding(.vertical, 10)
+                #if os(tvOS)
+                .frame(maxWidth: .infinity)
+                .focusSection()
+                #endif
         }
         .navigationTitle("Создать канал")
         #if os(iOS)
@@ -107,31 +111,19 @@ struct PersonalChannelIdeasView: View {
 
     #if os(tvOS)
     private var televisionIdeas: some View {
-        ScrollView {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 22), count: 4), spacing: 22) {
-                ForEach(PersonalChannelIdea.allCases) { idea in
-                    ideaButton(idea) { isSelected in
-                        VStack(spacing: 12) {
-                            Image(systemName: isSelected ? "checkmark.circle.fill" : idea.symbol)
-                                .font(.title2.weight(.semibold))
-                                .foregroundStyle(idea.color)
-                            Text(idea.title)
-                                .font(.callout.weight(.semibold))
-                                .foregroundStyle(.primary)
-                                .multilineTextAlignment(.center)
-                                .lineLimit(2)
-                        }
-                        .padding(16)
-                        .frame(maxWidth: .infinity, minHeight: 128)
-                        .background(idea.color.opacity(isSelected ? 0.22 : 0.08), in: .rect(cornerRadius: 20))
-                        .contentShape(.rect(cornerRadius: 20))
+        // Keep the iPad bubbles in fixed lanes so a swipe never has a moving target.
+        GeometryReader { area in
+            let diameter = max(204, min(274, (area.size.width - 136) / 4, (area.size.height - 80) / 2))
+            let columns = Array(repeating: GridItem(.fixed(diameter), spacing: 28), count: 4)
+            ScrollView {
+                LazyVGrid(columns: columns, spacing: 28) {
+                    ForEach(PersonalChannelIdea.allCases) { idea in
+                        bubble(idea, diameter: diameter)
                     }
-                    .buttonStyle(GhostTileButtonStyle(cornerRadius: 20))
                 }
+                .padding(.vertical, 24)
+                .frame(maxWidth: .infinity, minHeight: area.size.height)
             }
-            .padding(24)
-            .frame(maxWidth: 1320)
-            .frame(maxWidth: .infinity)
         }
         .focusSection()
     }
@@ -225,7 +217,11 @@ struct PersonalChannelIdeasView: View {
             }
             .contentShape(Circle())
         }
+        #if os(tvOS)
+        .libraryToolbarButtonStyle(showsFocusOutline: false)
+        #else
         .buttonStyle(.plain)
+        #endif
     }
 
     private func ideaButton<Label: View>(_ idea: PersonalChannelIdea,
@@ -250,9 +246,10 @@ struct PersonalChannelIdeasView: View {
         } else {
             label.background(tint.opacity(isSelected ? 0.3 : 0.14), in: Circle())
         }
+        #elseif os(tvOS)
+        label.glassEffect(.regular.tint(tint.opacity(isSelected ? 0.44 : 0.15)), in: Circle())
         #else
         label.background(tint.opacity(isSelected ? 0.34 : 0.18), in: Circle())
-            .overlay(Circle().strokeBorder(tint.opacity(0.4), lineWidth: isSelected ? 3 : 1))
         #endif
     }
 }

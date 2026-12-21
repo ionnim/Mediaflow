@@ -489,7 +489,160 @@ struct LibraryChannelTests {
         #expect(store.automaticItemIDs(for: empty) == [alternate.id])
     }
 
+    @Test func sharedETVPreservesServerBoundariesAndPrivateChoicesAcrossProfiles() async throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let library = Library()
+        let first = try item("first", "Movie", ["CommunityRating": 9, "Genres": ["Comedy"], "Tags": ["based on true story"]])
+        let second = try item("second", "Movie", ["CommunityRating": 7])
+        let now = Int64(Date.now.timeIntervalSince1970 * 1000)
+        let boundary = Date(timeIntervalSince1970: Double(now + 60000) / 1000)
+        func guide(_ user: String, allowed: Bool) -> ETVGuide {
+            .init(serverId: "server", viewerId: user, serverTimeMs: now, ready: true, channels: [
+                .init(number: "201", programs: [
+                    .init(startMs: now - 90000, endMs: now + 60000, itemId: allowed ? first.id : nil),
+                    .init(startMs: now + 60000, endMs: now + 120000, itemId: second.id),
+                    .init(startMs: now + 120000, endMs: now + 180000, itemId: "removed")
+                ])
+            ])
+        }
+        let a = LibraryChannelStore(profile: .init(serverID: "server", userID: "a"), defaults: defaults)
+        let b = LibraryChannelStore(profile: .init(serverID: "server", userID: "b"), defaults: defaults)
+        let custom = LibraryChannel(name: "Мой", source: .titles([second.id]))
+        let imported = LibraryChannel(id: "guide.old", name: "Тестовый канал", source: .automatic("201"),
+                                      order: .guideOrder, sourceChannelID: "old", sourceNumber: "201")
+        b.save(custom)
+        b.addPresets([imported])
+        library.items = ["a": [first, second], "b": [second, first]]
+        library.guides = ["a": guide("a", allowed: true), "b": guide("b", allowed: false)]
+        await a.reload(using: library)
+        await b.reload(using: library)
+        let shared = try #require(a.visibleChannels.first { $0.sourceNumber == "201" })
+        #expect(!a.visibleChannels.contains { $0.sourceNumber == "202" })
+        #expect(b.visibleChannels.filter { $0.sourceNumber == "201" } == [imported])
+        let one = a.schedule(for: shared), two = b.schedule(for: imported)
+        let firstSlot = try #require(one.currentProgram(at: .now))
+        let blocked = try #require(two.currentProgram(at: .now))
+        #expect(firstSlot.item.id == first.id)
+        #expect(firstSlot.start == blocked.start && firstSlot.end == boundary && blocked.end == boundary)
+        #expect(blocked.isUnavailable && blocked.title == "Передача недоступна")
+        #expect(blocked.guideProgram(channel: imported, serverID: "server").libraryItemID == nil)
+        #expect(two.cycleItems.map(\.id) == [second.id])
+        #expect(one.currentProgram(at: boundary)?.item.id == second.id)
+        #expect(two.currentProgram(at: boundary)?.item.id == second.id)
+        #expect(two.currentProgram(at: boundary.addingTimeInterval(60))?.isUnavailable == true)
+        #expect(two.currentProgram(at: boundary.addingTimeInterval(120)) == nil)
+        #expect(!b.schedule(for: custom).isShared && !b.schedule(for: .favorites).isShared)
+        #expect(b.schedule(for: custom).currentProgram(at: .now)?.item.id == second.id)
+        let playback = LibraryChannelPlaybackContext(channel: imported, schedule: two, logoURL: nil, store: b)
+        library.guides["b"] = guide("b", allowed: true)
+        await b.reload(using: library)
+        #expect(playback.currentSchedule.currentProgram(at: .now)?.item.id == first.id)
+        library.guides["b"] = .init(serverId: "server", viewerId: "b", serverTimeMs: now, ready: false, channels: [])
+        await b.reload(using: library)
+        #expect(b.waitingForETV && b.isAvailable(imported))
+        #expect(b.schedule(for: imported).currentProgram(at: .now)?.item.id == first.id)
+        library.guides.removeAll()
+        await a.reload(using: library)
+        #expect(!a.hasSharedETV && !a.schedule(for: shared).isShared)
+        #expect(a.visibleChannels.contains { $0.sourceNumber == "202" })
+    }
+
+    @Test func etvRejectsOtherProfilesAndGapsAndUsesTheServerClock() throws {
+        let profile = ProfileKey(serverID: "server", userID: "user")
+        let start: Int64 = 1_800_000_000_000
+        func response(_ next: Int64) -> ETVGuide {
+            .init(serverId: "server", viewerId: "user", serverTimeMs: start, ready: true, channels: [
+                .init(number: "201", programs: [.init(startMs: start, endMs: start + 60000, itemId: nil),
+                                                .init(startMs: next, endMs: start + 120000, itemId: nil)])])
+        }
+        let valid = response(start + 60000)
+        try valid.validate(for: profile)
+        #expect(throws: APIError.self) { try valid.validate(for: .init(serverID: "server", userID: "other")) }
+        #expect(throws: APIError.self) { try valid.validate(for: .init(serverID: "other", userID: "user")) }
+        #expect(throws: APIError.self) { try response(start + 60001).validate(for: profile) }
+        #expect(throws: APIError.self) { try response(start + 59999).validate(for: profile) }
+        let schedule = try #require(LibraryChannelCatalog.sharedSchedules(valid, clockOffset: 300, items: [:])["201"])
+        let date = Date(timeIntervalSince1970: Double(start) / 1000 + 300)
+        #expect(schedule.currentProgram(at: date)?.start == date)
+        #expect(schedule.currentProgram(at: date.addingTimeInterval(60))?.start == date.addingTimeInterval(60))
+    }
+
+    @Test func etvRequestsAreScopedToTheActiveProfileAndBypassTheResponseCache() async throws {
+        let http = GuideHTTP()
+        let client = JellyfinClient(httpClient: http)
+        client.baseURL = URL(string: "https://etv.example.invalid")
+        client.accessToken = "fixture"
+        let service = JellyfinLibraryService(client: client)
+        let profile = ProfileKey(serverID: "server", userID: "viewer")
+        let guide = try await service.etvGuide(for: profile)
+        #expect(guide?.channels.first?.programs.first?.itemId == nil)
+        #expect(guide?.channels.first?.programs.last?.itemId == "film")
+        #expect(http.paths == ["/Mediaflow/v1/capabilities", "/Mediaflow/v1/etv"])
+        let titles = try await service.etvTitles(ids: try #require(guide).titleIDs, for: profile)
+        #expect(Set(titles.keys) == ["film"])
+        #expect(titles["film"]?.serverID == profile.serverID)
+        await #expect(throws: APIError.self) {
+            _ = try await service.etvGuide(for: .init(serverID: "server", userID: "wrong"))
+        }
+        client.accessToken = "legacy"
+        http.hasETV = false
+        let legacy = try await service.etvGuide(for: profile)
+        #expect(legacy == nil && http.paths.last == "/Mediaflow/v1/capabilities")
+    }
+
+    private final class GuideHTTP: HTTPClientProtocol, @unchecked Sendable {
+        var paths: [String] = []
+        var hasETV = true
+        func request<T: Decodable & Sendable>(baseURL: URL, endpoint: APIEndpoint, headers: [String: String],
+                                              responseType: T.Type) async throws -> T {
+            paths.append(endpoint.path)
+            let json: String
+            if endpoint.path == "/Mediaflow/v1/capabilities" {
+                json = hasETV ? #"{"apiVersion":1,"features":["etv"]}"# : #"{"apiVersion":1,"features":[]}"#
+            } else if endpoint.path == "/Users/viewer/Items" {
+                #expect(endpoint.requiresAuth && endpoint.bypassesResponseCache)
+                let query = endpoint.queryItems ?? []
+                #expect(query.contains(URLQueryItem(name: "Ids", value: "film")))
+                #expect(query.contains(URLQueryItem(name: "EnableUserData", value: "false")))
+                json = """
+                {"TotalRecordCount":2,"Items":[
+                    {"Id":"film","Name":"Title","Type":"Movie","RunTimeTicks":35000000},
+                    {"Id":"other","Name":"Unrequested","Type":"Movie","RunTimeTicks":35000000}]}
+                """
+            } else {
+                #expect(endpoint.path == "/Mediaflow/v1/etv")
+                #expect(endpoint.bypassesResponseCache && !endpoint.followsRedirects)
+                #expect(endpoint.requiresAuth && endpoint.queryItems == nil)
+                json = """
+                {"serverId":"server","viewerId":"viewer","serverTimeMs":100000,"ready":true,
+                 "channels":[{"number":"201","programs":[{"startMs":90000,"endMs":150000,"itemId":null},
+                                                        {"startMs":150000,"endMs":210000,"itemId":"film"}]}]}
+                """
+            }
+            return try JSONDecoder().decode(T.self, from: Data(json.utf8))
+        }
+        func request(baseURL: URL, endpoint: APIEndpoint, headers: [String: String]) async throws {
+            throw APIError.invalidResponse
+        }
+        func requestData(baseURL: URL, endpoint: APIEndpoint, headers: [String: String]) async throws -> (Data, HTTPURLResponse) {
+            throw APIError.invalidResponse
+        }
+    }
+
     final class Library: JellyfinLibraryServiceProtocol, @unchecked Sendable {
+        var guides: [String: ETVGuide] = [:]
+        var beforeGuide: (() async -> Void)?
+        var guideError: APIError?
+        var beforeTitles: (([String]) async -> Void)?
+        var pageSize = 1
+        func etvGuide(for profile: ProfileKey) async throws -> ETVGuide? {
+            let result = guides[profile.userID]
+            await beforeGuide?()
+            if let guideError { throw guideError }
+            return result
+        }
         var items: [String: [JellyfinItem]] = [:]
         var favoriteIDs: [String: Set<String>] = [:]
         var collections: [JellyfinItem] = []
@@ -505,17 +658,222 @@ struct LibraryChannelTests {
         func getItems(userID: String, query: ItemQuery) async throws -> JellyfinItemsResponse {
             requests.append(query)
             var result = items[userID] ?? []
+            if let ids = query.ids {
+                await beforeTitles?(ids)
+                result = result.filter { ids.contains(ETVGuide.key($0.id)) }
+            }
             if query.includeItemTypes == [.boxSet] { result = collections }
             if let parent = query.parentID, let contents = members[parent] { result = contents }
             if query.isFavorite == true { result = result.filter { favoriteIDs[userID]?.contains($0.id) == true } }
             // Exercise a server returning short pages.
-            let page = Array(result.dropFirst(query.startIndex ?? 0).prefix(1))
+            let page = Array(result.dropFirst(query.startIndex ?? 0).prefix(pageSize))
             return .init(items: page, totalRecordCount: result.count)
         }
         func getGenres(userID: String) async throws -> [NamedItem] { [] }
         func getResumeItems(userID: String, mediaType: String, limit: Int) async throws -> JellyfinItemsResponse { .init(items: [], totalRecordCount: 0) }
         func getNextUp(userID: String, seriesID: String?, limit: Int, rewatching: Bool) async throws -> JellyfinItemsResponse { .init(items: [], totalRecordCount: 0) }
         func getLatestMedia(userID: String, parentID: String?, includeItemTypes: [ItemType]?, limit: Int) async throws -> [JellyfinItem] { [] }
+    }
+
+    @Test func etvCacheOpensBeforeNetworkAndRefreshesWhileFullLibraryIsSuspended() async throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let cache = FilterCache(directory: directory, writesAsynchronously: true)
+        let profile = ProfileKey(serverID: "server", userID: "viewer")
+        let identity = CacheIdentity(serverID: profile.serverID, userID: profile.userID)
+        let library = Library()
+        let current = try item("first", "Movie", ["MediaSources": [["Id": "source", "Path": "private-data"]],
+                                                   "UserData": ["IsFavorite": true], "Genres": ["Comedy"]])
+        let next = try item("next")
+        let replacement = try item("new")
+        let now = Int64(Date.now.timeIntervalSince1970 * 1000)
+        func guide(_ first: String?) -> ETVGuide {
+            .init(serverId: profile.serverID, viewerId: profile.userID, serverTimeMs: now, ready: true, channels: [
+                .init(number: "201", programs: [
+                    .init(startMs: now - 120000, endMs: now + 60000, itemId: first),
+                    .init(startMs: now + 60000, endMs: now + 120000, itemId: nil),
+                    .init(startMs: now + 120000, endMs: now + 180000, itemId: next.id)
+                ])
+            ])
+        }
+        library.items["viewer"] = [current, next, try item("unrelated")]
+        library.guides["viewer"] = guide(current.id)
+        let first = LibraryChannelStore(profile: profile, defaults: defaults, scheduleCache: cache)
+        await first.reload(using: library)
+        let channel = try #require(first.playableChannels.first { $0.sourceNumber == "201" })
+        let expected = first.schedule(for: channel).programs(at: .now, count: 10)
+        #expect(expected.count == 3)
+        #expect(cache.librarySchedule(identity: identity)?.lineups[channel.id] == nil)
+        let snapshot = try #require(cache.etvSchedule(identity: identity))
+        #expect(Set(snapshot.items.keys) == ["first", "next"])
+        #expect(!String(decoding: try JSONEncoder().encode(snapshot), as: UTF8.self).contains("private-data"))
+        cache.flush()
+        // Opening just the ETV file must be sufficient, even if the personal cache is absent.
+        cache.removeLibrarySchedule(identity: identity)
+        let disk = FilterCache(directory: directory)
+        let reopened = LibraryChannelStore(profile: profile, defaults: defaults, scheduleCache: disk)
+        await reopened.restoreSavedSchedule()
+        #expect(reopened.hasSchedule && reopened.hasSharedETV && !reopened.hasLoadedCatalog)
+        let restored = reopened.schedule(for: channel).programs(at: .now, count: 10)
+        #expect(restored.map(\.start) == expected.map(\.start))
+        #expect(restored.map(\.end) == expected.map(\.end))
+        #expect(restored.first?.item.id == current.id && restored.first?.item.serverID == profile.serverID)
+        #expect(restored.first?.item.userData == nil && restored.first?.item.mediaSources == nil)
+        #expect(restored.dropFirst().first?.isUnavailable == true)
+        for other in [ProfileKey(serverID: "another", userID: profile.userID),
+                      ProfileKey(serverID: profile.serverID, userID: "another")] {
+            let unrelated = LibraryChannelStore(profile: other, defaults: defaults, scheduleCache: disk)
+            await unrelated.restoreSavedSchedule()
+            #expect(!unrelated.hasSharedETV && !unrelated.hasSchedule)
+        }
+        let (enteredGuide, guideStarted) = AsyncStream<Void>.makeStream()
+        let (resumeGuide, guideReady) = AsyncStream<Void>.makeStream()
+        let (enteredLibrary, libraryStarted) = AsyncStream<Void>.makeStream()
+        let (resumeLibrary, libraryReady) = AsyncStream<Void>.makeStream()
+        library.beforeGuide = {
+            guideStarted.finish()
+            for await _ in resumeGuide { break }
+        }
+        library.beforeLibraries = {
+            libraryStarted.finish()
+            for await _ in resumeLibrary { break }
+        }
+        library.requests = []
+        library.guides["viewer"] = guide(replacement.id)
+        library.items["viewer"] = [replacement, next]
+        let refresh = Task { await reopened.reload(using: library) }
+        var network = enteredGuide.makeAsyncIterator()
+        _ = await network.next()
+        #expect(reopened.isLoading && !reopened.isLoadingSchedule)
+        #expect(reopened.schedule(for: channel).currentProgram(at: .now)?.item.id == current.id)
+        guideReady.finish()
+        var catalog = enteredLibrary.makeAsyncIterator()
+        _ = await catalog.next()
+        #expect(!reopened.hasLoadedCatalog)
+        #expect(reopened.isLoadingSchedule(for: .favorites))
+        #expect(!reopened.isLoadingSchedule(for: channel))
+        #expect(reopened.schedule(for: channel).currentProgram(at: .now)?.item.id == replacement.id)
+        #expect(library.requests.compactMap(\.ids) == [[replacement.id]])
+        #expect(disk.etvSchedule(identity: identity)?.items[current.id] == nil)
+        libraryReady.finish()
+        await refresh.value
+        #expect(reopened.hasLoadedCatalog)
+        #expect(!reopened.isLoadingSchedule(for: .favorites))
+        #expect(reopened.schedule(for: channel).currentProgram(at: .now)?.item.id == replacement.id)
+    }
+
+    @Test func etvColdStartShowsAllCurrentProgramsBeforeLaterBatchesAndBeforeLibraries() async throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let profile = ProfileKey(serverID: "server", userID: "viewer")
+        let cache = FilterCache(directory: directory)
+        let library = Library()
+        let now = Int64(Date.now.timeIntervalSince1970 * 1000)
+        let numbers = LibraryChannelCatalog.baseChannels.compactMap(\.sourceNumber)
+        let channels = numbers.map { number in
+            let programs: [ETVGuide.Program] = (0..<85).map { index in
+                let start = now - 900000 + Int64(index) * 7200000
+                return .init(startMs: start, endMs: start + 7200000, itemId: "v\(number)x\(index % 24)")
+            }
+            return ETVGuide.Channel(number: number, programs: programs)
+        }
+        let guide = ETVGuide(serverId: "server", viewerId: "viewer", serverTimeMs: now, ready: true, channels: channels)
+        library.guides["viewer"] = guide
+        library.pageSize = 50
+        library.items["viewer"] = try guide.titleIDs.map { try item($0) }
+        let store = LibraryChannelStore(profile: profile, defaults: defaults, scheduleCache: cache)
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (resume, ready) = AsyncStream<Void>.makeStream()
+        let nextBatch = guide.titleIDs[50]
+        library.beforeTitles = { ids in
+            if ids.first == nextBatch {
+                started.finish()
+                for await _ in resume { break }
+            }
+        }
+        let refresh = Task { await store.reload(using: library) }
+        var waiter = entered.makeAsyncIterator()
+        _ = await waiter.next()
+        #expect(!store.hasLoadedCatalog && store.hasSchedule && !store.isLoadingSchedule)
+        #expect(store.playableChannels.count == numbers.count)
+        let interrupted = LibraryChannelStore(profile: profile, defaults: defaults, scheduleCache: cache)
+        await interrupted.restoreSavedSchedule()
+        #expect(interrupted.playableChannels.count == numbers.count)
+        for channel in store.playableChannels {
+            let schedule = store.schedule(for: channel)
+            #expect(schedule.isShared)
+            let pair = schedule.programs(at: .now, count: 2)
+            #expect(pair.count == 2 && pair.allSatisfy { !$0.isUnavailable })
+            let saved = interrupted.schedule(for: channel)
+            #expect(saved.itemCount == schedule.itemCount)
+            #expect(saved.programs(at: .now, count: 2).map(\.item.id) == pair.map(\.item.id))
+        }
+        ready.finish()
+        await refresh.value
+        #expect(store.channels.last == .favorites)
+        let batches = library.requests.filter { $0.ids != nil }
+        #expect(batches.allSatisfy { ($0.ids?.count ?? 0) <= 50 && $0.bypassesResponseCache })
+        #expect(batches.flatMap { $0.ids ?? [] } == guide.titleIDs)
+        let reopened = LibraryChannelStore(profile: profile, defaults: defaults, scheduleCache: cache)
+        let clock = ContinuousClock()
+        let duration = await clock.measure { await reopened.restoreSavedSchedule() }
+        #expect(reopened.playableChannels.filter { reopened.isShared($0) }.count == numbers.count)
+        #expect(reopened.schedule(for: LibraryChannelCatalog.baseChannels[0]).itemCount == 85)
+        print("ETV cached guide, \(numbers.count) channels, \(numbers.count * 85) programs, \(duration)")
+    }
+
+    @Test func etvCacheHonorsExpiryRedactionsTemporaryFailuresAndAccessDenial() async throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let cache = FilterCache(directory: directory)
+        let profile = ProfileKey(serverID: "server", userID: "me")
+        let identity = CacheIdentity(serverID: "server", userID: "me")
+        let library = Library()
+        let now = Int64(Date.now.timeIntervalSince1970 * 1000)
+        func guide(_ id: String?) -> ETVGuide {
+            .init(serverId: "server", viewerId: "me", serverTimeMs: now, ready: true, channels: [
+                .init(number: "201", programs: [.init(startMs: now - 1000, endMs: now + 60000, itemId: id)])
+            ])
+        }
+        library.guides["me"] = guide("movie")
+        library.items["me"] = [try item("movie")]
+        library.librariesError = .timeout
+        let store = LibraryChannelStore(profile: profile, defaults: defaults, scheduleCache: cache)
+        await store.reload(using: library)
+        let channel = try #require(store.playableChannels.first)
+        #expect(!store.hasLoadedCatalog && store.isShared(channel))
+        let initial = try #require(cache.etvSchedule(identity: identity))
+        let expired = LibraryChannelStore(profile: profile, defaults: defaults, scheduleCache: cache)
+        await expired.restoreSavedSchedule(now: initial.fetchedAt.addingTimeInterval(GuideAxis.defaultSpan))
+        #expect(!expired.hasSchedule && !expired.hasSharedETV)
+        library.guideError = .timeout
+        await store.reload(using: library)
+        #expect(store.schedule(for: channel).currentProgram(at: .now)?.item.id == "movie")
+        #expect(cache.etvSchedule(identity: identity)?.fetchedAt == initial.fetchedAt)
+        library.guideError = nil
+        library.guides["me"] = guide(nil)
+        await store.reload(using: library)
+        #expect(store.schedule(for: channel).currentProgram(at: .now)?.isUnavailable == true)
+        #expect(cache.etvSchedule(identity: identity)?.items.isEmpty == true)
+        library.guideError = .httpError(statusCode: 403, data: nil)
+        await store.reload(using: library)
+        #expect(!store.hasSharedETV && !store.hasSchedule)
+        #expect(cache.etvSchedule(identity: identity) == nil)
     }
 
     @Test func savedProgrammeOpensBeforeJellyfinAndIsReplacedByTheRefreshedLineup() async throws {

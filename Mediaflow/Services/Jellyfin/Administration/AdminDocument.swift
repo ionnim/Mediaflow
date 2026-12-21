@@ -88,13 +88,15 @@ nonisolated struct AdminRequest {
 }
 
 nonisolated enum AdminResource: Hashable {
-    case configuration, encoding, liveTV, libraries, keys, backups, logs, tasks, mapping(String)
+    case configuration, encoding, liveTV, dateAdded, nfo, libraries, keys, backups, logs, tasks, mapping(String)
 
     var request: AdminRequest {
         switch self {
         case .configuration: .init(path: "System/Configuration")
         case .encoding: .init(path: "System/Configuration/encoding")
         case .liveTV: .init(path: "System/Configuration/livetv")
+        case .dateAdded: .init(path: "System/Configuration/metadata")
+        case .nfo: .init(path: "System/Configuration/xbmcmetadata")
         case .libraries: .init(path: "Library/VirtualFolders")
         case .keys: .init(path: "Auth/Keys")
         case .backups: .init(path: "Backup")
@@ -106,7 +108,7 @@ nonisolated enum AdminResource: Hashable {
 
     func validated(_ response: AdminJSON) throws -> AdminJSON {
         switch self {
-        case .configuration, .encoding, .liveTV, .mapping:
+        case .configuration, .encoding, .liveTV, .dateAdded, .nfo, .mapping:
             guard !response.fields.isEmpty else { throw AdminFailure.invalid }
         case .keys:
             guard case .array = response["Items"] else { throw AdminFailure.invalid }

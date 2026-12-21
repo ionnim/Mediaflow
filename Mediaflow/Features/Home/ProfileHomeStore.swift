@@ -17,7 +17,8 @@ enum ProfileHomeStore {
             heroMode: HomeHeroMode.rawStored(scope: scope),
             heroExcludedLibraries: HomeHeroLibraries.rawStored(scope: scope),
             droppedSeriesJSON: DroppedSeriesStore.rawData(scope: scope),
-            mobileLayoutJSON: MobileHomeLayout.rawData(scope: scope)
+            mobileLayoutJSON: MobileHomeLayout.rawData(scope: scope),
+            autoRemoveWatchedMovies: HomeRowConfig.autoRemoveWatchedMovies(scope: scope)
         )
     }
 
@@ -40,12 +41,16 @@ enum ProfileHomeStore {
         if let excluded = payload.heroExcludedLibraries { HomeHeroLibraries.setExcluded(Set(excluded), scope: scope) }
         if let dropped = payload.droppedSeriesJSON { DroppedSeriesStore.setRawData(dropped, scope: scope) }
         if let mobileLayout = payload.mobileLayoutJSON { MobileHomeLayout.setRawData(mobileLayout, scope: scope) }
+        if let enabled = payload.autoRemoveWatchedMovies {
+            HomeRowConfig.setAutoRemoveWatchedMovies(enabled, scope: scope)
+        }
     }
 
-    /// Dropped shows stay behind: they are what one viewer gave up on, not a layout.
+    /// Dropped shows and watchlist behavior belong to one viewer. New profiles start with defaults.
     static func copy(fromScope source: String, toScope target: String) {
         var payload = collect(scope: source, stamp: .distantPast)
         payload.droppedSeriesJSON = nil
+        payload.autoRemoveWatchedMovies = nil
         apply(payload, scope: target)
     }
 }

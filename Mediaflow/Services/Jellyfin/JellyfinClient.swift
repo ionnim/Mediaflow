@@ -54,7 +54,7 @@ final class JellyfinClient {
         self.appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
     }
 
-    func request<T: Decodable>(
+    func request<T: Decodable & Sendable>(
         endpoint: APIEndpoint,
         responseType: T.Type,
         sessionIsCurrent: (() -> Bool)? = nil
@@ -72,7 +72,7 @@ final class JellyfinClient {
     }
 
     /// Variant with a caller-supplied decoder, needed for Live TV whose date format the shared `.iso8601` decoder can't parse.
-    func request<T: Decodable>(
+    func request<T: Decodable & Sendable>(
         endpoint: APIEndpoint,
         responseType: T.Type,
         decoder: JSONDecoder
@@ -130,7 +130,7 @@ final class JellyfinClient {
     private func buildMediaBrowserHeader(includeToken: Bool) -> String {
         var authParts = [
             "Client=\"\(AppBrand.name)\"",
-            "Device=\"Apple TV\"",
+            "Device=\"\(ClientDevice.name)\"",
             "DeviceId=\"\(deviceID)\"",
             "Version=\"\(appVersion)\"",
         ]

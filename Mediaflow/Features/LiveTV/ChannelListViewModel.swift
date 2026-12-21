@@ -13,6 +13,7 @@ final class ChannelListViewModel {
     var programsByChannel: [String: [JellyfinProgram]] { lineup.programsByChannel }
     var isLoading: Bool { lineup.isLoadingChannels }
     var loadError: String? { lineup.loadError }
+    var stoppedPartway: Bool { lineup.stoppedPartway }
     var channelsComplete: Bool { lineup.channelsComplete }
     var hasExternalChannels: Bool { lineup.hasExternalChannels }
     /// Latched, see GuideViewModel.hasRadioChannels.

@@ -188,6 +188,22 @@ struct GuideGenreFilterTests {
         #expect(service.lastGenres == nil)
     }
 
+    @Test func retryRefreshesCachedGuideGenresAfterFailedSelection() async {
+        let service = GenreStub()
+        let model = GuideViewModel(service: service, userID: "u",
+                                   timers: LiveTimerStore(service: service, userID: "u"), metrics: .tv)
+        await model.genres.loadNames(for: .guide)
+        service.failIndex = true
+        await model.genres.apply(GuideGenreFilter(genres: ["NFL"], scope: .guide))
+        #expect(model.genres.error != nil)
+        #expect(service.lastGenres != nil)
+        service.failIndex = false
+        await model.genres.loadNames(for: .guide)
+        #expect(model.genres.error == nil)
+        #expect(service.lastGenres == nil)
+        #expect(model.genres.names[.guide] == ["Comedy", "NFL", "Sports"])
+    }
+
     @Test func theMobileGenreMenuOnlyOffersGenresWithMatchingChannels() async {
         let service = GenreStub()
         let model = ChannelListViewModel(service: service, userID: "u",

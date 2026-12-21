@@ -77,7 +77,7 @@ final class JellyfinStatisticsService: JellyfinStatisticsProviding {
         guard let token, !token.isEmpty, client.accessToken == token, isCurrent() else { throw CancellationError() }
     }
 
-    private func request<T: Decodable>(_ endpoint: any APIEndpoint, as type: T.Type) async throws -> T {
+    private func request<T: Decodable & Sendable>(_ endpoint: any APIEndpoint, as type: T.Type) async throws -> T {
         try checkContext()
         do {
             let value = try await client.request(endpoint: FreshStatisticsEndpoint(base: endpoint), responseType: type,
@@ -492,7 +492,7 @@ final class JellyfinStatisticsService: JellyfinStatisticsProviding {
         return page
     }
 
-    private func dashboard<T: Decodable>(_ endpoint: StatisticsEndpoint, window: StatisticsDashboardWindow)
+    private func dashboard<T: Decodable & Sendable>(_ endpoint: StatisticsEndpoint, window: StatisticsDashboardWindow)
         async throws -> StatisticsDashboardPage<T> {
         do {
             let page = try await request(endpoint, as: StatisticsDashboardPage<T>.self)
@@ -781,13 +781,13 @@ private enum StatisticsEndpoint: APIEndpoint {
     }
 }
 
-private struct StatisticsLegacyTrafficSummary: Decodable {
+private nonisolated struct StatisticsLegacyTrafficSummary: Decodable {
     let fromUtcMs: Int64
     let untilUtcMs: Int64
     let stream: StatisticsTrafficSample
 }
 
-private struct StatisticsLegacyDeliveryReport: Decodable {
+private nonisolated struct StatisticsLegacyDeliveryReport: Decodable {
     let fromUtcMs: Int64
     let untilUtcMs: Int64
     let enabled: Bool
@@ -797,7 +797,7 @@ private struct StatisticsLegacyDeliveryReport: Decodable {
     let nextUser: String?
 }
 
-private struct StatisticsArchiveResponse: Decodable {
+private nonisolated struct StatisticsArchiveResponse: Decodable {
     let rows: [StatisticsArchivedSession]
 }
 
@@ -806,7 +806,7 @@ private struct StatisticsQueryBody: Encodable, Sendable {
     let ReplaceUserId: Bool
 }
 
-private struct StatisticsActivityDTO: Decodable {
+private nonisolated struct StatisticsActivityDTO: Decodable {
     let items: [StatisticsDownloadEvent]
     let totalRecordCount: Int
     enum CodingKeys: String, CodingKey { case items = "Items", totalRecordCount = "TotalRecordCount" }
@@ -814,7 +814,7 @@ private struct StatisticsActivityDTO: Decodable {
 
 /// Playback Reporting's actual wire spelling is `colums`. Some builds return numeric cells as
 /// strings. Decode both explicitly; do not silently coerce malformed records to zero.
-struct StatisticsQueryTable: Decodable {
+nonisolated struct StatisticsQueryTable: Decodable {
     let columns: [String]
     let rows: [[StatisticsQueryCell]]
     enum CodingKeys: String, CodingKey { case columns = "colums", rows = "results" }
@@ -827,7 +827,7 @@ struct StatisticsQueryTable: Decodable {
     }
 }
 
-enum StatisticsQueryCell: Decodable {
+nonisolated enum StatisticsQueryCell: Decodable {
     case value(String), null
     init(from decoder: Decoder) throws {
         let cell = try decoder.singleValueContainer()
@@ -838,7 +838,7 @@ enum StatisticsQueryCell: Decodable {
     var string: String? { if case .value(let value) = self { value } else { nil } }
 }
 
-private struct StatisticsSessionDTO: Decodable {
+private struct StatisticsSessionDTO: nonisolated Decodable {
     let id: String?
     let userID: String?
     let userName: String?

@@ -28,6 +28,17 @@ struct ItemMetadataRow: View {
 
     @Environment(\.dependencies) private var dependencies
     @Environment(\.titleDetailLocalScore) private var localScore
+    #if os(tvOS)
+    @Environment(\.tvGenreCertification) private var genreCertification
+    #endif
+
+    private var certification: String? {
+        #if os(tvOS)
+        // The title page already puts this badge next to the genres.
+        if genreCertification == item.officialRating { return nil }
+        #endif
+        return item.officialRating?.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 
     /// A segment and whether it carries its own border, which is all the row needs to know to place
     /// the dots.
@@ -70,7 +81,7 @@ struct ItemMetadataRow: View {
             out.append(Segment(view: AnyView(Text(runtime.ticksToDurationDisplay))))
         }
 
-        if let rating = item.officialRating?.trimmingCharacters(in: .whitespacesAndNewlines), !rating.isEmpty {
+        if let rating = certification, !rating.isEmpty {
             out.append(Segment(
                 view: AnyView(
                     Text(rating)

@@ -71,10 +71,10 @@ final class GuideGenreController {
     }
 
     /// Fetch the genres on offer for `scope`. The "now" list is always refetched, it goes stale
-    /// within the hour; the window list is kept until `invalidate()`.
+    /// within the hour. Reuse the window list unless an error left a retry button on screen.
     func loadNames(for scope: GuideGenreFilter.Scope) async {
         guard hasExternalChannels else { return }
-        if scope == .guide, indices[scope] != nil { return }
+        if scope == .guide, indices[scope] != nil, error == nil { return }
         namesRequest += 1
         let request = namesRequest
         let revision = namesRevision

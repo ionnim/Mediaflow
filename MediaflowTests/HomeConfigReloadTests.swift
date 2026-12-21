@@ -18,6 +18,7 @@ struct HomeConfigReloadTests {
         /// Decoded on the MainActor by the test and handed over, because the model's Decodable
         /// conformance is actor-isolated and these protocol methods are not. nil makes getItems throw.
         var itemsResponse: JellyfinItemsResponse?
+        var historyResponses: [ItemType: JellyfinItemsResponse]?
         var movieRecommendations: [[JellyfinItem]] = []
 
         struct Unused: Error {}
@@ -30,6 +31,10 @@ struct HomeConfigReloadTests {
         }
 
         func getItems(userID: String, query: ItemQuery) async throws -> JellyfinItemsResponse {
+            if let historyResponses, let type = query.includeItemTypes?.first {
+                guard let response = historyResponses[type] else { throw Unused() }
+                return response
+            }
             guard let itemsResponse else { throw Unused() }
             return itemsResponse
         }
@@ -69,9 +74,12 @@ struct HomeConfigReloadTests {
         let serverID = "mobile-home-\(UUID().uuidString)"
         let vm = HomeViewModel(libraryService: MockLibraryService(), imageService: JellyfinImageService(baseURLProvider: { nil }),
                                userID: "u1", serverID: serverID, surface: .mobileHome)
-        HomeRowConfig.setMergeContinueWatchingNextUp(true, scope: vm.homeScope)
-        #expect(vm.mergesNextUp)
-        #expect(vm.plannedRows(from: vm.rowConfigs).map(\.type) == [.continueWatching, .recentlyAdded, .topRatedShows])
+        defer {
+            UserDefaults.standard.removeObject(forKey: "homeMergeCWNextUp.\(vm.homeScope)")
+            UserDefaults.standard.removeObject(forKey: "mobileHomeLayout.\(vm.homeScope)")
+        }
+        #expect(!vm.mergesNextUp)
+        #expect(vm.plannedRows(from: vm.rowConfigs).map(\.type) == [.continueWatching, .nextUp, .recentlyAdded, .favorites, .topRatedShows])
 
         var layout = MobileHomeLayout()
         let options = layout.options(libraries: []).map { option in
@@ -83,11 +91,17 @@ struct HomeConfigReloadTests {
         }
         layout.update(options)
         layout.save(scope: vm.homeScope)
+        HomeRowConfig.setMergeContinueWatchingNextUp(true, scope: vm.homeScope)
+        vm.reloadConfig()
+        #expect(vm.mergesNextUp)
+        #expect(vm.plannedRows(from: [], mobileLibraries: []).map(\.type) == [.continueWatching, .recentlyAdded, .favorites, .topRatedShows, .genres])
+        #expect(!vm.mobileHomeOptions.contains { $0.section == .row(.nextUp) })
+        HomeRowConfig.setMergeContinueWatchingNextUp(false, scope: vm.homeScope)
         vm.reloadConfig()
 
         #expect(!vm.mergesNextUp)
         let planned = vm.plannedRows(from: vm.rowConfigs)
-        #expect(planned.map(\.type) == [.continueWatching, .recentlyAdded, .topRatedShows, .nextUp, .favorites, .genres])
+        #expect(planned.map(\.type) == [.continueWatching, .nextUp, .recentlyAdded, .favorites, .topRatedShows, .genres])
         #expect(planned.first(where: { $0.type == .genres })?.isTag == true)
     }
 
@@ -114,6 +128,25 @@ struct HomeConfigReloadTests {
 
         #expect(vm.recommendedMovies == [])
         #expect(vm.loadFailedEntirely)
+    }
+
+    @Test(arguments: [ItemType.episode, .series])
+    func partialHistoryDoesNotEraseSeriesOnLiveRefresh(failure: ItemType) async throws {
+        let service = MockLibraryService()
+        let vm = makeSharedHome(service: service, personalShelvesEnabled: true)
+        defer { UserDefaults.standard.removeObject(forKey: "mobileHomeLayout.\(vm.homeScope)") }
+        service.historyResponses = [
+            .movie: try decodeResponse(#"{"Items":[{"Id":"m","Name":"Film","Type":"Movie","UserData":{"Played":true,"LastPlayedDate":"2026-10-01T00:00:00Z"}}],"TotalRecordCount":1}"#),
+            .episode: try decodeResponse(#"{"Items":[{"Id":"e","Name":"Episode","Type":"Episode","SeriesId":"s","UserData":{"Played":true,"LastPlayedDate":"2026-10-02T00:00:00Z"}}],"TotalRecordCount":1}"#),
+            .series: try decodeResponse(#"{"Items":[{"Id":"s","Name":"Show","Type":"Series","UserData":{"Played":true}}],"TotalRecordCount":1}"#)
+        ]
+        let complete = await vm.loadRecentlyWatched(live: true)
+        #expect(complete?.map(\.id) == ["s", "m"])
+        service.historyResponses?[failure] = nil
+        let liveRefresh = await vm.loadRecentlyWatched(live: true)
+        #expect(liveRefresh == nil)
+        let initialLoad = await vm.loadRecentlyWatched()
+        #expect(initialLoad?.map(\.id) == ["m"])
     }
 
     @Test func carouselKeepsOnlyMoviesFromTheOldDiskCacheAndTheServer() async throws {
@@ -143,6 +176,166 @@ struct HomeConfigReloadTests {
     }
 
     #if os(tvOS)
+    @Test func jellyfinPreviewRequiresAnHLSPlaylistWithoutASelectedSubtitle() throws {
+        func allowed(_ path: String) throws -> Bool {
+            HomeHeroTrailerStream.allowsPreviewPlaylist(try #require(URL(string: path)))
+        }
+        #expect(try allowed("/Videos/1/master.m3u8?AudioStreamIndex=1&SubtitleMethod=Encode"))
+        #expect(try allowed("/master.m3u8?SubtitleStreamIndex=-1&SubtitleMethod=Encode"))
+        #expect(try allowed("/master.m3u8"))
+        #expect(try !allowed("/master.m3u8?subtitlestreamindex=0&subtitlemethod=encode"))
+        #expect(try !allowed("/master.m3u8?SubtitleStreamIndex=2"))
+        #expect(try !allowed("/master.m3u8?SubtitleStreamIndex=-1&SubtitleStreamIndex=1"))
+        #expect(try !allowed("/master.m3u8?SubtitleStreamIndex=invalid"))
+        #expect(try !allowed("/stream.mkv"))
+    }
+
+    @Test func televisionUsesServerSearchWithoutWritingProfileChoices() {
+        let suite = "tvSearch.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let store = AssistantModelStore(directory: directory, defaults: defaults, configuration: .ephemeral, files: [:])
+        #expect(store.allowsServerQuery(for: ProfileKey(serverID: "a", userID: "one")))
+        #expect(store.allowsServerQuery(for: ProfileKey(serverID: "b", userID: "two")))
+        #expect(defaults.object(forKey: "assistant.serverQuery.profiles") == nil)
+    }
+
+    @Test func highlightsKeepGridOrderAndLoopOnlyThroughTheFirstEight() {
+        let grid = (1...11).map(String.init)
+        var pages = TVPosterPages(items: TVBrowseHighlights.firstPage(grid), selected: nil, key: \.self)
+        #expect(pages.items == Array(grid[0..<8]))
+        pages.move(by: -1)
+        #expect(pages.current == "8")
+        pages.move(by: 1)
+        #expect(pages.current == "1")
+        #expect(TVBrowseHighlights.firstPage(["B", "A"]) == ["B", "A"])
+        #expect(TVBrowseHighlights.firstPage([String]()).isEmpty)
+    }
+
+    @Test func failedTrailerNeverMasksTheNextPlayableVariant() throws {
+        let response = try decodeResponse(#"""
+        {"Items":[{"Id":"x","Name":"Missing","Type":"Trailer","LocationType":"Virtual"},
+                  {"Id":"1","Name":"Invalid","Type":"Trailer"},{"Id":"1","Name":"Duplicate","Type":"Trailer"},
+                  {"Id":"2","Name":"Ready","Type":"Trailer"}],"TotalRecordCount":4}
+        """#)
+        let items = response.items
+        #expect(HomeHeroTrailerStream.candidates(items, excluding: []).map(\.id) == ["1", "2"])
+        #expect(HomeHeroTrailerStream.candidates(items, excluding: ["1"]).map(\.id) == ["2"])
+        #expect(HomeHeroTrailerStream.candidates(items, excluding: ["1", "2"]).isEmpty)
+    }
+
+    @Test func recommendationsPreserveTappedTitleIfTheShelfRotates() throws {
+        let response = try decodeResponse(#"""
+        {"Items":[{"Id":"1","Name":"One","Type":"Movie"},{"Id":"2","Name":"Two","Type":"Movie"},
+                  {"Id":"3","Name":"Three","Type":"Movie"}],"TotalRecordCount":3}
+        """#)
+        let items = response.items
+        var pages = TVRecommendationPages(items: items, selected: items[1])
+        #expect(pages.pageNumber == 2)
+        pages.refresh([items[0], items[2]])
+        #expect(pages.current?.id == "2")
+        #expect(pages.items.map(\.id) == ["1", "2", "3"])
+        pages.refresh([])
+        #expect(pages.current?.id == "2")
+        #expect(pages.slots.count == 1)
+    }
+
+    @Test func televisionRecommendationProgressSurvivesLoadingAndStaysWithItsViewer() throws {
+        let profile = ProfileKey(serverID: "a", userID: "alice")
+        let response = try decodeResponse(#"""
+        {"Items":[{"Id":"m","Name":"Title","Type":"Movie","RunTimeTicks":10000000000},
+                  {"Id":"n","Name":"Later","Type":"Movie","RunTimeTicks":10000000000}],"TotalRecordCount":2}
+        """#)
+        let original = response.items[0]
+        let otherCopy = original.stamped(serverID: "b")
+        var pages = TVRecommendationPages(items: [original, otherCopy])
+        func stop(_ ticks: Int64, server: String? = "b", user: String? = "bob",
+                  itemID: String = "m", loading: Bool = true) {
+            var info: [String: Any] = [PlaybackProgressKey.itemID: itemID, PlaybackProgressKey.positionTicks: ticks]
+            info[PlaybackProgressKey.serverID] = server
+            info[PlaybackProgressKey.userID] = user
+            let note = Notification(name: .playbackProgressDidChange, object: nil, userInfo: info)
+            pages.applyPlaybackPosition(note, profile: profile, loading: loading) { serverID in
+                switch serverID {
+                case "a": "alice"
+                case "b": "bob"
+                default: nil
+                }
+            }
+        }
+
+        stop(1_000_000_000)
+        stop(2_000_000_000)
+        stop(3_000_000_000, user: "formerViewer")
+        stop(4_000_000_000, server: "a")
+        stop(5_000_000_000, itemID: "n")
+        #expect(pages.current?.userData?.playbackPositionTicks == nil)
+        #expect(pages.movie(at: 1)?.userData?.playbackPositionTicks == 2_000_000_000)
+
+        pages.refresh([otherCopy, response.items[1].stamped(serverID: "b"), original], primaryServerID: "a")
+        #expect(pages.current?.userData?.playbackPositionTicks == nil)
+        #expect(pages.movie(at: 0)?.userData?.playbackPositionTicks == 2_000_000_000)
+        #expect(pages.movie(at: 1)?.userData?.playbackPositionTicks == 5_000_000_000)
+        stop(10_000_000_000, loading: false)
+        #expect(pages.movie(at: 0)?.userData?.played == true)
+        #expect(pages.movie(at: 0)?.userData?.playbackPositionTicks == 0)
+        stop(6_000_000_000, server: nil, user: nil, loading: false)
+        #expect(pages.current?.userData?.playbackPositionTicks == 6_000_000_000)
+    }
+
+    @Test func televisionRecommendationsRefreshTheSelectedServerCopyWithCredits() throws {
+        let fields = Set(TVRecommendedMoviesPage.fields.components(separatedBy: ","))
+        #expect(fields.isSuperset(of: ["Overview", "Genres", "People", "Tags", "LocalTrailerCount"]))
+        let sparse = try decodeResponse(#"{"Items":[{"Id":"m","Name":"Title","Type":"Movie"}],"TotalRecordCount":1}"#)
+        let item = try #require(sparse.items.first)
+        let primary = item.stamped(serverID: "a")
+        var pages = TVRecommendationPages(items: [primary, item.stamped(serverID: "b")])
+        pages.move(by: 1)
+        let updated = try decodeResponse(#"""
+        {"Items":[{"Id":"m","Name":"Title","Type":"Movie","Genres":["Drama"],"Overview":"Film synopsis",
+                   "People":[{"Id":"p","Type":"Actor","Name":"Someone"}]}],"TotalRecordCount":1}
+        """#)
+        let movie = try #require(updated.items.first)
+        pages.refresh([movie.stamped(serverID: "b"), primary])
+        #expect(pages.current?.serverID == "b")
+        #expect(pages.current?.overview == "Film synopsis")
+        #expect(pages.current?.people?.first?.name == "Someone")
+        #expect(pages.position == 0)
+    }
+
+    @Test func televisionRecommendationsPageInBothDirectionsWithOnlyTwoNeighbours() throws {
+        let response = try decodeResponse(#"""
+        {"Items":[{"Id":"1","Name":"One","Type":"Movie"},{"Id":"2","Name":"Two","Type":"Movie"},
+                  {"Id":"3","Name":"Three","Type":"Movie"}],"TotalRecordCount":3}
+        """#)
+        var pages = TVRecommendationPages(items: [])
+        #expect(pages.current == nil)
+        #expect(pages.pageNumber == 0)
+        pages.refresh(Array(response.items.prefix(1)))
+        pages.move(by: -1)
+        #expect(pages.slots.count == 1)
+        #expect(pages.position == 0)
+
+        pages.refresh(response.items)
+        #expect(pages.slots.compactMap { pages.movie(at: $0)?.id } == ["3", "1", "2"])
+        pages.move(by: -1)
+        #expect(pages.current?.id == "3")
+        #expect(pages.pageNumber == 3)
+        pages.move(by: 1)
+        #expect(pages.current?.id == "1")
+        #expect(pages.pageNumber == 1)
+        for _ in 0..<4 { pages.move(by: 1) }
+        #expect(pages.current?.id == "2")
+        pages.refresh([response.items[0], response.items[2]])
+        #expect(pages.slots.compactMap { pages.movie(at: $0)?.id } == ["3", "1", "3"])
+        pages.refresh([])
+        #expect(pages.current == nil)
+    }
+
     @Test func televisionHomePreservesCarouselOff() {
         let vm = makeSharedHome(service: MockLibraryService(), personalShelvesEnabled: true)
         HomeHeroMode.setStored(.off, scope: vm.homeScope)

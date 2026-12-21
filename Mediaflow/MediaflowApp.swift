@@ -1,4 +1,7 @@
 import SwiftUI
+#if !os(tvOS)
+import CoreSpotlight
+#endif
 import AetherEngine
 #if canImport(UIKit)
 import UIKit
@@ -32,6 +35,9 @@ final class OrientationAppDelegate: NSObject, UIApplicationDelegate {
     }
 }
 
+#endif
+
+#if os(iOS) || os(tvOS)
 private struct WindowAppearance: UIViewRepresentable {
     let appearance: InterfaceAppearance
 
@@ -145,6 +151,7 @@ struct MediaflowApp: App {
         #if os(iOS)
         // Register the background refresh that fires a local notification when new requests await approval.
         let deps = dependencies
+        SpotlightBackground.register(deps)
         PendingRequestsBackgroundRefresh.register {
             let prefs = deps.seerrNotificationPreferences
             guard prefs.notifyPendingRequests else { return false }
@@ -240,8 +247,10 @@ struct MediaflowApp: App {
 
     var body: some Scene {
         let appearance = dependencies.appearancePreferences
-        #if os(iOS)
-        let interfaceAppearance = appearance.interfaceAppearance
+        #if os(tvOS)
+        let interfaceAppearance = InterfaceAppearance.dark
+        #elseif os(iOS)
+        let interfaceAppearance = appearance.platformAppearance
         #endif
         WindowGroup {
             AppRouter()
@@ -249,7 +258,7 @@ struct MediaflowApp: App {
                 .environment(\.appState, appState)
                 .environment(\.dependencies, dependencies)
                 .modifier(MediaflowWindowTheme(appearance: appearance))
-                #if os(iOS)
+                #if os(iOS) || os(tvOS)
                 .background {
                     WindowAppearance(appearance: interfaceAppearance)
                         .allowsHitTesting(false)
@@ -257,6 +266,9 @@ struct MediaflowApp: App {
                 }
                 #else
                 .preferredColorScheme(.dark)
+                .task(id: dependencies.appIconPreferences.preferredID) {
+                    await dependencies.appIconPreferences.restoreDockIcon()
+                }
                 #endif
                 // Same bridge, same reason: the extension cannot read the app's preferences.
                 .task(id: dependencies.appearancePreferences.showTopShelfRow) {
@@ -299,6 +311,13 @@ struct MediaflowApp: App {
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
                     dependencies.mobileAssistantSearch.didBecomeActive()
+                }
+                #endif
+                #if !os(tvOS)
+                .modifier(SpotlightLifecycle(dependencies: dependencies, appState: appState))
+                .onContinueUserActivity(CSSearchableItemActionType) { activity in
+                    guard let route = SpotlightRoute(activity: activity) else { return }
+                    openDestination(.spotlight(route))
                 }
                 #endif
                 .onOpenURL { url in
@@ -378,6 +397,10 @@ struct MediaflowApp: App {
             return
         }
         guard let route = DeepLinkRequest.Destination.parse(url) else { return }
+        openDestination(route)
+    }
+
+    private func openDestination(_ route: DeepLinkRequest.Destination) {
         let masksPreviousPage = if case .item = route { true } else { false }
         guard appState.openDeepLink(route, masksPreviousPage: masksPreviousPage) else { return }
         PlayerModalDismisser.dismissActive(logPrefix: "[MediaflowApp]")

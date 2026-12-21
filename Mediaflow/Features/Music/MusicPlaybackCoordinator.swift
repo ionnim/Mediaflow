@@ -98,6 +98,26 @@ final class MusicPlaybackCoordinator {
     /// upstream #242: the profile's normalization mode, read at every track load. Set by the container,
     /// which resolves the active profile's preferences.
     var normalizationModeProvider: () -> MusicNormalization = { .off }
+    /// Resolve the listening setup again for each track, including TrueHD Atmos and DTS:X music.
+    var audioDeliveryProvider: () -> (objectAudio: ObjectAudioRendering, bridgeMode: AudioBridgeMode, binaural: Bool) = {
+        (.off, .surroundCompat, false)
+    }
+
+    func musicLoadOptions(normalizationGainDB: Double?, sourceChannels: Int?) -> LoadOptions {
+        let delivery = audioDeliveryProvider()
+        // AVPlayer bypasses binaural rendering for native music codecs. Let the engine
+        // inspect an unknown layout, but leave known mono and stereo on the normal route.
+        let renderSurround = delivery.binaural && sourceChannels != 1 && sourceChannels != 2
+        return LoadOptions(
+            audioBridgeMode: delivery.bridgeMode,
+            objectAudioRendering: delivery.objectAudio,
+            audioOnly: true,
+            audioShaping: AudioShaping(binaural: renderSurround),
+            normalizationGainDB: normalizationGainDB,
+            preferredDecodePath: renderSurround ? .software : .automatic
+        )
+    }
+
     /// The profile's skip interval for a direction (-1 back, else forward), read at every press.
     var skipSecondsProvider: (Int) -> Int = { _ in 10 }
     /// What the playing track was asked to do, kept until it is replaced so its log line can carry the
@@ -375,7 +395,10 @@ final class MusicPlaybackCoordinator {
             try await engine.load(
                 url: url,
                 startPosition: nil,
-                options: LoadOptions(audioOnly: true, normalizationGainDB: record?.pick?.gainDB)
+                options: musicLoadOptions(
+                    normalizationGainDB: record?.pick?.gainDB,
+                    sourceChannels: TrackSelectionMatcher.jellyfinAudioStreams(source.mediaStreams).first?.channels
+                )
             )
             guard generation == loadGeneration else { return }
 

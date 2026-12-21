@@ -1,3 +1,4 @@
+import AetherEngine
 import Foundation
 import SwiftUI
 import Testing
@@ -541,12 +542,45 @@ struct JellyfinEnhancedReviewsTests {
         #expect(!PersonalReviewStatus(own: nil, serverScore: nil, privateScore: 0).hasReviewOrRating)
     }
 
-    @Test func postPlaybackEditorSurvivesRebuildingPortraitAndLandscapeActions() async throws {
+    @Test func seriesPromptSkipsExistingScoresAndUnavailableReviews() async throws {
+        let id = "00112233445566778899aabbccddeeff"
+        let key = try #require(JellyfinEnhancedReviewKey(JellyfinItem(id: id, name: "Fixture", type: .series)))
+        let base = "/jellyfin/Mediaflow/v1"
+        func model(rows: String, summary: String = #"{"ratings":{}}"#) -> DetailReviewsModel {
+            let transport = StubHTTPClient([], repliesByPath: [
+                base + "/capabilities": #"{"apiVersion":1,"features":["reviews"]}"#,
+                base + "/reviews/items/" + id: rows,
+                base + "/reviews/ratings": summary
+            ])
+            let session = ServerSessionRegistry(activeClient: makeClient(transport), httpClient: transport).active
+            return DetailReviewsModel(key: key, session: session, profile: .init(serverID: "test", userID: viewer),
+                                      service: makeService(transport))
+        }
+        let mine = #"{"reviews":[{"userId":"\#(viewer)","userName":"Fixture","rating":3}]}"#
+        let textOnly = #"{"reviews":[{"userId":"\#(viewer)","userName":"Fixture","content":"Text"}]}"#
+        let summary = #"{"ratings":{"\#(id)":{"average":4,"count":2,"personal":3}}}"#
+        #expect(await model(rows: empty).prepareRatingPrompt(privateScore: nil))
+        #expect(await model(rows: textOnly).prepareRatingPrompt(privateScore: nil))
+        #expect(!(await model(rows: empty).prepareRatingPrompt(privateScore: 8)))
+        #expect(!(await model(rows: mine).prepareRatingPrompt(privateScore: nil)))
+        #expect(!(await model(rows: empty, summary: summary).prepareRatingPrompt(privateScore: nil)))
+        #expect(!(await model(rows: "malformed").prepareRatingPrompt(privateScore: nil)))
+    }
+
+    @Test(.serialized, arguments: [false, true])
+    func postPlaybackEditorSurvivesRebuildingPortraitAndLandscapeActions(series: Bool) async throws {
         let id = "00112233445566778899aabbccddeeff"
         let base = "/jellyfin/Mediaflow/v1"
+        let episode = JellyfinItem(id: "final", name: "Final", type: .episode, seriesId: id,
+                                   seasonId: "season", parentIndexNumber: 2, indexNumber: 4, runTimeTicks: 10_000_000_000)
+        let listing = JellyfinItemsResponse(items: [episode], totalRecordCount: 1)
         let transport = StubHTTPClient([], repliesByPath: [
+            "/jellyfin/Sessions/Playing/Stopped": "{}",
+            "/jellyfin/Items": String(decoding: try JSONEncoder().encode(listing), as: UTF8.self),
+            "/jellyfin/Users/\(viewer)/Items/\(id)": #"{"Id":"\#(id)","Name":"Fixture","Type":"Series"}"#,
             base + "/capabilities": #"{"apiVersion":1,"features":["reviews"]}"#,
             base + "/reviews/items/" + id: empty,
+            base + "/reviews/ratings": #"{"ratings":{}}"#,
             base + "/reviews/personal": #"{"items":[]}"#
         ])
         let client = makeClient(transport)
@@ -557,16 +591,21 @@ struct JellyfinEnhancedReviewsTests {
             "{\"Id\":\"\(viewer)\",\"Name\":\"Fixture\",\"ServerId\":\"\(server.id)\"}".utf8))
         let session = ServerSessionRegistry(activeClient: client, httpClient: transport).active
         session.updateActive(server: server, userID: viewer)
-        let item = try JSONDecoder().decode(JellyfinItem.self, from: Data(
-            "{\"Id\":\"\(id)\",\"Name\":\"Fixture\",\"Type\":\"Movie\"}".utf8))
+        let item = series ? episode : JellyfinItem(id: id, name: "Fixture", type: .movie, runTimeTicks: 10_000_000_000)
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let previous = scene.windows.first(where: \.isKeyWindow)
         let window = UIWindow(windowScene: scene)
-        let host = UIHostingController(rootView: PromptPage(item: item, prompt: RatingPrompt(itemID: id))
-            .modifier(TitleDetailReviews(item: item, session: session))
+        window.overrideUserInterfaceStyle = .light
+        var schemes: [ColorScheme] = []
+        var action: EpisodeRatingAction?
+        var moviePrompt: Binding<RatingPrompt?>?
+        let host = UIHostingController(rootView: PromptPage(item: item, observe: { schemes.append($0) },
+                                                           onLaunch: { action = $0; moviePrompt = $1 })
+            .modifier(TitleDetailReviews(item: series ? nil : item, session: session))
+            .modifier(SeriesRatingAfterPlayback(session: session, isPlaying: false))
             .environment(\.appState, state))
         window.rootViewController = host
-        host.traitOverrides.horizontalSizeClass = .compact
+        host.traitOverrides.horizontalSizeClass = UIDevice.current.userInterfaceIdiom == .pad ? .regular : .compact
         host.traitOverrides.verticalSizeClass = .regular
         window.makeKeyAndVisible()
         defer {
@@ -575,10 +614,52 @@ struct JellyfinEnhancedReviewsTests {
             previous?.makeKey()
             FilterCache.shared.evict(identity: CacheIdentity(serverID: server.id, userID: viewer))
         }
-        for _ in 0..<50 where host.presentedViewController == nil {
-            try await Task.sleep(for: .milliseconds(100))
+        var closedAt: ContinuousClock.Instant?
+        do {
+            for _ in 0..<50 where moviePrompt == nil { try await Task.sleep(for: .milliseconds(50)) }
+            let launch = try #require(action)
+            #expect(launch.source == state.profileKey)
+            let suite = "playback.prompt.\(UUID())"
+            let defaults = try #require(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let player = PlayerViewModel(item: item, startFromBeginning: true,
+                                         playbackService: session.playbackService, userID: viewer,
+                                         preferences: PlaybackPreferences(store: defaults), engine: try AetherEngine())
+            player.onFinishedEpisodeAtExit = launch.finish
+            let prompt = try #require(moviePrompt)
+            player.onFinishedMovie = { prompt.wrappedValue = RatingPrompt(itemID: $0.id) }
+            let controller = PlayerHostController(viewModel: player, theme: .default, mode: .continuing,
+                                                  onDismiss: { closedAt = .now })
+            let coordinator = MobilePlayerCoordinator.shared
+            coordinator.present(controller, in: scene)
+            defer { if coordinator.owns(controller) { coordinator.close() } }
+            player.hasStartedPlaying = true
+            player.playbackTime = 999
+            player.isLoading = false
+            controller.closeMobilePlayer()
+            #expect(coordinator.owns(controller))
+            #expect(host.presentedViewController == nil)
+            #expect(!transport.requests.contains { $0.url?.path == "/jellyfin/Items" })
+            for _ in 0..<100 where coordinator.owns(controller) {
+                #expect(host.presentedViewController == nil)
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            #expect(player.didStopPlayback)
+            #expect(closedAt != nil)
+        }
+        for _ in 0..<250 where host.presentedViewController == nil {
+            try await Task.sleep(for: .milliseconds(20))
         }
         let editor = try #require(host.presentedViewController)
+        let exit = try #require(closedAt)
+        #expect(exit.duration(to: .now) >= .milliseconds(50))
+        if series {
+            let listingRequest = try #require(transport.requests.first { $0.url?.path == "/jellyfin/Items" })
+            let query = URLComponents(url: try #require(listingRequest.url), resolvingAgainstBaseURL: false)?.queryItems
+            #expect(query?.contains(URLQueryItem(name: "ParentId", value: id)) == true)
+            #expect(query?.contains(URLQueryItem(name: "UserId", value: viewer)) == true)
+            #expect(transport.requests.contains { $0.url?.path == base + "/reviews/items/" + id })
+        }
         try await Task.sleep(for: .milliseconds(500))
         for size in [UIUserInterfaceSizeClass.compact, .regular] {
             host.traitOverrides.verticalSizeClass = size
@@ -587,11 +668,19 @@ struct JellyfinEnhancedReviewsTests {
             #expect(host.presentedViewController === editor)
             #expect(!editor.isBeingDismissed)
         }
+        #expect(schemes.first == .light && !schemes.contains(.dark))
+        if series {
+            #expect(transport.requests.filter { $0.url?.path == base + "/reviews/items/" + id }.count == 1)
+        }
     }
 
     private struct PromptPage: View {
+        @Environment(\.colorScheme) private var scheme
+        @Environment(\.episodeRating) private var episodeRating
         let item: JellyfinItem
         @State var prompt: RatingPrompt?
+        let observe: (ColorScheme) -> Void
+        let onLaunch: (EpisodeRatingAction?, Binding<RatingPrompt?>) -> Void
         var body: some View {
             TitleDetailPage(backdrop: nil, genres: [], certification: nil, synopsis: nil, spoilerItem: item) {
                 Text(verbatim: item.name)
@@ -602,6 +691,8 @@ struct JellyfinEnhancedReviewsTests {
             } sections: {
                 EmptyView()
             }
+            .onChange(of: scheme, initial: true) { _, value in observe(value) }
+            .onAppear { onLaunch(episodeRating, $prompt) }
         }
     }
 

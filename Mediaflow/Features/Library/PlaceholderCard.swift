@@ -37,7 +37,7 @@ struct PlaceholderCard: View {
 
     @ViewBuilder
     private var surface: some View {
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         MobileLoadingArtwork()
         #else
         Rectangle().fill(Color.Theme.surface)

@@ -12,6 +12,113 @@ struct StatisticsTests {
     private let admin = #"{"Id":"fixture-viewer","Name":"Fixture","ServerId":"fixture-server","Policy":{"IsAdministrator":true}}"#
     private let viewer = #"{"Id":"fixture-viewer","Name":"Fixture","ServerId":"fixture-server","Policy":{"IsAdministrator":false}}"#
 
+    @Test func monthlyPopularityUsesOnlyVisibleRankedIDs() async throws {
+        let film = String(repeating: "a", count: 32)
+        let show = String(repeating: "b", count: 32)
+        let missing = String(repeating: "c", count: 32)
+        let ranking = #"["BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB","\#(missing)","\#(film)","\#(show)","invalid"]"#
+        let items = """
+        {"Items":[{"Id":"\(film)","Type":"Movie","Name":"Film"},
+                  {"Id":"\(show)","Type":"Series","Name":"Show"},
+                  {"Id":"\(missing)","Type":"Episode","Name":"Wrong type"}],"TotalRecordCount":3}
+        """
+        let key = ProfileKey(serverID: profile.serverID, userID: profile.userID)
+        for isAdmin in [false, true] {
+            let http = StatisticsHTTPStub([ranking, items])
+            let reporting = JellyfinPlaybackReporting(client: client(http))
+            let result = try await reporting.monthlyPopularTitles(for: key, isAdministrator: isAdmin) { true }
+            #expect(result.map(\.id) == [show, film])
+            #expect(http.paths.count == 2)
+            #expect(http.paths.first == "/Mediaflow/v1/statistics/popular")
+            #expect(http.queries.first?.isEmpty == true)
+            #expect(http.paths.last?.hasSuffix("/Items") == true)
+            #expect(http.queries.last?.first { $0.name == "Ids" }?.value == [show, missing, film].joined(separator: ","))
+        }
+        let empty = StatisticsHTTPStub(["[]"])
+        let result = try await JellyfinPlaybackReporting(client: client(empty)).monthlyPopularTitles(for: key) { true }
+        #expect(result.isEmpty && empty.paths.count == 1)
+    }
+
+    @Test func monthlyPopularityDoesNotEscalateDeniedOrMissingRequests() async {
+        let key = ProfileKey(serverID: profile.serverID, userID: profile.userID)
+        for (isAdmin, status) in [(false, 404), (false, 403), (false, 401), (true, 403), (true, 401)] {
+            let http = StatisticsHTTPStub([""], statusCodes: [status])
+            let reporting = JellyfinPlaybackReporting(client: client(http))
+            do {
+                _ = try await reporting.monthlyPopularTitles(for: key, isAdministrator: isAdmin) { true }
+                Issue.record("Expected failure for HTTP \(status)")
+            } catch let error as APIError {
+                #expect(status == 404 ? error.isNotFound : error.isUnauthorized)
+            } catch { Issue.record("Unexpected error \(error)") }
+            #expect(http.paths == ["/Mediaflow/v1/statistics/popular"])
+        }
+    }
+
+    @Test func monthlyPopularityCancelsAfterProfileChange() async {
+        let key = ProfileKey(serverID: profile.serverID, userID: profile.userID)
+        let http = StatisticsHTTPStub([#"["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]"#])
+        let reporting = JellyfinPlaybackReporting(client: client(http))
+        do {
+            _ = try await reporting.monthlyPopularTitles(for: key) { http.paths.isEmpty }
+            Issue.record("The original profile was replaced")
+        } catch is CancellationError {
+            #expect(http.paths == ["/Mediaflow/v1/statistics/popular"])
+        } catch { Issue.record("Unexpected error \(error)") }
+    }
+
+    @Test func monthlyPopularityRanksMoviesAndSeriesByWatchTime() async throws {
+        let short = String(repeating: "a", count: 32)
+        let long = String(repeating: "b", count: 32)
+        let first = String(repeating: "c", count: 32)
+        let second = String(repeating: "d", count: 32)
+        let third = String(repeating: "e", count: 32)
+        let seriesA = String(repeating: "1", count: 32)
+        let seriesB = String(repeating: "2", count: 32)
+        let report = """
+        [{"label":"\(short)","count":50,"time":60},{"label":"\(long)","count":1,"time":6600},
+         {"label":"\(first)","count":6,"time":35},{"label":"\(second)","count":7,"time":35},
+         {"label":"\(third)","count":1,"time":90},{"label":"\(seriesA)","count":1,"time":15},
+         {"label":"BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB","count":1,"time":30}]
+        """
+        let items = """
+        {"Items":[{"Id":"\(short)","Type":"Movie","Name":"Often opened"},
+          {"Id":"\(long)","Type":"Movie","Name":"Watched"},
+          {"Id":"\(first)","Type":"Episode","Name":"A1","SeriesId":"\(seriesA)"},
+          {"Id":"\(first)","Type":"Episode","Name":"Duplicate","SeriesId":"\(seriesA)"},
+          {"Id":"\(second)","Type":"Episode","Name":"A2","SeriesId":"\(seriesA)"},
+          {"Id":"\(third)","Type":"Episode","Name":"B1","SeriesId":"\(seriesB)"},
+          {"Id":"\(seriesA)","Type":"Series","Name":"A"}],"TotalRecordCount":7}
+        """
+        let otherSeries = """
+        {"Items":[{"Id":"\(seriesB)","Type":"Series","Name":"B"}],"TotalRecordCount":1}
+        """
+        let http = StatisticsHTTPStub(["", report, items, otherSeries], statusCodes: [404])
+        let service = JellyfinPlaybackReporting(client: client(http))
+        let key = ProfileKey(serverID: profile.serverID, userID: profile.userID)
+        let result = try await service.monthlyPopularTitles(for: key, isAdministrator: true) { true }
+        // 6630, 90, 85, 60 seconds. A duplicate episode must not promote A above B.
+        #expect(result.map(\.id) == [long, seriesB, seriesA, short])
+        #expect(http.paths.prefix(2) == ["/Mediaflow/v1/statistics/popular", "/user_usage_stats/ItemId/BreakdownReport"])
+        #expect(http.queries.dropFirst().first == [URLQueryItem(name: "days", value: "30")])
+        #expect(http.paths.count == 4)
+    }
+
+    @Test func monthlyPopularitySkipsStartsWithoutWatchTime() async throws {
+        let report = """
+        [{"label":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","count":70,"time":0},
+         {"label":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","count":1,"time":-1},
+         {"label":"unknown","count":1,"time":200}]
+        """
+        let http = StatisticsHTTPStub(["", report], statusCodes: [404])
+        let service = JellyfinPlaybackReporting(client: client(http))
+        let key = ProfileKey(serverID: profile.serverID, userID: profile.userID)
+        let result = try await service.monthlyPopularTitles(for: key, isAdministrator: true) { true }
+        #expect(result.isEmpty)
+        #expect(http.paths.count == 2)
+        #expect(FilterCache.SearchShelf.monthlyPopular.rawValue != "monthlyPopular")
+        #expect(FilterCache.SearchShelf.monthlyPopular.rawValue != "monthlyWatchTime")
+    }
+
     @Test func viewerNeverRequestsAdministrativeData() async {
         let http = StatisticsHTTPStub([viewer, ""], statusCodes: [200, 404])
         let vm = StatisticsViewModel(service: service(http))

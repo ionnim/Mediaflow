@@ -21,6 +21,7 @@ nonisolated final class AsyncSemaphore: @unchecked Sendable {
     }
 
     private let backgroundLimit: Int
+    private let capacity: Int
     private var available: Int
     private var backgroundInFlight = 0
     private var waiters: [Waiter] = []
@@ -29,11 +30,16 @@ nonisolated final class AsyncSemaphore: @unchecked Sendable {
 
     var pendingCount: Int { lock.withLock { waiters.count } }
 
+    var hasInteractiveWork: Bool {
+        lock.withLock { available + backgroundInFlight < capacity || waiters.contains { $0.lane == .interactive } }
+    }
+
     init(limit: Int, backgroundLimit: Int? = nil) {
         precondition(limit > 0, "AsyncSemaphore needs at least one permit")
         let backgroundLimit = backgroundLimit ?? limit
         precondition((1...limit).contains(backgroundLimit), "Invalid background permit limit")
         self.backgroundLimit = backgroundLimit
+        self.capacity = limit
         self.available = limit
     }
 

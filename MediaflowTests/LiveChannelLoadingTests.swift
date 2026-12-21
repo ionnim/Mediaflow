@@ -17,6 +17,29 @@ struct LiveChannelLoadingTests {
         for _ in 0..<1000 where !condition() { await Task.yield() }
     }
 
+    @Test func filterCallbacksCanFinishAfterTheGuideWasReplaced() async {
+        let service = ChannelStub()
+        weak var previous: GuideViewModel?
+        let genres: GuideGenreController
+        let categories: GuideCategoryController
+        do {
+            let guide = GuideViewModel(service: service, userID: "previous",
+                                       timers: LiveTimerStore(service: service, userID: "previous"), metrics: .tv)
+            previous = guide
+            genres = guide.genres
+            categories = guide.categories
+        }
+        #expect(previous == nil)
+        await genres.loadNames(for: .guide)
+        #expect(genres.availableGenres(for: .guide)?.isEmpty == true)
+        var filter = genres.filter
+        filter.scope = .now
+        filter.genres = ["Drama"]
+        await genres.apply(filter)
+        await categories.apply(.movies)
+        #expect(!genres.isResolving && !categories.isResolving)
+    }
+
     // MARK: - Audit 2026-09-25 LTV-2
 
     /// The replacement fetch used to hit the `isLoading` re-entry guard and return, and the old loop then

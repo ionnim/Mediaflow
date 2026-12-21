@@ -175,6 +175,10 @@ struct LiveTransportBar: View {
     @ViewBuilder
     private func controlChip(_ control: PlayerViewModel.ControlsFocus) -> some View {
         switch control {
+        #if os(tvOS)
+        case .detailsButton:
+            TransportDetailsButton(viewModel: viewModel, isLive: true)
+        #endif
         case .returnToLiveButton:
             TransportTrackLabel(
                 label: String(localized: "livetv.returnToLive", defaultValue: "Return to Live"),

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Title metadata and the technical details of the selected file, shared by the page and its details sheet.
+/// Title metadata for the page and stream details for playback tools.
 struct TechFacts: Equatable {
 
     enum RowLabel: Equatable {
@@ -94,18 +94,7 @@ struct TechFacts: Equatable {
 
     // MARK: - Extraction
 
-    /// `sourceID` is the version the page is showing. Without it a multi-version item describes its
-    /// first source while the viewer is looking at the one they picked, which is upstream #139 again.
-    static func resolve(item: JellyfinItem, sourceID: String?, carriesHDR10Plus: Bool = false,
-                        originalLanguageFallback: String? = nil, movieFinances: MovieFinances? = nil) -> TechFacts {
-        let streams = item.effectiveMediaStreams(id: sourceID) ?? []
-        let video = streams.first { $0.type == .video }
-        let audioStreams = streams.filter { $0.type == .audio }
-        let subtitleStreams = streams.filter { $0.type == .subtitle }
-        let source = item.effectiveMediaSource(id: sourceID)
-
-        var sections: [Section] = []
-
+    static func informationRows(for item: JellyfinItem, movieFinances: MovieFinances? = nil) -> [Row] {
         // The title can have information even when it has no playable media source.
         var about: [Row] = []
         if let premiere = premiereText(item.premiereDate) ?? item.productionYear.map(String.init) {
@@ -145,6 +134,22 @@ struct TechFacts: Equatable {
         if item.type == .movie, let movieFinances {
             about += movieFinances.rows
         }
+        return about
+    }
+
+    /// `sourceID` is the version the page is showing. Without it a multi-version item describes its
+    /// first source while the viewer is looking at the one they picked, which is upstream #139 again.
+    static func resolve(item: JellyfinItem, sourceID: String?, carriesHDR10Plus: Bool = false,
+                        originalLanguageFallback: String? = nil, movieFinances: MovieFinances? = nil) -> TechFacts {
+        let streams = item.effectiveMediaStreams(id: sourceID) ?? []
+        let video = streams.first { $0.type == .video }
+        let audioStreams = streams.filter { $0.type == .audio }
+        let subtitleStreams = streams.filter { $0.type == .subtitle }
+        let source = item.effectiveMediaSource(id: sourceID)
+
+        var sections: [Section] = []
+
+        let about = informationRows(for: item, movieFinances: movieFinances)
         if !about.isEmpty {
             sections.append(Section(id: "about", title: "detail.title.information", rows: about))
         }

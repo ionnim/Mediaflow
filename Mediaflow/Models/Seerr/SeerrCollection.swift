@@ -3,7 +3,7 @@ import Foundation
 /// `/api/v1/collection/{id}`: a TMDB movie collection with its parts, release-date sorted by the server.
 /// `parts` runs through Jellyseerr's own `mapMovieResult`, so every entry carries `mediaType` and the same
 /// `mediaInfo` the discover rows use; the availability badge on each card needs no extra lookup.
-struct SeerrCollection: Codable, Sendable, Identifiable {
+struct SeerrCollection: nonisolated Codable, Sendable, Identifiable {
     let id: Int
     let name: String
     let overview: String?

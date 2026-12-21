@@ -376,6 +376,8 @@ struct ProfileHomePayload: Codable, Equatable {
     var droppedSeriesJSON: Data?
     /// The iPhone/iPad Home layout, separate from the classic rows in `configsJSON`.
     var mobileLayoutJSON: Data?
+    /// Missing from older builds. Preserve the local choice in that case.
+    var autoRemoveWatchedMovies: Bool?
 }
 
 struct ProfileWatchlistPayload: Codable, Equatable {

@@ -53,9 +53,20 @@ struct DeepLinkRequest: Identifiable {
     enum Destination: Equatable {
         case item(DeepLinkRoute)
         case sharedTitle(SharedTitleLink)
+        #if !os(tvOS)
+        case spotlight(SpotlightRoute)
+        #endif
         #if os(iOS)
         case libraryDownloads
         #endif
+
+        var isProfileBoundTitle: Bool {
+            if case .sharedTitle = self { return true }
+            #if !os(tvOS)
+            if case .spotlight = self { return true }
+            #endif
+            return false
+        }
 
         static func parse(_ url: URL) -> Self? {
             #if os(iOS)

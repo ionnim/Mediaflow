@@ -10,7 +10,7 @@ private struct ProgramSelection: Identifiable {
 
 /// Live TV "Übersicht": recommended programs in category rows. Reads the shared `LiveTimerStore`
 /// for record/favorite state so the optimistic overlay stays consistent across segments.
-struct LiveProgramsView: View {
+struct LiveProgramsView<Header: View>: View {
     let model: LiveProgramsViewModel?
     let timers: LiveTimerStore
     /// The guide's channel list, used to upgrade a tapped program's synthesized channel to the real one.
@@ -23,6 +23,8 @@ struct LiveProgramsView: View {
     /// hierarchy, so neither the task nor onDisappear can be trusted to stop the clock there.
     let isTabSelected: Bool
     var onWatchLive: ((LivePlaybackContext) -> Void)?
+    let onRetryLibrary: () -> Void
+    @ViewBuilder let sectionHeader: () -> Header
 
     @Environment(\.dependencies) private var dependencies
     @Environment(\.horizontalSizeClass) private var hSizeClass
@@ -51,9 +53,10 @@ struct LiveProgramsView: View {
         let serverRows = model?.rows ?? [:]
         let isEmpty = channels.isEmpty && serverRows.isEmpty
         let isLoading = isEmpty && (library.isLoadingSchedule || model?.isLoading == true)
-        Group {
+        VStack(spacing: 0) {
+            if isEmpty { sectionHeader() }
             if isLoading {
-                #if os(iOS)
+                #if os(iOS) || os(tvOS)
                 MobileLoadingGrid(style: .landscape)
                     .padding(16)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -61,15 +64,25 @@ struct LiveProgramsView: View {
                 ProgressView()
                 #endif
             } else if isEmpty, let err = model?.loadError ?? library.errorMessage {
-                ContentUnavailableView(
-                    "livetv.loadFailed.title",
-                    systemImage: "tv.slash",
-                    description: Text(err))
+                ContentUnavailableView {
+                    Label("livetv.loadFailed.title", systemImage: "tv.slash")
+                } description: {
+                    Text(err)
+                } actions: {
+                    Button("home.retry") {
+                        if library.errorMessage != nil { onRetryLibrary() }
+                        if let model, model.loadError != nil {
+                            Task { await model.refresh() }
+                        }
+                    }
+                    .accessibilityIdentifier("liveTV.overview.retry")
+                }
             } else if isEmpty {
                 ContentUnavailableView("Нет доступных каналов", systemImage: "tv.slash")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView(.vertical, showsIndicators: false) {
+                    sectionHeader()
                     LazyVStack(alignment: .leading, spacing: hSizeClass == .compact ? 24 : 40) {
                         if !channels.isEmpty {
                             ProgramRow(OverviewSection.library.title, onOpen: expand(.library, count: channels.count)) {
@@ -98,6 +111,9 @@ struct LiveProgramsView: View {
         .navigationDestination(item: $expandedSection) { section in
             expandedPage(section)
                 .detailCoverPush()
+                #if os(tvOS)
+                .hidesShellTabBar(true)
+                #endif
         }
         #if os(iOS)
         .mobileLoadingTransition(isLoading)
@@ -115,6 +131,19 @@ struct LiveProgramsView: View {
                 guard !Task.isCancelled else { return }
                 await model.refreshIfExpired()
             }
+        }
+        // A failed request can arrive after the program was dismissed. Only
+        // the visible page should report it, never the hidden guide underneath.
+        .alert(
+            Text("livetv.recording.error.title"),
+            isPresented: Binding(
+                get: { isTabSelected && selection == nil && timers.recordingError != nil },
+                set: { if !$0 { timers.recordingError = nil } }
+            )
+        ) {
+            Button("common.ok", role: .cancel) {}
+        } message: {
+            Text(timers.recordingError ?? "")
         }
         // Full-screen cover, NOT .sheet: a tvOS sheet leaves the tab bar visible behind it and tvOS 26 re-templates the backgrounded bar gray. The cover covers the bar so it is never disturbed.
         .detailCover(item: $selection) { sel in
@@ -218,7 +247,7 @@ struct LiveProgramsView: View {
                     return String(localized: "livetv.channelList.next \($0.title) \(time)")
                 }
                 FocusableCard(action: select) { isFocused in
-                    ProgramCard(program: program, imageURL: libraryImageURL(for: airing.item),
+                    ProgramCard(program: program, imageURL: airing.isUnavailable ? nil : libraryImageURL(for: airing.item),
                                 isFocused: isFocused, fillsColumn: fillsColumn, libraryChannel: channel,
                                 currentTitle: isAiring ? airing.title : "Пауза в эфире", next: next)
                 }

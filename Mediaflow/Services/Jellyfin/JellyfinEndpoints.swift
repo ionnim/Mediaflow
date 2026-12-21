@@ -280,7 +280,7 @@ enum JellyfinEndpoint: APIEndpoint {
         switch self {
         case .items(_, let query): query.bypassesResponseCache
         // The detail page also reads UserData on the way from Home to the player.
-        case .resumeItems, .nextUp, .itemDetail, .episodes: true
+        case .resumeItems, .nextUp, .itemDetail, .itemCollections, .episodes, .currentUser, .userItemData: true
         default: false
         }
     }
@@ -694,6 +694,9 @@ struct ItemQuery: Sendable {
     /// Omit to keep Jellyfin's default. A scan that pages until empty can skip counting matches.
     var enableTotalRecordCount: Bool?
     var enableUserData: Bool?
+    var enableImages: Bool?
+    /// Limit returned image tags without excluding titles that have no image.
+    var enableImageTypes: [ImageType]?
     var searchTerm: String?
     var genres: [String]?
     var studioNames: [String]?
@@ -770,9 +773,9 @@ struct ItemQuery: Sendable {
     /// `SeriesStatus` (Continuing, Ended, Unreleased).
     var seriesStatus: [String]?
 
-    /// The language filters only work on `/Items`, see `JellyfinEndpoint.items`.
+    /// Use the documented /Items endpoint for metadata-only scans and language filters.
     var needsItemsRoot: Bool {
-        !(audioLanguages ?? []).isEmpty || !(subtitleLanguages ?? []).isEmpty
+        enableImages == false || enableImageTypes != nil || !(audioLanguages ?? []).isEmpty || !(subtitleLanguages ?? []).isEmpty
     }
 
     /// Fixed-format UTC: the server parses this, it is not display text, so no locale-aware formatter.
@@ -795,6 +798,8 @@ struct ItemQuery: Sendable {
         appendList("ImageTypes", imageTypes?.map(\.rawValue), separator: ",", to: &items)
         appendFlag("EnableTotalRecordCount", enableTotalRecordCount, to: &items)
         appendFlag("EnableUserData", enableUserData, to: &items)
+        appendFlag("EnableImages", enableImages, to: &items)
+        appendList("EnableImageTypes", enableImageTypes?.map(\.rawValue), separator: ",", to: &items)
         if let searchTerm { items.append(URLQueryItem(name: "SearchTerm", value: searchTerm)) }
         if let nameLessThan { items.append(URLQueryItem(name: "NameLessThan", value: nameLessThan)) }
         if let nameStartsWithOrGreater {

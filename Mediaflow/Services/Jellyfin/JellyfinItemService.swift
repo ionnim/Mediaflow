@@ -5,6 +5,7 @@ import Foundation
 protocol JellyfinItemServiceProtocol: MovieCatalogQuerying {
     func getItemDetail(userID: String, itemID: String) async throws -> JellyfinItem
     func collectionsContainingMovie(userID: String, itemID: String) async throws -> [JellyfinItem]
+    func invalidateCollectionIndex()
     /// Local trailers; bare array response (not the {Items:[...]} envelope), possibly empty.
     func getLocalTrailers(userID: String, itemID: String) async throws -> [JellyfinItem]
     /// Extras (clips, featurettes, deleted scenes, ...); bare array response, possibly empty.
@@ -29,12 +30,14 @@ protocol JellyfinItemServiceProtocol: MovieCatalogQuerying {
 }
 
 extension JellyfinItemServiceProtocol {
+    func invalidateCollectionIndex() {}
     func peopleDirectory(userID: String, serverID: String, refresh: Bool) async -> PersonDirectory? { nil }
     func collectionsContainingMovie(userID: String, itemID: String) async throws -> [JellyfinItem] { [] }
 }
 
 final class JellyfinItemService: JellyfinItemServiceProtocol {
     private let client: JellyfinClient
+    var onExplicitProgressChange: ((String, String) -> Void)?
     private var peopleScope: CacheIdentity?
     private var peopleToken: String?
     private var peopleCache: Task<PersonDirectory?, Never>?
@@ -65,6 +68,11 @@ final class JellyfinItemService: JellyfinItemServiceProtocol {
     }
 
     private var legacyCollectionIndex: CollectionIndexLoad?
+    func invalidateCollectionIndex() {
+        legacyCollectionIndex?.task.cancel()
+        legacyCollectionIndex = nil
+    }
+
 
     init(client: JellyfinClient) {
         self.client = client
@@ -129,7 +137,7 @@ final class JellyfinItemService: JellyfinItemServiceProtocol {
 
     private func buildCollectionIndex(scope: CollectionScope) async throws -> CollectionIndex {
         let query = ItemQuery(includeItemTypes: [.boxSet], sortBy: "SortName", sortOrder: "Ascending",
-                              fields: JellyfinEndpoint.homeRowFields)
+                              fields: JellyfinEndpoint.homeRowFields, bypassesResponseCache: true)
         let response = try await client.request(
             endpoint: JellyfinEndpoint.items(userID: scope.userID, query: query),
             responseType: JellyfinItemsResponse.self,
@@ -158,7 +166,8 @@ final class JellyfinItemService: JellyfinItemServiceProtocol {
     }
 
     private func collectionMovieIDs(scope: CollectionScope, collectionID: String) async throws -> [String] {
-        let query = ItemQuery(parentID: collectionID, includeItemTypes: [.movie], enableUserData: false, fields: "")
+        let query = ItemQuery(parentID: collectionID, includeItemTypes: [.movie], enableUserData: false, fields: "",
+                              bypassesResponseCache: true)
         do {
             let response = try await client.request(
                 endpoint: JellyfinEndpoint.items(userID: scope.userID, query: query),
@@ -361,10 +370,12 @@ final class JellyfinItemService: JellyfinItemServiceProtocol {
     }
 
     func setPlayed(userID: String, itemID: String, isPlayed: Bool) async throws {
+        let changed = onExplicitProgressChange
         let endpoint: JellyfinEndpoint = isPlayed
             ? .markPlayed(userID: userID, itemID: itemID)
             : .unmarkPlayed(userID: userID, itemID: itemID)
         try await client.request(endpoint: endpoint)
+        changed?(userID, itemID)
     }
 
     func setRating(userID: String, itemID: String, rating: Double?) async throws {
@@ -379,8 +390,10 @@ final class JellyfinItemService: JellyfinItemServiceProtocol {
     }
 
     func clearPlaybackPosition(userID: String, itemID: String) async throws {
+        let changed = onExplicitProgressChange
         let payload = try JSONValue(jsonObject: ["PlaybackPositionTicks": 0])
         try await client.request(endpoint: JellyfinEndpoint.updateUserItemData(itemID: itemID, userID: userID, payload: payload))
+        changed?(userID, itemID)
     }
 
     func deleteItem(itemID: String) async throws {

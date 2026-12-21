@@ -8,6 +8,16 @@ import Foundation
 /// trusting the caller to have requested the right fields (upstream #94, second cause).
 @MainActor
 struct PlayerDetailEnrichmentTests {
+    @Test func scheduledChannelOnlyOffersAiredChapters() {
+        let chapters = [0, 60, 120].map {
+            ChapterInfo(startPositionTicks: Int64($0) * 10_000_000, name: nil, imageTag: nil)
+        }
+        #expect(PlayerViewModel.airedChapters(chapters, elapsed: -1).isEmpty)
+        #expect(PlayerViewModel.airedChapters(chapters, elapsed: 59.9).count == 1)
+        #expect(PlayerViewModel.airedChapters(chapters, elapsed: 60).map(\.startSeconds) == [0, 60])
+        #expect(PlayerViewModel.airedChapters(chapters, elapsed: 120).count == 3)
+    }
+
     private func decodeItem(_ json: String) throws -> JellyfinItem {
         try JSONDecoder().decode(JellyfinItem.self, from: Data(json.utf8))
     }

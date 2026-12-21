@@ -92,6 +92,31 @@ struct LibraryChannelPlaybackTests {
         #expect(LibraryChannelWatermark.logoFrame(videoSize: video, in: .zero, fillsSurface: false).isEmpty)
     }
 
+    @Test func sharedETVWaitsForAnAllowedSlotWithoutRequestingRestrictedMedia() async throws {
+        let service = RecordingPlaybackService()
+        service.streamURLs = ["allowed": try fixture()]
+        let unavailable = JellyfinItem(id: LibraryChannelProgram.unavailableID, name: "Передача недоступна", type: .unknown)
+        let allowed = try video("allowed").item
+        let channel = LibraryChannel(name: "ETV", source: .automatic("10"))
+        let engine = try AetherEngine()
+        let boundary = Date().addingTimeInterval(2)
+        let schedule = LibraryChannelSchedule(broadcasts: [
+            .init(item: unavailable, start: boundary.addingTimeInterval(-60), end: boundary),
+            .init(item: allowed, start: boundary, end: boundary.addingTimeInterval(6))
+        ])
+        let vm = PlayerViewModel(item: unavailable, startFromBeginning: false, playbackService: service,
+                                 userID: "viewer", preferences: PlaybackPreferences(store: UserDefaults(suiteName: UUID().uuidString)!),
+                                 canTranscodeVideo: true, libraryPlayback: .init(channel: channel, schedule: schedule, logoURL: nil),
+                                 engine: engine)
+        defer { vm.stopPlayback() }
+        vm.beginPlayback()
+        try await wait { vm.errorTitle == "Передача недоступна" }
+        #expect(service.playbackInfoRequests.isEmpty && service.startedReports.isEmpty)
+        try await wait { vm.item.id == allowed.id && vm.hasStartedPlaying }
+        #expect(vm.libraryChannelProgram?.start == boundary)
+        #expect(service.playbackInfoRequests == [allowed.id])
+    }
+
     @Test func showsEachProgrammeInSessionsWithoutUpdatingResume() async throws {
         let service = RecordingPlaybackService()
         let clip = try fixture()

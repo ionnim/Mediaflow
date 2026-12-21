@@ -34,7 +34,7 @@
 	     remote-notification: CKSyncEngine receives remote changes through silent CloudKit
 	     pushes; without this mode they are never delivered and cloud sync only ever fetches
 	     when the app foregrounds.
-	     processing: continued processing for Assistant model downloads (iOS). -->
+	     processing: Assistant model downloads and idle Spotlight indexing (iOS). -->
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>
@@ -46,6 +46,7 @@
 	<array>
 		<string>$(PRODUCT_BUNDLE_IDENTIFIER).pendingRequestsRefresh</string>
 		<string>$(PRODUCT_BUNDLE_IDENTIFIER).myRequestsRefresh</string>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER).spotlight</string>
 		<string>$(PRODUCT_BUNDLE_IDENTIFIER).assistant.downloads.progress</string>
 	</array>
 	<key>MediaflowShareHost</key>

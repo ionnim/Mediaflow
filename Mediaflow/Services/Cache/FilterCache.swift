@@ -47,6 +47,7 @@ nonisolated final class FilterCache: @unchecked Sendable {
     private static let activityReviewsSlice = "activityReviews"
     private static let libraryScheduleSlice = "librarySchedule1"
     private static let libraryScheduleKey = "current"
+    private static let etvScheduleKey = "etv"
     /// The feed is one entry per identity rather than one per tile, so its key segment is a constant. It still travels through the same filename layout, which is what puts it under the identity trim and both evictions without a line of its own.
     private static let homeFeedKey = "rows"
 
@@ -236,7 +237,23 @@ nonisolated final class FilterCache: @unchecked Sendable {
     }
 
     func removeLibrarySchedule(identity: CacheIdentity) {
-        let url = fileURL(slice: Self.libraryScheduleSlice, key: Self.libraryScheduleKey, identity: identity)
+        removeSchedule(key: Self.libraryScheduleKey, identity: identity)
+    }
+
+    func etvSchedule(identity: CacheIdentity) -> ETVScheduleSnapshot? {
+        read(ETVScheduleSnapshot.self, slice: Self.libraryScheduleSlice, key: Self.etvScheduleKey, identity: identity)
+    }
+
+    func setETVSchedule(_ snapshot: ETVScheduleSnapshot, identity: CacheIdentity) {
+        write(snapshot, slice: Self.libraryScheduleSlice, key: Self.etvScheduleKey, identity: identity)
+    }
+
+    func removeETVSchedule(identity: CacheIdentity) {
+        removeSchedule(key: Self.etvScheduleKey, identity: identity)
+    }
+
+    private func removeSchedule(key: String, identity: CacheIdentity) {
+        let url = fileURL(slice: Self.libraryScheduleSlice, key: key, identity: identity)
         afterQueuedWrites(dropping: { $0 == url }) {
             try? FileManager.default.removeItem(at: url)
         }
@@ -291,7 +308,9 @@ nonisolated final class FilterCache: @unchecked Sendable {
     // MARK: - Search Discovery
 
     enum SearchShelf: String, Sendable {
-        case watchNext, monthlyPopular
+        case watchNext
+        // Do not reuse the previous administration-only report for this viewer's shelf.
+        case monthlyPopular = "monthlyVisibleTitles"
 
         var refreshInterval: TimeInterval { self == .watchNext ? 15 * 60 : 60 * 60 }
     }

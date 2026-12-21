@@ -55,7 +55,15 @@ struct GuideView: View {
 
     var body: some View {
         content
+            #if os(tvOS)
+            // The grid stays mounted behind Channels and Recordings. Neither needs
+            // a second lineup fetch. Overview seeds favorites from the same model.
+            .task(id: isActive) {
+                if isActive { await model.load() }
+            }
+            #else
             .task { await model.load() }
+            #endif
             // Full-screen cover, not a sheet: a tvOS sheet leaves the tab bar visible behind it and
             // tvOS 26 re-templates the backgrounded bar gray. The cover covers the bar instead.
             .detailCover(item: $selection) { selected in
@@ -87,7 +95,7 @@ struct GuideView: View {
             .alert(
                 Text("livetv.recording.error.title"),
                 isPresented: Binding(
-                    get: { selection == nil && model.timers.recordingError != nil },
+                    get: { isActive && selection == nil && model.timers.recordingError != nil },
                     set: { if !$0 { model.timers.recordingError = nil } })
             ) {
                 Button("common.ok", role: .cancel) {}
@@ -99,7 +107,7 @@ struct GuideView: View {
     /// Keep guide controls available when filtering swaps the grid for an empty state.
     @ViewBuilder
     private var content: some View {
-        if model.channels.isEmpty, let error = model.loadError {
+        if model.channels.isEmpty, let error = model.loadError, !model.stoppedPartway {
             ContentUnavailableView {
                 Label("livetv.loadFailed.title", systemImage: "tv.slash")
             } description: {
@@ -119,7 +127,8 @@ struct GuideView: View {
                 canvas
                     #if os(iOS)
                     .mobileLoadingTransition(model.channels.isEmpty
-                        && (!model.channelsComplete || model.genres.isResolving || model.categories.isResolving))
+                        && ((!model.channelsComplete && !model.stoppedPartway)
+                            || model.genres.isResolving || model.categories.isResolving))
                     #endif
             }
         }
@@ -128,7 +137,7 @@ struct GuideView: View {
     @ViewBuilder
     private var canvas: some View {
         if model.channels.isEmpty {
-            if model.channelsComplete && !model.genres.isResolving && !model.categories.isResolving {
+            if (model.channelsComplete || model.stoppedPartway) && !model.genres.isResolving && !model.categories.isResolving {
                 // A filter or a search that matched nothing, not a failure. Naming the cause beats
                 // an empty grid that reads as a broken server, and the chips stay reachable above.
                 ContentUnavailableView("livetv.guide.empty.filtered",

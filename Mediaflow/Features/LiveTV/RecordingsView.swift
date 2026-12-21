@@ -2,13 +2,14 @@ import SwiftUI
 
 /// Recordings + scheduled timers (the "Aufnahmen" segment). Recordings are plain JellyfinItems and
 /// launch the normal VOD player.
-struct RecordingsView: View {
+struct RecordingsView<Header: View>: View {
     @Environment(\.appState) private var appState
     @Environment(\.dependencies) private var dependencies
     @Environment(\.horizontalSizeClass) private var hSizeClass
     @Environment(\.serverSession) private var serverSessionOverride
     @Environment(\.liveTVPolicy) private var liveTVPolicy
     let model: RecordingsViewModel
+    @ViewBuilder let sectionHeader: () -> Header
 
     @State private var playerItem: JellyfinItem?
     @State private var isPlayerPresented = false
@@ -44,6 +45,7 @@ struct RecordingsView: View {
 
     var body: some View {
         ScrollView {
+            sectionHeader()
             LazyVStack(alignment: .leading, spacing: hSizeClass == .compact ? 28 : 36) {
                 recordingsSection
                 scheduledSection
@@ -109,7 +111,7 @@ struct RecordingsView: View {
             MediaRowHeading(title: Text("livetv.recordings.title"))
             if model.recordings.isEmpty {
                 if model.isLoading {
-                    #if os(iOS)
+                    #if os(iOS) || os(tvOS)
                     MobileLoadingGrid(style: .landscape, columns: recordingColumns)
                     #else
                     ProgressView().frame(maxWidth: .infinity, minHeight: 140)
@@ -239,11 +241,20 @@ private struct RecordingCard: View {
                 Spacer(minLength: 0)
                 if let onDelete {
                     Button(role: .destructive, action: onDelete) {
-                        Image(systemName: "trash").font(.caption).padding(5)
+                        Image(systemName: "trash").font(.caption)
+                            #if os(tvOS)
+                            .tvIconButtonFace(diameter: 54)
+                            #else
+                            .padding(5)
+                            #endif
                     }
+                    #if os(tvOS)
+                    .tvIconButtonStyle()
+                    #else
                     .buttonStyle(.glass)
                     .buttonBorderShape(.circle)
                     .tint(.primary)
+                    #endif
                     .accessibilityLabel(Text("livetv.recordings.delete"))
                 }
             }

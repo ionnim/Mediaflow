@@ -20,6 +20,13 @@ extension DependencyContainer {
             secondaries: candidates,
             baseURL: { preferredURL(for: $0) }
         )
+        for session in sessionRegistry.participants {
+            guard let id = session.server?.id, let service = session.itemService as? JellyfinItemService else { continue }
+            service.onExplicitProgressChange = { [weak self] user, item in
+                self?.streamingProgress.discard(serverID: id, userID: user, itemID: item)
+            }
+        }
+        streamingProgress.syncIfNeeded()
         // A secondary built just now holds its token until a pass has probed it (audit NET-201).
         if sessionRegistry.participants.contains(where: { !$0.isActive && $0.client.routeGate?.isSettled == false }) {
             scheduleRouteResolve()
@@ -42,6 +49,7 @@ extension DependencyContainer {
             }
         }
         guard isCurrentRoutePass(generation) else { return }
+        streamingProgress.syncIfNeeded()
         // A secondary whose address just proved itself can join the Top Shelf (upstream #218).
         SharedSessionMirror.writeParticipants(sessionRegistry.shelfParticipants)
         downloadManager?.serversChanged()

@@ -316,6 +316,9 @@ struct FirstRunOnboardingTests {
             let other = registry.settings(for: bob)
             let card = settings.playback.showNextEpisodeCard
             settings.appearance.spoilerHideReviews = true
+            #if os(tvOS)
+            settings.appearance.interfaceAppearance = .light
+            #endif
             registry.device.fullHDUpscaling = true
 
             let original = FirstRunSetting.allCases.map { $0.isEnabled(in: settings) }
@@ -338,7 +341,15 @@ struct FirstRunOnboardingTests {
             #expect(bobAfter.playback.device.preferLosslessAudioBridge == aliceAfter.playback.device.preferLosslessAudioBridge)
             #expect(bobAfter.playback.device.playbackHapticsEnabled == aliceAfter.playback.device.playbackHapticsEnabled)
             #expect(bobAfter.playback.upscalingMode == .on)
+            #if os(tvOS)
+            // Turning system appearance on from the TV's default dark mode must leave the
+            // phone's setting intact, even though both screens share the same profile.
+            #expect(aliceAfter.appearance.platformAppearance == .automatic)
             #expect(aliceAfter.appearance.interfaceAppearance == .light)
+            #expect(bobAfter.appearance.platformAppearance == .dark)
+            #else
+            #expect(aliceAfter.appearance.interfaceAppearance == .light)
+            #endif
             #expect(aliceAfter.appearance.spoilerHideMovies)
             #expect(aliceAfter.appearance.spoilerHideEpisodes)
             #expect(aliceAfter.appearance.spoilerHideEpisodeTitles)

@@ -15,6 +15,7 @@ struct TabRootView: View {
     @Environment(\.performanceRootAvailable) private var performanceRootAvailable
     @Environment(\.scenePhase) private var scenePhase
     @State private var selectedTab: ShellTab = .home
+    @State private var catalogDestination: CatalogDestination?
     @State private var availableTabs: [AppTab] = AppTab.baseTabs
     /// Participants with Live TV, from the last tab probe (upstream #85).
     @State private var liveTVServerIDs: [String] = []
@@ -268,7 +269,8 @@ struct TabRootView: View {
                 }
             } else {
                 TopBarShell(tabs: tabsOnScreen, selectedTab: $selectedTab,
-                            isProfileOverlayPresented: televisionProfileMenu != nil || profileDestination != nil || yearRecap != nil) { tab in
+                            isProfileOverlayPresented: televisionProfileMenu != nil || profileDestination != nil || yearRecap != nil,
+                            onOpenCatalogSearch: { catalogDestination = .search }) { tab in
                     tabContent(for: tab)
                 }
             }
@@ -288,8 +290,19 @@ struct TabRootView: View {
         }
         #if os(macOS)
         .overlay(alignment: .topTrailing) {
-            ActiveUserBadge(rememberedCount: rememberedProfileCount,
-                            onTap: { appState.requestProfilePicker = true })
+            let profile = ActiveUserBadge(rememberedCount: rememberedProfileCount,
+                                          onTap: { appState.requestProfilePicker = true })
+            if selectedTab == .catalog, appState.isSeerrConnected, catalogDestination == nil {
+                HStack(spacing: 8) {
+                    CatalogSearchButton { catalogDestination = .search }
+                        .offset(y: ActiveUserBadge.verticalOffset)
+                    profile
+                }
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.trailing, rememberedProfileCount > 1 ? 0 : 6)
+            } else {
+                profile
+            }
         }
         #endif
         #if os(iOS)
@@ -299,12 +312,14 @@ struct TabRootView: View {
             if isPresented { mobileProfileMenuAnchor = nil }
         }
         .sheet(isPresented: $showDownloads, onDismiss: {
+            appState.spotlightWaitingForSheet = nil
             if selectedTab != .mediaLibrary { PerformanceIntervals.shared.finish(.downloads, .cancelled) }
         }) {
             DownloadsView(onClose: { showDownloads = false })
                 .background { AppBackgroundView(style: appearanceTheme.background) }
         }
         .sheet(item: $profileDestination, onDismiss: {
+            appState.spotlightWaitingForSheet = nil
             isProfileSheetVisible = false
             if profileDestination == nil { kinopoiskHandoff = nil }
         }) { destination in
@@ -319,9 +334,7 @@ struct TabRootView: View {
             profileDestination = .kinopoiskImport
         }
         #elseif os(tvOS)
-        .environment(\.openTelevisionProfileMenu) { frame in
-            televisionProfileMenu = TelevisionProfileMenuAnchor(frame: frame)
-        }
+        .environment(\.televisionProfileMenu, $televisionProfileMenu)
         .menuPresentation(item: $televisionProfileMenu, panel: .plain, onDismiss: openTelevisionProfileSelection) { anchor in
             televisionProfileMenuContent(anchor)
         }
@@ -439,6 +452,16 @@ struct TabRootView: View {
             #endif
         }
         #if os(iOS)
+        .onChange(of: appState.pendingSharedTitle?.id) { _, _ in
+            guard let request = appState.pendingSharedTitle, case .spotlight = request.destination,
+                  dependencies.parentalGate.activeRequest == nil else { return }
+            mobileProfileMenuAnchor = nil
+            if showDownloads || isProfileSheetVisible {
+                appState.spotlightWaitingForSheet = request.id
+                showDownloads = false
+                profileDestination = nil
+            }
+        }
         .onChange(of: appState.requestedLibraryDownloads, initial: true) { _, request in
             guard let request else { return }
             appState.requestedLibraryDownloads = nil
@@ -496,6 +519,7 @@ struct TabRootView: View {
             refreshRememberedProfileCount()
         }
         .onChange(of: appState.profileKey) { old, new in
+            catalogDestination = nil
             #if os(iOS)
             mobileProfileMenuAnchor = nil
             libraryDownloadsRequest = nil
@@ -657,23 +681,16 @@ struct TabRootView: View {
         case .liveTV:
             // Selection is passed rather than inferred from onAppear: a tab that is not selected
             // keeps its content in the hierarchy, so its clocks have to be told (#96).
-            #if os(macOS) || os(iOS)
-            // Every other tab roots its own stack; this one did not need one while its program
-            // pages were covers, and on the Mac and iOS they are pushes (see detailCover).
+            // The full programme shelves push from Overview on tvOS too.
             ThemeNavigationStack {
                 LiveTVTabView(isTabSelected: selectedTab == .liveTV, capableServerIDs: liveTVServerIDs)
                     .id(appState.profileKey)
             }
-            #else
-            LiveTVTabView(isTabSelected: selectedTab == .liveTV, capableServerIDs: liveTVServerIDs)
-                .id(appState.profileKey)
-                .reservesShellBar()
-            #endif
         case .catalog:
             #if os(iOS)
-            CatalogView(profileControls: profileControls())
+            CatalogView(destination: $catalogDestination, profileControls: profileControls())
             #else
-            CatalogView()
+            CatalogView(destination: $catalogDestination)
             #endif
         case .search:
             SearchView()
@@ -742,9 +759,9 @@ struct TabRootView: View {
     static let profileChromeHeight = MobileTabProfileControls.diameter + 10
 
     private func profileControls() -> MobileTabProfileControls {
-        MobileTabProfileControls { anchor in
+        MobileTabProfileControls(onOpenMenu: { anchor in
             mobileProfileMenuAnchor = anchor
-        }
+        })
     }
 
     private var mobileProfileMenuOverlay: some View {
@@ -936,15 +953,17 @@ private struct TelevisionProfileMenuAnchor: Identifiable {
 }
 
 private extension EnvironmentValues {
-    @Entry var openTelevisionProfileMenu: @MainActor (CGRect) -> Void = { _ in }
+    @Entry var televisionProfileMenu: Binding<TelevisionProfileMenuAnchor?>?
 }
 
 struct TVProfileButton: View {
+    static let diameter: CGFloat = 62
+
     var topBarFocus: FocusState<TopBarFocus?>.Binding? = nil
     @Environment(\.appState) private var appState
     @Environment(\.dependencies) private var dependencies
     @Environment(\.shellProvidesProfileButton) private var shellProvidesProfileButton
-    @Environment(\.openTelevisionProfileMenu) private var openTelevisionProfileMenu
+    @Environment(\.televisionProfileMenu) private var televisionProfileMenu
     @State private var frame = CGRect.zero
 
     var body: some View {
@@ -959,7 +978,7 @@ struct TVProfileButton: View {
 
     private func profileButton(for user: JellyfinUser) -> some View {
         Button {
-            openTelevisionProfileMenu(frame)
+            televisionProfileMenu?.wrappedValue = TelevisionProfileMenuAnchor(frame: frame)
         } label: {
             ProfileAvatar(
                 name: user.name,
@@ -969,11 +988,11 @@ struct TVProfileButton: View {
                 fill: AnyShapeStyle(Color.primary.opacity(0.12)),
                 textStyle: AnyShapeStyle(.primary)
             )
-            .frame(width: 62, height: 62)
+            .frame(width: Self.diameter, height: Self.diameter)
             .foregroundStyle(.primary)
             .glassEffect(.regular, in: .circle)
         }
-        .buttonStyle(GhostTileButtonStyle(cornerRadius: 31))
+        .buttonStyle(GhostTileButtonStyle(cornerRadius: Self.diameter / 2))
         .contentShape([.interaction, .accessibility], Circle())
         .accessibilityLabel(Text("settings.profile.title"))
         .accessibilityValue(Text(verbatim: user.name))
@@ -1178,6 +1197,7 @@ struct MobileProfileMenu: View {
 #if os(iOS)
 struct MobileTabProfileControls: View {
     let onOpenMenu: (CGRect) -> Void
+    var onOpenCatalogSearch: (() -> Void)? = nil
 
     private static let scale: CGFloat = 0.9
     static let diameter: CGFloat = 54 * scale
@@ -1190,11 +1210,18 @@ struct MobileTabProfileControls: View {
 
     var body: some View {
         if Self.usesToolbar {
-            profileButton
+            buttons
         } else {
-            profileButton
+            buttons
                 .padding(.trailing, LayoutMetrics.current(horizontalSizeClass).rowInset)
                 .padding(.top, verticalSizeClass == .compact ? 10 : 6)
+        }
+    }
+
+    private var buttons: some View {
+        HStack(spacing: 8) {
+            if let onOpenCatalogSearch { CatalogSearchButton(action: onOpenCatalogSearch) }
+            profileButton
         }
     }
 

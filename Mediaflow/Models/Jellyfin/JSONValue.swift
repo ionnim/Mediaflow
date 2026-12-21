@@ -1,7 +1,7 @@
 import Foundation
 
 /// Lossless generic JSON for round-trips (Live TV timer Defaults GET then POST unchanged); raw `Data` would be base64-encoded by AnyEncodable, this re-encodes the structure faithfully.
-enum JSONValue: Codable, Sendable, Equatable {
+nonisolated enum JSONValue: Codable, Sendable, Equatable {
     case string(String)
     case number(Double)
     case bool(Bool)

@@ -46,7 +46,7 @@ struct RemoteTrailer: Codable, Sendable, Hashable {
 
     /// YouTube ids are 11 characters of the URL-safe base64 alphabet. Checking that keeps a stray
     /// value out of the embed page, which interpolates it.
-    private static func isVideoID(_ id: String) -> Bool {
+    static func isVideoID(_ id: String) -> Bool {
         id.count == 11 && id.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
     }
 }

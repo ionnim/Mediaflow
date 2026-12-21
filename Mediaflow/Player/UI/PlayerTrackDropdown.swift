@@ -56,9 +56,16 @@ struct TransportTrackLabel: View {
     }
 
     private var isFilled: Bool { isFocused || isActive }
+    #if os(tvOS)
+    private var palette: TVIconButtonPalette {
+        TVIconButtonPalette(isFocused: isFocused,
+                            color: isActive ? appearanceTheme.palette.foreground.color : .white,
+                            fill: isActive ? appearanceTheme.palette.control.color : nil)
+    }
+    #endif
     private var foreground: Color {
         #if os(tvOS)
-        isFilled ? appearanceTheme.palette.foreground.color : .white
+        palette.foreground
         #else
         isFilled ? appearanceTheme.palette.foreground.color : .white.opacity(0.6)
         #endif
@@ -82,7 +89,7 @@ struct TransportTrackLabel: View {
                     progress: countdownProgress,
                     diameter: UIFont.preferredFont(forTextStyle: .callout).lineHeight,
                     color: foreground)
-                    .transaction(value: isFilled) { $0.animation = nil }
+                    .transaction(value: foreground) { $0.animation = nil }
             } else {
                 Image(systemName: icon)
                     .font(.callout)
@@ -112,8 +119,9 @@ struct TransportTrackLabel: View {
         .onPreferenceChange(TransportLabelWidthKey.self) { labelWidth = $0 }
         #if os(tvOS)
         .background {
-            if isFilled {
-                Capsule().fill(appearanceTheme.palette.control.color).transition(.identity)
+            if let fill = palette.fill {
+                Capsule().fill(fill).transition(.identity)
+                    .transaction(value: fill) { $0.animation = nil }
             }
         }
         .glassEffect(isFilled ? .identity : .regular, in: .capsule)
@@ -152,6 +160,7 @@ private struct SnappedFocusForeground: ViewModifier {
         content
             .foregroundStyle(style)
             .transaction(value: isFilled) { $0.animation = nil }
+            .transaction(value: style) { $0.animation = nil }
     }
 }
 

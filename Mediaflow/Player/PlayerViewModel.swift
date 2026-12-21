@@ -38,8 +38,8 @@ final class PlayerViewModel {
     /// `connectionNoticeDelay` so a blip does not flash it, and deliberately independent of `isLoading`,
     /// which no longer covers a stall that leaves the picture running.
     var showsConnectionNotice = false
-    /// True while the error on screen is a confirmed server outage, i.e. the one error worth offering a
-    /// retry for (the server is expected back; nothing about the item changed).
+    /// The current error offers a manual retry. A temporary gateway failure at
+    /// startup doesn't imply a running session or a confirmed source outage.
     var canRetryAfterOutage = false
     /// One replaced-item lookup per item: the answer is the library's, so asking it twice for the same
     /// failure would only stall the error screen. Cleared per item in `resetSessionState`.
@@ -125,7 +125,16 @@ final class PlayerViewModel {
     /// layer on the scrub bar. 0 on live and until a duration resolves.
     var bufferedProgress: Float = 0
 
-    var playbackTime: Double = 0
+    var playbackTime: Double = 0 {
+        didSet {
+            if playbackTime.isFinite, playbackTime > 0, !isPlayingPreroll, !isAwaitingBackgroundReload {
+                lastPlaybackTicks = Int64(playbackTime * 10_000_000)
+            }
+        }
+    }
+    @ObservationIgnored var lastPlaybackTicks: Int64?
+    @ObservationIgnored var streamingProgress: (store: StreamingProgressStore, profile: ProfileKey)?
+    @ObservationIgnored var lastStreamingPosition: StreamingProgressStore.Entry?
 
     /// source-PTS of displayed frame, mirrored from `AetherEngine.sourceTime`; native-path
     /// AVPlayer clock = source_pts - producer.videoShiftPts, so side-demuxer cues sync off this.
@@ -202,8 +211,20 @@ final class PlayerViewModel {
 
     enum ControlsFocus: Hashable {
         case progressBar
+        #if !os(macOS)
+        case skipBackwardButton, playPauseButton, skipForwardButton
+
+        var centerSkipDirection: Int? {
+            switch self {
+            case .skipBackwardButton: -1
+            case .skipForwardButton: 1
+            default: nil
+            }
+        }
+
+        var isCenterControl: Bool { self == .playPauseButton || centerSkipDirection != nil }
+        #endif
         #if os(tvOS)
-        case playPauseButton
         case detailsButton, musicButton
         #endif
         case restartButton
@@ -300,6 +321,15 @@ final class PlayerViewModel {
     /// Playback speed choices; index 2 = 1.0x (matches native tvOS player's stepped set).
     static let speedOptions: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
 
+    /// A track number alone cannot distinguish a temporary pick from the viewer selecting that
+    /// same track. A manual choice (including Off) also wins over later audio-language changes.
+    enum SubtitleChoice: Equatable {
+        case automatic, foreignAudio, manual
+    }
+
+    @ObservationIgnored private var subtitleChoice = SubtitleChoice.automatic
+    @ObservationIgnored private var subtitleSelectionRevision = 0
+
     /// What a same-item reload (a quality switch, upstream #87) hands to the session it starts: the
     /// engine comes back at 1.0x with nothing picked, and the viewer's choices must not depend on
     /// track memory being on to survive it.
@@ -308,9 +338,20 @@ final class PlayerViewModel {
         let secondarySubtitleStreamIndex: Int?
         var speedIndex: Int
         var wasPaused = false
+        var subtitleChoice: SubtitleChoice = .automatic
+        var mutedCaptions: SystemCaptionWindow.State?
     }
 
     var pendingSessionCarry: SessionCarry?
+
+    var sessionCarry: SessionCarry {
+        // A skip-back preview ends with this session. The other automatic reasons are
+        // re-checked against the new session's audio and the current output volume.
+        SessionCarry(subtitleStreamIndex: skipBackSubtitleWindow == nil ? activeSubtitleIndex : nil,
+                     secondarySubtitleStreamIndex: activeSecondarySubtitleIndex,
+                     speedIndex: activeSpeedIndex, subtitleChoice: subtitleChoice,
+                     mutedCaptions: systemCaptionWindow)
+    }
 
     /// The rate to set again after a reload, nil at normal speed (nothing to restore).
     static func rateToRestore(speedIndex: Int) -> Float? {
@@ -504,7 +545,18 @@ final class PlayerViewModel {
 
     /// Source-container chapters from `item.chapters`, sorted by start position so the scrub-bar
     /// and dropdown iterate in playback order. TransportBar hides the button at count <= 1.
-    var chapters: [ChapterInfo] = []
+    private var sortedChapters: [ChapterInfo] = []
+    var chapters: [ChapterInfo] {
+        guard libraryPlayback != nil else { return sortedChapters }
+        guard let program = libraryChannelProgram else { return [] }
+        return Self.airedChapters(sortedChapters, elapsed: Date().timeIntervalSince(program.start))
+    }
+
+    /// Keep chapter image indices aligned by excluding only the unaired suffix.
+    static func airedChapters(_ ordered: [ChapterInfo], elapsed: TimeInterval) -> [ChapterInfo] {
+        guard let last = ordered.last, last.startSeconds > elapsed else { return ordered }
+        return Array(ordered.prefix { $0.startSeconds <= elapsed })
+    }
 
     /// Original unsorted `item.chapters` index per sorted `chapters` entry (parallel array). The
     /// server's chapter-image endpoint keys on the unsorted container position, so the sort above
@@ -549,7 +601,7 @@ final class PlayerViewModel {
 
     /// The guide and this session use the same immutable lineup until the viewer tunes again.
     let libraryPlayback: LibraryChannelPlaybackContext?
-    var libraryChannel: LibraryChannelSchedule? { libraryPlayback?.schedule }
+    var libraryChannel: LibraryChannelSchedule? { libraryPlayback?.currentSchedule }
     private(set) var libraryChannelProgram: LibraryChannelProgram?
     @ObservationIgnored private var libraryChannelBoundary: Timer?
     @ObservationIgnored private var libraryClockChanges: AnyCancellable?
@@ -570,8 +622,40 @@ final class PlayerViewModel {
     /// Fired once at demux EOF when there's no next episode; PlayerHostController routes it to the
     /// Menu dismiss path. Without it the player sits on a black frame with no focus target.
     var onPlaybackReachedEnd: (() -> Void)?
-    /// The detail page that launched this movie can offer a rating once the player is gone.
+    /// The watchlist and the optional rating prompt share one movie completion event.
     var onFinishedMovie: ((JellyfinItem) -> Void)?
+    #if os(iOS) || os(tvOS)
+    var onFinishedEpisode: ((JellyfinItem) -> Void)?
+    #endif
+    /// Rating belongs to the episode being left on exit, never an earlier
+    /// entry that advanced in-place to another episode or queue item.
+    var onFinishedEpisodeAtExit: ((JellyfinItem) -> Void)?
+
+    private var hasFinishedContent: Bool {
+        libraryChannel == nil && !isLiveSession && !isPlayingPreroll
+            && hasStartedPlaying && (player.state == .ended || hasReachedEndOfContent)
+    }
+
+    var hasFinishedMovie: Bool { item.type == .movie && hasFinishedContent }
+
+    private var mayHaveFinishedSeries: Bool {
+        guard item.type == .episode, hasFinishedContent else { return false }
+        if let nextEpisode, !nextEpisode.isVirtual, nextEpisode.seriesId == item.seriesId,
+           let nextSeason = nextEpisode.parentIndexNumber, let season = item.parentIndexNumber,
+           nextSeason > season || (nextSeason == season && (nextEpisode.indexNumber ?? 0) > (item.indexNumber ?? 0)) {
+            return false
+        }
+        return true
+    }
+
+    /// Capture the callback before stopping the engine or replacing the current item.
+    var completionHandler: ((JellyfinItem) -> Void)? {
+        if hasFinishedMovie { return onFinishedMovie }
+        #if os(iOS) || os(tvOS)
+        if mayHaveFinishedSeries { return onFinishedEpisode }
+        #endif
+        return nil
+    }
 
     // MARK: - Picture in Picture (tvOS)
 
@@ -990,6 +1074,10 @@ final class PlayerViewModel {
     /// background audio) is the newest writer from the start, and it emits no new `.playing` to say so
     /// (R-SESSION-CLOSE-2).
     func holdReportsForSuspension(pictureInPictureActive: Bool, backgroundAudioPlaying: Bool) {
+        // iOS may suspend the process before an async pause report gets a chance to run.
+        if hasStartedPlaying, !progressReportsHeldForSuspension, !isAwaitingBackgroundReload {
+            saveStreamingPosition(ticks: currentPositionTicks, sendingReport: false)
+        }
         progressReportsHeldForSuspension = true
         if pictureInPictureActive || backgroundAudioPlaying { playedWhileReportsHeld = true }
     }
@@ -1005,7 +1093,7 @@ final class PlayerViewModel {
     }
     var hasReportedStart = false
     var hasStartedPlaying = false
-    /// Resume position, used as minimum for progress reports so Jellyfin doesn't reset progress on early stop.
+    /// Fallback for an early stop before the session's first valid clock sample.
     var resumePositionTicks: Int64 = 0
     var mediaSourceID: String = ""
     /// The `MediaSource` this session is actually playing, exactly as PlaybackInfo returned it. The launch
@@ -1371,7 +1459,7 @@ final class PlayerViewModel {
     /// fetch re-reads them off the enriched one, and both land here.
     private func applyChapterOrdering() {
         let ordered = Self.orderedChapters(from: item.chapters)
-        chapters = ordered.chapters
+        sortedChapters = ordered.chapters
         chapterImageIndices = ordered.imageIndices
     }
 
@@ -1529,14 +1617,17 @@ final class PlayerViewModel {
                 hostLoadActive = false
                 return
             }
-            if program.start > now {
+            if program.start > now || program.isUnavailable {
+                let blocked = program.isUnavailable && program.start <= now
+                let boundary = blocked ? program.end : program.start
                 libraryChannelProgram = nil
                 hasStartedPlaying = false
                 libraryChannelWasPaused = false
-                followLibraryChannelBoundary(at: program.start)
-                errorIcon = "clock"
-                errorTitle = "Пауза в эфире"
-                errorMessage = "Эфир продолжится в \(program.start.formatted(date: .omitted, time: .shortened))."
+                followLibraryChannelBoundary(at: boundary)
+                errorIcon = blocked ? "lock" : "clock"
+                errorTitle = blocked ? "Передача недоступна" : "Пауза в эфире"
+                let time = boundary.formatted(date: .omitted, time: .shortened)
+                errorMessage = blocked ? "Следующая передача начнётся в \(time)." : "Эфир продолжится в \(time)."
                 hostLoadActive = false
                 return
             }
@@ -1617,6 +1708,8 @@ final class PlayerViewModel {
                 return
             }
 
+            await refreshStreamingPosition()
+            try throwIfSuperseded(generation)
             // upstream #244: the server's pre-rolls play first, on this engine; the movie load below
             // then reloads it in place.
             let shouldStartFeature = await playPrerollsIfDue()
@@ -1781,6 +1874,7 @@ final class PlayerViewModel {
                     upscalesLowResolutionVideo: effectiveEnhancedUpscaling,
                     upscaleScaler: upscaleScaler,
                     upscalesFullHDVideo: effectiveFullHDUpscaling,
+                    ewaLanczos: Self.ewaLanczos,
                     matchContentEnabled: Self.matchContentEnabled,
                     panelIsInHDRMode: Self.panelIsInHDRMode,
                     audioBridgeMode: preferences.audioBridgeMode,
@@ -1808,8 +1902,9 @@ final class PlayerViewModel {
                     // transcode (nativeRemoteHLS) and drops it on any other load.
                     retainsSessionCacheAfterStop: shouldKeepSessionCache,
                     audioDelaySeconds: preferences.audioDelaySeconds,
-                    audioShaping: preferences.audioShaping()
-                ),
+                    audioShaping: preferences.audioShaping(),
+                    deinterlaceDecomb: preferences.deinterlaceDecomb
+                ).withBitstreamPassthrough(preferences.bitstreamPassthrough),
                 audioSourceStreamIndex: rememberedAudioIndex.map { Int32($0) }
             )
 
@@ -1837,7 +1932,7 @@ final class PlayerViewModel {
             let stayPaused = pendingSessionCarry?.wasPaused == true
             if let carry = pendingSessionCarry {
                 pendingSessionCarry = nil
-                applySessionCarry(carry)
+                applySessionCarry(carry, audioLanguage: heardAudioLanguage, volume: Self.systemOutputVolume)
                 // A first load that failed before its tracks resolved (an outage retry) carries no
                 // track of its own yet, so the page's pick still owns the start (upstream #250).
                 if let pick = pendingLaunchTrackPick {
@@ -2135,8 +2230,8 @@ final class PlayerViewModel {
         // so leaving by hand during the credits files the episode as watched instead of parking it on
         // the Continue Watching shelf with a nearly full bar.
         let finalTicks = libraryChannel == nil ? completionAwarePositionTicks : currentPositionTicks
-        let finishedMovie = item.type == .movie && libraryChannel == nil && !isLiveSession
-            && hasStartedPlaying && (player.state == .ended || hasReachedEndOfContent)
+        let finished = completionHandler
+        let finishedEpisode = mayHaveFinishedSeries ? onFinishedEpisodeAtExit : nil
         let closeServerSession = makeServerSessionClose(positionTicks: finalTicks,
                                                         reportsPosition: !stopReportVetoed && SuspendedSessionReturn.stopMayReport(
                                                             held: progressReportsHeldForSuspension,
@@ -2148,7 +2243,8 @@ final class PlayerViewModel {
         // Tuner-release safety net: frees the server-side tuner even if the stop report fails to deliver. No-op for VOD.
         releaseLiveTunerIfNeeded()
         closeServerSession()
-        if finishedMovie { onFinishedMovie?(item) }
+        finished?(item)
+        finishedEpisode?(item)
     }
 
     /// The server half of ending a session: the stop report (only if a start went out) and the
@@ -2182,13 +2278,15 @@ final class PlayerViewModel {
         // No start went out (Back before PlaybackInfo answered, or a load that failed), so the server
         // has no session to close, and a stop here would write position 0 over the resume point.
         let sendsStopReport = hasReportedStart && (writesProgress || isLibraryChannel)
+        let saved = writesProgress && hasStartedPlaying
+            ? saveStreamingPosition(ticks: finalTicks, sendingReport: sendsStopReport) : nil
         let seriesID = item.seriesId
         let serverID = item.serverID
         let reportUserID = userID
         let reportWork: @Sendable () async -> Void = {
             if sendsStopReport {
                 await Self.deliverStop(stopReport, seriesID: seriesID, serverID: serverID, service: svc,
-                                       userID: reportUserID, refreshesShelf: refreshesShelf)
+                                       userID: reportUserID, refreshesShelf: refreshesShelf, saved: saved)
             }
             // Explicit transcode kill independent of the stop report: orphaned live transcodes write an
             // endlessly growing stream.ts and fill the server disk (DELETE /Videos/ActiveEncodings, no-op when idle).
@@ -2479,7 +2577,10 @@ final class PlayerViewModel {
         // over; the app answers the mute case with its own subtitles.
         player.systemCaptionRequest
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] request in self?.handleSystemCaptionRequest(request) }
+            .sink { [weak self] request in
+                guard let volume = Self.systemOutputVolume else { return }
+                self?.handleSystemCaptionRequest(request, volume: volume)
+            }
             .store(in: &cancellables)
 
         player.clock.$currentTime
@@ -2652,10 +2753,21 @@ final class PlayerViewModel {
 
         // Engine is the source of truth for the active audio track; mirror it so the picker reflects what
         // the pipeline settled on (not the requested track mid-reload, which made early scrubs look broken).
+        activeAudioIndex = player.activeAudioTrackIndex
         player.$activeAudioTrackIndex
+            .removeDuplicates()
+            .dropFirst() // Initial tracks were already resolved at load.
             .receive(on: DispatchQueue.main)
             .sink { [weak self] index in
-                self?.activeAudioIndex = index
+                guard let self else { return }
+                self.activeAudioIndex = index
+                // The engine can reject or supersede an audio switch. Only the settled track
+                // decides whether captions are still needed. Ignore transient teardown values.
+                guard let index, index == self.player.activeAudioTrackIndex,
+                      !self.hostLoadActive, !self.isTearingDown else { return }
+                let language = self.heardAudioLanguage
+                self.applyPreferredSubtitle(forAudioLanguage: language)
+                self.applyForcedSubtitleFallback()
             }
             .store(in: &cancellables)
 
@@ -2957,6 +3069,18 @@ final class PlayerViewModel {
     /// every face it names. Where the classification has no face worth the swap, the start-failure trio
     /// stays exactly as it was.
     func setStartError(_ error: Error, engineInfo: PlaybackErrorInfo?) {
+        #if os(tvOS)
+        // PlaybackInfo failed before player.load. Give the remote a way back
+        // after any item recovery has finished, without retrying in a loop.
+        if !isLiveSession, !isLocalSession, libraryChannel == nil,
+           let api = error as? APIError, case .httpError(let status, _) = api,
+           (502...504).contains(status) {
+            setError(from: api)
+            canRetryAfterOutage = true
+            errorFocus = .initial(hasRetry: true)
+            return
+        }
+        #endif
         let face = PlayerEngineErrorPresentation.face(for: engineInfo)
         guard face != .engineMessage else {
             setError(from: error)
@@ -3060,7 +3184,10 @@ final class PlayerViewModel {
         guard errorMessage == nil, !isTearingDown else { return }
         LogTap.shared.note("[Outage] server unreachable while stalled; pausing and surfacing terminal error")
         serverConfirmedUnreachable = true
-        outageResumeSeconds = isLiveSession ? nil : playbackTime
+        outageResumeSeconds = isLiveSession ? nil : currentPositionTicks.ticksToSeconds
+        if hasStartedPlaying, !progressReportsHeldForSuspension || isPlaying {
+            saveStreamingPosition(ticks: completionAwarePositionTicks, sendingReport: false)
+        }
         // Pause rather than stop: it silences the audio that was still draining out of the segment cache
         // while leaving the session intact for a retry, and it keeps the normal teardown path in charge of
         // the stop report.
@@ -3072,7 +3199,7 @@ final class PlayerViewModel {
     }
 
     /// Terminal trio for a confirmed server outage. Distinct from `setEnginePlaybackError` because this one
-    /// names a cause the viewer can act on, and it is the only error that offers a retry.
+    /// names a cause the viewer can act on and describes the paused session.
     private func setServerUnreachableError(host: String) {
         errorIcon = "wifi.exclamationmark"
         errorTitle = String(
@@ -3099,6 +3226,17 @@ final class PlayerViewModel {
             retuneLibraryChannel()
             return
         }
+        #if os(tvOS)
+        if !isLiveSession && !serverConfirmedUnreachable {
+            guard !isTearingDown else { return }
+            // A failed PlaybackInfo request opened no stream. Keep the original
+            // start position, track picks and any pending carry exactly as given.
+            cachedPlaybackInfo = nil
+            clearError()
+            beginPlayback()
+            return
+        }
+        #endif
         LogTap.shared.note("[Outage] retry requested at \(String(format: "%.1f", outageResumeSeconds ?? 0))s")
         canRetryAfterOutage = false
         serverConfirmedUnreachable = false
@@ -3115,9 +3253,7 @@ final class PlayerViewModel {
             // The new session starts with nothing picked; the viewer's picks come back through the carry.
             // Keep one that a failed load left pending: the picks are cleared by now, a second carry
             // would turn subtitles off (audit final review FR-PLR-2).
-            pendingSessionCarry = pendingSessionCarry ?? SessionCarry(subtitleStreamIndex: activeSubtitleIndex,
-                                                                      secondarySubtitleStreamIndex: activeSecondarySubtitleIndex,
-                                                                      speedIndex: activeSpeedIndex)
+            pendingSessionCarry = pendingSessionCarry ?? sessionCarry
         }
         resetSessionState(.sameItemReload)
         player.stop()
@@ -3217,7 +3353,7 @@ final class PlayerViewModel {
         // A reload that has not started yet still holds the second the viewer was at; the clock
         // reads zero until the new session plays.
         // From the outage error the clock may already read zero; the outage kept where it hit.
-        let resumeAt = resumeOverrideSeconds ?? outageResumeSeconds ?? playbackTime
+        let resumeAt = resumeOverrideSeconds ?? outageResumeSeconds ?? currentPositionTicks.ticksToSeconds
         LogTap.shared.note("[Quality] \(effectiveStreamingQuality.rawValue) -> \(quality.rawValue) at \(String(format: "%.1f", resumeAt))s")
         let closeServerSession = makeServerSessionClose(positionTicks: Int64(resumeAt * 10_000_000))
         // The engine stop below zeroes its clock; sinks left armed would copy that into the transport
@@ -3254,9 +3390,7 @@ final class PlayerViewModel {
         resumeOverrideSeconds = resumeAt > 0 ? resumeAt : nil
         #endif
         if shouldCarryCurrentTracks, pendingSessionCarry == nil {
-            pendingSessionCarry = SessionCarry(subtitleStreamIndex: activeSubtitleIndex,
-                                               secondarySubtitleStreamIndex: activeSecondarySubtitleIndex,
-                                               speedIndex: activeSpeedIndex)
+            pendingSessionCarry = sessionCarry
             #if os(iOS)
             pendingSessionCarry?.wasPaused = player.state == .paused
             #endif
@@ -3444,9 +3578,18 @@ final class PlayerViewModel {
     /// metadata and the engine can name none, the language of the Jellyfin audio stream the transcode
     /// carries (upstream #87).
     var heardAudioLanguage: String? {
-        if let language = player.audioTracks.first(where: { $0.id == player.activeAudioTrackIndex })?.language {
+        if let language = player.audioTracks.first(where: { $0.id == player.activeAudioTrackIndex })?.language,
+           !Self.isLanguageUnknown(language) {
             return language
         }
+        #if os(iOS)
+        // A server rendition can have one unlabelled audio track even when its source lists
+        // several dubs. Use the stream the server actually delivered, not a pending picker value.
+        if !isLiveSession, !isLocalSession, activePlayMethod != .directPlay, let serverAudioIndex,
+           let stream = mobileAudioStreams.first(where: { $0.type == .audio && $0.index == serverAudioIndex }) {
+            return stream.language
+        }
+        #endif
         guard activePlayMethod == .transcode else { return nil }
         return Self.transcodeAudioLanguage(transcodingURL: activePlaybackSource?.transcodingUrl,
                                            streams: activePlaybackSource?.mediaStreams)
@@ -3520,9 +3663,14 @@ final class PlayerViewModel {
 
     /// Seek to a chapter start. Index is into the sorted `chapters`; out-of-range no-ops.
     func selectChapter(at index: Int) {
-        guard chapters.indices.contains(index) else { return }
-        let target = chapters[index].startSeconds
-        Task { [weak self] in await self?.player.seek(to: target, exact: true) }
+        let available = chapters
+        guard available.indices.contains(index) else { return }
+        let target = available[index].startSeconds
+        let generation = sessionGeneration
+        Task { [weak self] in
+            guard let self, !isTearingDown, sessionGeneration == generation else { return }
+            await player.seek(to: target, exact: true)
+        }
     }
 
     /// Jump to the start of the current item and play. Live is excluded: tvOS renders LiveTransportBar
@@ -3533,10 +3681,12 @@ final class PlayerViewModel {
         // The session's resume point is 0 from here on: `currentPositionTicks` falls back to it while the
         // clock reads 0, and a Back during the restart's rebuffer must not store the old one (audit PCORE-205).
         resumePositionTicks = 0
+        lastPlaybackTicks = nil
         playbackTime = 0
         // A local restart must survive dismissal before seek completes, even without a server.
         if libraryChannel == nil, !progressReportsHeldForSuspension || isPlaying {
             recordLocalProgress(positionTicks: 0, played: false, allowsZero: true)
+            saveStreamingPosition(ticks: 0, sendingReport: false)
         }
         let generation = sessionGeneration
         Task { [weak self] in
@@ -3573,14 +3723,6 @@ final class PlayerViewModel {
         // the engine settles, else it claims the switch happened while the pipeline is still mid-reload.
         markRebuildKeepsPicture()
         player.selectAudioTrack(index: id)
-        // Re-run auto-subtitle resolution so a manual mid-playback language switch behaves like load-time
-        // (else DE → EN kept subs off even though autoSubtitleForForeignAudio would have turned them on).
-        let language = player.audioTracks.first(where: { $0.id == id })?.language
-        applyPreferredSubtitle(forAudioLanguage: language)
-        // The forced fallback is language-bound; re-resolve it for the new audio (a no-op when a
-        // subtitle is actively selected). The engine hasn't settled the switch yet, so resolve
-        // against the REQUESTED track's language, not activeAudioTrackIndex.
-        applyForcedSubtitleFallback(audioLanguageOverride: language)
     }
 
     /// Embedded translations can share a language and format but differ by studio or role.
@@ -3650,7 +3792,7 @@ final class PlayerViewModel {
     /// 1. Explicit `preferredSubtitleLanguage` always wins.
     /// 2. Else if `autoSubtitleForForeignAudio` and audio isn't the preferred language, surface subs
     ///    in the preferred audio language (the "Netflix convention").
-    /// 3. No match → leave the current selection alone (may be a manual user pick).
+    /// 3. When the rule stops matching, release only the track it switched on.
     ///
     /// Live has one exception, on the first rule only: a broadcast subtitle stream routinely states
     /// no language, so a configured language matches nothing on the channels that do carry subtitles.
@@ -3659,25 +3801,31 @@ final class PlayerViewModel {
     /// in the first place: rule 2 fires on foreign audio, which an untagged track cannot establish,
     /// and switching subtitles on for a viewer who configured nothing would be an answer to a
     /// question nobody asked.
-    private func applyPreferredSubtitle(forAudioLanguage audioLanguage: String?) {
+    func applyPreferredSubtitle(forAudioLanguage audioLanguage: String?) {
+        guard subtitleChoice != .manual else { return }
         if let explicit = preferences.preferredSubtitleLanguage {
-            if let match = bestSubtitleMatch(forLanguage: explicit) {
-                selectSubtitleTrack(id: match.index)
-            } else if isLiveSession,
-                      let unlabelled = SkipBackSubtitleWindow.bestUnlabelledSubtitle(streams: subtitleStreams) {
-                LogTap.shared.note(
-                    "[LiveSubs] no track in \(explicit), taking unlabelled stream \(unlabelled)")
-                selectSubtitleTrack(id: unlabelled)
+            let preferred = bestSubtitleMatch(forLanguage: explicit)?.index
+                ?? (isLiveSession ? SkipBackSubtitleWindow.bestUnlabelledSubtitle(streams: subtitleStreams) : nil)
+            if let preferred {
+                subtitleChoice = .automatic
+                systemCaptionWindow = nil
+                skipBackSubtitleWindow = nil
+                if activeSubtitleIndex != preferred { selectSubtitleTrack(id: preferred) }
+                return
             }
+        } else if preferences.autoSubtitleForForeignAudio,
+                  let preferredAudio = effectivePreferredAudioLanguage(),
+                  Self.audioCountsAsForeign(audioLanguage: audioLanguage, preferredAudio: preferredAudio),
+                  let match = bestSubtitleMatch(forLanguage: preferredAudio) {
+            subtitleChoice = .foreignAudio
+            skipBackSubtitleWindow = nil
+            systemCaptionWindow?.streamIndex = match.index
+            if activeSubtitleIndex != match.index { selectSubtitleTrack(id: match.index) }
             return
         }
-        guard preferences.autoSubtitleForForeignAudio,
-              let preferredAudio = effectivePreferredAudioLanguage(),
-              Self.audioCountsAsForeign(audioLanguage: audioLanguage, preferredAudio: preferredAudio)
-        else { return }
-        if let match = bestSubtitleMatch(forLanguage: preferredAudio) {
-            selectSubtitleTrack(id: match.index)
-        }
+        guard subtitleChoice == .foreignAudio else { return }
+        subtitleChoice = .automatic
+        if systemCaptionWindow == nil { selectSubtitleTrack(id: nil) }
     }
 
     /// nil when the memory is disabled or unavailable, which turns every read and write
@@ -3693,8 +3841,17 @@ final class PlayerViewModel {
     /// live path keeps calling `applyPreferredSubtitle` directly.
     /// The viewer's picks from before a same-item reload. The audio track already came back through
     /// the reload's AudioStreamIndex.
-    private func applySessionCarry(_ carry: SessionCarry) {
-        selectSubtitleTrack(id: carriedSubtitleIndex(carry.subtitleStreamIndex))
+    func applySessionCarry(_ carry: SessionCarry, audioLanguage: String?, volume: Float?) {
+        subtitleChoice = carry.subtitleChoice
+        if let muted = carry.mutedCaptions, let volume,
+           !SystemCaptionWindow.shouldClose(state: muted, volume: volume),
+           subtitleStreams.contains(where: { $0.index == muted.streamIndex }) {
+            systemCaptionWindow = muted
+            selectSubtitleTrack(id: muted.streamIndex)
+        } else if carry.mutedCaptions == nil, subtitleChoice != .foreignAudio {
+            selectSubtitleTrack(id: carriedSubtitleIndex(carry.subtitleStreamIndex))
+        }
+        applyPreferredSubtitle(forAudioLanguage: audioLanguage)
         if let secondary = carriedSubtitleIndex(carry.secondarySubtitleStreamIndex) {
             selectSecondarySubtitleTrack(id: secondary)
         }
@@ -3752,8 +3909,10 @@ final class PlayerViewModel {
         if !keepsCarriedSubtitle {
             switch plan.subtitle {
             case .off:
+                markManualSubtitleChoice()
                 selectSubtitleTrack(id: nil)
             case .select(let streamIndex):
+                markManualSubtitleChoice()
                 selectSubtitleTrack(id: streamIndex)
             case .fallThrough:
                 applyPreferredSubtitle(forAudioLanguage: audioLanguage)
@@ -3776,13 +3935,13 @@ final class PlayerViewModel {
     /// after every subtitle/audio resolution; a no-op when a subtitle is user-selected. Under a
     /// transcode only a track served as a sidecar can be fed (upstream #87); the played stream's own
     /// indices are renumbered there.
-    private func applyForcedSubtitleFallback(audioLanguageOverride: String? = nil) {
+    private func applyForcedSubtitleFallback() {
         let previous = forcedSubtitleFallback
         guard activeSubtitleIndex == nil else {
             forcedSubtitleFallback = .none
             return
         }
-        let audioLanguage = audioLanguageOverride ?? heardAudioLanguage
+        let audioLanguage = heardAudioLanguage
         var mode = ForcedSubtitleFallback.resolve(
             streams: subtitleStreams,
             audioLanguage: audioLanguage,
@@ -4141,7 +4300,14 @@ final class PlayerViewModel {
         #endif
     }
 
+    private func markManualSubtitleChoice() {
+        subtitleChoice = .manual
+        skipBackSubtitleWindow = nil
+        systemCaptionWindow = nil
+    }
+
     func selectSubtitleTrack(id: Int?, userInitiated: Bool = false) {
+        subtitleSelectionRevision += 1
         // The rebuild rides the same defer as the change hook so it runs on every exit of this
         // function, including the early ones, and always AFTER the engine select it depends on.
         defer { onSubtitleSelectionChanged?(); rebuildForReceiverSubtitleIfNeeded() }
@@ -4167,10 +4333,7 @@ final class PlayerViewModel {
         }
         // upstream #63 / #65: the user's own pick ends the temporary windows; their selection stands
         // and is never switched off behind their back.
-        if userInitiated {
-            skipBackSubtitleWindow = nil
-            endSystemCaptionWindow(restoringSubtitles: false)
-        }
+        if userInitiated { markManualSubtitleChoice() }
         // #32: the active subtitle changed, so the native rendition selection is stale; re-select on the next
         // PiP/external-display entry (also hides any currently-shown native track so it can't linger from a
         // prior pick).
@@ -4364,21 +4527,20 @@ final class PlayerViewModel {
         #endif
     }
 
-    private func handleSystemCaptionRequest(_ request: SystemCaptionRequest) {
-        guard systemCaptionWindow == nil else { return }
+    func handleSystemCaptionRequest(_ request: SystemCaptionRequest, volume: Float) {
+        guard !isTearingDown, systemCaptionWindow == nil else { return }
         // The skip-back trigger fires the same signal, and at a very low volume it would otherwise
         // open a window here that only a volume change can close, i.e. subtitles long past the 30 s
         // the skip-back behaviour promises. That trigger belongs to SkipBackSubtitleWindow.
         if let jump = lastBackwardJumpAt,
            Date().timeIntervalSince(jump) < Self.systemCaptionSkipBackGrace { return }
-        guard let volume = Self.systemOutputVolume else { return }
         guard SystemCaptionWindow.shouldOpen(
-            subtitlesActive: activeSubtitleIndex != nil,
+            subtitlesActive: activeSubtitleIndex != nil && subtitleChoice != .foreignAudio,
             volume: volume
         ) else { return }
 
         let audioLanguage = heardAudioLanguage
-        guard let streamIndex = SystemCaptionWindow.resolveTrack(
+        guard let streamIndex = activeSubtitleIndex ?? SystemCaptionWindow.resolveTrack(
             streams: subtitleStreams,
             requestedLanguage: request.language,
             preferredSubtitleLanguage: preferences.preferredSubtitleLanguage,
@@ -4389,8 +4551,8 @@ final class PlayerViewModel {
 
         // userInitiated stays false: an automatic pick, and recording it would bake a temporary
         // track into the remembered selection (upstream #46).
-        selectSubtitleTrack(id: streamIndex)
-        systemCaptionWindow = SystemCaptionWindow.State(streamIndex: streamIndex)
+        if activeSubtitleIndex != streamIndex { selectSubtitleTrack(id: streamIndex) }
+        systemCaptionWindow = SystemCaptionWindow.State(streamIndex: streamIndex, reachedSilence: volume == 0)
         LogTap.shared.note(
             "[PlayerVM] system caption request (lang=\(request.language ?? "none"), volume="
             + String(format: "%.2f", volume) + ") -> subtitle stream \(streamIndex)")
@@ -4400,23 +4562,14 @@ final class PlayerViewModel {
     /// option when the request arrived, so there is no selection left for the system to change back.
     /// Driven by the player's volume KVO on iOS and by the clock sink everywhere.
     func closeSystemCaptionWindowIfAudible(volume: Float) {
-        guard SystemCaptionWindow.shouldClose(state: systemCaptionWindow, volume: volume) else { return }
-        endSystemCaptionWindow(restoringSubtitles: true)
-    }
-
-    /// `restoringSubtitles` false drops the window without touching the selection, for the callers
-    /// that are already changing it (a new session, the user's own pick).
-    func endSystemCaptionWindow(restoringSubtitles: Bool) {
         guard let window = systemCaptionWindow else { return }
+        if volume == 0, !window.reachedSilence { systemCaptionWindow?.reachedSilence = true }
+        guard SystemCaptionWindow.shouldClose(state: window, volume: volume) else { return }
         systemCaptionWindow = nil
-        guard restoringSubtitles else { return }
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            // Only ever switch off the track this window switched on; anything else belongs to
-            // someone else, and selecting nil would drop their pick with it.
-            guard self.activeSubtitleIndex == window.streamIndex else { return }
-            self.selectSubtitleTrack(id: nil)
-        }
+        // Keep release and deselection on the same actor turn. A later manual pick can
+        // legitimately use the very same stream index, even in a different episode.
+        guard !isTearingDown, subtitleChoice != .foreignAudio, activeSubtitleIndex == window.streamIndex else { return }
+        selectSubtitleTrack(id: nil)
     }
 
     /// upstream #63 / #65: drop the temporary subtitle windows for a session that is about to start.
@@ -4431,7 +4584,8 @@ final class PlayerViewModel {
         skipBackBurstOrigin = nil
         skipBackSubtitleWindow = nil
         lastBackwardJumpAt = nil
-        endSystemCaptionWindow(restoringSubtitles: false)
+        systemCaptionWindow = nil
+        subtitleChoice = .automatic
     }
 
     private func endSkipBackSubtitleWindow() {
@@ -4441,8 +4595,11 @@ final class PlayerViewModel {
         // when a manual pick triggers it; inside the 10 Hz tick it shares a block with
         // scrubPreview.warm, which spins up its own demuxer while this one closes a side demuxer.
         skipBackSubtitleWindow = nil
+        let revision = subtitleSelectionRevision
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, self.subtitleSelectionRevision == revision, !self.isTearingDown,
+                  self.skipBackSubtitleWindow == nil, self.systemCaptionWindow == nil,
+                  self.subtitleChoice != .foreignAudio else { return }
             // Only ever switch off the track this window switched on; anything else belongs to
             // someone else, and selecting nil would drop their pick with it.
             guard self.activeSubtitleIndex == window.streamIndex else { return }
@@ -4776,6 +4933,7 @@ final class PlayerViewModel {
         guard systemVolume != clamped else { return }
         PlayerSystemVolume.set(clamped)
         systemVolume = clamped
+        closeSystemCaptionWindowIfAudible(volume: clamped)
         flashVolumeControl()
     }
 
@@ -4799,6 +4957,7 @@ final class PlayerViewModel {
     func startVolumeObservation() {
         volumeObservation?.invalidate()
         systemVolume = PlayerSystemVolume.current
+        closeSystemCaptionWindowIfAudible(volume: systemVolume)
         let handler: @Sendable (AVAudioSession, NSKeyValueObservedChange<Float>) -> Void = { [weak self] _, change in
             guard change.newValue != nil else { return }
             Task { @MainActor in
@@ -4881,8 +5040,16 @@ final class PlayerViewModel {
     /// iOS calls it directly from the SwiftUI track buttons.
     func activateControl(_ focus: ControlsFocus) {
         switch focus {
-        #if os(tvOS)
+        #if !os(macOS)
         case .playPauseButton: togglePlayPause()
+        case .skipBackwardButton, .skipForwardButton:
+            guard let direction = focus.centerSkipDirection, canShowSkipButtons else { return }
+            // These buttons stay under the finger or remote cursor. Commit immediately so
+            // a pending scrub preview never covers them between consecutive presses.
+            seekJumpByConfiguredInterval(direction: direction)
+            if isScrubbing { commitScrub() }
+        #endif
+        #if os(tvOS)
         case .musicButton:
             cancelControlsHide()
             presentsMusic = true
@@ -5072,7 +5239,13 @@ final class PlayerViewModel {
 
     #if os(tvOS)
     var playerDetailsBlocks: [String] {
-        let synopsis = item.overview?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let overview: String?
+        if isLiveSession, let program = liveRailBlock.program {
+            overview = program.overview
+        } else {
+            overview = item.overview
+        }
+        let synopsis = overview?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return synopsis.isEmpty ? [String(localized: "detail.noDescription")] : TextBlockSplitter.split(synopsis)
     }
     #endif

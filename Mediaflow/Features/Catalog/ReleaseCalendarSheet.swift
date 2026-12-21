@@ -360,6 +360,8 @@ struct ReleaseCalendarSheet: View {
                                            includingPrevious: includingPrevious, remindDayBefore: remindDayBefore)
             } catch ReleaseCalendarStore.Failure.unavailable {
                 error = "catalog.calendar.noCalendar"
+            } catch ReleaseCalendarStore.Failure.invalidDay {
+                error = "catalog.calendar.changed"
             } catch {
                 self.error = "catalog.calendar.access"
             }

@@ -22,6 +22,12 @@ struct PlaybackRowFocus: Equatable {
 }
 
 struct HorizontalMediaRow: View {
+    struct EpisodeTransfer {
+        let namespace: Namespace.ID
+        let origins: Set<String>
+        var target: String?
+    }
+
     let title: LocalizedStringKey
     /// Rendered verbatim instead of `title` for per-library rows whose heading is a runtime string, not a localization key.
     var verbatimTitle: String? = nil
@@ -43,6 +49,8 @@ struct HorizontalMediaRow: View {
     var presentation: MediaCardPresentation = .standard
     var subtitle: LocalizedStringKey? = nil
     var onOpenSection: (() -> Void)? = nil
+    var onMergeNextUp: (() -> Void)? = nil
+    var episodeTransfer: EpisodeTransfer? = nil
     var showsResumeControls = false
     var keepsPlaybackFocus = false
     var showsContentLogos = false
@@ -69,7 +77,10 @@ struct HorizontalMediaRow: View {
     private var titleText: Text { verbatimTitle.map { Text(verbatim: $0) } ?? Text(title) }
     #if os(iOS) || os(tvOS)
     private var previewLimit: Int {
-        cardStyle == .landscape ? MobileBrowse.widePreviewLimit : MobileBrowse.posterPreviewLimit
+        // Keep the entire joined playback row reachable even when all of the next
+        // episodes are older than the first ten unfinished titles.
+        if showsResumeControls, episodeTransfer != nil { return items.count }
+        return cardStyle == .landscape ? MobileBrowse.widePreviewLimit : MobileBrowse.posterPreviewLimit
     }
     #endif
     #if os(tvOS)
@@ -81,7 +92,7 @@ struct HorizontalMediaRow: View {
         items.prefix(previewLimit)
         #elseif os(tvOS)
         let visible = anchor?.pin(in: items) ?? items
-        return onOpenSection == nil ? visible[...] : visible.prefix(previewLimit)
+        return visible.prefix(previewLimit)
         #else
         items[...]
         #endif
@@ -89,49 +100,90 @@ struct HorizontalMediaRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: presentation == .standard ? 12 : 9) {
-            heading.padding(.leading, leadingInset).padding(.trailing, rowInset)
+            HStack(alignment: .top, spacing: 12) {
+                heading
+                if let onMergeNextUp {
+                    Spacer(minLength: 0)
+                    MergeNextUpButton(merge: onMergeNextUp)
+                }
+            }
+            .padding(.leading, leadingInset).padding(.trailing, rowInset)
 
-            RowScrollView(leading: leadingInset, trailing: rowInset, vertical: verticalInset) {
-                LazyHStack(spacing: metrics.itemSpacing) {
-                    // Per server: two servers can carry the same id, and a repeated identity draws a blank card.
-                    ForEach(previewItems, id: \.originKey) { item in
-                        #if os(tvOS)
-                        if keepsPlaybackFocus {
-                            rowCard(for: item).focused($focusedPlaybackItem, equals: item.originKey)
-                        } else {
-                            rowCard(for: item)
+            if showsResumeControls {
+                ScrollViewReader { proxy in
+                    cards
+                        .onChange(of: episodeTransfer?.target) { _, origin in
+                            guard let origin else { return }
+                            #if os(tvOS)
+                            focusedPlaybackItem = origin
+                            #else
+                            withAnimation(reduceTransferMotion ? nil : .smooth(duration: 0.5)) {
+                                proxy.scrollTo(origin)
+                            }
+                            #endif
                         }
-                        #else
+                }
+            } else {
+                cards
+            }
+        }
+    }
+
+    private var cards: some View {
+        RowScrollView(leading: leadingInset, trailing: rowInset, vertical: verticalInset) {
+            LazyHStack(spacing: metrics.itemSpacing) {
+                // Per server: two servers can carry the same id, and a repeated identity draws a blank card.
+                ForEach(previewItems, id: \.originKey) { item in
+                    #if os(tvOS)
+                    if keepsPlaybackFocus {
+                        playbackCard(for: item).focused($focusedPlaybackItem, equals: item.originKey)
+                    } else {
                         rowCard(for: item)
-                        #endif
                     }
-                    #if !os(iOS)
-                    if let onShowAll, onOpenSection == nil {
-                        FocusableCard(action: onShowAll, exposesButtonSemantics: true) { isFocused in
-                            ShowAllCard(style: cardStyle, isFocused: isFocused)
-                        }
-                    }
+                    #else
+                    playbackCard(for: item)
                     #endif
                 }
-            }
-            // A row is its own focus section so vertical navigation can reach it from any column (#80).
-            .focusSectionCompat()
-            #if os(tvOS)
-            .onChange(of: focusedPlaybackItem) { _, origin in
-                guard let origin, let index = previewItems.firstIndex(where: { $0.originKey == origin }) else {
-                    anchor = nil
-                    return
+                #if os(macOS)
+                if let onShowAll, onOpenSection == nil {
+                    FocusableCard(action: onShowAll, exposesButtonSemantics: true) { isFocused in
+                        ShowAllCard(style: cardStyle, isFocused: isFocused)
+                    }
                 }
-                anchor = PlaybackRowFocus(origin: origin, index: index)
+                #endif
             }
-            .onChange(of: keepsPlaybackFocus ? items.map(\.originKey) : []) { _, keys in
-                // Never reclaim focus from another row, menu or an intervening move.
-                guard let anchor, focusedPlaybackItem == anchor.origin,
-                      let target = anchor.replacement(in: keys) else { return }
-                focusedPlaybackItem = target
+        }
+        .scrollClipDisabled(episodeTransfer?.target != nil)
+        // A row is its own focus section so vertical navigation can reach it from any column (#80).
+        .focusSectionCompat()
+        #if os(tvOS)
+        .onChange(of: focusedPlaybackItem) { _, origin in
+            guard let origin, let index = previewItems.firstIndex(where: { $0.originKey == origin }) else {
+                anchor = nil
+                return
             }
-            #endif
-            .enrichesPosterBadges(presentation.showsOverlays && !showsResumeControls ? Array(previewItems) : [])
+            anchor = PlaybackRowFocus(origin: origin, index: index)
+        }
+        .onChange(of: keepsPlaybackFocus ? items.map(\.originKey) : []) { _, keys in
+            // Never reclaim focus from another row, menu or an intervening move.
+            guard let anchor, focusedPlaybackItem == anchor.origin,
+                  let target = anchor.replacement(in: keys) else { return }
+            focusedPlaybackItem = target
+        }
+        #endif
+        .enrichesPosterBadges(presentation.showsOverlays && !showsResumeControls ? Array(previewItems) : [])
+    }
+
+    @Environment(\.accessibilityReduceMotion) private var reduceTransferMotion
+
+    @ViewBuilder
+    private func playbackCard(for item: JellyfinItem) -> some View {
+        if let episodeTransfer, !reduceTransferMotion, episodeTransfer.origins.contains(item.originKey) {
+            rowCard(for: item)
+                .matchedGeometryEffect(id: item.originKey, in: episodeTransfer.namespace)
+                .transition(.opacity)
+        } else {
+            rowCard(for: item)
         }
     }
 
@@ -146,7 +198,7 @@ struct HorizontalMediaRow: View {
 
     @ViewBuilder
     private var defaultHeading: some View {
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         if let action = onOpenSection ?? onShowAll {
             MediaRowHeading(title: titleText, subtitle: subtitle, action: action)
         } else if items.count > previewLimit {
@@ -218,6 +270,40 @@ struct HorizontalMediaRow: View {
     }
 }
 
+private struct MergeNextUpButton: View {
+    let merge: () -> Void
+    @State private var confirmsMerge = false
+
+    var body: some View {
+        Button {
+            confirmsMerge = true
+        } label: {
+            Label("home.customize.mergeCwNextUp", systemImage: "arrow.triangle.merge")
+                .labelStyle(.iconOnly)
+                .font(.body.weight(.semibold))
+                #if os(tvOS)
+                .tvIconButtonFace(diameter: 56)
+                #else
+                .foregroundStyle(.primary)
+                #endif
+        }
+        #if os(tvOS)
+        .tvIconButtonStyle()
+        #else
+        .buttonStyle(.glass)
+        .buttonBorderShape(.circle)
+        .tint(.primary)
+        #endif
+        .accessibilityIdentifier("home.nextUp.merge")
+        .alert("home.customize.mergeCwNextUp", isPresented: $confirmsMerge) {
+            Button("home.customize.mergeCwNextUp.action", action: merge)
+            Button("common.cancel", role: .cancel) {}
+        } message: {
+            Text("home.customize.mergeCwNextUp.subtitle")
+        }
+    }
+}
+
 struct MediaRowHeading: View {
     let title: Text
     var subtitle: LocalizedStringKey? = nil
@@ -251,6 +337,8 @@ struct MediaRowHeading: View {
                 }
                 .buttonStyle(SectionHeadingButtonStyle())
                 .frame(maxWidth: .infinity, alignment: .leading)
+                // Make the title reachable from every poster, including the far right.
+                .focusSection()
                 #else
                 Button(action: action) {
                     linkedTitle

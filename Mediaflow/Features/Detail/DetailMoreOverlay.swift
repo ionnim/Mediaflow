@@ -9,9 +9,10 @@ func titleDetailSummary(for item: JellyfinItem) -> [String] {
 }
 
 struct DetailMoreOverlay: View {
-    let title: String
+    var heading: LocalizedStringKey = "detail.moreDetails"
+    var title: String?
     let synopsis: String?
-    let facts: TechFacts
+    var facts: TechFacts?
     var genres: [String] = []
     var summary: [String] = []
     var versionLabel: String?
@@ -27,7 +28,7 @@ struct DetailMoreOverlay: View {
             .onExitCommand { isPresented = false }
         #else
         VStack(spacing: 0) {
-            DetailSheetHeader(title: "detail.moreDetails", onClose: { isPresented = false })
+            DetailSheetHeader(title: heading, onClose: { isPresented = false })
             details
         }
         .presentationBackground(Material.detailSheet)
@@ -37,29 +38,31 @@ struct DetailMoreOverlay: View {
     private var details: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                MoreDetailsBlock {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(verbatim: title).font(.title2.bold())
-                        if !genres.isEmpty {
-                            Text(verbatim: genres.joined(separator: " · "))
-                                .foregroundStyle(.secondary)
-                        }
-                        if !summary.isEmpty {
-                            FlowLayout(alignment: .leading, spacing: 8) {
-                                ForEach(Array(summary.enumerated()), id: \.offset) { _, value in
-                                    Text(verbatim: value)
-                                        .font(.caption)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 5)
-                                        .background(Color.primary.opacity(0.09), in: .capsule)
+                if let title {
+                    MoreDetailsBlock {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(verbatim: title).font(.title2.bold())
+                            if !genres.isEmpty {
+                                Text(verbatim: genres.joined(separator: " · "))
+                                    .foregroundStyle(.secondary)
+                            }
+                            if !summary.isEmpty {
+                                FlowLayout(alignment: .leading, spacing: 8) {
+                                    ForEach(Array(summary.enumerated()), id: \.offset) { _, value in
+                                        Text(verbatim: value)
+                                            .font(.caption)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 5)
+                                            .background(Color.primary.opacity(0.09), in: .capsule)
+                                    }
                                 }
                             }
+                            if let versionLabel, !versionLabel.isEmpty {
+                                Text(verbatim: versionLabel).font(.callout).foregroundStyle(.secondary)
+                            }
                         }
-                        if let versionLabel, !versionLabel.isEmpty {
-                            Text(verbatim: versionLabel).font(.callout).foregroundStyle(.secondary)
-                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if let synopsis, !synopsis.isEmpty {
                     ForEach(Array(TextBlockSplitter.split(synopsis).enumerated()), id: \.offset) { _, block in
@@ -68,10 +71,12 @@ struct DetailMoreOverlay: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
+                } else if title == nil {
+                    MoreDetailsBlock { Text("detail.noDescription").foregroundStyle(.secondary) }
                 }
-                if !facts.sections.isEmpty {
+                if let facts, !facts.sections.isEmpty {
                     Divider().padding(.vertical, 8)
-                    TitleDetailFacts(sections: facts.sections)
+                    MoreDetailsFacts(sections: facts.sections)
                 }
             }
             .padding(LayoutMetrics.current(sizeClass).rowInset)
@@ -117,9 +122,12 @@ struct TitleDetailAbout: View {
     let isSeries: Bool
     let genres: [String]
     let synopsis: String?
-    let facts: TechFacts
+    let information: [TechFacts.Row]
     let ratings: RatingDisplay
-    let onOpen: () -> Void
+    var onReveal: (() -> Void)? = nil
+
+    @State private var showsSynopsis = false
+    private var heading: LocalizedStringKey { isSeries ? "detail.title.aboutSeries" : "detail.title.aboutMovie" }
 
     @Environment(\.dependencies) private var dependencies
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -140,7 +148,7 @@ struct TitleDetailAbout: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
             VStack(alignment: .leading, spacing: 10) {
-                MediaRowHeading(title: Text(isSeries ? "detail.title.aboutSeries" : "detail.title.aboutMovie"),
+                MediaRowHeading(title: Text(heading),
                                 subtitle: "detail.title.about.subtitle")
                     .padding(.horizontal, metrics.rowInset)
                 #if os(iOS) || os(tvOS)
@@ -157,13 +165,16 @@ struct TitleDetailAbout: View {
                 #endif
             }
 
-            if !facts.sections.isEmpty {
-                TitleDetailFacts(sections: facts.sections, isInline: true)
+            if !information.isEmpty {
+                TitleDetailFacts(rows: information)
                     .padding(.horizontal, metrics.rowInset)
                     #if os(tvOS)
                     .background(ReadOnlyFactsScroll().allowsHitTesting(false))
                     #endif
             }
+        }
+        .menuPresentation(isPresented: $showsSynopsis, panel: .plain) {
+            DetailMoreOverlay(heading: heading, synopsis: synopsis, isPresented: $showsSynopsis)
         }
     }
 
@@ -240,7 +251,9 @@ struct TitleDetailAbout: View {
     }
 
     private func synopsisCard(height: CGFloat? = nil) -> some View {
-        FocusableCard(action: onOpen, exposesButtonSemantics: true) { focused in
+        FocusableCard(action: {
+            if let onReveal { onReveal() } else { showsSynopsis = true }
+        }, exposesButtonSemantics: true) { focused in
             VStack(alignment: .leading, spacing: 7) {
                 Text(verbatim: title).font(.headline).lineLimit(1)
                 if !genres.isEmpty {
@@ -262,7 +275,7 @@ struct TitleDetailAbout: View {
             .focusStroke(RoundedRectangle(cornerRadius: 14), isFocused: focused)
             .contentShape(Rectangle())
         }
-        .accessibilityLabel(Text("detail.moreDetails"))
+        .accessibilityLabel(Text(onReveal == nil ? heading : "spoiler.reveal"))
         .accessibilityIdentifier("title-detail.synopsis-card")
     }
 
@@ -300,16 +313,81 @@ struct TitleDetailAbout: View {
     }
 }
 
-struct TitleDetailFacts: View {
+private struct TitleDetailFacts: View {
+    let rows: [TechFacts.Row]
+    #if os(iOS)
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    #endif
+
+    private var allowsColumns: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .pad && !dynamicTypeSize.isAccessibilitySize
+        #else
+        true
+        #endif
+    }
+
+    var body: some View {
+        MoreDetailsBlock(isFocusable: false) {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("detail.title.information").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                if allowsColumns {
+                    ViewThatFits(in: .horizontal) {
+                        // Five, six and nine fields balance better in three columns.
+                        if rows.count >= 4 && ![5, 6, 9].contains(rows.count) { grid(4) }
+                        if rows.count >= 3 { grid(3) }
+                        if rows.count >= 2 { grid(2) }
+                        grid(1)
+                    }
+                } else {
+                    grid(1)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func grid(_ count: Int) -> some View {
+        #if os(tvOS)
+        let minimum: CGFloat = 340
+        let spacing: CGFloat = 36
+        #else
+        let minimum: CGFloat = 208
+        let spacing: CGFloat = 22
+        #endif
+        let column = GridItem(.flexible(minimum: 0), spacing: spacing, alignment: .topLeading)
+        let width = CGFloat(count) * minimum + CGFloat(count - 1) * spacing
+        return LazyVGrid(columns: Array(repeating: column, count: count), alignment: .leading,
+                         spacing: count == 1 ? 12 : spacing) {
+            ForEach(rows) { row in
+                VStack(alignment: .leading, spacing: 4) {
+                    label(row.label).font(.subheadline)
+                    Text(verbatim: row.value).font(.footnote).foregroundStyle(.secondary)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .frame(idealWidth: count == 1 ? nil : width, maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func label(_ label: TechFacts.RowLabel) -> Text {
+        switch label {
+        case .key(let key): Text(key)
+        case .verbatim(let text): Text(verbatim: text)
+        }
+    }
+}
+
+private struct MoreDetailsFacts: View {
     let sections: [TechFacts.Section]
-    var isInline = false
 
     #if os(iOS)
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     #endif
 
     var body: some View {
-        #if os(iOS) || os(tvOS)
+        #if os(iOS)
         if showsColumns {
             ViewThatFits(in: .horizontal) {
                 columnsRow(wideColumns)
@@ -330,13 +408,9 @@ struct TitleDetailFacts: View {
         #endif
     }
 
-    #if os(iOS) || os(tvOS)
+    #if os(iOS)
     private var showsColumns: Bool {
-        #if os(tvOS)
-        isInline
-        #else
         UIDevice.current.userInterfaceIdiom == .pad && !dynamicTypeSize.isAccessibilitySize
-        #endif
     }
 
     private var wideColumns: [[TechFacts.Section]] {
@@ -389,7 +463,7 @@ struct TitleDetailFacts: View {
     private func joinValues(_ rows: [TechFacts.Row]) -> String { rows.map(\.value).joined(separator: " · ") }
 
     private func block<Content: View>(_ title: LocalizedStringKey, @ViewBuilder rows: @escaping () -> Content) -> some View {
-        MoreDetailsBlock(isFocusable: !isInline) {
+        MoreDetailsBlock() {
             VStack(alignment: .leading, spacing: 12) {
                 Text(title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
                 rows()
@@ -407,21 +481,13 @@ struct TitleDetailFacts: View {
             } else {
                 label(row.label).font(.subheadline)
             }
-            if usesExpandableTracks && (row.id == "audio" || row.id == "subtitles") {
+            if row.id == "audio" || row.id == "subtitles" {
                 ExpandableTechnicalText(value: row.value)
             } else {
                 valueText(row.value)
             }
         }
         .accessibilityElement(children: .contain)
-    }
-
-    private var usesExpandableTracks: Bool {
-        #if os(tvOS)
-        !isInline
-        #else
-        true
-        #endif
     }
 
     private func valueText(_ value: String) -> some View {

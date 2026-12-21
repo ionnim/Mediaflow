@@ -7,6 +7,8 @@ struct DownloadedSeriesView: View {
     @Environment(\.dependencies) private var dependencies
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var playback: DownloadedItem?
+    // The launcher consumes playback as soon as the mobile session starts.
+    @State private var playbackServerID: String?
 
     private var inset: CGFloat { LayoutMetrics.current(sizeClass).rowInset }
 
@@ -22,6 +24,8 @@ struct DownloadedSeriesView: View {
                     ))
                 }
             }
+            .modifier(SeriesRatingAfterPlayback(session: dependencies.sessionRegistry.session(forServerID: playbackServerID),
+                                                isPlaying: playback != nil))
     }
 
     private func page(title: Text, episodesBySeason: [DownloadsGrouping.Season]) -> some View {
@@ -47,7 +51,9 @@ struct DownloadedSeriesView: View {
                     ForEach(season.episodes) { episode in
                         DownloadShelfRow(ids: [episode.id]) {
                             Button {
-                                playback = dependencies.downloadStore.completedItem(episode.id)
+                                let copy = dependencies.downloadStore.completedItem(episode.id)
+                                playbackServerID = copy?.manifest.originServerID
+                                playback = copy
                             } label: {
                                 DownloadRow(item: episode)
                                     .frame(maxWidth: .infinity, alignment: .leading)

@@ -16,6 +16,9 @@ struct CatalogFilteredGridView: View {
     @State private var isRefreshing = false
     @State private var errorMessage: String?
     @State private var selectedMedia: SeerrMedia?
+    #if os(tvOS)
+    @State private var preview: TVCatalogSelection?
+    #endif
     @State private var browsing = CatalogBrowseState()
     @State private var pageOrder: PageOrder
     @State private var loadGeneration = 0
@@ -88,13 +91,39 @@ struct CatalogFilteredGridView: View {
         let scan = searchScan
         content
             .hidesShellTabBar()
+            #if os(tvOS)
+            .catalogCover(item: $preview) { selection in
+                TVCatalogPosterPage(selection: selection, catalog: catalog)
+            }
+            #endif
             .navigationDestination(item: $selectedMedia) { media in
+                #if os(tvOS)
+                CatalogDetailView(media: media, opensLibraryDetail: true)
+                    .detailCoverPush()
+                #else
                 CatalogDetailView(media: media)
                     .detailCoverPush()
+                #endif
             }
             .task(id: order) { await refreshFirstPage(for: order) }
             .task(id: scan) { await scanMoreIfNeeded(scan) }
     }
+
+    #if os(iOS) || os(tvOS)
+    private func gridBanner(_ entries: [SeerrMedia]) -> AnyView? {
+        #if os(tvOS)
+        guard !isLoading, !browsing.showsSearch,
+              let first = entries.first,
+              let selection = TVCatalogSelection(filter: filter, items: TVBrowseHighlights.firstPage(entries),
+                                                 selected: first) else { return nil }
+        return AnyView(TVCatalogPosterPage(selection: selection, catalog: catalog, isBanner: true,
+                                           covered: preview != nil || selectedMedia != nil)
+            .id(selection.items.map(\.stableKey)))
+        #else
+        return nil
+        #endif
+    }
+    #endif
 
     @ViewBuilder
     private var content: some View {
@@ -105,7 +134,8 @@ struct CatalogFilteredGridView: View {
                               search: browsing.showsSearch ? $browsing.searchText : nil,
                               action: .control(AnyView(controls)), searchFocus: $searchFocused,
                               emptyContent: entries.isEmpty ? AnyView(status) : nil,
-                              footer: AnyView(paginationControl(hasVisibleItems: !entries.isEmpty)), isLoading: isLoading) { size in
+                              footer: AnyView(paginationControl(hasVisibleItems: !entries.isEmpty)),
+                              banner: gridBanner(entries), isLoading: isLoading) { size in
             ForEach(entries, id: \.stableKey) { media in
                 itemCard(media, width: size.width, canPrefetch: prefetchKeys.contains(media.stableKey))
             }
@@ -197,13 +227,21 @@ struct CatalogFilteredGridView: View {
     }
 
     private func itemCard(_ media: SeerrMedia, width: CGFloat? = nil, canPrefetch: Bool) -> some View {
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         let presentation: MediaCardPresentation = browsing.showsSearch || browsing.options != CatalogBrowseOptions()
             ? .standard : .artworkOnly
         #else
         let presentation: MediaCardPresentation = .standard
         #endif
-        return FocusableCard(action: { selectedMedia = media }, exposesButtonSemantics: width != nil) { focused in
+        return FocusableCard(action: {
+            #if os(tvOS)
+            if let selection = TVCatalogSelection(filter: filter, items: visibleItems, selected: media) {
+                preview = selection
+                return
+            }
+            #endif
+            selectedMedia = media
+        }, exposesButtonSemantics: width != nil) { focused in
             SeerrMediaCard(media: media, isFocused: focused, presentation: presentation,
                            artworkWidth: width, showsReleaseDetails: showsReleaseDetails)
         }
@@ -374,7 +412,7 @@ struct CatalogBrowseControls: View {
                 .accessibilityIdentifier("catalog.browse.filters")
         }
         #if os(tvOS)
-        .libraryToolbarButtonStyle()
+        .tvIconButtonStyle()
         #else
         .buttonStyle(.plain)
         #endif
@@ -465,11 +503,11 @@ struct CatalogBrowseControlIcon: View {
         }()
         Image(systemName: symbol)
             .font(.headline)
+            #if os(tvOS)
+            .tvIconButtonFace(diameter: diameter, glass: glass)
+            #else
             .foregroundStyle(.primary)
             .frame(width: diameter, height: diameter)
-            #if os(tvOS)
-            .glassEffect(glass, in: .circle)
-            #else
             .glassEffect(glass.interactive(), in: .circle)
             #endif
     }

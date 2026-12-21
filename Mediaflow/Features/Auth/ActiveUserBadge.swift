@@ -14,7 +14,10 @@ struct ActiveUserBadge: View {
     /// up-press lands on the Home tab (issue #25).
     var onTap: (() -> Void)? = nil
 
-    private let diameter: CGFloat = 36
+    private static let diameter: CGFloat = 36
+    private static let verticalInset: CGFloat = 6
+    static let height = diameter + 2 * verticalInset
+    static let verticalOffset: CGFloat = -4
 
     /// tvOS: the tab bar beside it is near-opaque dark on any page, and `.thickMaterial` lands on the
     /// same grey (measured 50 against the bar's 46 over a white backdrop). `.ultraThinMaterial` went
@@ -51,7 +54,7 @@ struct ActiveUserBadge: View {
         // Tight insets so the avatar nearly defines the pill height (compact account chip).
         .padding(.leading, 18)
         .padding(.trailing, 6)
-        .padding(.vertical, 6)
+        .padding(.vertical, Self.verticalInset)
         .background(Capsule().fill(Self.material))
         .overlay(
             Capsule().strokeBorder(Color.Theme.panelEdge, lineWidth: 1)
@@ -61,7 +64,7 @@ struct ActiveUserBadge: View {
         .frame(maxWidth: 360, alignment: .trailing)
         // Title-safe top; negative offset lifts center level with the tab-bar pills (sit above the title-safe inset).
         .padding(.trailing, 6)
-        .offset(y: -4)
+        .offset(y: Self.verticalOffset)
         .contentShape(Capsule())
         .onTapGesture { onTap?() }
         .allowsHitTesting(onTap != nil)
@@ -72,7 +75,7 @@ struct ActiveUserBadge: View {
         ProfileAvatar(
             name: user.name,
             url: dependencies.activeProfileAvatarURL(userID: user.id, tag: user.primaryImageTag),
-            diameter: diameter,
+            diameter: Self.diameter,
             font: .system(size: 18, weight: .semibold, design: .rounded)
         )
         .overlay(

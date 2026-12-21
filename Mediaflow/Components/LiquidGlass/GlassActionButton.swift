@@ -8,6 +8,61 @@ extension Glass {
     static var titleDetailDark: Glass { .regular.tint(.black.opacity(0.58)) }
 }
 
+#if os(tvOS)
+/// The foreground and surface change together. A selected star, a menu left
+/// active in the player, or a destructive action keeps its resting colors.
+struct TVIconButtonPalette: Equatable {
+    let foreground: Color
+    let fill: Color?
+
+    init(isFocused: Bool, color: Color = .primary, fill: Color? = nil) {
+        self.foreground = isFocused ? .black : color
+        self.fill = isFocused ? .white : fill
+    }
+}
+
+extension View {
+    /// Apply to the symbol inside the button so it reads the button's own focus.
+    /// The player draws its cursor itself and supplies that focus explicitly.
+    func tvIconButtonFace(diameter: CGFloat? = nil, color: Color = .primary,
+                          glass: Glass = .regular, fill: Color? = nil,
+                          isFocused: Bool? = nil, response: FocusResponse = .pill.flat) -> some View {
+        modifier(TVIconButtonFace(diameter: diameter, color: color, glass: glass, fill: fill,
+                                  explicitFocus: isFocused, response: response))
+    }
+
+    func tvIconButtonStyle() -> some View {
+        buttonStyle(BareButtonStyle()).focusEffectDisabled()
+    }
+}
+
+private struct TVIconButtonFace: ViewModifier {
+    let diameter: CGFloat?
+    let color: Color
+    let glass: Glass
+    let fill: Color?
+    let explicitFocus: Bool?
+    let response: FocusResponse
+    @Environment(\.isFocused) private var hasFocus
+
+    func body(content: Content) -> some View {
+        let focused = explicitFocus ?? hasFocus
+        let palette = TVIconButtonPalette(isFocused: focused, color: color, fill: fill)
+        content
+            .symbolRenderingMode(.monochrome)
+            .foregroundStyle(palette.foreground)
+            .frame(width: diameter, height: diameter)
+            .background(Capsule().fill(palette.fill ?? .clear))
+            .glassEffect(palette.fill == nil ? glass : .identity, in: .capsule)
+            .contentShape(.capsule)
+            // Only scale interpolates. A fading white glyph on a whitening
+            // surface would disappear momentarily during a fast focus change.
+            .transaction(value: focused) { $0.animation = nil }
+            .focusResponse(response, isFocused: focused)
+    }
+}
+#endif
+
 extension View {
     func foregroundOnAccent() -> some View {
         modifier(AccentForeground())
@@ -235,6 +290,10 @@ struct GlassActionButton: View {
 
     private var glassPill: some View {
         let glass = artworkGlass ?? detailActionGlass
+        // Collection playback can have no artwork style, while some .play
+        // surfaces actually open Info. Keep the playback role explicit.
+        let isPlayback = isProminent && systemImage == "play.fill" && !isDestructive
+        let isIconAction = (collapsesLabel || glass == .icon) && !alwaysShowsLabel && !isProminent
         return Button(role: isDestructive ? .destructive : nil) {
             action()
         } label: {
@@ -245,7 +304,8 @@ struct GlassActionButton: View {
                 replacementLabel: replacementLabel,
                 isProminent: isProminent,
                 isLoading: isLoading,
-                collapsesLabel: (collapsesLabel || glass == .icon) && !alwaysShowsLabel,
+                collapsesLabel: isIconAction,
+                isPlayback: isPlayback,
                 contentColor: contentColor,
                 symbolColor: symbolColor
             )
@@ -256,8 +316,13 @@ struct GlassActionButton: View {
             progressFraction: progressFraction,
             contentColor: contentColor,
             fillColor: usesNeutralFill ? .white : nil,
-            artworkGlass: glass
+            artworkGlass: glass,
+            isIconAction: isIconAction,
+            isPlayback: isPlayback
         ))
+        #if os(tvOS)
+        .focusEffectDisabled(isIconAction || isPlayback)
+        #endif
         .disabled(isLoading && disablesWhileLoading)
         // Keep the title for VoiceOver even when the visible label collapses to an icon-only pill.
         .accessibilityLabel(Text(title))
@@ -273,8 +338,15 @@ private struct GlassActionSymbol: View {
     var body: some View {
         if isLoading {
             ProgressView().controlSize(.small)
+                #if os(tvOS)
+                .tint(color)
+                #endif
         } else {
-            Image(systemName: name).foregroundStyle(color)
+            Image(systemName: name)
+                .foregroundStyle(color)
+                #if os(tvOS)
+                .transaction(value: color) { $0.animation = nil }
+                #endif
         }
     }
 }
@@ -313,6 +385,7 @@ private struct GlassActionButtonLabel: View {
     let isProminent: Bool
     let isLoading: Bool
     let collapsesLabel: Bool
+    let isPlayback: Bool
     let contentColor: Color
     let symbolColor: Color?
 
@@ -346,7 +419,16 @@ private struct GlassActionButtonLabel: View {
     }
 
     private var symbol: GlassActionSymbol {
-        GlassActionSymbol(name: systemImage, isLoading: isLoading, color: symbolColor ?? contentColor)
+        GlassActionSymbol(name: systemImage, isLoading: isLoading, color: resolved(symbolColor ?? contentColor))
+    }
+
+    private func resolved(_ color: Color) -> Color {
+        #if os(tvOS)
+        TVIconButtonPalette(isFocused: isFocused && (collapsesLabel || isPlayback),
+                            color: isPlayback ? .white : color).foreground
+        #else
+        color
+        #endif
     }
 
     /// Collapsible trailing content (title + optional subtitle); leading-glyph gap baked in so the measured width accounts for it.
@@ -363,7 +445,7 @@ private struct GlassActionButtonLabel: View {
             if let subtitle, !subtitle.isEmpty {
                 Text(subtitle)
                     .font(.caption)
-                    .foregroundStyle(contentColor.opacity(0.75))
+                    .foregroundStyle(resolved(contentColor).opacity(0.75))
                     .monospacedDigit()
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -494,18 +576,20 @@ struct GlassButtonStyle: ButtonStyle {
     var contentColor: Color = .white
     var fillColor: Color? = nil
     var artworkGlass: ArtworkGlassStyle? = nil
+    var isIconAction = false
+    var isPlayback = false
     @Environment(\.isFocused) private var isFocused
     @Environment(\.appearanceTheme) private var appearanceTheme
 
     private var usesScaleOnlyForFocus: Bool {
         #if os(tvOS)
-        artworkGlass != nil
+        artworkGlass != nil || isPlayback
         #else
         false
         #endif
     }
 
-    private var usesDarkArtworkGlass: Bool { usesScaleOnlyForFocus && !isProminent }
+    private var usesDarkArtworkGlass: Bool { usesScaleOnlyForFocus && (!isProminent || isPlayback) }
 
     /// The fill the label's contrast was measured against (upstream #113). Named so the test can
     /// composite the same values instead of copying two literals that would drift.
@@ -516,10 +600,20 @@ struct GlassButtonStyle: ButtonStyle {
     static let watchedFillOpacity: Double = 1.0
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .foregroundStyle(contentColor)
+        #if os(tvOS)
+        let focusedIcon = (isIconAction || isPlayback) && isFocused
+        let foreground = TVIconButtonPalette(isFocused: focusedIcon,
+                                             color: isPlayback ? .white : contentColor).foreground
+        #else
+        let focusedIcon = false
+        let foreground = contentColor
+        #endif
+        return configuration.label
+            .foregroundStyle(foreground)
             .background {
-                if usesDarkArtworkGlass {
+                if focusedIcon {
+                    Capsule().fill(.white).transition(.identity)
+                } else if usesDarkArtworkGlass {
                     Color.clear.glassEffect(.titleDetailDark, in: .capsule)
                 } else {
                     ZStack(alignment: .leading) {
@@ -541,11 +635,11 @@ struct GlassButtonStyle: ButtonStyle {
             // a panel whose ground the app draws; these sit on whatever the scraper found, so the
             // failure case is a dark pill on a dark frame, which is the case hairline is bright for.
             .overlay {
-                if !isProminent && !usesDarkArtworkGlass {
+                if !isProminent && !usesDarkArtworkGlass && !focusedIcon {
                     Capsule().strokeBorder(Color.Theme.hairline, lineWidth: 1)
                 }
             }
-            .focusStroke(Capsule(), isFocused: isFocused && !usesScaleOnlyForFocus)
+            .focusStroke(Capsule(), isFocused: isFocused && !usesScaleOnlyForFocus && !focusedIcon)
             // The role's curve matches the label-reveal spring here, so scale, border and
             // icon->label expansion move together. Capped, and therefore measured: see liftCeiling.
             .modifier(CappedPillLift(isFocused: isFocused, isPressed: configuration.isPressed))

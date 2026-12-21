@@ -34,6 +34,7 @@ final class DetailViewModel {
     var isLoadingSeasons = false
     var collectionItems: [JellyfinItem] = []
     var containingCollections: [JellyfinItem] = []
+    @ObservationIgnored private var collectionsMovieID: String?
     var currentEpisodeID: String?
     /// Full next-up episode, populated when getNextUp lands; lets the play button render "S1E5 · 12:34" + resume bar before loadEpisodes fills `episodes` (else a flicker on the first focused tile).
     var nextUpEpisode: JellyfinItem?
@@ -562,12 +563,8 @@ final class DetailViewModel {
         await handlePlaybackStop(itemID: itemID, ticks: ticks, seriesID: seriesID, beforeRefresh: {})
     }
 
-    /// A *arr upgrade rewrote the file behind an episode: Jellyfin ids items by path, so the library holds
-    /// a NEW item and the id sitting in these lists is a corpse that fails playback again on the next tap.
-    /// Swap it in place across the same holders `applyPlaybackPosition` patches; the player already has the
-    /// authoritative replacement, so this needs no re-fetch.
-    @MainActor
-    func applyItemReplacement(staleID: String, newItem: JellyfinItem) {
+    /// Replace every copy of a title or episode currently held on this page.
+    private func replaceDetailCopies(staleID: String, newItem: JellyfinItem) {
         func swap(_ candidate: inout JellyfinItem) {
             guard candidate.id == staleID else { return }
             candidate = newItem
@@ -580,6 +577,33 @@ final class DetailViewModel {
             for index in list.indices { swap(&list[index]) }
             episodesCache[key] = list
         }
+    }
+
+    /// A metadata edit updates the same file. Keep local playback, rating and favourite writes.
+    @MainActor
+    func applyMetadataEdit(_ detail: JellyfinItem) {
+        let changedMatch = detail.id == item.id && detail.tmdbID != item.tmdbID
+        replaceDetailCopies(staleID: detail.id, newItem: detail)
+        if detail.type == .episode { episodeDetailCache[detail.id] = detail }
+        guard changedMatch else { return }
+        externalRatings = nil
+        originalLanguage = nil
+        movieFinances = nil
+        catalogSimilar = []
+        guard let mediaType = Self.seerrMediaType(for: detail.type) else { return }
+        Task {
+            await loadSeerrMetadata(tmdbID: detail.tmdbID, mediaType: mediaType)
+            await loadCatalogSimilar(tmdbID: detail.tmdbID, itemType: detail.type, excluding: similarItems)
+        }
+    }
+
+    /// A *arr upgrade rewrote the file behind an episode: Jellyfin ids items by path, so the library holds
+    /// a NEW item and the id sitting in these lists is a corpse that fails playback again on the next tap.
+    /// Swap it in place across the same holders `applyPlaybackPosition` patches; the player already has the
+    /// authoritative replacement, so this needs no re-fetch.
+    @MainActor
+    func applyItemReplacement(staleID: String, newItem: JellyfinItem) {
+        replaceDetailCopies(staleID: staleID, newItem: newItem)
         // Overrides and the enriched copy described the file that is gone; the replacement carries its own
         // server-side state.
         episodeDetailCache[staleID] = nil
@@ -676,13 +700,28 @@ final class DetailViewModel {
 
     func loadContainingCollections(serverID: String?) async {
         guard item.type == .movie else { return }
+        let writes = collectionWrites
         let itemID = item.id
-        containingCollections = []
+        // Returning from a collection starts the view task again. Keep its focused
+        // poster in place during the refresh, but never across an item replacement.
+        if collectionsMovieID != itemID {
+            collectionsMovieID = itemID
+            containingCollections = []
+        }
         guard let collections = try? await itemService.collectionsContainingMovie(userID: userID, itemID: itemID),
               !Task.isCancelled, item.id == itemID else { return }
+        guard collectionWrites == writes else { return }
         containingCollections = collections.map { collection in
             serverID.map { collection.stamped(serverID: $0) } ?? collection
         }
+    }
+
+    private var collectionWrites = 0
+
+    func addedToCollection(_ collection: JellyfinItem, itemID: String) {
+        guard item.id == itemID, !containingCollections.contains(where: { $0.id == collection.id }) else { return }
+        collectionWrites += 1
+        containingCollections.append(collection)
     }
 
     func loadCollectionItems() async {

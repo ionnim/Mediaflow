@@ -53,6 +53,24 @@ struct HomeFeedPersistenceTests {
         func getGenres(userID: String) async throws -> [NamedItem] { throw Unused() }
     }
 
+    @Test func failedHeroRefreshPreservesOnlyThisProfilesSavedPicks() async {
+        let identity = makeIdentity()
+        defer { forget(identity) }
+        let service = FeedService(resumeItems: [], failsEverything: true)
+        let selection = makeViewModel(service: service, identity: identity).currentHeroSelection
+        let image = JellyfinItem(id: "saved", name: "Saved", type: .movie, backdropImageTags: ["tag"])
+        FilterCache.shared.setHomeFilterItems([image], filterKey: selection.cacheKey, identity: identity)
+        let vm = makeViewModel(service: service, identity: identity)
+        #expect(vm.heroItems.map(\.id) == ["saved"])
+        await vm.loadHero(selection)
+        #expect(vm.heroItems.map(\.id) == ["saved"])
+        let restored = makeViewModel(service: service, identity: identity)
+        #expect(restored.heroItems.map(\.id) == ["saved"])
+        let other = makeIdentity()
+        defer { forget(other) }
+        #expect(makeViewModel(service: service, identity: other).heroItems.isEmpty)
+    }
+
     private func item(_ id: String) -> JellyfinItem {
         JellyfinItem(seriesStub: id, name: id)
     }

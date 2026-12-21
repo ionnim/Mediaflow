@@ -21,10 +21,13 @@ enum DetailAction: Hashable {
     case watched
     case rating
     case review
+    case share
     case watchlist
     case spoiler
     case goToShow
     case request
     case moreDetails
+    case collection
+    case metadata
     case delete
 }

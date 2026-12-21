@@ -1,11 +1,39 @@
 import SwiftUI
 
+enum CatalogDestination: Identifiable {
+    case media(SeerrMedia)
+    #if os(tvOS)
+    case preview(TVCatalogSelection)
+    #endif
+    case filter(CatalogFilter)
+    case search
+
+    var id: String {
+        switch self {
+        case .media(let media): "media-\(media.stableKey)"
+        #if os(tvOS)
+        case .preview(let selection): "preview-\(selection.id)"
+        #endif
+        case .filter(let filter): "filter-\(filter.id)"
+        case .search: "search"
+        }
+    }
+}
+
 struct CatalogView: View {
+    @Binding var destination: CatalogDestination?
+
     #if os(iOS)
     var profileControls: MobileTabProfileControls? = nil
 
+    private var catalogProfileControls: MobileTabProfileControls? {
+        var controls = profileControls
+        controls?.onOpenCatalogSearch = openSearch
+        return controls
+    }
+
     private var profileOverlay: MobileTabProfileControls? {
-        MobileTabProfileControls.usesToolbar ? nil : profileControls
+        MobileTabProfileControls.usesToolbar ? nil : catalogProfileControls
     }
     #endif
     @Environment(\.appState) private var appState
@@ -16,14 +44,19 @@ struct CatalogView: View {
     @Environment(\.shellPaysLeadingInset) private var shellPaysLeading
     private var metrics: LayoutMetrics { LayoutMetrics.current(hSizeClass) }
     private var leadingInset: CGFloat { metrics.rowLeading(shellPaysLeading: shellPaysLeading) }
+    #if os(iOS) || os(tvOS)
+    private var openSearch: (() -> Void)? {
+        guard appState.isSeerrConnected else { return nil }
+        return { destination = .search }
+    }
+    #endif
     @State private var viewModel: CatalogViewModel?
     @State private var initialLoad: Task<Void, Never>?
     @State private var opening: PerformanceSpan?
-    @State private var selectedMedia: SeerrMedia?
-    @State private var selectedFilter: CatalogFilter?
     @State private var selectedSection: Section = .discover
     #if os(tvOS)
     @Environment(\.focusShellTab) private var focusShellTab
+    @Namespace private var catalogFocusOwner
     #endif
 
     private enum Section: Hashable {
@@ -43,8 +76,8 @@ struct CatalogView: View {
                     MobileCatalogView(
                         viewModel: vm,
                         profileControls: profileOverlay,
-                        onSelect: { selectedMedia = $0 },
-                        onSelectFilter: { selectedFilter = $0 }
+                        onSelect: { destination = .media($0) },
+                        onSelectFilter: { destination = .filter($0) }
                     )
                     .id(ObjectIdentifier(vm))
                     #elseif os(tvOS)
@@ -68,9 +101,10 @@ struct CatalogView: View {
                         case .discover:
                             CatalogDiscoverView(
                                 viewModel: vm,
-                                onSelect: { media in selectedMedia = media },
-                                onSelectFilter: { filter in selectedFilter = filter },
-                                isCovered: selectedMedia != nil || selectedFilter != nil
+                                onSelect: { destination = .media($0) },
+                                onSelectFilter: { destination = .filter($0) },
+                                isCovered: destination != nil,
+                                onOpenRequests: { selectedSection = .myRequests }
                             )
                         case .myRequests:
                             CatalogMyRequestsView(viewModel: vm)
@@ -101,34 +135,43 @@ struct CatalogView: View {
             .overlay(alignment: .topTrailing) {
                 if !appState.isSeerrConnected || viewModel == nil { profileOverlay }
             }
-            .tabletProfileToolbar(profileControls)
+            .tabletProfileToolbar(catalogProfileControls)
             #elseif os(tvOS)
             .overlay(alignment: .topTrailing) {
                 if !appState.isSeerrConnected || viewModel == nil {
-                    TVProfileButton().padding(.trailing, metrics.rowInset)
+                    TVCatalogHeaderActions(onSearch: openSearch).padding(.trailing, metrics.rowInset)
                 }
             }
             #endif
             // Present details as a full-screen cover (over the tab bar) instead of a push, so the bar is never hidden/removed and thus never re-templated gray on return (the tvOS 26 system bug). See detailCover.
-            .catalogCover(item: $selectedMedia) { media in
+            .catalogCover(item: $destination) { entry in
+                switch entry {
+                case .media(let media):
+                    #if os(tvOS)
+                    CatalogDetailView(media: media, opensLibraryDetail: true)
+                    #else
+                    CatalogDetailView(media: media)
+                    #endif
                 #if os(tvOS)
-                CatalogDetailView(media: media, opensLibraryDetail: true)
-                #else
-                CatalogDetailView(media: media)
+                case .preview(let selection):
+                    TVCatalogPosterPage(selection: selection, catalog: viewModel)
                 #endif
-            }
-            .catalogCover(item: $selectedFilter) { filter in
-                CatalogFilteredGridView(filter: filter, cacheIdentity: appState.cacheIdentity, catalog: viewModel)
+                case .filter(let filter):
+                    CatalogFilteredGridView(filter: filter, cacheIdentity: appState.cacheIdentity, catalog: viewModel)
+                case .search:
+                    CatalogSearchView()
+                }
             }
             #if os(tvOS)
             .environment(\.returnToCatalogTab, focusShellTab.map { focusTab in
-                {
+                ViewAction(owner: catalogFocusOwner) {
                     selectedSection = .discover
                     focusTab()
                 }
             })
             #endif
         }
+        .observingSeerrQueue()
         .onAppear {
             measureOpening()
             bootstrap()
@@ -179,7 +222,7 @@ struct CatalogView: View {
                 Task { await vm.loadMyRequests(userID: userID) }
             }
             #elseif !os(iOS)
-            if !vm.myRequests.isEmpty, let userID = appState.activeSeerrUser?.id {
+            if let userID = appState.activeSeerrUser?.id {
                 Task { await vm.loadMyRequests(userID: userID) }
             }
             #endif
@@ -219,12 +262,14 @@ struct CatalogView: View {
     private func televisionCatalog(_ vm: CatalogViewModel) -> some View {
         CatalogDiscoverView(
             viewModel: vm,
-            onSelect: { selectedMedia = $0 },
-            onSelectFilter: { selectedFilter = $0 },
-            isCovered: selectedMedia != nil || selectedFilter != nil || selectedSection != .discover,
+            onSelect: { destination = .media($0) },
+            onSelectFilter: { destination = .filter($0) },
+            isCovered: destination != nil || selectedSection != .discover,
             onOpenWatchlist: { selectedSection = .watchlist },
             onOpenRequests: { selectedSection = .myRequests },
-            onOpenDirectory: { selectedSection = .directory($0) }
+            onOpenDirectory: { selectedSection = .directory($0) },
+            onOpenPreview: { destination = .preview($0) },
+            onOpenSearch: openSearch
         )
         .navigationDestination(item: Binding(
             get: { selectedSection == .discover ? nil : selectedSection },
@@ -248,7 +293,7 @@ struct CatalogView: View {
             .hidesShellTabBar()
             .themedNavigationDestination()
         }
-        .seerrWatchlistAlert(vm, isActive: selectedSection == .discover && selectedMedia == nil)
+        .seerrWatchlistAlert(vm, isActive: selectedSection == .discover && destination == nil)
     }
     #endif
 
@@ -297,7 +342,10 @@ struct CatalogView: View {
         let userID = appState.activeSeerrUser?.id
         initialLoad = Task { await vm.refreshMobileCatalog(userID: userID) }
         #else
-        initialLoad = Task { await vm.loadDiscover() }
+        initialLoad = Task {
+            await vm.loadDiscover()
+            if let userID = dependencies.myRequestsSeerrUserID { await vm.loadMyRequests(userID: userID) }
+        }
         #endif
     }
 
@@ -307,8 +355,7 @@ struct CatalogView: View {
         initialLoad = nil
         viewModel?.cancelUpcomingLoads()
         viewModel = nil
-        selectedMedia = nil
-        selectedFilter = nil
+        destination = nil
         selectedSection = .discover
     }
 
@@ -369,12 +416,27 @@ extension View {
 }
 
 #if os(tvOS)
+struct TVCatalogHeaderActions: View {
+    let onSearch: (() -> Void)?
+    @Environment(\.shellProvidesProfileButton) private var shellProvidesProfileButton
+
+    var body: some View {
+        if !shellProvidesProfileButton {
+            HStack(spacing: 10) {
+                if let onSearch { CatalogSearchButton(action: onSearch) }
+                TVProfileButton()
+            }
+        }
+    }
+}
+
 extension EnvironmentValues {
-    @Entry var returnToCatalogTab: (() -> Void)?
+    @Entry var returnToCatalogTab: ViewAction<Namespace.ID>?
 }
 
 private struct CatalogCoverPresenter<Item: Identifiable, Destination: View>: ViewModifier {
     @Environment(\.returnToCatalogTab) private var returnToCatalogTab
+    @Namespace private var coverFocusOwner
     @State private var returnsToTab = false
     @Binding var item: Item?
     let destination: (Item) -> Destination
@@ -388,7 +450,7 @@ private struct CatalogCoverPresenter<Item: Identifiable, Destination: View>: Vie
         }) { value in
             destination(value)
                 .environment(\.returnToCatalogTab, returnToCatalogTab.map { _ in
-                    {
+                    ViewAction(owner: coverFocusOwner) {
                         // The shell cannot receive focus while the cover owns the window.
                         returnsToTab = true
                         item = nil

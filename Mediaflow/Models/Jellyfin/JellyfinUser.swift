@@ -1,6 +1,6 @@
 import Foundation
 
-struct JellyfinUser: Codable, Sendable, Identifiable, Equatable {
+struct JellyfinUser: nonisolated Codable, Sendable, Identifiable, Equatable {
     let id: String
     let name: String
     let serverID: String
@@ -25,7 +25,14 @@ struct JellyfinUser: Codable, Sendable, Identifiable, Equatable {
         /// reads as "not granted" / "restricted" wherever a gate consults it.
         var enableLiveTvManagement: Bool? = nil
         var enableAllFolders: Bool? = nil
+        var enabledFolders: [String]? = nil
+        var isDisabled: Bool? = nil
         var maxParentalRating: Int? = nil
+        var maxParentalSubRating: Int? = nil
+        var blockedMediaFolders: [String]? = nil
+        // Only the presence of a time restriction matters outside the authenticated app.
+        struct AccessSchedule: Codable, Sendable, Equatable {}
+        var accessSchedules: [AccessSchedule]? = nil
         var blockedTags: [String]? = nil
         var allowedTags: [String]? = nil
         var blockUnratedItems: [String]? = nil
@@ -38,7 +45,12 @@ struct JellyfinUser: Codable, Sendable, Identifiable, Equatable {
             case enableContentDeletion = "EnableContentDeletion"
             case enableLiveTvManagement = "EnableLiveTvManagement"
             case enableAllFolders = "EnableAllFolders"
+            case enabledFolders = "EnabledFolders"
+            case isDisabled = "IsDisabled"
             case maxParentalRating = "MaxParentalRating"
+            case maxParentalSubRating = "MaxParentalSubRating"
+            case blockedMediaFolders = "BlockedMediaFolders"
+            case accessSchedules = "AccessSchedules"
             case blockedTags = "BlockedTags"
             case allowedTags = "AllowedTags"
             case blockUnratedItems = "BlockUnratedItems"
@@ -55,7 +67,12 @@ struct JellyfinUser: Codable, Sendable, Identifiable, Equatable {
             enableContentDeletion = try c.decodeIfPresent(Bool.self, forKey: .enableContentDeletion) ?? false
             enableLiveTvManagement = try c.decodeIfPresent(Bool.self, forKey: .enableLiveTvManagement)
             enableAllFolders = try c.decodeIfPresent(Bool.self, forKey: .enableAllFolders)
+            enabledFolders = try c.decodeIfPresent([String].self, forKey: .enabledFolders)
+            isDisabled = try c.decodeIfPresent(Bool.self, forKey: .isDisabled)
             maxParentalRating = try c.decodeIfPresent(Int.self, forKey: .maxParentalRating)
+            maxParentalSubRating = try c.decodeIfPresent(Int.self, forKey: .maxParentalSubRating)
+            blockedMediaFolders = try c.decodeIfPresent([String].self, forKey: .blockedMediaFolders)
+            accessSchedules = try c.decodeIfPresent([AccessSchedule].self, forKey: .accessSchedules)
             blockedTags = try c.decodeIfPresent([String].self, forKey: .blockedTags)
             allowedTags = try c.decodeIfPresent([String].self, forKey: .allowedTags)
             blockUnratedItems = try c.decodeIfPresent([String].self, forKey: .blockUnratedItems)

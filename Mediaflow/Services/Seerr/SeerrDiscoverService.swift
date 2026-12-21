@@ -95,7 +95,11 @@ final class SeerrDiscoverService: SeerrDiscoverServiceProtocol {
             ? .addToWatchlist(body: SeerrWatchlistBody(tmdbId: media.id, mediaType: media.mediaType,
                                                       title: media.displayTitle))
             : .removeFromWatchlist(tmdbID: media.id, mediaType: media.mediaType)
-        try await client.request(endpoint: endpoint)
+        let generation = client.sessionGeneration
+        let server = client.serverID
+        try await client.request(endpoint: endpoint, sessionIsCurrent: { [client] in
+            client.sessionGeneration == generation && client.serverID == server
+        })
     }
 
     func trending(page: Int = 1) async throws -> SeerrDiscoverResult {

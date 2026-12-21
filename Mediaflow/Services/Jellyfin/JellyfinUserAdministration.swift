@@ -126,7 +126,7 @@ final class JellyfinUserAdministration {
         return CreatedInvitation(link: link, expiresAt: Date(timeIntervalSince1970: result.expiresAt))
     }
 
-    private func request<Value: Decodable>(_ endpoint: any APIEndpoint) async throws -> Value {
+    private func request<Value: Decodable & Sendable>(_ endpoint: any APIEndpoint) async throws -> Value {
         guard isCurrent else { throw UserProvisioningError.denied }
         let address = try await live.admittedBaseURL()
         try Task.checkCancellation()
@@ -194,7 +194,7 @@ final class JellyfinInvitationRegistration {
         return response
     }
 
-    private func request<Value: Decodable>(_ operation: String, body: [String: String]) async throws -> Value {
+    private func request<Value: Decodable & Sendable>(_ operation: String, body: [String: String]) async throws -> Value {
         do {
             return try await client.request(endpoint: ProvisioningEndpoint(
                 path: "/Mediaflow/v1/invitations/" + operation, method: .post, body: body, requiresAuth: false

@@ -17,14 +17,17 @@ final class MobilePlayerCoordinator {
     private var container: MobilePlayerContainer?
     private var suspendedOrientation: PlayerOrientation.FullscreenState?
     private var activationObserver: NSObjectProtocol?
+    private var earliestRatingPresentation: ContinuousClock.Instant?
 
     var hasActiveSession: Bool { activePlayer != nil }
     var coversApp: Bool { hasActiveSession && presentation.mode == .fullscreen }
+    var isClosing: Bool { container?.isClosing == true }
 
     func owns(_ player: PlayerHostController) -> Bool { activePlayer === player }
 
     func present(_ player: PlayerHostController, in scene: UIWindowScene) {
         close()
+        earliestRatingPresentation = nil
         presentation.begin()
         activePlayer = player
         LogTap.shared.note("[MobilePlayer] begin host=\(player.diagnosticID)")
@@ -79,11 +82,53 @@ final class MobilePlayerCoordinator {
         PlayerModalPresence.notifyDidChange()
     }
 
-    func close() { activePlayer?.closeMobilePlayer() }
+    // Replacement, sign-out and deep links must release the old session synchronously,
+    // including when the viewer has just tapped Close.
+    func close() { activePlayer?.closeMobilePlayer(animated: false) }
+
+    /// Keep the real video surface mounted and the player presence claim held until
+    /// the app underneath is fully visible. A second tap joins the same dismissal.
+    func animateDismissal(of player: PlayerHostController) -> Bool {
+        guard owns(player) else { return false }
+        if presentation.isEnded { return true }
+        guard player.mode.stopsOnDismiss, presentation.mode == .fullscreen, presentation.pipPhase == .inactive,
+              !player.pipActive, player.viewModel.hasStartedPlaying,
+              window?.windowScene?.activationState == .foregroundActive,
+              let container, UIView.areAnimationsEnabled else { return false }
+
+        willClose(player)
+        player.viewModel.nextEpisodeTimer?.cancel()
+        if player.viewModel.player.state == .playing { player.viewModel.player.pause() }
+        container.animateDismissal { [weak self, weak player] in
+            // While the page is still fading in, finish the playback report and
+            // queue any rating prompt. Keep the window until the fade completes.
+            guard let self, let player, self.owns(player) else { return }
+            player.stopForDismissal()
+        } completion: { [weak self, weak player] in
+            guard let self, let player, self.owns(player) else { return }
+            self.earliestRatingPresentation = .now.advanced(by: .milliseconds(60))
+            player.closeMobilePlayer(animated: false)
+        }
+        return true
+    }
+
+    /// Only automatic prompts observe the short pause. Time spent checking the
+    /// server for an existing rating or a later episode counts towards it.
+    func waitForRatingPresentation() async {
+        if isClosing {
+            let changes = NotificationCenter.default.notifications(named: .playerModalPresenceDidChange)
+                .map { _ in () }
+            for await _ in changes {
+                if !isClosing { break }
+            }
+        }
+        guard let deadline = earliestRatingPresentation, deadline > .now else { return }
+        try? await Task.sleep(until: deadline, clock: .continuous)
+    }
 
     /// Called before AVKit or the engine is stopped: late callbacks cannot restore this session.
     func willClose(_ player: PlayerHostController) {
-        guard owns(player) else { return }
+        guard owns(player), !presentation.isEnded else { return }
         presentation.end()
         player.pipController.stop()
     }
@@ -178,6 +223,9 @@ final class MobilePlayerCoordinator {
 
 private final class MobilePlayerWindow: UIWindow {
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if let container = rootViewController as? MobilePlayerContainer, container.isClosing {
+            return container.view
+        }
         let hit = super.hitTest(point, with: event)
         // An empty area in the mini layout belongs to the app's original window.
         return hit === rootViewController?.view ? nil : hit
@@ -280,6 +328,7 @@ private final class MobilePlayerContainer: UIViewController, UIGestureRecognizer
     private let onExpand: () -> Void
     private let viewport = MobilePlayerViewport()
     private var isMini = false
+    private(set) var isClosing = false
     private var keyboardFrame: CGRect = .null
     private var miniFrame: CGRect?
     private var panFrame: CGRect?
@@ -338,6 +387,27 @@ private final class MobilePlayerContainer: UIViewController, UIGestureRecognizer
         }
     }
 
+    func animateDismissal(pictureDidLeave: @escaping () -> Void, completion: @escaping () -> Void) {
+        isClosing = true
+        player.overlayHostingView?.alpha = 0
+        view.backgroundColor = .black
+        let reduceMotion = UIAccessibility.isReduceMotionEnabled
+        if !reduceMotion {
+            UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState]) {
+                self.viewport.transform = CGAffineTransform(translationX: 0, y: self.view.bounds.height)
+            } completion: { finished in
+                if finished { pictureDidLeave() }
+            }
+        }
+        // Fade the picture and its black surround together, so no letterbox edge
+        // sweeps across the page as the video leaves the screen.
+        UIView.animate(withDuration: reduceMotion ? 0.15 : 0.34, delay: 0, options: .curveEaseOut) {
+            self.view.alpha = 0
+        } completion: { _ in
+            completion()
+        }
+    }
+
     func prepareForInlinePlayback(returningFromPiP: Bool = false) {
         UIView.performWithoutAnimation {
             viewport.isReceivingPiP = isMini && returningFromPiP
@@ -359,6 +429,7 @@ private final class MobilePlayerContainer: UIViewController, UIGestureRecognizer
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        guard !isClosing else { return }
         viewport.frame = isMini ? MobileMiniPlayerGeometry.frame(miniFrame, in: availableArea) : view.bounds
         viewport.setNeedsLayout()
         viewport.layoutIfNeeded()

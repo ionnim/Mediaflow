@@ -122,7 +122,7 @@ struct PlayerTouchControls: View {
     private var playerChrome: some View {
         ZStack {
             if showsControls && !viewModel.isLoading && activePicker?.isInformation != true && centerContent == nil {
-                playPauseButton(size: isPad ? 76 : 64)
+                PlayerCenterControls(viewModel: viewModel, size: UIDevice.current.userInterfaceIdiom == .pad ? .pad : .phone)
                     .offset(x: centerOffset.width, y: centerOffset.height)
             }
             VStack(spacing: 0) {
@@ -134,7 +134,9 @@ struct PlayerTouchControls: View {
                     } else {
                         if let centerContent {
                             VStack(spacing: 4) {
-                                if !viewModel.isLoading { playPauseButton(size: 44) }
+                                if !viewModel.isLoading {
+                                    PlayerCenterControls(viewModel: viewModel, size: .folded)
+                                }
                                 centerContent
                             }
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -270,12 +272,6 @@ struct PlayerTouchControls: View {
         default:
             EmptyView()
         }
-    }
-
-    private func playPauseButton(size: CGFloat) -> some View {
-        glassIcon(viewModel.isPlaying ? "pause.fill" : "play.fill",
-                  label: Text(viewModel.isPlaying ? "player.mini.pause" : "player.mini.play"),
-                  size: size, action: viewModel.togglePlayPause)
     }
 
     // MARK: - Bottom controls
@@ -546,13 +542,13 @@ struct PlayerTouchControls: View {
     }
 
     private func glassIcon(_ symbol: String, label: Text, active: Bool = false,
-                           size: CGFloat = 44, grouped: Bool = false, action: @escaping () -> Void) -> some View {
-        let fillSize = grouped ? min(size, 36) : size
+                           grouped: Bool = false, action: @escaping () -> Void) -> some View {
+        let fillSize: CGFloat = grouped ? 36 : 44
         return Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: size > 44 ? 28 : 17, weight: .semibold))
+                .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(active ? appearanceTheme.palette.foreground.color : .white)
-                .frame(width: size, height: size)
+                .frame(width: 44, height: 44)
                 .background {
                     if active {
                         Circle().fill(appearanceTheme.palette.control.color).frame(width: fillSize, height: fillSize)

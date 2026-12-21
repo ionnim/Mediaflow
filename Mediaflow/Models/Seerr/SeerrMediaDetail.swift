@@ -1,6 +1,6 @@
 import Foundation
 
-struct SeerrMovieDetail: Codable, Sendable {
+struct SeerrMovieDetail: nonisolated Codable, Sendable {
     let id: Int
     let title: String
     let originalTitle: String?
@@ -37,7 +37,7 @@ struct SeerrMovieDetail: Codable, Sendable {
     }
 }
 
-struct SeerrTVDetail: Codable, Sendable {
+struct SeerrTVDetail: nonisolated Codable, Sendable {
     let id: Int
     let name: String
     let originalName: String?
@@ -88,15 +88,21 @@ struct SeerrRelatedVideo: Codable, Sendable {
     let url: String?
     let type: String?
 
+    private var youTubeVideoID: String? {
+        let isYouTube = site?.caseInsensitiveCompare("YouTube") == .orderedSame
+        guard site == nil || isYouTube else { return nil }
+        if let id = RemoteTrailer(url: url, name: name).youTubeVideoID { return id }
+        guard isYouTube, let key, RemoteTrailer.isVideoID(key) else { return nil }
+        return key
+    }
+
     static func trailers(_ videos: [Self]) -> [YouTubeTrailer] {
         var seen = Set<String>()
         return videos.compactMap { video in
-            guard video.site?.caseInsensitiveCompare("YouTube") == .orderedSame,
-                  video.type == "Trailer" || video.type == "Teaser" else { return nil }
-            let url = video.url ?? video.key.map { "https://www.youtube.com/watch?v=\($0)" }
-            let remote = RemoteTrailer(url: url, name: video.name)
-            guard let id = remote.youTubeVideoID, seen.insert(id).inserted else { return nil }
-            return YouTubeTrailer(videoID: id, title: remote.name)
+            guard video.type == "Trailer" || video.type == "Teaser",
+                  let id = video.youTubeVideoID, seen.insert(id).inserted else { return nil }
+            let title = video.name?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return YouTubeTrailer(videoID: id, title: title?.isEmpty == false ? title : nil)
         }
     }
 }
@@ -123,7 +129,7 @@ struct SeerrGenre: Codable, Sendable, Identifiable, Equatable, Hashable {
 }
 
 /// Per-season detail from `/tv/{id}/season/{n}` for episode browsing and request eligibility.
-struct SeerrSeasonDetail: Codable, Sendable, Equatable {
+nonisolated struct SeerrSeasonDetail: Codable, Sendable, Equatable {
     let id: Int
     let seasonNumber: Int
     let name: String?
@@ -267,17 +273,17 @@ struct SeerrReleases: Codable, Sendable, Equatable {
 }
 
 /// Rotten Tomatoes rating from `/movie/{id}/ratings` (or `/tv/...`); `criticsScore` is the Tomatometer (0-100), fresh/rotten splits at 60 (matches Jellyfin badge). The endpoint also returns criticsRating/audienceScore/audienceRating/url, which are intentionally not decoded since only the Tomatometer is surfaced.
-struct SeerrRTRating: Codable, Sendable, Equatable {
+nonisolated struct SeerrRTRating: Codable, Sendable, Equatable {
     let criticsScore: Int?
 }
 
 /// IMDb score from `/movie/{id}/ratingscombined`, which Seerr reads through Radarr's public IMDb proxy. `criticsScore` is the IMDb user rating (0-10) despite the name. Movies only: Seerr has no IMDb source for series.
-struct SeerrIMDbRating: Codable, Sendable, Equatable {
+nonisolated struct SeerrIMDbRating: Codable, Sendable, Equatable {
     let criticsScore: Double?
 }
 
 /// Everything the ratings endpoints return. A movie reads `/ratingscombined` (RT and IMDb), a series `/ratings` (RT only), so `imdb` is always nil for a series.
-struct SeerrRatings: Codable, Sendable, Equatable {
+nonisolated struct SeerrRatings: Codable, Sendable, Equatable {
     let rt: SeerrRTRating?
     let imdb: SeerrIMDbRating?
 }

@@ -19,13 +19,35 @@ struct SeerrRequestSheet: View {
     /// Resolved by the page, which owns the Jellyfin ground-truth reconcile that turns a stale
     /// Seerr "available" into `.deleted`.
     let status: (Int) -> SeerrMediaStatus?
-    let onSubmitted: () -> Void
+    let onSubmitted: (SeerrRequestDraft.Confirmation) -> Void
     let onCancel: () -> Void
 
     @Environment(\.dependencies) private var dependencies
     @Environment(\.appState) private var appState
     @FocusState private var submitIsFocused: Bool
     @State private var releaseMessage: String?
+
+    private var queue: SeerrRequestQueue { dependencies.seerrQueue }
+    private var count: Int { draft.mediaType == .tv ? draft.selectedSeasons.count : 1 }
+    private var queued: [SeerrQueueSnapshot.Entry] { queue.queued(draft.mediaType, draft.tmdbID) }
+    private var excluded: Set<Int> {
+        Set(queued.flatMap { $0.seasons ?? [] } + queue.picks.filter {
+            $0.body.mediaId == draft.tmdbID && $0.body.mediaType == .tv
+        }.flatMap { $0.body.seasons ?? [] })
+    }
+    private var duplicate: Bool {
+        draft.mediaType == .movie && (!queued.isEmpty || queue.picks.contains {
+            $0.body.mediaType == .movie && $0.body.mediaId == draft.tmdbID
+        })
+    }
+    private var incomplete: Bool {
+        guard draft.mediaType == .tv, queue.snapshot?.partialRequestsEnabled == false else { return false }
+        let missing = Set(draft.seasons.map(\.seasonNumber).filter { SeerrRequestDraft.isWorthRequesting(status($0)) })
+        return draft.selectedSeasons != missing
+    }
+    private var canConfirm: Bool {
+        queue.ready && !draft.isSubmitting && draft.canSubmit && !duplicate && !incomplete
+    }
 
     var body: some View {
         SeerrRequestPanel(
@@ -36,8 +58,19 @@ struct SeerrRequestSheet: View {
             isSubmitting: draft.isSubmitting,
             onCancel: onCancel
         ) {
+            if duplicate { Text("queue.duplicate").font(.callout) }
             seasonSection
+            QueueForecast(queue: queue, type: draft.mediaType, count: duplicate ? 0 : count, seasons: draft.seasonsPayload)
             SeerrRequestOptionsForm(options: draft.options)
+            if queue.snapshot != nil {
+                Button("queue.stage", systemImage: "plus.circle") {
+                    guard canConfirm else { return }
+                    queue.stage(draft.selection, title: title)
+                    onCancel()
+                }
+                .tint(.primary)
+                .disabled(!canConfirm)
+            }
         } confirm: {
             SeerrRequestConfirmButton(
                 title: submitTitle,
@@ -46,8 +79,10 @@ struct SeerrRequestSheet: View {
                 action: submit
             )
             .focused($submitIsFocused)
-            .disabled(draft.isSubmitting || !draft.canSubmit)
+            .disabled(!canConfirm)
         }
+        .observingSeerrQueue()
+        .onChange(of: excluded, initial: true) { _, value in draft.updateQueuedSeasons(value) }
         .onAppear {
             deferOnMain(by: 0.1) { submitIsFocused = true }
         }
@@ -106,9 +141,10 @@ struct SeerrRequestSheet: View {
                             title: SeerrSeasonRow.seasonTitle(number),
                             status: status(number),
                             isOn: draft.isSelected(number),
-                            isLocked: block != nil,
-                            note: seasonNote(release),
+                            isLocked: block != nil || excluded.contains(number),
+                            note: excluded.contains(number) ? QueueText.text(queued.contains { $0.seasons?.contains(number) == true } ? "title" : "picked") : seasonNote(release),
                             toggle: {
+                                guard !excluded.contains(number) else { return }
                                 if let block {
                                     releaseMessage = ErrorText.user(for: block)
                                 } else {
@@ -142,6 +178,8 @@ struct SeerrRequestSheet: View {
     /// Names the count, which is the feedback the old flow never gave, and the reason preselecting the
     /// missing seasons is safe: a wide selection cannot be submitted without being spelled out.
     private var submitTitle: LocalizedStringKey {
+        if !queue.picks.isEmpty { return "queue.confirm" }
+        if count > 0, queue.snapshot?.immediate(draft.mediaType, count: count) == 0 { return "queue.add" }
         guard draft.mediaType == .tv else { return "catalog.button.request" }
         switch draft.selectedSeasons.count {
         case 0: return "catalog.button.requestSeasons"
@@ -153,8 +191,9 @@ struct SeerrRequestSheet: View {
     private func submit() {
         Task {
             draft.options.setRequester(appState.activeSeerrUser)
-            if await draft.submit(service: dependencies.seerrRequestService) {
-                onSubmitted()
+            guard canConfirm else { return }
+            if let result = await draft.confirm(queue: queue, service: dependencies.seerrRequestService) {
+                onSubmitted(result)
             }
         }
     }

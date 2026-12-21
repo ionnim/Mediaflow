@@ -69,6 +69,16 @@ struct LibrarySort: Equatable, Sendable {
     /// What every grid shipped with before upstream #78, and what an unset or unreadable stored value falls back to.
     static let `default` = LibrarySort(key: .title, descending: false)
 
+    #if os(tvOS)
+    static let newest = LibrarySort(key: .releaseDate, descending: true)
+
+    /// The watch filter starts at All, so even a saved rating order does
+    /// not match the “Best unwatched” shortcut on entry.
+    func selectsMenuOnEntry(isCollection: Bool) -> Bool {
+        self != .default && (isCollection || self != .newest)
+    }
+    #endif
+
     init(key: LibrarySortKey, descending: Bool) {
         self.key = key
         self.descending = descending
@@ -107,11 +117,15 @@ struct LibrarySort: Equatable, Sendable {
         descending ? "Descending" : "Ascending"
     }
 
-    /// Applies the choice to a grid query.
-    func applied(to query: ItemQuery) -> ItemQuery {
+    /// Only the library's newest-release order excludes unaired titles. A collection
+    /// may not have a premiere date at all and a narrower caller date must survive.
+    func applied(to query: ItemQuery, libraryDate: Date? = nil) -> ItemQuery {
         var copy = query
         copy.sortBy = jellyfinSortBy
         copy.sortOrder = jellyfinSortOrder
+        if let libraryDate, key == .releaseDate, descending, query.includeItemTypes != [.boxSet] {
+            copy.maxPremiereDate = min(query.maxPremiereDate ?? libraryDate, libraryDate)
+        }
         return copy
     }
 
@@ -263,7 +277,7 @@ nonisolated enum RussianLibraryTitles {
         }
     )
 
-    static func sorted(_ items: [JellyfinItem], descending: Bool) -> [JellyfinItem] {
+    static func sorted(_ items: [JellyfinItem], descending: Bool, keepsSectionOrder: Bool = false) -> [JellyfinItem] {
         items.map { item in
             let name = normalized(item.name)
             let first = name.unicodeScalars.first
@@ -271,7 +285,11 @@ nonisolated enum RussianLibraryTitles {
             let order = String(String.UnicodeScalarView(name.unicodeScalars.map { ranks[$0] ?? $0 }))
             return (item: item, group: group, order: order)
         }.sorted { lhs, rhs in
-            if lhs.group != rhs.group { return descending ? lhs.group > rhs.group : lhs.group < rhs.group }
+            if lhs.group != rhs.group {
+                // TV keeps #, Russian and Latin in place when reversing each section.
+                if keepsSectionOrder { return lhs.group < rhs.group }
+                return descending ? lhs.group > rhs.group : lhs.group < rhs.group
+            }
             let comparison = lhs.order.compare(rhs.order, options: .numeric, locale: locale)
             return comparison == (descending ? .orderedDescending : .orderedAscending)
         }.map(\.item)
@@ -283,11 +301,60 @@ nonisolated enum RussianLibraryTitles {
     }
 
     static func cacheScope(_ scope: FilterCacheScope?) -> FilterCacheScope? {
+        #if os(tvOS)
+        scope.map { FilterCacheScope(key: "tvIndexedTitles.v2.\($0.key)", identity: $0.identity) }
+        #else
         scope.map { FilterCacheScope(key: "mobileRussianTitles.\($0.key)", identity: $0.identity) }
+        #endif
     }
 
     private static func normalized(_ title: String) -> String {
         title.trimmingCharacters(in: punctuation).lowercased(with: locale).precomposedStringWithCanonicalMapping
+    }
+}
+
+/// Visibility callbacks aren't ordered. Look up only the posters on screen and
+/// restore their order without constructing every origin key on every scroll.
+nonisolated struct LibraryTitleIndex: Sendable {
+    let items: [JellyfinItem]
+    private let positions: [String: Int]
+    #if os(tvOS)
+    let letters: [String]
+    private let firstPositions: [String: Int]
+
+    func firstPosition(for letter: String) -> Int? { firstPositions[letter] }
+    #endif
+
+    init(_ candidates: [JellyfinItem], descending: Bool) {
+        #if os(tvOS)
+        items = RussianLibraryTitles.sorted(candidates, descending: descending, keepsSectionOrder: true)
+        var first: [String: Int] = [:]
+        var orderedLetters: [String] = []
+        #else
+        items = RussianLibraryTitles.sorted(candidates, descending: descending)
+        #endif
+        var index = [String: Int](minimumCapacity: items.count)
+        for (position, item) in items.enumerated() {
+            index[item.originKey] = position
+            #if os(tvOS)
+            let letter = RussianLibraryTitles.letter(for: item.name)
+            if first[letter] == nil {
+                first[letter] = position
+                orderedLetters.append(letter)
+            }
+            #endif
+        }
+        positions = index
+        #if os(tvOS)
+        firstPositions = first
+        letters = orderedLetters
+        #endif
+    }
+
+    func item(withKey key: String) -> JellyfinItem? { positions[key].map { items[$0] } }
+
+    func visible(_ ids: Set<String>) -> [JellyfinItem] {
+        ids.compactMap { positions[$0] }.sorted().map { items[$0] }
     }
 }
 

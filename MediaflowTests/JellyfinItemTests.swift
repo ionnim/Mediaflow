@@ -16,6 +16,15 @@ struct JellyfinItemTests {
         #expect(item.userData?.playedPercentage == 50)
     }
 
+    @Test func localResumeIncludesThreeAndNinetyFivePercent() {
+        for (ticks, expected) in [(29, 0), (30, 30), (900, 900), (950, 950), (951, 0)] {
+            var item = JellyfinItem(id: "e", name: "E", type: .episode, runTimeTicks: 1_000)
+            item.setResumePosition(Int64(ticks))
+            #expect(item.userData?.playbackPositionTicks == Int64(expected))
+            #expect((item.userData?.played == true) == (ticks > 950))
+        }
+    }
+
     @Test func setResumePositionClampsAtHundred() throws {
         var item = try decodeItem(#"{"Id":"m","Name":"M","Type":"Movie","RunTimeTicks":1000}"#)
         item.setResumePosition(5000)
@@ -50,9 +59,10 @@ struct JellyfinItemTests {
 
     @Test func setResumePositionJustUnderTheThresholdStaysResumable() throws {
         var item = try decodeItem(#"{"Id":"e","Name":"E","Type":"Episode","RunTimeTicks":1000}"#)
-        item.setResumePosition(899)
-        #expect(item.userData?.playbackPositionTicks == 899)
-        #expect(item.userData?.playedPercentage == 89.9)
+        item.setResumePosition(949)
+        #expect(item.userData?.playbackPositionTicks == 949)
+        let percent = try #require(item.userData?.playedPercentage)
+        #expect(abs(percent - 94.9) < 0.000001)
         #expect(item.userData?.played == nil)
     }
 

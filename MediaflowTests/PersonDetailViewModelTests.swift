@@ -57,6 +57,34 @@ struct PersonDetailViewModelTests {
         #expect(vm.filmography.isEmpty)
     }
 
+    @Test func exactJellyfinPersonAndTitlesAreVisibleBeforeSeerrResponds() async throws {
+        let spy = PersonLibraryTests.ItemsSpy()
+        spy.details = ["p1": try item("p1", name: "Matt Damon", type: "Person", overview: "Local", tmdbID: 1892)]
+        spy.itemsByType = [.movie: [try item("m1", name: "Interstellar", type: "Movie")]]
+        let media = MediaSpy()
+        let gate = AsyncStream<Void>.makeStream()
+        media.personGate = gate.stream
+        media.detail = try JSONDecoder().decode(SeerrPersonDetail.self, from: Data(
+            #"{"id":1892,"name":"Matt Damon","biography":"Catalog","profilePath":"/actor.jpg"}"#.utf8))
+        let vm = makeViewModel(items: spy, media: media)
+        let work = Task { await vm.load(tmdbID: nil, jellyfinPersonID: "p1", name: "Matt Damon") }
+        defer { gate.continuation.finish(); work.cancel() }
+        for _ in 0..<400 where vm.library.isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(vm.isLoading)
+        #expect(vm.profile?.jellyfinPersonID == "p1")
+        #expect(vm.profile?.biography == "Local")
+        #expect(vm.library.movies.map(\.id) == ["m1"])
+        gate.continuation.finish()
+        await work.value
+        #expect(!vm.isLoading)
+        #expect(vm.profile?.biography == "Catalog")
+        #expect(vm.profile?.tmdbProfilePath == "/actor.jpg")
+        #expect(vm.library.movies.map(\.id) == ["m1"])
+        #expect(spy.queries.count == 3)
+    }
+
     @Test func bothLocalizedCreditsOpenTheSameWorksWithoutSeerr() async throws {
         let spy = PersonLibraryTests.ItemsSpy()
         let english = try item("p-en", name: "Johnny Depp", type: "Person", tmdbID: 85)
@@ -371,6 +399,7 @@ struct PersonDetailViewModelTests {
 
     final class MediaSpy: SeerrMediaServiceProtocol, @unchecked Sendable {
         var detail: SeerrPersonDetail?
+        var personGate: AsyncStream<Void>?
         var detailsByID: [Int: SeerrPersonDetail] = [:]
         var credits: SeerrPersonCredits?
         var throwOnPerson = false
@@ -384,6 +413,9 @@ struct PersonDetailViewModelTests {
         func similar(mediaType: SeerrMediaType, tmdbID: Int) async throws -> [SeerrMedia] { [] }
         func ratings(mediaType: SeerrMediaType, tmdbID: Int) async throws -> SeerrRatings { throw Boom() }
         func personDetail(tmdbID: Int) async throws -> SeerrPersonDetail {
+            if let personGate {
+                for await _ in personGate {}
+            }
             if throwOnPerson { throw Boom() }
             guard let detail = detailsByID[tmdbID] ?? detail else { throw Boom() }
             return detail

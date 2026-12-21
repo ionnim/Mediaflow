@@ -23,6 +23,7 @@ struct SeerrCollectionTests {
         let detail = try decodeSeerr(SeerrMovieDetail.self, from: json)
         #expect(detail.collection?.id == 86066)
         #expect(detail.collection?.name == "Despicable Me Collection")
+        #expect(detail.collection?.posterPath == "/poster.jpg")
         #expect(detail.collection?.backdropPath == "/backdrop.jpg")
     }
 

@@ -94,6 +94,112 @@ struct AlphabetRail: View {
 }
 
 #if os(tvOS)
+/// Resolve the grid in the overlay's coordinates so its visible top follows
+/// the last filter out of view, without publishing every scroll offset as state.
+struct TVLibraryGridBounds: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>? { nil }
+
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        value = nextValue() ?? value
+    }
+}
+
+nonisolated struct TVLibraryAlphabetLayout {
+    static let step: CGFloat = 44
+    static let padding: CGFloat = 10
+
+    let frame: CGRect
+    let visible: Range<Int>
+
+    init(grid: CGRect, viewport: CGSize, count: Int, selection: Int) {
+        let top = max(34, grid.minY)
+        let bottom = min(viewport.height - 34, grid.maxY)
+        let gutter = max(0, viewport.width - grid.maxX)
+        let capacity = max(0, Int((bottom - top - 2 * Self.padding) / Self.step))
+        let rows = min(count, capacity)
+        guard rows > 0, gutter > 0 else {
+            frame = .zero
+            visible = 0..<0
+            return
+        }
+
+        // Retain full-size letters. The window follows the current initial
+        // through digits, Cyrillic and Latin, stopping at either end.
+        let first = min(max(0, selection - rows / 2), count - rows)
+        visible = first..<(first + rows)
+        let height = CGFloat(rows) * Self.step + 2 * Self.padding
+        let width = min(56, gutter)
+        frame = CGRect(x: grid.maxX + (gutter - width) / 2, y: (top + bottom - height) / 2,
+                       width: width, height: height)
+    }
+}
+
+/// Keep vertical navigation inside the index. Each initial is a real focus
+/// destination so that Up doesn't land on the tab bar above a single tall button.
+struct TVLibraryAlphabetRail: View {
+    let grid: CGRect
+    let viewport: CGSize
+    let letters: [String]
+    let highlighted: String?
+    let onLetter: (String) -> Void
+    let onCommit: (String) -> Void
+
+    @FocusState private var focused: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let index = (focused ?? highlighted).flatMap { letters.firstIndex(of: $0) } ?? 0
+        let layout = TVLibraryAlphabetLayout(grid: grid, viewport: viewport, count: letters.count, selection: index)
+        let step = TVLibraryAlphabetLayout.step
+        if !layout.visible.isEmpty {
+            VStack(spacing: 0) {
+                ForEach(Array(letters.enumerated()), id: \.element) { offset, letter in
+                    let active = offset == index
+                    Button { onCommit(letter) } label: {
+                        Text(verbatim: letter)
+                            .font(.system(size: 31, weight: active ? .bold : .medium))
+                            .foregroundStyle(active && focused != nil ? Color.black : Color.primary.opacity(active ? 1 : 0.76))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                            .frame(width: layout.frame.width, height: step)
+                            .background {
+                                if active {
+                                    Circle().fill(focused != nil ? Color.white : Color.primary.opacity(0.20))
+                                }
+                            }
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(BareButtonStyle())
+                    .focusEffectDisabled()
+                    .focused($focused, equals: letter)
+                    // Enter from any row without changing the selected initial.
+                    .disabled(!layout.visible.contains(offset) || (focused == nil && !active))
+                    .accessibilityHidden(!layout.visible.contains(offset))
+                    .accessibilityLabel(Text("library.alphabetRail.label"))
+                    .accessibilityValue(Text(verbatim: letter))
+                    .accessibilityIdentifier("library.alphabet")
+                    .onMoveCommand { direction in
+                        // Capture this button's letter before the engine picks a nearby poster.
+                        if direction == .left { onCommit(letter) }
+                    }
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .offset(y: -CGFloat(layout.visible.lowerBound) * step)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: layout.visible.lowerBound)
+            .frame(height: CGFloat(layout.visible.count) * step, alignment: .top)
+            .clipped()
+            .padding(.vertical, TVLibraryAlphabetLayout.padding)
+            .background(.primary.opacity(focused != nil ? 0.13 : 0.06), in: .capsule)
+            .focusSection()
+            .onChange(of: focused) { previous, next in
+                if previous != nil, let next { onLetter(next) }
+            }
+            .position(x: layout.frame.midX, y: layout.frame.midY)
+        }
+    }
+}
+
 /// The label draws its own focus state; the system lift would double it.
 private struct RailLetterButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {

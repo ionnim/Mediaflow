@@ -16,11 +16,23 @@ final class LibraryChannelStore {
     var pickerFavorites: Set<String> { catalog.pickerFavorites }
     var pickerCatalogDate: Date? { loadedAt }
     private var automaticLineups: [String: [String]] = [:]
+    // nil means the server has no ETV feature. An empty guide is authoritative too.
+    private var etvSchedules: [String: LibraryChannelSchedule]?
+    @ObservationIgnored private var etvSnapshot: ETVScheduleSnapshot?
+    private(set) var waitingForETV = false
+    var hasSharedETV: Bool { etvSchedules != nil }
+    func isShared(_ channel: LibraryChannel) -> Bool {
+        hasSharedETV && LibraryChannelCatalog.etvNumber(for: channel) != nil
+    }
     private var loadedAt: Date?
     private var restored: RestoredSchedule?
     var hasLoadedCatalog: Bool { loadedAt != nil }
-    var hasSchedule: Bool { hasLoadedCatalog || restored != nil }
+    var hasSchedule: Bool { etvSchedules?.isEmpty == false || hasLoadedCatalog || restored != nil }
     var isLoadingSchedule: Bool { isLoading && !hasSchedule }
+    func isLoadingSchedule(for channel: LibraryChannel) -> Bool {
+        isLoading && !hasLoadedCatalog && !isShared(channel) && restoredSchedule(for: channel) == nil
+    }
+
     var usesUnratedExamples: Bool { restored?.usesUnratedExamples ?? catalog.usesUnratedExamples }
     var visibleChannels: [LibraryChannel] { channels.filter { !$0.isHidden && isAvailable($0) } }
     var playableChannels: [LibraryChannel] { visibleChannels.filter { schedule(for: $0).itemCount > 0 } }
@@ -51,6 +63,7 @@ final class LibraryChannelStore {
     }
 
     func automaticItemIDs(for channel: LibraryChannel) -> [String] {
+        if isShared(channel) { return schedule(for: channel).cycleItems.map(\.id) }
         guard catalog.automaticNumber(for: channel) != nil else { return [] }
         if let schedule = restoredSchedule(for: channel) { return schedule.cycleItems.map(\.id) }
         return automaticLineups[channel.id] ?? []
@@ -59,6 +72,7 @@ final class LibraryChannelStore {
     func sourceName(_ source: LibraryChannelSource) -> String? { catalog.sourceName(source) }
 
     func isAvailable(_ channel: LibraryChannel) -> Bool {
+        if isShared(channel) { return schedule(for: channel).itemCount > 0 }
         let isAutomatic = catalog.automaticNumber(for: channel) != nil
         if isAutomatic || channel.isExample, let schedule = restoredSchedule(for: channel) {
             return schedule.itemCount > 0
@@ -116,12 +130,33 @@ final class LibraryChannelStore {
     private var cacheIdentity: CacheIdentity { .init(serverID: profile.serverID, userID: profile.userID) }
 
     func restoreSavedSchedule(now: Date = .now) async {
-        guard !hasSchedule, let scheduleCache else { return }
+        guard !hasLoadedCatalog, restored == nil, let scheduleCache else { return }
         let identity = cacheIdentity
+        let request = reloadID
+        isLoading = true
+        defer { if reloadID == request { isLoading = false } }
+        // Publish the small ETV file before reading any potentially large personal lineups.
+        if etvSchedules == nil {
+            let shared = await Task.detached(priority: .userInitiated) {
+                scheduleCache.etvSchedule(identity: identity)
+            }.value
+            guard !Task.isCancelled, reloadID == request else { return }
+            if let shared, shared.guide.ready,
+               Self.canDisplaySchedule(fetchedAt: shared.fetchedAt, now: now),
+               (try? shared.guide.validate(for: profile)) != nil {
+                let items = shared.items.compactMapValues { $0.video(serverID: identity.serverID)?.item }
+                etvSnapshot = shared
+                etvSchedules = LibraryChannelCatalog.sharedSchedules(shared.guide, clockOffset: shared.clockOffset,
+                                                                    items: items, pending: shared.pendingTitleIDs).filter {
+                    $0.value.currentProgram(at: now) != nil
+                }
+                installSharedChannels()
+            }
+        }
         let snapshot = await Task.detached(priority: .userInitiated) {
             scheduleCache.librarySchedule(identity: identity)
         }.value
-        guard !Task.isCancelled, !hasSchedule, let snapshot,
+        guard !Task.isCancelled, reloadID == request, !hasLoadedCatalog, let snapshot,
               Self.canDisplaySchedule(fetchedAt: snapshot.fetchedAt, now: now) else { return }
         let videos = snapshot.items.compactMapValues { $0.video(serverID: identity.serverID) }
         let lineups = snapshot.lineups.compactMapValues { entry -> (LibraryChannelScheduleSnapshot.Definition, LibraryChannelSchedule)? in
@@ -145,9 +180,27 @@ final class LibraryChannelStore {
         errorMessage = nil
         defer { if reloadID == request { isLoading = false } }
         if let fetchedAt = loadedAt ?? restored?.fetchedAt,
-           !Self.canDisplaySchedule(fetchedAt: fetchedAt, now: .now) { clearSchedule() }
+           !Self.canDisplaySchedule(fetchedAt: fetchedAt, now: .now) { clearCatalog() }
+        if let snapshot = etvSnapshot, !Self.canDisplaySchedule(fetchedAt: snapshot.fetchedAt, now: .now) {
+            clearETV()
+        }
+        let wasShared = hasSharedETV
         do {
-            if !force, let loadedAt, (0..<300).contains(Date.now.timeIntervalSince(loadedAt)) {
+            do {
+                try await refreshETV(using: service, request: request)
+            } catch {
+                guard !Task.isCancelled, reloadID == request, !(error is CancellationError) else { return }
+                if Self.isAccessDenied(error) { throw error }
+                if !Self.isTemporaryFailure(error) { clearETV() }
+                // A failed request never selects a personal cycle in place of a shared channel.
+                if etvSchedules == nil { etvSchedules = [:] }
+                waitingForETV = true
+                errorMessage = "Не удалось обновить общий эфир ETV."
+            }
+            guard !Task.isCancelled, reloadID == request else { return }
+            // ETV is already usable. The catalog belongs to personal channels and the editor.
+            if !force, let loadedAt, wasShared == hasSharedETV,
+               (0..<300).contains(Date.now.timeIntervalSince(loadedAt)) {
                 let favorites = try await LibraryChannelCatalog.fetchFavoriteIDs(profile: profile, service: service)
                 guard !Task.isCancelled, reloadID == request else { return }
                 guard catalog.replaceFavorites(with: favorites) else { return }
@@ -155,49 +208,137 @@ final class LibraryChannelStore {
                 persistSchedule()
                 return
             }
-            let fresh = try await LibraryChannelCatalog.load(profile: profile, service: service)
+            let fresh = try await LibraryChannelCatalog.load(profile: profile, service: service, sharedETV: hasSharedETV)
             guard !Task.isCancelled, reloadID == request else { return }
             schedules.removeAll()
             scheduleGenres.removeAll()
             restored = nil
             loadedAt = .now
             catalog = fresh
-            let existingIDs = Set(channels.map(\.id))
-            let existingNumbers = Set(channels.compactMap(\.sourceNumber))
-            let baseCandidates = LibraryChannelCatalog.baseChannels.filter { base in
-                !existingIDs.contains(base.id) && base.sourceNumber.map { !existingNumbers.contains($0) } == true
-            }
-            let exampleCandidates = fresh.themes.filter { !existingIDs.contains($0.id) }
-            let allocations = fresh.automaticLineups(channels: channels + baseCandidates + exampleCandidates)
-            let newBase = baseCandidates.filter { allocations[$0.id]?.isEmpty == false }
-            let examples = exampleCandidates.filter { allocations[$0.id]?.isEmpty != true }
-            // Existing editions keep their relative order, including imported equivalents.
-            if !newBase.isEmpty || !examples.isEmpty {
-                if channels == [.favorites] { channels.insert(contentsOf: examples, at: 0) }
-                else { channels.append(contentsOf: examples) }
-                let position = channels.lastIndex { $0.sourceNumber != nil }.map { $0 + 1 } ?? 0
-                channels.insert(contentsOf: newBase, at: position)
-                persist()
-            }
-            automaticLineups = allocations
+            addMissingChannels()
             persistSchedule()
         } catch {
-            guard !Task.isCancelled, reloadID == request else { return }
-            if Self.isTemporaryFailure(error), let fetchedAt = loadedAt ?? restored?.fetchedAt,
-               Self.canDisplaySchedule(fetchedAt: fetchedAt, now: .now) { return }
-            clearSchedule()
+            guard !Task.isCancelled, reloadID == request, !(error is CancellationError) else { return }
+            if Self.isAccessDenied(error) {
+                clearETV()
+                waitingForETV = false
+            } else if Self.isTemporaryFailure(error), hasSchedule {
+                return
+            }
+            clearCatalog()
             scheduleCache?.removeLibrarySchedule(identity: cacheIdentity)
             errorMessage = "Не удалось загрузить медиатеку Jellyfin."
         }
     }
 
-    private func clearSchedule() {
+    private func refreshETV(using service: any JellyfinLibraryServiceProtocol, request: UUID) async throws {
+        let started = Date.now
+        let guide = try await service.etvGuide(for: profile)
+        guard !Task.isCancelled, reloadID == request else { throw CancellationError() }
+        guard let guide else {
+            if hasSharedETV { clearETV() }
+            waitingForETV = false
+            return
+        }
+        waitingForETV = !guide.ready
+        if etvSchedules == nil { etvSchedules = [:] }
+        guard guide.ready else { return }
+
+        let fetchedAt = Date.now
+        let midpoint = started.addingTimeInterval(fetchedAt.timeIntervalSince(started) / 2)
+        let skew = midpoint.timeIntervalSince1970 - Double(guide.serverTimeMs) / 1000
+        let offset = abs(skew) > 1 ? skew : 0
+        var items: [String: JellyfinItem] = [:]
+        var missing: [String] = []
+        // Use the new viewer-specific allowlist even when the previous guide is still fresh.
+        for id in guide.titleIDs {
+            if let item = catalog.broadcastItem(id: id) ?? etvSnapshot?.items[id]?.video(serverID: profile.serverID)?.item {
+                items[id] = item
+            } else {
+                missing.append(id)
+            }
+        }
+
+        func publish(pending remaining: ArraySlice<String>) {
+            let pending = Set(remaining)
+            etvSchedules = LibraryChannelCatalog.sharedSchedules(guide, clockOffset: offset, items: items,
+                                                                pending: pending)
+            installSharedChannels()
+            let snapshot = ETVScheduleSnapshot(fetchedAt: fetchedAt, clockOffset: offset, guide: guide,
+                                               pendingTitleIDs: pending,
+                                               items: items.mapValues(LibraryChannelScheduleSnapshot.CachedItem.init))
+            etvSnapshot = snapshot
+            scheduleCache?.setETVSchedule(snapshot, identity: cacheIdentity)
+        }
+
+        // Apply revocations before waiting for new artwork or titles. On a cold start the first
+        // small request covers what is airing on every channel, even with a very large library.
+        if missing.isEmpty || etvSnapshot != nil { publish(pending: missing[...]) }
+        let batchSize = 50
+        for start in stride(from: 0, to: missing.count, by: batchSize) {
+            let end = min(start + batchSize, missing.count)
+            let titles = try await service.etvTitles(ids: Array(missing[start..<end]), for: profile)
+            guard !Task.isCancelled, reloadID == request else { throw CancellationError() }
+            items.merge(titles) { _, new in new }
+            if start == 0 || end == missing.count { publish(pending: missing[end...]) }
+        }
+    }
+
+    private var missingBaseChannels: [LibraryChannel] {
+        let ids = Set(channels.map(\.id))
+        let numbers = Set(channels.compactMap(\.sourceNumber))
+        return LibraryChannelCatalog.baseChannels.filter { base in
+            !ids.contains(base.id) && base.sourceNumber.map { !numbers.contains($0) } == true
+        }
+    }
+
+    private func installSharedChannels() {
+        insertChannels(base: missingBaseChannels.filter { isShared($0) && isAvailable($0) }, examples: [])
+    }
+
+    private func addMissingChannels() {
+        let existingIDs = Set(channels.map(\.id))
+        let baseCandidates = missingBaseChannels
+        let exampleCandidates = catalog.themes.filter { !existingIDs.contains($0.id) }
+        let candidates = channels + baseCandidates + exampleCandidates
+        automaticLineups = catalog.automaticLineups(channels: candidates.filter { !isShared($0) })
+        insertChannels(base: baseCandidates.filter { isAvailable($0) },
+                       examples: exampleCandidates.filter { automaticLineups[$0.id]?.isEmpty != true })
+    }
+
+    private func insertChannels(base: [LibraryChannel], examples: [LibraryChannel]) {
+        guard !base.isEmpty || !examples.isEmpty else { return }
+        // On first use the shared channels can arrive before the built-in examples.
+        if channels.last == .favorites && channels.dropLast().allSatisfy({ isShared($0) }) {
+            channels.insert(contentsOf: examples, at: channels.count - 1)
+        } else {
+            channels.append(contentsOf: examples)
+        }
+        let position = channels.lastIndex { $0.sourceNumber != nil }.map { $0 + 1 } ?? 0
+        channels.insert(contentsOf: base, at: position)
+        persist()
+    }
+
+    private func clearETV() {
+        etvSchedules = nil
+        etvSnapshot = nil
+        scheduleCache?.removeETVSchedule(identity: cacheIdentity)
+    }
+
+    private func clearCatalog() {
         schedules.removeAll()
         scheduleGenres.removeAll()
         restored = nil
         loadedAt = nil
         automaticLineups = [:]
         catalog = LibraryChannelCatalog()
+    }
+
+    private static func isAccessDenied(_ error: Error) -> Bool {
+        switch error as? APIError {
+        case .unauthorized, .httpError(401, _), .httpError(403, _): true
+        default: false
+        }
     }
 
     private static func isTemporaryFailure(_ error: Error) -> Bool {
@@ -279,6 +420,9 @@ final class LibraryChannelStore {
     }
 
     func schedule(for channel: LibraryChannel) -> LibraryChannelSchedule {
+        if let etvSchedules, let number = LibraryChannelCatalog.etvNumber(for: channel) {
+            return etvSchedules[number] ?? .init(broadcasts: [])
+        }
         if let schedule = restoredSchedule(for: channel) { return schedule }
         // Register the observable dependency even on a cache hit. The values in the cache are
         // immutable and replaced together when a fresh library snapshot arrives.
@@ -384,7 +528,7 @@ final class LibraryChannelStore {
     }
 
     private func rebuildAutomaticLineups() {
-        let fresh = catalog.automaticLineups(channels: channels)
+        let fresh = catalog.automaticLineups(channels: channels.filter { !isShared($0) })
         guard fresh != automaticLineups else { return }
         schedules.removeAll()
         automaticLineups = fresh
@@ -399,7 +543,7 @@ final class LibraryChannelStore {
         guard let scheduleCache, let loadedAt else { return }
         var items: [String: LibraryChannelScheduleSnapshot.CachedItem] = [:]
         var lineups: [String: LibraryChannelScheduleSnapshot.Lineup] = [:]
-        for channel in channels {
+        for channel in channels where !isShared(channel) {
             let itemIDs = schedule(for: channel).cycleItems.map { item in
                 if items[item.id] == nil { items[item.id] = .init(item) }
                 return item.id

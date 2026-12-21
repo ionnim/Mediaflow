@@ -21,6 +21,9 @@ struct TrailersAndExtrasRow: View {
     @Environment(\.horizontalSizeClass) private var hSizeClass
     @Environment(\.shellPaysLeadingInset) private var shellPaysLeading
     @Environment(\.openURL) private var openURL
+    #if os(tvOS)
+    @Environment(\.dependencies) private var dependencies
+    #endif
     private var metrics: LayoutMetrics { LayoutMetrics.current(hSizeClass) }
     private var leadingInset: CGFloat {
         shellPaysLeading ? metrics.rowLeading(shellPaysLeading: true) : metrics.rowInset
@@ -42,7 +45,7 @@ struct TrailersAndExtrasRow: View {
     }
 
     var body: some View {
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         mobileRow
         #else
         VStack(alignment: .leading, spacing: 10) {
@@ -76,7 +79,7 @@ struct TrailersAndExtrasRow: View {
         #endif
     }
 
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     private enum Clip: Identifiable {
         case local(JellyfinItem), remote(YouTubeTrailer)
 
@@ -86,20 +89,40 @@ struct TrailersAndExtrasRow: View {
             case .remote(let trailer): "remote-\(trailer.id)"
             }
         }
+
+        var hasLibraryMenu: Bool {
+            if case .local = self { return true }
+            return false
+        }
     }
 
     private var mobileRow: some View {
         let all = localTrailers.map(Clip.local) + youTubeTrailers.map(Clip.remote) + extras.map(Clip.local)
+        #if os(tvOS)
+        let width = metrics.landscapeSize.width * dependencies.appearancePreferences.cardScale
+        let vertical = metrics.rowVerticalPadding
+        #else
         let width = metrics.landscapeSize.width * (hSizeClass == .compact ? 1.36 : 1.18)
+        let vertical: CGFloat = 2
+        #endif
         return VStack(alignment: .leading, spacing: 9) {
             Group {
                 if all.count > MobileBrowse.widePreviewLimit {
                     NavigationLink {
                         MobileBrowsePage(title: Text(heading)) {
+                            #if os(tvOS)
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: width), spacing: metrics.itemSpacing)],
+                                      spacing: metrics.itemSpacing) {
+                                ForEach(all) { clip in mobileCard(clip, width: width) }
+                            }
+                            .padding(.horizontal, metrics.rowInset)
+                            .padding(.vertical, vertical)
+                            #else
                             LazyVStack(spacing: 14) {
                                 ForEach(all) { clip in mobileCard(clip, width: width) }
                             }
                             .frame(maxWidth: .infinity)
+                            #endif
                         }
                         .detailCoverPush(hidesTabBar: false)
                     } label: {
@@ -107,18 +130,23 @@ struct TrailersAndExtrasRow: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(Rectangle())
                     }
+                    #if os(tvOS)
+                    .buttonStyle(SectionHeadingButtonStyle())
+                    #else
                     .buttonStyle(.plain)
+                    #endif
                 } else {
                     MediaRowHeading(title: Text(heading), subtitle: subtitle)
                 }
             }
             .padding(.horizontal, metrics.rowInset)
 
-            RowScrollView(leading: leadingInset, trailing: metrics.rowInset, vertical: 2) {
+            RowScrollView(leading: leadingInset, trailing: metrics.rowInset, vertical: vertical) {
                 LazyHStack(spacing: metrics.itemSpacing) {
                     ForEach(all.prefix(MobileBrowse.widePreviewLimit)) { clip in mobileCard(clip, width: width) }
                 }
             }
+            .focusSectionCompat()
         }
     }
 
@@ -142,32 +170,47 @@ struct TrailersAndExtrasRow: View {
             placeholderArtwork = youTubeArtworkFallback
             action = { onYouTubeSelected(trailer) }
         }
-        return Button(action: action) {
-            Color.Theme.surface
-                .frame(width: width, height: width * 9 / 16)
-                .overlay {
-                    TrailerCardArtwork(url: image, fallbackURL: fallback, placeholderArtwork: placeholderArtwork) {
-                        Image(systemName: "play.rectangle").font(.title2).foregroundStyle(.secondary)
-                    }
+        let artwork = Color.Theme.surface
+            .frame(width: width, height: width * 9 / 16)
+            .overlay {
+                TrailerCardArtwork(url: image, fallbackURL: fallback, placeholderArtwork: placeholderArtwork) {
+                    Image(systemName: "play.rectangle").font(.title2).foregroundStyle(.secondary)
                 }
-                .overlay(alignment: .bottomLeading) {
-                    Text(verbatim: label).font(.subheadline.weight(.semibold)).lineLimit(2)
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 12).padding(.bottom, 11).padding(.top, 25)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(.linearGradient(colors: [.clear, .black.opacity(0.9)],
-                                                    startPoint: .top, endPoint: .bottom))
-                }
-                .clipShape(.rect(cornerRadius: 13))
-                .contentShape(.rect(cornerRadius: 13))
+            }
+            .overlay(alignment: .bottomLeading) {
+                Text(verbatim: label).font(.subheadline.weight(.semibold)).lineLimit(2)
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12).padding(.bottom, 11).padding(.top, 25)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.linearGradient(colors: [.clear, .black.opacity(0.9)],
+                                                startPoint: .top, endPoint: .bottom))
+            }
+            .clipShape(.rect(cornerRadius: 13))
+            .contentShape(.rect(cornerRadius: 13))
+        #if os(tvOS)
+        let card = FocusableCard(opensMenuOnHold: clip.hasLibraryMenu,
+                                 action: action, exposesButtonSemantics: true) { isFocused in
+            artwork.overlay(MediaFocusRing(cornerRadius: 13, isFocused: isFocused))
         }
-        .buttonStyle(.plain)
         .accessibilityLabel(Text(verbatim: label))
-        .contextMenu {
-            if case .remote(let trailer) = clip {
-                Button("detail.trailer.openInYouTube", systemImage: "arrow.up.forward.app") { openURL(trailer.watchURL) }
+        return Group {
+            switch clip {
+            case .local(let item):
+                card.mediaContextMenu(for: item) { onItemSelected($0) }
+            case .remote:
+                card
             }
         }
+        #else
+        return Button(action: action) { artwork }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text(verbatim: label))
+            .contextMenu {
+                if case .remote(let trailer) = clip {
+                    Button("detail.trailer.openInYouTube", systemImage: "arrow.up.forward.app") { openURL(trailer.watchURL) }
+                }
+            }
+        #endif
     }
     #endif
 

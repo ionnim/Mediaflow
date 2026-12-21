@@ -229,6 +229,11 @@ extension PlayerViewModel {
         // Close the session asynchronously so a slow server cannot stall the switch (DrHurt #12).
         makeServerSessionClose(positionTicks: completionAwarePositionTicks, refreshesShelf: false)()
 
+        #if os(iOS) || os(tvOS)
+        // A queue advances in place, without going through stopPlayback for this item.
+        completionHandler?(item)
+        #endif
+
         // Do NOT call player.stop(): a full stop tears down the native AVPlayer, and AVKit fails to re-register its Now-Playing session against a swapped player, blanking the CC widget (issue #15). engine.load(newURL) reloads in place, preserving the AVPlayer across the seam.
         LogTap.shared.note("[NextEp] reload_in_place (no engine stop)")
 
@@ -310,6 +315,8 @@ extension PlayerViewModel {
         trackDropdown = .none
         progress = 0
         playbackTime = 0
+        lastPlaybackTicks = nil
+        lastStreamingPosition = nil
         // The end time would otherwise count the previous item's rest against this one (upstream #251).
         remainingSeconds = 0
         remainingSampledAt = nil
@@ -334,6 +341,7 @@ extension PlayerViewModel {
     /// cues and the overlay state that draws them. `clearsStreams` is for a different item, whose
     /// stream list is not this one's; a reload of the same item re-reads it from PlaybackInfo anyway.
     func resetTrackState(clearsStreams: Bool) {
+        resetTemporarySubtitleWindows()
         if clearsStreams {
             subtitleStreams = []
             externalEngineTrackIDs = [:]

@@ -9,7 +9,6 @@ struct AdminLibrariesView: View {
                 NavigationLink {
                     AdminLibraryEditor(service: service, library: nil)
                 } label: { Label(adminText("Add library"), systemImage: "plus") }
-                AdminWebLink(service: service, route: "libraries/metadata")
             }
             Section(adminText("Libraries")) {
                 if model.original.rows.isEmpty { Text(adminText("No libraries")) }
@@ -26,6 +25,11 @@ struct AdminLibrariesView: View {
                             }
                         }
                     }.disabled(library["ItemId"].string.isEmpty)
+                }
+            }
+            Section(adminText("All libraries")) {
+                ForEach([AdminConfigTab.display, .dateAdded, .metadata, .nfo], id: \.self) { tab in
+                    NavigationLink(adminText(tab.rawValue)) { AdminConfigurationView(service: service, tab: tab) }
                 }
             }
         }
@@ -118,11 +122,15 @@ private struct AdminLibraryEditor: View {
                             Text(adminText($0)).tag($0)
                         }
                     }
+                    .disabled(options["TypeOptions"] != .null)
                 }
             }
             folderSection.disabled(changed || model.blocked)
             Section(adminText("Metadata and scanning")) {
                 AdminFields(service: model.service, draft: $options, fields: fields)
+                NavigationLink(adminText("Metadata providers and priority")) {
+                    AdminLibraryProviders(service: model.service, kind: kind, isNew: library == nil, options: $options)
+                }
             }.disabled(model.blocked || library.map { $0.name != cleanName } == true)
             Section {
                 Button(adminText("Save")) {
@@ -144,10 +152,7 @@ private struct AdminLibraryEditor: View {
                     }.disabled(changed || model.blocked)
                 }
             }
-            Section {
-                Text(adminText("Manage individual metadata providers and their order in Jellyfin Web."))
-                AdminWebLink(service: model.service, route: "libraries")
-            }
+            Section { AdminWebLink(service: model.service, route: "libraries") }
         }
         .adminConfirmation(model)
     }
@@ -181,4 +186,78 @@ private struct AdminLibraryEditor: View {
     private func perform(_ action: AdminAction) {
         model.perform(action) { dismiss() }
     }
+}
+
+private struct AdminLibraryProviders: View {
+    let service: JellyfinAdministration
+    let kind: String
+    let isNew: Bool
+    @Binding var options: AdminJSON
+    @State private var available = AdminJSON.null
+    @State private var failure: AdminFailure?
+
+    var body: some View {
+        AdminForm(service: service, title: adminText("Metadata providers and priority")) {
+            Section(service.serverLabel) {
+                Text(adminText("Save changes in the library editor. Providers higher in the list are tried first."))
+                    .font(.footnote).foregroundStyle(.secondary)
+                if let failure { Text(failure.message).foregroundStyle(.orange) }
+                else if available == .null { ProgressView() }
+            }
+            ForEach(AdminProvider.allCases.filter { !AdminProvider.perType.contains($0) }, id: \.self) { provider in
+                providerSection(provider, document: $options, available: available)
+            }
+            ForEach(available["TypeOptions"].rows, id: \.providerType) { entry in
+                ForEach(AdminProvider.perType, id: \.self) { provider in
+                    providerSection(provider, document: typeBinding(entry), available: entry)
+                }
+            }
+            Section { AdminWebLink(service: service, route: "libraries") }
+        }
+        .task {
+            var query = ["isNewLibrary": String(isNew)]
+            if kind != "mixed" { query["libraryContentType"] = kind }
+            do {
+                available = try await service.read(.init(path: "Libraries/AvailableOptions", query: query))
+                if available.fields.isEmpty { failure = .unavailable }
+            } catch { failure = error as? AdminFailure ?? .connection }
+        }
+    }
+
+    private func typeBinding(_ entry: AdminJSON) -> Binding<AdminJSON> {
+        Binding(get: {
+            options["TypeOptions"].rows.first { $0.providerType == entry.providerType } ?? AdminProvider.typeDefaults(entry)
+        }, set: { edited in
+            var rows = options["TypeOptions"].rows
+            if let index = rows.firstIndex(where: { $0.providerType == entry.providerType }) { rows[index] = edited }
+            else { rows.append(edited) }
+            options["TypeOptions"] = .array(rows)
+        })
+    }
+
+    @ViewBuilder private func providerSection(_ provider: AdminProvider, document: Binding<AdminJSON>,
+                                               available: AdminJSON) -> some View {
+        let names = provider.sortedNames(in: document.wrappedValue, available: available)
+        if !names.isEmpty {
+            let title = [adminText(available.providerType), adminText(provider.rawValue)].filter { !$0.isEmpty }
+            Section(title.joined(separator: " · ")) {
+                ForEach(names, id: \.self) { name in
+                    Toggle(name, isOn: Binding(get: {
+                        provider.enabled(name, in: document.wrappedValue, available: available)
+                    }, set: { enabled in
+                        provider.set(name, enabled: enabled, in: &document.wrappedValue, available: available)
+                    }))
+                    if name != names.first && provider != .savers {
+                        Button {
+                            provider.promote(name, in: &document.wrappedValue, available: available)
+                        } label: { Label(adminText("Move up") + " · " + name, systemImage: "arrow.up") }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private extension AdminJSON {
+    var providerType: String { self["Type"].string }
 }

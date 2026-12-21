@@ -353,6 +353,13 @@ extension PlayerViewModel {
         let old = subtitleStreams.filter { $0.index != removedIndex }
         let new = subtitleMenuStreams(from: mediaStreams ?? [])
         activeSubtitleIndex = Self.remappedSubtitleIndex(activeSubtitleIndex, old: old, new: new)
+        if let index = activeSubtitleIndex {
+            systemCaptionWindow?.streamIndex = index
+            skipBackSubtitleWindow?.streamIndex = index
+        } else {
+            systemCaptionWindow = nil
+            skipBackSubtitleWindow = nil
+        }
         activeSecondarySubtitleIndex = Self.remappedSubtitleIndex(activeSecondarySubtitleIndex, old: old, new: new)
         externalEngineTrackIDs = externalEngineTrackIDs.reduce(into: [:]) { result, entry in
             if let index = Self.remappedSubtitleIndex(entry.key, old: old, new: new) {

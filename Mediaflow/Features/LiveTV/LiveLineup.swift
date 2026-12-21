@@ -21,6 +21,7 @@ final class LiveLineup {
     var isLoadingChannels: Bool { fetchingGeneration != nil || library?.isLoadingSchedule == true }
     private(set) var channelsComplete = false
     private(set) var loadError: String?
+    var stoppedPartway: Bool { loadError != nil && !isLoadingChannels && (hasFetchedChannels || !channels.isEmpty) }
     /// Latched: a favourites-only list without a radio channel must not take the chip away again.
     private(set) var hasRadioChannels = false
     private(set) var filter: GuideFilter
@@ -44,6 +45,7 @@ final class LiveLineup {
     private var libraryFilterDate: Date
     private var visibleServerChannels: [JellyfinChannel] = []
     private var fetchedChannels: [JellyfinChannel] = []
+    @ObservationIgnored private var paging = LiveChannelPaging()
     @ObservationIgnored private var librarySchedules: [String: LibraryScheduleRow] = [:]
     private var requestedProgramChannelIDs: Set<String> = []
     private var loadGeneration = 0
@@ -72,13 +74,21 @@ final class LiveLineup {
         self.filter = initialFilter
         self.genres = GuideGenreController(service: service, userID: userID, hasExternalChannels: hasExternalChannels)
         self.categories = GuideCategoryController(service: service, userID: userID)
-        genres.guideWindow = { [unowned self] in (self.windowStart, self.windowEnd) }
-        genres.libraryGenreNames = { [unowned self] scope, ids in libraryGenreNames(for: scope, channelIDs: ids) }
-        genres.onChannelsChanged = { [unowned self] in
+        // A picker or a delayed guide-index refresh may survive a change of server.
+        // Late callbacks must never dereference the old lineup or reach the new one.
+        genres.guideWindow = { [weak self] in
+            guard let self else { return (windowStart, windowEnd) }
+            return (self.windowStart, self.windowEnd)
+        }
+        genres.libraryGenreNames = { [weak self] scope, ids in
+            self?.libraryGenreNames(for: scope, channelIDs: ids) ?? []
+        }
+        genres.onChannelsChanged = { [weak self] in
+            guard let self else { return }
             refreshLibraryFilters()
             recomputeVisibleChannels()
         }
-        categories.onChannelsChanged = { [unowned self] in recomputeVisibleChannels() }
+        categories.onChannelsChanged = { [weak self] in self?.recomputeVisibleChannels() }
     }
 
     var hasFetchedChannels: Bool { !fetchedChannels.isEmpty }
@@ -162,6 +172,7 @@ final class LiveLineup {
     /// the list does not blink empty. A "now" genre or category match is as old as its moment.
     func refresh() async {
         loadGeneration += 1
+        paging = LiveChannelPaging()
         fetchedChannels = []
         channelsComplete = false
         reopenProgramRows()
@@ -172,6 +183,7 @@ final class LiveLineup {
 
     func reload() async {
         loadGeneration += 1
+        paging = LiveChannelPaging()
         fetchedChannels = []
         visibleServerChannels = []
         programsByChannel = [:]
@@ -214,27 +226,29 @@ final class LiveLineup {
         guard fetchingGeneration != generation else { return }
         fetchingGeneration = generation
         defer { if fetchingGeneration == generation { fetchingGeneration = nil } }
-        var startIndex = fetchedChannels.count
-        while !channelsComplete, startIndex < GuideViewModel.channelHardCap {
+        while !paging.isComplete {
             do {
+                try Task.checkCancellation()
+                let limit = paging.limit
                 let favoriteRevision = timers.favoriteRevision
                 let response = try await service.getChannels(
-                    userID: userID, startIndex: startIndex, limit: GuideViewModel.pageSize, filter: filter)
+                    userID: userID, startIndex: paging.startIndex, limit: limit, filter: filter)
                 // A filter switch during the loop invalidates everything fetched after it.
                 guard generation == loadGeneration else { return }
-                fetchedChannels.append(contentsOf: response.items)
-                timers.seedFavorites(from: response.items, requestedAt: favoriteRevision)
+                if paging.startIndex == 0 { visibleServerChannels = [] }
+                let fresh = paging.record(response, requestedLimit: limit)
+                fetchedChannels.append(contentsOf: fresh)
+                timers.seedFavorites(from: fresh, requestedAt: favoriteRevision)
                 // Read off the channels themselves: Jellyfin drops a Type=Radio filter, so a probe
                 // for one answered yes on every server with Live TV (#201).
-                if response.items.contains(where: { $0.kind == .radio }) { hasRadioChannels = true }
-                startIndex += response.pageCount
-                // A page that came back empty also ends the loop, or a server that ignores
-                // StartIndex would spin here forever.
-                if response.pageCount < GuideViewModel.pageSize { channelsComplete = true }
+                if fresh.contains(where: { $0.kind == .radio }) { hasRadioChannels = true }
                 loadError = nil
-                recomputeVisibleChannels()
+                // Changes to the filters already re-evaluate the earlier pages.
+                let visible = fresh.filter { isVisible($0) }
+                if !visible.isEmpty { visibleServerChannels.append(contentsOf: visible) }
             } catch {
                 guard generation == loadGeneration else { return }
+                if !Task.isCancelled, paging.recordFailure(error) { continue }
                 loadError = ErrorText.user(for: error)
                 return
             }
@@ -243,7 +257,11 @@ final class LiveLineup {
     }
 
     private func recomputeVisibleChannels() {
-        visibleServerChannels = fetchedChannels.filter { matchesServerFilters($0) && genres.admits($0) }
+        visibleServerChannels = fetchedChannels.filter { isVisible($0) }
+    }
+
+    private func isVisible(_ channel: JellyfinChannel) -> Bool {
+        matchesServerFilters(channel) && genres.admits(channel)
     }
 
     private func matchesServerFilters(_ channel: JellyfinChannel) -> Bool {

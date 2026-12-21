@@ -119,6 +119,44 @@ struct HomeAssistantInvitation<Content: View>: View {
     }
 }
 
+#if os(iOS) || os(tvOS)
+/// Wide assistant card on iPad and Apple TV. Use the same spoiler policy for
+/// the rendered synopsis and VoiceOver, even when the artwork has no logo.
+struct HomeAssistantWideSuggestion: View {
+    let item: JellyfinItem
+    let imageURL: URL?
+    let profile: ProfileKey
+    let size: CGSize
+    @Environment(\.dependencies) private var dependencies
+
+    var body: some View {
+        let policy = dependencies.spoilerPolicy(userID: profile.userID)
+        let synopsis = policy.isHidden(item, surface: .text) ? nil
+            : item.overview?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let runtime = item.runTimeTicks.flatMap { $0 > 0 ? $0.ticksToDurationDisplay : nil }
+        #if os(tvOS)
+        let logoHeight = min(136, size.height * 0.39)
+        #else
+        let logoHeight = min(96, size.height * 0.42)
+        #endif
+        MediaCard(item: item, imageURL: imageURL, presentation: .imageOnly, artworkSize: size)
+            .overlay(alignment: .bottomLeading) {
+                HomeAssistantSuggestionDetails(synopsis: synopsis, runtime: runtime, size: size) {
+                    ContentLogoTitle(itemID: item.id, logo: .from(imageTags: item.imageTags, hasFullDetail: true),
+                                     maximumLogoHeight: logoHeight, alignsLeading: true) {
+                        Text(verbatim: item.name)
+                            .font(.title2.bold())
+                            .lineLimit(2)
+                    }
+                    .environment(\.serverSession, dependencies.sessionRegistry.session(for: item))
+                }
+                .accessibilityHidden(true)
+            }
+            .accessibilityValue(Text(verbatim: [runtime, synopsis].compactMap { $0 }.joined(separator: "\n")))
+    }
+}
+#endif
+
 struct HomeAssistantSuggestionDetails<Title: View>: View {
     let synopsis: String?
     let runtime: String?
@@ -126,6 +164,11 @@ struct HomeAssistantSuggestionDetails<Title: View>: View {
     @ViewBuilder let title: () -> Title
 
     var body: some View {
+        #if os(tvOS)
+        let textWidth = min(850, size.width * 0.53)
+        #else
+        let textWidth = min(430, size.width * 0.57)
+        #endif
         VStack(alignment: .leading, spacing: 8) {
             title()
             if let synopsis, !synopsis.isEmpty {
@@ -139,7 +182,7 @@ struct HomeAssistantSuggestionDetails<Title: View>: View {
                     .foregroundStyle(.white.opacity(0.82))
             }
         }
-        .frame(width: min(430, size.width * 0.57), alignment: .leading)
+        .frame(width: textWidth, alignment: .leading)
         .padding(size.width < 500 ? 16 : 24)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
         .background {

@@ -2,6 +2,27 @@
 import MediaflowAI
 import SwiftUI
 
+/// Text-only metrics need their own focus stops so the remote can reveal
+/// the last measurement even when there is no feedback-reset action.
+struct TVAssistantDiagnosticRow<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        content()
+            .font(.subheadline)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, minHeight: 68, alignment: .leading)
+            .padding(.horizontal, 22)
+            .padding(.vertical, 6)
+            .tvSettingsRowFocus(.row, isFocused: focused)
+            .focusableSurface()
+            .focused($focused)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("home.assistant.diagnostics.row")
+    }
+}
+
 struct TVHomeAssistantSection: View {
     let isShown: Bool
     let profile: ProfileKey
@@ -39,15 +60,15 @@ struct TVHomeAssistantSection: View {
 
     private var section: some View {
         VStack(alignment: .leading, spacing: 22) {
-            ZStack(alignment: .leading) {
-                MediaRowHeading(title: Text(MobileHomeSection.assistant.title), subtitle: MobileHomeSection.assistant.subtitle)
-                moodButton
-                    .frame(maxWidth: 720)
-                    .frame(maxWidth: .infinity)
-            }
+            MediaRowHeading(title: Text(MobileHomeSection.assistant.title), subtitle: MobileHomeSection.assistant.subtitle)
+            moodButton
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .focusSection()
             banner
             if let suggestion { actions(for: suggestion) }
-            if AssistantModelStore.shared.showsSearchDiagnostics { diagnosticsButton }
+            else if AssistantModelStore.shared.showsSearchDiagnostics {
+                diagnosticsButton
+            }
         }
         .padding(.leading, LayoutMetrics.tv.rowLeading(shellPaysLeading: shellPaysLeading))
         .padding(.trailing, LayoutMetrics.tv.rowInset)
@@ -98,13 +119,15 @@ struct TVHomeAssistantSection: View {
                 if !viewingRequest.isEmpty {
                     let summary = viewingRequest.moods.isEmpty ? viewingRequest.text
                         : viewingRequest.moods.map(\.localizedViewingLabel).joined(separator: " · ")
-                    Text(verbatim: summary).foregroundStyle(.secondary).lineLimit(1)
+                    Text(verbatim: summary).opacity(0.75).lineLimit(1)
                 }
             }
+            .padding(.horizontal, 24)
+            .frame(minHeight: actionHeight)
+            .tvIconButtonFace(isFocused: focus == .mood, response: .inline.flat)
         }
-        .buttonStyle(.glass)
+        .tvIconButtonStyle()
         .font(.subheadline)
-        .foregroundStyle(.primary)
         .focused($focus, equals: .mood)
         .onMoveCommand { direction in
             if direction == .down { focus = suggestion == nil ? .find : .suggestion }
@@ -130,50 +153,36 @@ struct TVHomeAssistantSection: View {
     }
 
     private var invitation: some View {
-        VStack(spacing: 15) {
-            Image(systemName: "sparkles")
-                .font(.system(size: 48, weight: .light))
-                .accessibilityHidden(true)
-            if isSearching {
-                HomeAssistantLoadingLabel(animates: animatesInvitation && !search.paused)
+        Button {
+            guard !isSearching else { return }
+            if isCurrentProfile, search.messageKey == "home.mobile.assistant.feedback.empty" {
+                search.reset(for: profile, load: loadSuggestions)
             } else {
-                Text("home.mobile.assistant.prompt")
-                    .font(.title2.weight(.semibold))
+                search.start(for: profile, load: loadSuggestions)
             }
-            if isCurrentProfile, let message = search.invitationMessageKey {
-                Text(LocalizedStringKey(message))
-                    .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.82))
-            }
-            Button {
-                guard !isSearching else { return }
-                if isCurrentProfile, search.messageKey == "home.mobile.assistant.feedback.empty" {
-                    search.reset(for: profile, load: loadSuggestions)
-                } else {
-                    search.start(for: profile, load: loadSuggestions)
-                }
-            } label: {
-                HStack(spacing: 14) {
-                    if isSearching {
-                        ProgressView().tint(.white)
-                    } else {
-                        Text(findTitle).font(.subheadline.weight(.semibold))
+        } label: {
+            HomeAssistantInvitation(isSearching: isSearching, animates: animatesInvitation && !search.paused, spacing: 15) {
+                if !isSearching {
+                    if isCurrentProfile, let message = search.invitationMessageKey {
+                        Text(LocalizedStringKey(message))
+                            .font(.subheadline)
+                            .foregroundStyle(.white.opacity(0.82))
                     }
+                    Text(findTitle)
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 34)
+                        .frame(minHeight: actionHeight)
+                        .tvIconButtonFace(color: .white, fill: .white.opacity(0.17), isFocused: focus == .find)
                 }
-                .padding(.horizontal, 34)
-                .frame(minHeight: actionHeight)
-                .background(.white.opacity(0.17), in: Capsule())
             }
-            .buttonStyle(GhostTileButtonStyle(cornerRadius: 34))
-            .focused($focus, equals: .find)
-            .onMoveCommand { direction in
-                if direction == .up { focus = .mood }
-            }
-            .accessibilityLabel(Text(isSearching ? HomeAssistantLoadingLabel.title : findTitle))
-            .accessibilityIdentifier("home.assistant.find")
         }
-        .multilineTextAlignment(.center)
-        .padding(.horizontal, 28)
+        .tvIconButtonStyle()
+        .focused($focus, equals: .find)
+        .onMoveCommand { direction in
+            if direction == .up { focus = .mood }
+        }
+        .accessibilityLabel(Text(isSearching ? HomeAssistantLoadingLabel.title : findTitle))
+        .accessibilityIdentifier("home.assistant.find")
     }
 
     private var findTitle: LocalizedStringKey {
@@ -184,21 +193,7 @@ struct TVHomeAssistantSection: View {
     private func suggestionContent(_ item: JellyfinItem) -> some View {
         GeometryReader { geometry in
             Button { onSelect(item) } label: {
-                MediaCard(item: item, imageURL: imageURL(item), presentation: .imageOnly, artworkSize: geometry.size)
-                    .overlay(alignment: .bottomLeading) {
-                        ZStack(alignment: .bottomLeading) {
-                            LinearGradient(colors: [.clear, .black.opacity(0.92)], startPoint: .center, endPoint: .bottom)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(verbatim: item.name)
-                                    .font(.title2.weight(.semibold))
-                                    .lineLimit(2)
-                                if let year = item.productionYear {
-                                    Text(year, format: .number.grouping(.never)).font(.subheadline)
-                                }
-                            }
-                            .padding(28)
-                        }
-                    }
+                HomeAssistantWideSuggestion(item: item, imageURL: imageURL(item), profile: profile, size: geometry.size)
                     .clipShape(.rect(cornerRadius: 22))
             }
             .buttonStyle(GhostTileButtonStyle(cornerRadius: 22))
@@ -209,17 +204,19 @@ struct TVHomeAssistantSection: View {
             }
             .accessibilityLabel(item.name)
             .accessibilityIdentifier("home.assistant.suggestion")
+            .mediaContextMenu(for: item, open: onSelect)
         }
     }
 
     private func actions(for item: JellyfinItem) -> some View {
         HStack(spacing: 18) {
-            reaction(.like, item: item, title: "home.mobile.assistant.similar", icon: "hand.thumbsup", control: .similar)
-            reaction(.dislike, item: item, title: "home.mobile.assistant.dislike", icon: "hand.thumbsdown", control: .dislike)
+            reaction(.like, item: item, control: .similar)
+            reaction(.dislike, item: item, control: .dislike)
             iconButton("info", title: "home.mobile.assistant.help.title", control: .help,
                        identifier: "home.assistant.help") { present(.help, returningTo: .help) }
             TitleWatchlistButton(item: item, profile: profile, compactIconSize: CGSize(width: 68, height: actionHeight))
                 .focused($focus, equals: .watchlist)
+            if AssistantModelStore.shared.showsSearchDiagnostics { diagnosticsButton }
             iconButton("xmark", title: "common.close", control: .close, identifier: "home.assistant.close") {
                 focus = .find
                 search.closeCard()
@@ -229,19 +226,19 @@ struct TVHomeAssistantSection: View {
         .foregroundStyle(.primary)
         .font(.subheadline)
         .focusSection()
+        .onFocusMoveUp { focus = .suggestion }
     }
 
-    private func reaction(_ reaction: AssistantReaction, item: JellyfinItem, title: LocalizedStringKey,
-                          icon: String, control: Control) -> some View {
+    private func reaction(_ reaction: AssistantReaction, item: JellyfinItem, control: Control) -> some View {
         Button {
             focus = .find
             search.react(reaction, to: item, for: profile, load: loadSuggestions)
         } label: {
-            Label(title, systemImage: icon)
-                .padding(.horizontal, 20)
-                .frame(minHeight: actionHeight)
+            HomeAssistantReactionLabel(isLike: reaction == .like, height: actionHeight)
+                .padding(.horizontal, 12)
+                .tvIconButtonFace(isFocused: focus == control, response: .chip.flat)
         }
-        .buttonStyle(.glass)
+        .tvIconButtonStyle()
         .focused($focus, equals: control)
         .accessibilityIdentifier(reaction == .like ? "home.assistant.like" : "home.assistant.dislike")
     }
@@ -252,8 +249,9 @@ struct TVHomeAssistantSection: View {
             Image(systemName: icon)
                 .font(.footnote.weight(.semibold))
                 .frame(width: 68, height: actionHeight)
+                .tvIconButtonFace(isFocused: focus == control)
         }
-        .buttonStyle(.glass)
+        .tvIconButtonStyle()
         .focused($focus, equals: control)
         .accessibilityLabel(Text(title))
         .accessibilityIdentifier(identifier)
@@ -264,9 +262,12 @@ struct TVHomeAssistantSection: View {
             present(.diagnostics, returningTo: .diagnostics)
         } label: {
             Label("home.mobile.assistant.diagnostics.title", systemImage: "chart.bar.xaxis")
+                .padding(.horizontal, 24)
+                .frame(minHeight: actionHeight)
+                .tvIconButtonFace(isFocused: focus == .diagnostics, response: .chip.flat)
         }
-        .buttonStyle(.glass)
-        .foregroundStyle(.primary)
+        .tvIconButtonStyle()
+        .font(.subheadline)
         .focused($focus, equals: .diagnostics)
         .accessibilityIdentifier("home.assistant.diagnostics")
     }
@@ -325,6 +326,9 @@ private struct TVAssistantViewingRequest: View {
                             details = String(value.prefix(AssistantViewingRequest.textLimit))
                         }
                     }
+                Text("settings.assistant.index.tvQueryNotice")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .focusSection()
 

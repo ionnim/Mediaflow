@@ -44,18 +44,24 @@ struct PlayerControlsSettingsView: View {
         #elseif os(tvOS)
         TVSettingsPage(title: Text("settings.playerControls.title")) {
             Button("home.customize.resetDefaults", systemImage: "arrow.counterclockwise", action: restoreDefaults)
-                .buttonStyle(.glass)
-                .tint(.primary)
-                .foregroundStyle(.primary)
-            Text(moving != nil ? "home.customize.moveTip" : "playerControls.description")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+                .buttonStyle(TVSettingsActionStyle())
+            // Keep the first row in place when the shorter move hint appears.
+            ZStack(alignment: .topLeading) {
+                Text("playerControls.description")
+                    .opacity(moving == nil ? 1 : 0)
+                    .accessibilityHidden(moving != nil)
+                if moving != nil { Text("home.customize.moveTip") }
+            }
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 22)
             ForEach(Self.groups, id: \.self) { group in
                 groupSection(group)
             }
             Text("playerControls.prompts")
-                .font(.footnote)
+                .font(.caption)
                 .foregroundStyle(.secondary)
+                .padding(.horizontal, 22)
         }
         .onExitCommandIfEnabled(moving != nil) { moving = nil }
         #else
@@ -174,15 +180,19 @@ struct PlayerControlsSettingsView: View {
             Text(Self.title(for: group)).textCase(nil)
         }
         #elseif os(tvOS)
-        TVSettingsGroup(Self.title(for: group), separatorLeading: 86) {
-            ForEach(visible, id: \.control) { entry in
-                controlRow(entry.control, in: group, isVisible: true)
-                diagnosticsRowIfNeeded(below: entry.control, in: group)
+        if !visible.isEmpty {
+            TVSettingsGroup(Self.title(for: group), separatorLeading: 72) {
+                ForEach(visible, id: \.control) { entry in
+                    televisionRow(entry.control, in: group, isVisible: true)
+                    diagnosticsRowIfNeeded(below: entry.control, in: group)
+                }
             }
-            if !hidden.isEmpty {
-                inactiveDivider
+        }
+        if !hidden.isEmpty {
+            // Never lose the Movies / Live TV heading if all of its switches are off.
+            TVSettingsGroup(visible.isEmpty ? Self.title(for: group) : "home.customize.inactive", separatorLeading: 72) {
                 ForEach(hidden, id: \.control) { entry in
-                    controlRow(entry.control, in: group, isVisible: false)
+                    televisionRow(entry.control, in: group, isVisible: false)
                 }
             }
         }
@@ -253,6 +263,56 @@ struct PlayerControlsSettingsView: View {
         }
     }
 
+    // MARK: - Row
+
+    #if os(tvOS)
+    @ViewBuilder
+    private func televisionRow(_ control: PlayerControl, in group: PlayerControlGroup, isVisible: Bool) -> some View {
+        let isMoving = moving == Moving(group: group, control: control)
+        let title = Text(Self.label(for: control))
+        let label = HStack(spacing: 16) {
+            Image(systemName: Self.symbol(for: control))
+                .font(.body.weight(.medium))
+                .frame(width: 34)
+                .accessibilityHidden(true)
+            title.fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            if isVisible {
+                Image(systemName: isMoving ? "arrow.up.arrow.down" : "line.3.horizontal")
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+        }
+        .foregroundStyle(isVisible ? .primary : .secondary)
+        .multilineTextAlignment(.leading)
+
+        if isVisible {
+            HStack(spacing: 16) {
+                Button { handleTap(control, in: group) } label: {
+                    label
+                        .padding(.horizontal, 22)
+                        .padding(.vertical, 16)
+                        .contentShape(Rectangle())
+                        .background(.primary.opacity(isMoving ? 0.1 : 0), in: .rect(cornerRadius: 16))
+                }
+                .buttonStyle(SettingsTileButtonStyle())
+                .accessibilityValue(isMoving ? Text("home.customize.moving") : Text(""))
+                .accessibilityIdentifier("tv.settings.playerControls.move.\(group.rawValue).\(control.rawValue)")
+                RowToggleButton(isOn: isVisible, label: title) { toggle(control, in: group) }
+                    .padding(.trailing, 14)
+                    .accessibilityIdentifier("tv.settings.playerControls.show.\(group.rawValue).\(control.rawValue)")
+            }
+            .focusSection()
+        } else {
+            Toggle(isOn: Binding(get: { isVisible }, set: { value in
+                if value != isVisible { toggle(control, in: group) }
+            })) { label }
+            .toggleStyle(TVSettingsSwitchStyle())
+            .accessibilityLabel(title)
+            .accessibilityIdentifier("tv.settings.playerControls.show.\(group.rawValue).\(control.rawValue)")
+        }
+    }
+    #else
     private var inactiveDivider: some View {
         HStack(spacing: 12) {
             Text("home.customize.inactive")
@@ -266,8 +326,6 @@ struct PlayerControlsSettingsView: View {
         .padding(.top, 18)
         .padding(.bottom, 2)
     }
-
-    // MARK: - Row
 
     /// Two focus targets per row, as on Customize Home: the body moves (or, hidden, shows) the control,
     /// the switch shows or hides it. A gesture has no order, so its body toggles too.
@@ -290,9 +348,6 @@ struct PlayerControlsSettingsView: View {
         }
         #if os(iOS)
         .mobileSettingsRow()
-        #elseif os(tvOS)
-        .padding(.trailing, 22)
-        .focusSection()
         #else
         .padding(.horizontal, hInset)
         #endif
@@ -341,6 +396,7 @@ struct PlayerControlsSettingsView: View {
         if isFocused { return AnyShapeStyle(Color.Theme.focusFill) }
         return AnyShapeStyle(isVisible ? Color.Theme.restFill : Color.Theme.restFillFaint)
     }
+    #endif
 
     // MARK: - Actions
 

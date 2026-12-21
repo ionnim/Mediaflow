@@ -131,7 +131,7 @@ extension View {
 }
 
 extension EnvironmentValues {
-    /// Settings on Apple TV use scaling and the control's own fill for focus.
+    /// Settings on Apple TV keep controls stationary and use their own focus fill.
     @Entry var usesFlatControlFocus = false
 }
 
@@ -145,7 +145,7 @@ private struct FocusResponseModifier: ViewModifier {
     func body(content: Content) -> some View {
         let shadow = usesFlatControlFocus ? nil : response.shadow
         content
-            .scaleEffect(isFocused ? response.scale : (isPressed ? pressedScale : 1.0))
+            .scaleEffect(usesFlatControlFocus ? 1 : (isFocused ? response.scale : (isPressed ? pressedScale : 1)))
             .shadow(
                 color: .black.opacity(isFocused ? (shadow?.opacity ?? 0) : 0),
                 radius: shadow?.radius ?? 0,

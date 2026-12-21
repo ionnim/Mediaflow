@@ -83,7 +83,7 @@ enum FirstRunSetting: String, CaseIterable {
 
     func isEnabled(in settings: ProfileSettingsRegistry.Settings) -> Bool {
         switch self {
-        case .systemTheme: settings.appearance.interfaceAppearance == .automatic
+        case .systemTheme: settings.appearance.platformAppearance == .automatic
         case .spoilers:
             settings.appearance.spoilerHideEpisodes && settings.appearance.spoilerHideMovies
                 && settings.appearance.spoilerHideEpisodeTitles && settings.appearance.spoilerHideReviews
@@ -100,7 +100,7 @@ enum FirstRunSetting: String, CaseIterable {
     fileprivate func apply(_ enabled: Bool, to settings: ProfileSettingsRegistry.Settings,
                            fixedAppearance: InterfaceAppearance) {
         switch self {
-        case .systemTheme: settings.appearance.interfaceAppearance = enabled ? .automatic : fixedAppearance
+        case .systemTheme: settings.appearance.platformAppearance = enabled ? .automatic : fixedAppearance
         case .spoilers:
             let appearance = settings.appearance
             appearance.spoilerHideEpisodes = enabled

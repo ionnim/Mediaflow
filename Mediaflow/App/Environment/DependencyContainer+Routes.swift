@@ -393,7 +393,10 @@ extension DependencyContainer {
             appState.serverReachability = verdict
             LogTap.shared.note("[network] \(server.name) is \(verdict) at \(url.host() ?? "?")")
             // First contact or recovery hands the progress made offline back to the server.
-            if verdict == .reachable { runDownloadSync() }
+            if verdict == .reachable {
+                runDownloadSync()
+                streamingProgress.syncIfNeeded()
+            }
             if verdict.isFailure { startReachabilityWatch() }
         }
         // The feed may already have failed while confirmation was pending, even if the app

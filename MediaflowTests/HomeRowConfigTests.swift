@@ -19,15 +19,15 @@ struct HomeRowConfigTests {
         ]
         let options = MobileHomeLayout().options(libraries: libraries)
         #expect(options.filter(\.isEnabled).map(\.section) == [
-            .row(.continueWatching), .row(.watchlist), .row(.recentlyAdded),
-            .assistant, .row(.topRatedShows), .recommendedMovies, .recentlyWatched,
+            .row(.continueWatching), .row(.nextUp), .row(.watchlist), .assistant,
+            .row(.recentlyAdded), .row(.favorites), .recommendedMovies, .row(.topRatedShows), .recentlyWatched,
         ])
         let sections = Set(options.map(\.section))
         #expect(sections.isDisjoint(with: [
             .row(.myMedia), .row(.favoriteEpisodes), .row(.collections), .row(.playlists),
             .row(.allMovies), .row(.allSeries), .row(.latestMovies), .libraryLatest("c1"), .libraryLatest("c2"),
         ]))
-        #expect(options.first { $0.section == .row(.favorites) }?.isEnabled == false)
+        #expect(sections.count == options.count)
         #expect(options.first { $0.section == .row(.genres) }?.isEnabled == false)
         #expect(options.first { $0.section == .row(.upcoming) }?.isEnabled == false)
         #expect(options.first { $0.section == .requests }?.isEnabled == false)
@@ -45,12 +45,12 @@ struct HomeRowConfigTests {
         var layout = MobileHomeLayout()
         var options = layout.options(libraries: [])
         let next = try #require(options.firstIndex { $0.section == .row(.nextUp) })
-        options[next].isEnabled = true
+        let favorites = try #require(options.firstIndex { $0.section == .row(.favorites) })
+        options[favorites].isEnabled = false
         let nextOption = options.remove(at: next)
         options.insert(nextOption, at: 2)
         layout.update(options)
         layout.save(scope: scope)
-        HomeRowConfig.setMergeContinueWatchingNextUp(true, scope: scope)
         let saved = MobileHomeLayout.rawData(scope: scope)
         let vm = HomeViewModel(libraryService: JellyfinLibraryService(client: JellyfinClient()),
                                imageService: JellyfinImageService(baseURLProvider: { nil }),
@@ -68,21 +68,26 @@ struct HomeRowConfigTests {
         vm.rows = [HomeRowData(type: .favorites, items: [title]),
                    HomeRowData(type: .recentlyAdded, items: [title]),
                    HomeRowData(type: .nextUp, items: [])]
-        #expect(visible() == [.row(.recentlyAdded), .assistant])
+        #expect(visible() == [.assistant, .row(.recentlyAdded)])
         vm.rows[2].items = [title]
         vm.rows.append(HomeRowData(type: .continueWatching, items: [title]))
         #expect(visible(watchlist: true) == [.row(.continueWatching), .row(.watchlist), .row(.nextUp),
-                                             .row(.recentlyAdded), .assistant])
+                                             .assistant, .row(.recentlyAdded)])
+        let adjacent = vm.visibleMobileHomeOptions(hasWatchlist: false, hasRequests: true, hasPremieres: true)
+        #expect(HomeRowConfig.canMergeNextUp(in: adjacent, at: 1))
+        #expect(!HomeRowConfig.canMergeNextUp(in: adjacent, at: 0))
+        let separated = vm.visibleMobileHomeOptions(hasWatchlist: true, hasRequests: true, hasPremieres: true)
+        #expect(!HomeRowConfig.canMergeNextUp(in: separated, at: 2))
 
         // Removing the final card locally and receiving an empty server response take different paths.
         vm.rows[2].items.removeAll()
         vm.rows.removeAll { $0.type == .continueWatching }
         vm.recommendedMovies = [title]
         vm.recentlyWatched = [title]
-        #expect(visible() == [.row(.recentlyAdded), .assistant, .recommendedMovies, .recentlyWatched])
+        #expect(visible() == [.assistant, .row(.recentlyAdded), .recommendedMovies, .recentlyWatched])
         vm.recommendedMovies = []
         vm.recentlyWatched = []
-        #expect(visible() == [.row(.recentlyAdded), .assistant])
+        #expect(visible() == [.assistant, .row(.recentlyAdded)])
         #expect(vm.plannedRows(from: []).map(\.type) == plan)
         #expect(MobileHomeLayout.rawData(scope: scope) == saved)
     }
@@ -148,8 +153,8 @@ struct HomeRowConfigTests {
         layout.save(scope: scope)
         let restored = MobileHomeLayout.load(scope: scope).options(libraries: [])
         #expect(restored.filter(\.isEnabled).map(\.section) == [
-            .row(.watchlist), .row(.recentlyAdded), .requests, .assistant, .row(.topRatedShows),
-            .recommendedMovies, .recentlyWatched, .row(.continueWatching),
+            .row(.nextUp), .row(.watchlist), .requests, .assistant, .row(.recentlyAdded), .row(.favorites),
+            .recommendedMovies, .row(.topRatedShows), .recentlyWatched, .row(.continueWatching),
         ])
         #expect(restored.filter { !$0.isEnabled }.map(\.id) == initial.filter { !$0.isEnabled }.map(\.id))
     }
@@ -170,7 +175,7 @@ struct HomeRowConfigTests {
         #expect(moved)
         let restored = layout.options(libraries: libraries).filter(\.isEnabled).map(\.section)
         #expect(Array(restored.prefix(5)) == [.row(.recentlyAdded), .libraryLatest("t1"), .row(.continueWatching),
-                                            .row(.watchlist), .assistant])
+                                            .row(.nextUp), .row(.watchlist)])
     }
 
     @Test func mobileCarouselFallsBackFromPreviouslyStoredOffMode() {
@@ -178,6 +183,19 @@ struct HomeRowConfigTests {
         HomeHeroMode.setStored(.off, scope: scope)
         #expect(HomeHeroMode.stored(scope: scope, mobile: true) == .default)
         #expect(HomeHeroMode.stored(scope: scope) == .off)
+    }
+
+    @Test func carouselPickerAndHomeAgreeWhenProfileTurnedCarouselOff() {
+        let scope = "home-carousel-picker-\(UUID().uuidString)"
+        HomeHeroMode.setStored(.off, scope: scope)
+        let mode = HomeHeroMode.storedForHome(scope: scope)
+        #expect(HomeHeroMode.availableModes.contains(mode))
+        #if os(iOS)
+        #expect(mode == .default)
+        #else
+        #expect(mode == .off)
+        #endif
+        #expect(HomeHeroMode.rawStored(scope: scope) == HomeHeroMode.off.rawValue)
     }
 
     /// Reconciling the fresh-install default against a multi-library server must equal what

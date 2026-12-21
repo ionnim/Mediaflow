@@ -32,6 +32,8 @@ struct PlayerLauncher: View {
     @Environment(\.appearanceTheme) private var appearanceTheme
     @Environment(\.appState) private var appState
     @Environment(\.serverSession) private var serverSession
+    @Environment(\.episodeRating) private var episodeRating
+    @Environment(\.dependencies) private var dependencies
 
     /// Built once per launch and held for the life of the session. A rebuilt view model re-requests
     /// PlaybackInfo, which is the churn `PlayerLauncherHostVC` latches against on the other
@@ -73,9 +75,17 @@ struct PlayerLauncher: View {
             localDownload: localDownload,
             downloadStore: downloadStore
         )
+        if let serverID = serverSession?.server?.id ?? state.activeServer?.id, localDownload == nil, libraryPlayback == nil {
+            viewModel.streamingProgress = (dependencies.streamingProgress, ProfileKey(serverID: serverID, userID: userID))
+        }
         viewModel.measurements.play = measurement?.take()
         viewModel.onFinishedMovie = onFinishedMovie
-        if onFinishedMovie != nil {
+        if let episodeRating,
+           let serverID = localDownload?.manifest.originServerID ?? serverSession?.server?.id ?? state.activeServer?.id,
+           episodeRating.source == ProfileKey(serverID: serverID, userID: localDownload?.manifest.originUserID ?? userID) {
+            viewModel.onFinishedEpisodeAtExit = episodeRating.finish
+        }
+        if onFinishedMovie != nil || (item.type == .episode && viewModel.onFinishedEpisodeAtExit != nil) {
             viewModel.onPlaybackReachedEnd = { [weak viewModel] in
                 Task { @MainActor in
                     guard let viewModel else { return }

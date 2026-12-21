@@ -62,4 +62,15 @@ struct TextBlockSplitterTests {
         #expect(TextBlockSplitter.split("").count == 1)
         #expect(TextBlockSplitter.split("   \n\n  ").count == 1)
     }
+
+    #if os(tvOS)
+    @MainActor @Test func reviewsThatExtendBeyondThePreviewOpenInTheReader() {
+        #expect(!ReviewSpoilerText.needsReader(nil))
+        #expect(!ReviewSpoilerText.needsReader("Короткий отзыв"))
+        #expect(ReviewSpoilerText.needsReader("a\nb\nc\nd\ne"))
+        let text = String(repeating: "A review with a few words. ", count: 60)
+        #expect(ReviewSpoilerText.needsReader(text))
+        #expect(words(TextBlockSplitter.split(text).joined(separator: " ")) == words(text))
+    }
+    #endif
 }

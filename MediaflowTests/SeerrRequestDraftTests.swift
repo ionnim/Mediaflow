@@ -616,3 +616,242 @@ struct SeerrRequestDraftTests {
         #expect(options.isLoading == false)
     }
 }
+
+@MainActor
+struct SeerrQueueTests {
+    private func snapshot(_ partial: Bool = true, tv: Int? = 2, limit: Int = 2) -> SeerrQueueSnapshot {
+        func row(_ type: SeerrMediaType, _ id: Int, _ state: String = "waiting") -> SeerrQueueSnapshot.Entry {
+            .init(id: UUID(), commandId: UUID(), mediaType: type, mediaId: id,
+                  seasons: type == .tv ? [1] : nil, title: .init(name: "Preview", year: nil, posterPath: nil),
+                  state: state, reason: nil)
+        }
+        let quota = SeerrQueueSnapshot.Quota(movie: .init(limit: 4, remaining: 3, days: 12),
+            tv: tv.map { .init(limit: limit, remaining: $0, days: 9) })
+        return .init(binding: "sample", seerrUserId: 7, version: 3, sentVersion: 0,
+            partialRequestsEnabled: partial, quota: quota,
+            entries: [row(.movie, 1), row(.movie, 2), row(.tv, 3, "attention"), row(.tv, 4)], events: [])
+    }
+
+    @Test func queueReservesEarlierSlotsAndKeepsIndependentOrders() {
+        let data = snapshot()
+        #expect(data.immediate(.movie, count: 4) == 1)
+        #expect(data.immediate(.tv, count: 2) == 1)
+        #expect(data.previews.map(\.mediaId) == [4, 1])
+        #expect(data.position(data.entries[1]) == 2)
+        #expect(data.position(data.entries[3]) == 1)
+        #expect(snapshot(false).immediate(.tv, count: 2) == 0)
+        #expect(snapshot(false).immediate(.tv, count: 2, groups: [1, 1]) == 1)
+        #expect(snapshot(false).immediate(.tv, count: 3, groups: [2, 1]) == 0)
+        #expect(snapshot(tv: nil).immediate(.tv, count: 1) == nil)
+        #expect(snapshot(tv: 0).immediate(.tv, count: 1) == 0)
+        #expect(snapshot(tv: 0, limit: 0).immediate(.tv, count: 10) == 10)
+        #expect(QueueText.numbers([1, 2, 4, 6, 7, 8]) == "1–2, 4, 6–8")
+    }
+
+    @Test func queuedSeasonCannotBeReconfirmed() throws {
+        let draft = SeerrRequestDraft(mediaType: .tv, tmdbID: 1)
+        let seasons = (1...3).map { SeerrSeason(id: $0, seasonNumber: $0, name: nil, overview: nil,
+                                                 episodeCount: 1, airDate: nil, posterPath: nil) }
+        draft.prepareSeasons(seasons, preferredSeason: nil)
+        draft.applySeasonReleases([1: .complete, 2: .complete, 3: .complete], status: { _ in nil })
+        draft.updateQueuedSeasons([2])
+        draft.selectAll()
+        draft.toggle(2)
+        #expect(draft.selection.seasons == [1,3])
+        let payload = try JSONSerialization.jsonObject(with: JSONEncoder().encode(draft.selection)) as? [String:Any]
+        #expect(payload?["rootFolder"] == nil)
+        #expect(payload?["tags"] == nil)
+        #expect(payload?["userId"] == nil)
+        #expect(payload?["ignoreQuota"] == nil)
+        draft.updateQueuedSeasons([])
+        draft.selectAll()
+        #expect(draft.selection.seasons == [1,2,3])
+    }
+}
+
+#if os(iOS)
+import SwiftUI
+import UIKit
+#endif
+
+extension SeerrQueueTests {
+    private final class QueueWire: HTTPClientProtocol, @unchecked Sendable {
+        var supported = true
+        var route = "https://seerr.example.invalid/prefix"
+        var offline = false
+        var hook: (() -> Void)?
+        var commands: [String] = []
+        var batches: [[Int]] = []
+        var conflict = false
+        var sendAll = false
+        var reads = 0
+
+        func requestData(baseURL: URL, endpoint: APIEndpoint, headers: [String: String]) async throws -> (Data, HTTPURLResponse) {
+            throw APIError.invalidResponse
+        }
+        func request(baseURL: URL, endpoint: APIEndpoint, headers: [String: String]) async throws {
+            throw APIError.invalidResponse
+        }
+        func request<T: Decodable>(baseURL: URL, endpoint: APIEndpoint, headers: [String: String], responseType: T.Type) async throws -> T {
+            let payload: Data
+            switch endpoint.path {
+            case "/Mediaflow/v1/capabilities":
+                payload = try JSONSerialization.data(withJSONObject: ["apiVersion": 1,
+                    "features": supported ? ["seerrRequestQueueV1"] : []])
+            case "/Mediaflow/v1/seerr":
+                payload = try JSONSerialization.data(withJSONObject: ["url": route])
+            case "/Mediaflow/v1/seerr/queue":
+                #expect(endpoint.requiresAuth && !endpoint.followsRedirects && endpoint.bypassesResponseCache)
+                #expect(endpoint.queryItems?.first?.value == "7")
+                if let body = endpoint.body {
+                    let json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(body)) as? [String: Any])
+                    #expect(json["userId"] == nil && json["url"] == nil)
+                    commands.append(try #require(json["commandId"] as? String))
+                    if conflict { throw APIError.httpError(statusCode: 409, data: nil) }
+                    if let requests = json["requests"] as? [[String:Any]] {
+                        batches.append(requests.compactMap { $0["mediaId"] as? Int })
+                    }
+                } else { reads += 1 }
+                if offline { throw APIError.serverUnreachable }
+                hook?()
+                let entries: [[String:Any]] = (1...9).map { n in
+                    ["id": UUID().uuidString, "commandId": UUID().uuidString, "mediaType": n == 9 ? "movie" : "tv",
+                     "mediaId": n, "state": "waiting", "title": ["name": "Title \(n)"], "seasons": [1]]
+                }
+                var events: [[String: Any]] = []
+                if sendAll, let command = commands.last, let batch = batches.last {
+                    for id in batch {
+                        events.append(["id": UUID().uuidString, "commandId": command, "mediaType": "movie",
+                                       "mediaId": id, "name": "Film \(id)", "reason": "sent", "requestId": id, "status": 1])
+                    }
+                }
+                payload = try JSONSerialization.data(withJSONObject: [
+                    "binding": "sample", "seerrUserId": 7, "version": 1, "sentVersion": events.count,
+                    "partialRequestsEnabled": true, "entries": sendAll ? [] : entries, "events": events
+                ])
+            default: throw APIError.invalidResponse
+            }
+            return try JSONDecoder().decode(responseType, from: payload)
+        }
+    }
+
+    private func session(_ wire: QueueWire) throws -> (DependencyContainer, AppState) {
+        let server = JellyfinServer(id: UUID().uuidString, name: "Fixture", internalURL: nil,
+                                    externalURL: URL(string: "https://jellyfin.example.invalid"))
+        let user = JellyfinUser(id: UUID().uuidString, name: "Viewer", serverID: server.id,
+                                hasPassword: false, primaryImageTag: nil, policy: nil)
+        let defaults = UserDefaults(suiteName: "QueueTest." + UUID().uuidString)!
+        let deps = DependencyContainer(keychainService: InMemoryKeychain(), httpClient: wire, defaults: defaults)
+        let state = AppState()
+        deps.appState = state
+        try deps.saveSession(server: server, user: user, token: UUID().uuidString, password: nil)
+        state.setAuthenticated(server: server, user: user)
+        let actor = try JSONDecoder().decode(SeerrUser.self, from: Data(
+            #"{"id":7,"jellyfinUserId":"\#(user.id)","permissions":32}"#.utf8))
+        state.setSeerrConnected(server: SeerrServer(url: URL(string: "https://seerr.example.invalid/prefix")!),
+                                user: actor, publicSettings: nil, for: deps.activeProfileRef())
+        return (deps, state)
+    }
+
+    @Test func unsupportedAndUnrelatedServersStayDirect() async throws {
+        for supported in [true, false] {
+            let http = QueueWire()
+            http.supported = supported
+            if supported { http.route = "https://other.example.invalid" }
+            let (deps, state) = try session(http)
+            defer { withExtendedLifetime(state) {} }
+            await deps.seerrQueue.refresh()
+            #expect(deps.seerrQueue.isDirect && deps.seerrQueue.ready)
+            #expect(http.reads == 0 && http.commands.isEmpty)
+        }
+    }
+
+    @Test func offlineQueueRetainsStateAndCommand() async throws {
+        let http = QueueWire()
+        let (deps, state) = try session(http)
+        defer { withExtendedLifetime(state) {} }
+        let queue = deps.seerrQueue
+        await queue.refresh()
+        #expect(queue.snapshot?.entries.count == 9)
+        #expect(http.commands.isEmpty)
+        http.offline = true
+        await #expect(throws: QueueFailure.self) { try await queue.submit([.init(mediaType: .movie, mediaId: 321)]) }
+        #expect(!queue.isDirect && !queue.ready && queue.canRetry)
+        #expect(queue.snapshot?.entries.count == 9)
+        http.offline = false
+        await queue.retry()
+        #expect(http.commands.count == 2 && Set(http.commands).count == 1)
+        #expect(!queue.canRetry && queue.ready)
+        http.hook = { state.disconnectSeerr() }
+        await queue.refresh()
+        #expect(queue.snapshot == nil)
+    }
+
+    @Test func selectionResultSurvivesAnImmediatelyEmptiedQueue() async throws {
+        let wire = QueueWire()
+        wire.sendAll = true
+        let (deps, state) = try session(wire)
+        defer { withExtendedLifetime(state) {} }
+        let queue = deps.seerrQueue
+        await queue.refresh()
+        queue.stage(.init(mediaType: .movie, mediaId: 14), title: "Film 14")
+        queue.stage(.init(mediaType: .movie, mediaId: 15), title: "Film 15")
+        #expect(wire.commands.isEmpty)
+        await queue.confirmSelection()
+        #expect(wire.batches == [[14, 15]])
+        #expect(queue.snapshot?.entries.isEmpty == true && queue.picks.isEmpty)
+        #expect(queue.hasContent && queue.selectionSummary?.contains("Film 15") == true)
+        #expect(queue.selectionSummary?.contains(QueueText.text("pending")) == true)
+        queue.dismissSummary()
+        #expect(!queue.hasContent)
+    }
+
+    @Test func collectionExcludesStagedAndWaitingFilmsAndPreservesOrder() async throws {
+        let wire = QueueWire()
+        let (deps, state) = try session(wire)
+        defer { withExtendedLifetime(state) {} }
+        let queue = deps.seerrQueue
+        await queue.refresh()
+        queue.stage(.init(mediaType: .movie, mediaId: 12), title: "Film 12")
+        let plan = [9, 12, 14, 13, 14].map { SeerrCollectionRequestPlan.Movie(id: $0, releaseDate: .distantPast) }
+        let movies = queue.missingMovies(plan)
+        #expect(movies.map(\.id) == [14, 13])
+        _ = try await queue.submit(movies.map { .init(mediaType: .movie, mediaId: $0.id) })
+        #expect(wire.batches == [[12, 14, 13]])
+    }
+
+    @Test func conflictRefreshesOrderWithoutReplayingMove() async throws {
+        let wire = QueueWire()
+        let (deps, state) = try session(wire)
+        defer { withExtendedLifetime(state) {} }
+        let queue = deps.seerrQueue
+        await queue.refresh()
+        let row = try #require(queue.snapshot?.rows(.tv).last)
+        wire.conflict = true
+        await queue.edit(row, position: 1)
+        #expect(queue.error == QueueText.reason("changed") && !queue.canRetry)
+        #expect(wire.reads == 2 && wire.commands.count == 1)
+        await queue.retry()
+        #expect(queue.ready && wire.reads == 3 && wire.commands.count == 1)
+    }
+
+    #if os(iOS)
+    @Test func queueCanRenderWithoutSentRequests() async throws {
+        let (deps, state) = try session(QueueWire())
+        await deps.seerrQueue.refresh()
+        let vm = CatalogViewModel(discoverService: deps.seerrDiscoverService,
+            requestService: deps.seerrRequestService, mediaService: deps.seerrMediaService)
+        #expect(vm.myRequests.isEmpty && deps.seerrQueue.hasContent)
+        let view = VStack {
+            QueueShelf(viewModel: vm, open: {}, select: { _ in })
+            SeerrQueueBlock()
+        }.environment(\.dependencies, deps).environment(\.appState, state)
+        let controller = UIHostingController(rootView: view)
+        for width in [375, 1024] {
+            let size = controller.sizeThatFits(in: CGSize(width: width, height: 1600))
+            #expect(size.height > 300)
+            #expect(size.width <= CGFloat(width) + 1)
+        }
+    }
+    #endif
+}

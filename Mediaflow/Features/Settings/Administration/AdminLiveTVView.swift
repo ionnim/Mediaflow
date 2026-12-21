@@ -66,7 +66,7 @@ struct AdminLiveTVView: View {
                 } label: { Label("XMLTV", systemImage: "plus") }
                 Text(adminText("Use Jellyfin Web for Schedules Direct sign-in and lineup selection."))
                     .font(.footnote).foregroundStyle(.secondary)
-                AdminWebLink(service: service, route: "livetv/guide")
+                AdminWebLink(service: service, route: "livetv/guide?type=schedulesdirect")
             }
             Section {
                 NavigationLink(adminText("Recording settings")) {

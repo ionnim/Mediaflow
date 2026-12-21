@@ -1,5 +1,64 @@
 import Foundation
 
+/// The server describes installed providers per library and item type. Local
+/// readers use a deny list, remote fetchers use an allow list. Preserve entries
+/// of plugins temporarily missing from the installed set.
+nonisolated enum AdminProvider: String, CaseIterable {
+    case readers = "MetadataReaders", savers = "MetadataSavers", subtitles = "SubtitleFetchers"
+    case lyrics = "LyricFetchers", segments = "MediaSegmentProviders"
+    case metadata = "MetadataFetchers", images = "ImageFetchers", similar = "SimilarItemProviders"
+
+    static let perType: [Self] = [.metadata, .images, .similar]
+    private var inverted: Bool { [.readers, .subtitles, .lyrics, .segments].contains(self) }
+    private var field: String {
+        if self == .readers { return "DisabledLocalMetadataReaders" }
+        return inverted ? "Disabled" + rawValue : rawValue
+    }
+    private var order: String {
+        self == .readers ? "LocalMetadataReaderOrder" : String(rawValue.dropLast()) + "Order"
+    }
+
+    func sortedNames(in options: AdminJSON, available: AdminJSON) -> [String] {
+        let names = available[rawValue].rows.map(\.name).filter { !$0.isEmpty }
+        let saved = options[order].rows.map(\.string).filter { names.contains($0) }
+        return saved + names.filter { !saved.contains($0) }
+    }
+
+    private func selection(in options: AdminJSON, available: AdminJSON) -> [AdminJSON] {
+        if case .array(let names) = options[field] { return names }
+        return available[rawValue].rows.filter { $0["DefaultEnabled"].bool != inverted }.map { $0["Name"] }
+    }
+
+    func enabled(_ name: String, in options: AdminJSON, available: AdminJSON) -> Bool {
+        selection(in: options, available: available).contains(.text(name)) != inverted
+    }
+
+    func set(_ name: String, enabled: Bool, in options: inout AdminJSON, available: AdminJSON) {
+        var names = selection(in: options, available: available).filter { $0 != .text(name) }
+        if enabled != inverted { names.append(.text(name)) }
+        options[field] = .array(names)
+    }
+
+    func promote(_ name: String, in options: inout AdminJSON, available: AdminJSON) {
+        var names = options[order].rows.map(\.string)
+        let current = sortedNames(in: options, available: available)
+        names += current.filter { !names.contains($0) }
+        guard let index = current.firstIndex(of: name), index > 0,
+              let first = names.firstIndex(of: current[index - 1]), let second = names.firstIndex(of: name) else { return }
+        names.swapAt(first, second)
+        options[order] = .array(names.map(AdminJSON.text))
+    }
+
+    static func typeDefaults(_ available: AdminJSON) -> AdminJSON {
+        var value = AdminJSON.object(["Type": available["Type"], "ImageOptions": .array([])])
+        for kind in perType where available.fields[kind.rawValue] != nil {
+            value[kind.field] = .array(kind.selection(in: value, available: available))
+            value[kind.order] = .array(available[kind.rawValue].rows.map { $0["Name"] })
+        }
+        return value
+    }
+}
+
 extension AdminAction {
     enum LibraryEdit {
         case rename(String), options(AdminJSON), add(String), remove(String), scan, delete

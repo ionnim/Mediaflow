@@ -24,6 +24,7 @@ enum MyMediaLibraries {
     static let allMoviesID = "all-movies"
     static let allSeriesID = "all-series"
     private static let animeID = "mediaflow-anime"
+    private static let favoritesID = "mediaflow-favorites"
 
     nonisolated static func isAggregate(_ library: JellyfinLibrary) -> Bool {
         library.serverID == aggregateServerID
@@ -65,15 +66,49 @@ enum MyMediaLibraries {
         return aggregates(browsable) + browsable
     }
 
-    /// The mobile Library has one Anime entry, with its own layout identity and genre query.
+    private static func namedLibrary(_ type: LibraryType, names: [String], in libraries: [JellyfinLibrary]) -> JellyfinLibrary? {
+        for name in names {
+            if let library = libraries.first(where: {
+                $0.libraryType == type && $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == name
+            }) {
+                return library
+            }
+        }
+        return nil
+    }
+
+    /// Jellyfin uses tvshows for every library organized into seasons, including anime.
+    static func televisionLibrary(in libraries: [JellyfinLibrary]) -> JellyfinLibrary? {
+        namedLibrary(.tvshows, names: ["телешоу", "tv shows"], in: libraries)
+    }
+
+    /// The profile's explicit order, hidden entries and pins are applied after this default.
     static func mobileTiles(_ libraries: [JellyfinLibrary]) -> [JellyfinLibrary] {
-        tiles(libraries).filter { aggregateType($0) != .series } + [
-            aggregate(id: animeID, name: JellyfinGenre.anime().name, collectionType: "tvshows"),
-        ]
+        let visible = browsable(libraries)
+        let movies = namedLibrary(.movies, names: ["фильмы", "movies"], in: visible)
+            ?? visible.first { $0.libraryType == .movies }
+        let shows = televisionLibrary(in: visible) ?? visible.first { $0.libraryType == .tvshows }
+        var result = [movies, shows].compactMap { $0 }
+        result.append(aggregate(id: animeID, name: JellyfinGenre.anime().name, collectionType: "tvshows"))
+        if let sets = visible.first(where: { $0.libraryType == .boxsets }) { result.append(sets) }
+        result.append(aggregate(id: favoritesID, name: String(localized: "home.favorites"), collectionType: "mixed"))
+        result += aggregates(visible).filter { aggregateType($0) == .movie }
+        let included = Set(result.map(\.originKey))
+        result += visible.filter { !included.contains($0.originKey) }
+        return result
     }
 
     static func isAnime(_ library: JellyfinLibrary) -> Bool {
         isAggregate(library) && library.id == animeID
+    }
+
+    static func isFavorites(_ library: JellyfinLibrary) -> Bool {
+        isAggregate(library) && library.id == favoritesID
+    }
+
+    static func favoritesQuery(limit: Int) -> ItemQuery {
+        ItemQuery(includeItemTypes: [.movie, .series, .boxSet], sortBy: "SortName", sortOrder: "Ascending",
+                  limit: limit, isFavorite: true, fields: JellyfinEndpoint.homeRowFields)
     }
 
     static func prioritizingMobilePins(

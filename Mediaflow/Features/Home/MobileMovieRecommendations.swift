@@ -1329,6 +1329,7 @@ final class MobileAssistantPreparation {
     private var warmup: Task<Void, Never>?
     private var didPrepareOnHome = false
     private(set) var isClearing = false
+    var isWorking: Bool { isClearing || warmup != nil }
 
     func synchronize(profile: ProfileKey?) {
         if session?.profile != profile { useSession(nil) }
@@ -1343,6 +1344,9 @@ final class MobileAssistantPreparation {
         didPrepareOnHome = true
         let preferences = preferences(for: session, load: load)
         warmup = Task(priority: .utility) {
+            guard !Task.isCancelled else { return }
+            // discardWork already drops cancelled tasks. Don't clear a newer session's warmup.
+            defer { if !Task.isCancelled { warmup = nil } }
             do {
                 let profile = try await preferences.value
                 try Task.checkCancellation()
