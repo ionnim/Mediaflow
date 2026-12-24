@@ -215,31 +215,32 @@ Check(QueueLimit.Parse(JsonSerializer.SerializeToElement(new { restricted = fals
     "incomplete or contradictory quota stays unknown");
 using var dates = new Fixture();
 dates.Api.Future = true;
-await Reject<QueueProblem>(() => dates.Add(Movie(104)), "digital release still pending");
-await Reject<QueueProblem>(() => dates.Add(Tv(105)), "no released episodes");
-Check(dates.Api.Posts.Count == 0, "release gate before POST");
+var preorder = await dates.Add(Movie(104), Tv(105), Tv(106, 2), Movie(107), Tv(108, 3));
+Check(dates.Api.Posts.SequenceEqual([105, 106, 104]), "unreleased movie and seasons can be submitted");
+Check(preorder.Entries.Select(e => e.MediaId).SequenceEqual([107, 108]), "preorders still respect separate quotas");
+Check(preorder.Quota?.Movie?.Used == 1 && preorder.Quota.Tv?.Used == 2, "quota usage for the client forecast");
+dates.Restart();
+dates.Api.MovieSlots = dates.Api.TvSlots = 1;
+await dates.Tick();
+Check(dates.Api.Posts.SequenceEqual([105, 106, 104, 108, 107]), "drain preorders without waiting for a release");
+Check(dates.Api.SeasonLookups == 0, "queue does not require episode schedules");
+await Reject<QueueProblem>(() => dates.Add(Tv(105, 9)), "nonexistent season remains invalid");
 using var releases = new Fixture();
+releases.Api.DefaultQuotas = true;
+releases.Api.ReleaseRecords = [];
+var undated = await releases.Add(Movie(140), Movie(141), Tv(142));
+Check(undated.Entries.Length == 0 && undated.Events.All(e => e.Reason == "sent") &&
+    releases.Api.Posts.Count == 3, "missing release metadata is not a rejection");
 releases.Api.ReleaseRecords = new object[] {
     new { release_dates = new[] { new { type = 3, release_date = "2024-01-01" } } },
     new { release_dates = new[] { new { type = 4, release_date = "2030-01-01T00:00:00.000Z" } } }
 };
-var rejected = await releases.Add(Movie(140), Movie(141));
-Check(releases.Api.Posts.Count == 0 && rejected.Events.Length == 2 &&
-    rejected.Events.All(e => e.Reason == "release" && e.Name == "Movie"),
-    "batch preserves titles and rejects theatrical or future releases");
-foreach (var type in new[] { 4, 5 })
-{
-    releases.Api.MovieSlots = 1;
-    releases.Api.ReleaseRecords = new object[] {
-        new { release_dates = Array.Empty<object>() },
-        new { iso_3166_1 = "US", release_dates = new[] { new { type, release_date = "2025-06-02T00:00:00.000Z" } } }
-    };
-    var sent = await releases.Add(Movie(140 + type));
-    Check(sent.Events.Any(e => e.MediaId == 140 + type && e.RequestId != null) &&
-        releases.Api.Posts.Last() == 140 + type, "Seerr 3.4.1 release_dates, type " + type);
-}
+var mixedDates = await releases.Add(Movie(143), Tv(144, 9));
+Check(releases.Api.Posts.Last() == 143 && mixedDates.Events.Any(e =>
+    e.MediaId == 144 && e.Reason == "season" && e.Name == "Show"), "batch accepts future titles and explains invalid seasons");
 releases.Api.ReleaseRecords = new object[] { new { release_dates = new[] { new { type = 5, release_date = "unknown" } } } };
-await Reject<QueueProblem>(() => releases.Add(Movie(146)), "invalid disc date cannot open release gate");
+await releases.Add(Movie(146));
+Check(releases.Api.Posts.Last() == 146, "unconfirmed release does not block requests");
 using var local = new Fixture();
 local.Local.Add(112);
 var visible = await local.Add(Movie(112), Movie(113));
@@ -323,6 +324,7 @@ sealed class FakeSeerr : HttpMessageHandler
     public int MovieSlots = 1, TvSlots = 2, TvLimit = 2, Permissions = 32, Status = 1;
     public bool Partial = true, WrongUser, Disabled, HostMismatch, NoQuota, DefaultQuotas, Future;
     public object[]? ReleaseRecords;
+    public int SeasonLookups;
     public TaskCompletionSource Entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource Resume = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public List<int> Posts = [], Seasons = [];
@@ -351,8 +353,8 @@ sealed class FakeSeerr : HttpMessageHandler
         });
         if (path == "user/20/quota") return Reply(new
         {
-            movie = new { limit = 1, remaining = MovieSlots, days = 9 },
-            tv = new { limit = TvLimit, remaining = TvSlots, days = 3 }
+            movie = new { limit = 1, remaining = MovieSlots, days = 9, used = 1 - MovieSlots },
+            tv = new { limit = TvLimit, remaining = TvSlots, days = 3, used = TvLimit - TvSlots }
         });
         if (path == "service/radarr") return Reply(new[] { new { id = 0, isDefault = true, is4k = false } });
         if (path == "service/radarr/0") return Reply(new { server = new { id = 0 }, profiles = new[] { new { id = 5 } }, tags = new[] { new { id = 8 } } });
@@ -394,6 +396,7 @@ sealed class FakeSeerr : HttpMessageHandler
         }
         var components = path.Split('/');
         int media = int.Parse(components[1]);
+        if (components.Length == 4) SeasonLookups++;
         if (components.Length == 4) return Reply(new { seasonNumber = int.Parse(components[3]),
             episodes = new[] { new { episodeNumber = 1, airDate = Future ? "2030-01-01" : "2025-01-01" } } });
         var requests = accepted.Where(x => x.Media == media).Select(x => x.Request).ToList();

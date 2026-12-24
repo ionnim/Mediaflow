@@ -21,7 +21,7 @@ internal static class ApiFields
     internal static IEnumerable<JsonElement> Items(this JsonElement value, string key) => value.Field(key).Items();
 }
 
-internal sealed record QueueLimit(int Limit, int? Remaining, int? Days)
+internal sealed record QueueLimit(int Limit, int? Remaining, int? Days, int? Used = null)
 {
     internal int Slots => Limit == 0 ? int.MaxValue : Remaining ?? 0;
     internal static QueueLimit? Parse(JsonElement json)
@@ -35,7 +35,7 @@ internal sealed record QueueLimit(int Limit, int? Remaining, int? Days)
         if (json.Number("limit") is not int limit || limit < 0 || limit == 0 && json.On("restricted")) return null;
         int? rest = json.Number("remaining");
         if (limit > 0 && (rest is null or < 0 || rest > limit || json.On("restricted") && rest > 0)) return null;
-        return new(limit, limit == 0 ? null : rest, json.Number("days"));
+        return new(limit, limit == 0 ? null : rest, json.Number("days"), json.Number("used"));
     }
 }
 
@@ -151,16 +151,10 @@ internal sealed class QueueApi(HttpClient http, QueueTarget target, TimeProvider
         {
             if (seasons.Any(n => !media.Seasons.Contains(n))) throw new QueueProblem("season");
             if (!actor.Partial && !media.Needed.SetEquals(seasons)) throw new QueueProblem("whole");
-            foreach (int n in seasons)
-            {
-                var season = (await Call($"tv/{selection.MediaId}/season/{n}", actor.UserId, ct)).Data;
-                if (season.Number("seasonNumber") != n || !season.Items("episodes").Any(e =>
-                    e.Number("episodeNumber") > 0 && (e.Number("seasonNumber") ?? n) == n && Released(e.Text("airDate"))))
-                    throw new QueueProblem("release");
-            }
         }
-        else if (!media.Dates.Any(Released)) throw new QueueProblem("release");
 
+        // Upcoming titles are preorders. The client shows the schedule and Seerr still
+        // enforces its own policy. A missing episode schedule must not stall the queue.
         // Older clients and previously queued requests can still specify a profile.
         // Omit it for non-admins so Seerr applies its routing rules at submission time.
         if (!actor.Admin && selection.ProfileId is not null) selection = selection with { ProfileId = null };
@@ -181,9 +175,6 @@ internal sealed class QueueApi(HttpClient http, QueueTarget target, TimeProvider
             throw new QueueProblem("options");
         return selection;
     }
-
-    bool Released(string? value) => DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture,
-        DateTimeStyles.AssumeUniversal, out var date) && date <= clock.GetUtcNow();
 }
 
 internal sealed class QueueMedia(JsonElement data, string kind, int actor)
@@ -192,11 +183,6 @@ internal sealed class QueueMedia(JsonElement data, string kind, int actor)
     internal QueueTitle Title => new(data.Text(kind == "tv" ? "name" : "title")
             ?? data.Text(kind == "tv" ? "originalName" : "originalTitle") ?? "",
         data.Text("posterPath"), data.Text(kind == "tv" ? "firstAirDate" : "releaseDate")?.Split('-')[0]);
-    // Seerr passes through TMDB's snake_case release records even when the movie itself uses camelCase.
-    internal IEnumerable<string?> Dates => data.Field("releases").Items("results")
-        .SelectMany(region => region.Items("release_dates").Concat(region.Items("releaseDates")))
-        .Where(d => d.Number("type") is 4 or 5)
-        .Select(d => d.Text("release_date") ?? d.Text("releaseDate"));
     internal HashSet<int> Seasons => data.Items("seasons").Select(s => s.Number("seasonNumber") ?? 0).Where(n => n > 0).ToHashSet();
     internal HashSet<int> Needed => Seasons.Where(n => Existing(n) is null).ToHashSet();
     internal bool Blocked => Info.Number("status") == 6;
