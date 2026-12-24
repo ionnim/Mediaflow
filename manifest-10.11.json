@@ -6,15 +6,15 @@
     "category": "General",
     "overview": "Playback statistics, ratings, reviews and library search for Mediaflow.",
     "description": "Connect Mediaflow to Jellyfin for viewing history, year recaps, reviews, invitations, Kinopoisk imports, Spotlight and recommendations. Optional integrations include Seerr, Harrier and a model mirror.",
-    "imageUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.18.0/mediaflow.png",
+    "imageUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.19.0/mediaflow.png",
     "versions": [
       {
-        "version": "0.6.18.0",
-        "changelog": "The queue now recognizes digital and disc release dates returned by Seerr 3.4.1. Previously, it could reject movies that were already out. Batch results keep the title of each rejected movie or series when available. Previously rejected requests are not resubmitted automatically.\n\nПлагин распознаёт даты цифрового и дискового релиза в ответах Seerr 3.4.1. Раньше уже вышедшие фильмы могли получить отказ. Если Seerr передал название фильма или сериала, оно сохраняется в результате групповой заявки. Ранее отклонённые заявки автоматически не отправляются.\n\n[Seerr setup · Настройка очереди](https://github.com/ionnim/Mediaflow/blob/jellyfin-v0.6.18.0/Server/docs/SeerrQueue.md)",
+        "version": "0.6.19.0",
+        "changelog": "You can now request movies before digital or disc release and announced seasons before the first episode airs. Seerr approval, availability checks and quotas still apply. The queue also reports quota usage for estimated submission dates. Previously rejected requests must be submitted again.\n\nТеперь можно запросить фильм до цифрового или дискового релиза и объявленный сезон до премьеры первой серии. Проверки доступности, лимиты и правила одобрения Seerr сохранены. Для оценки времени отправки очередь передаёт расход лимита. Ранее отклонённые заявки нужно отправить заново.\n\n[Seerr setup · Настройка очереди](https://github.com/ionnim/Mediaflow/blob/jellyfin-v0.6.19.0/Server/docs/SeerrQueue.md)",
         "targetAbi": "10.11.11.0",
-        "sourceUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.18.0/Mediaflow-0.6.18.0-jellyfin-10.11.11.zip",
-        "checksum": "49a0c1d0b11370088d52b7b9865f0e97",
-        "timestamp": "2026-12-24T08:55:25Z"
+        "sourceUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.19.0/Mediaflow-0.6.19.0-jellyfin-10.11.11.zip",
+        "checksum": "c9e19a1988225615386502307e97270d",
+        "timestamp": "2026-12-24T19:11:11Z"
       }
     ]
   }
