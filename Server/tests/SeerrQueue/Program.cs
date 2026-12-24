@@ -234,9 +234,26 @@ Check(!denial.Api.Posts.Contains(120) && (await denial.Read()).Entries.Length ==
 using var choices = new Fixture();
 var selected = Movie(125) with { ServerId = 0, ProfileId = 5, Tags = [8] };
 await choices.Add(selected);
-Check(choices.Api.Posts.Count == 1, "verified routing and tag retained");
+Check(choices.Api.Posts.SequenceEqual([125]) && !choices.Api.LastPost.TryGetProperty("profileId", out _),
+    "viewer keeps server and tags, leaving quality to Seerr");
 await Reject<QueueProblem>(() => choices.Add(Movie(126) with { RootFolder = "other" }), "viewer cannot override root");
 await Reject<QueueProblem>(() => choices.Add(Movie(127) with { Tags = [91] }), "invalid tags rejected");
+choices.Api.Permissions = 32 | 16;
+await choices.Add(Tv(128) with { ProfileId = 5 });
+Check(choices.Api.Posts.Last() == 128 && !choices.Api.LastPost.TryGetProperty("profileId", out _),
+    "request managers without admin rights cannot choose TV quality");
+using var quality = new Fixture();
+quality.Api.Permissions = 2;
+await quality.Add(selected);
+Check(quality.Api.LastPost.Number("profileId") == 5, "admin can choose a valid profile");
+await Reject<QueueProblem>(() => quality.Add(Movie(129) with { ProfileId = 91 }), "unknown admin profile rejected");
+await quality.Add(Movie(130) with { ProfileId = 5 });
+quality.Api.Permissions = 32;
+quality.Api.MovieSlots = 1;
+quality.Restart();
+await quality.Tick();
+Check(quality.Api.Posts.SequenceEqual([125, 130]) && !quality.Api.LastPost.TryGetProperty("profileId", out _),
+    "a queued override does not survive loss of admin rights");
 Console.WriteLine("Queue scenarios passed");
 
 sealed class Clock : TimeProvider
@@ -286,6 +303,7 @@ sealed class FakeSeerr : HttpMessageHandler
     public TaskCompletionSource Entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource Resume = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public List<int> Posts = [], Seasons = [];
+    public JsonElement LastPost;
     public HashSet<int> Available = [];
     public HashSet<(int,int)> Foreign = [];
     readonly List<(int Media, object Request)> accepted = [];
@@ -321,8 +339,9 @@ sealed class FakeSeerr : HttpMessageHandler
             foreach (var key in new[] { "userId", "ignoreQuota", "is4k", "rootFolder" })
                 if (r.TryGetProperty(key, out _)) throw new Exception("unexpected override");
             int id = r.GetProperty("mediaId").GetInt32();
-            if (id == 125 && (r.Number("serverId") != 0 || r.Number("profileId") != 5 || r.Field("tags")[0].GetInt32() != 8))
+            if (id == 125 && (r.Number("serverId") != 0 || r.Field("tags")[0].GetInt32() != 8))
                 throw new Exception("routing");
+            LastPost = r;
             Posts.Add(id);
             var mode = Mode;
             Mode = "";

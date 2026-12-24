@@ -104,8 +104,8 @@ internal sealed class QueueEngine(QueueStore store, Func<Guid, QueueApi?> connec
                 state.Finish(row, match.Reason, match.Id, match.Status);
                 continue;
             }
-            await api.Validate(actor, part, media, ct);
-            state.Entries.Add(row);
+            var validated = await api.Validate(actor, part, media, ct);
+            state.Entries.Add(row with { Selection = validated });
         }
     }
 
@@ -197,7 +197,7 @@ internal sealed class QueueEngine(QueueStore store, Func<Guid, QueueApi?> connec
                         }
                         if (limit!.Limit > 0 && row.Cost > limit.Limit) throw new QueueProblem("tooLarge");
                         if (limit.Slots < row.Cost) break;
-                        await api.Validate(actor, row.Selection, media, ct);
+                        var validated = await api.Validate(actor, row.Selection, media, ct);
                         // Re-read the binding and permissions immediately before claiming the POST.
                         api = Connect(owner.Viewer);
                         var current = await api.Identify(owner.Viewer, ct);
@@ -207,7 +207,7 @@ internal sealed class QueueEngine(QueueStore store, Func<Guid, QueueApi?> connec
                             throw new QueueProblem("settings");
                         quota = await api.Quota(current, ct);
                         if (quota.For(kind) is not { } latest || latest.Slots < row.Cost) break;
-                        row = row with { State = "sending", Reason = null };
+                        row = row with { Selection = validated, State = "sending", Reason = null };
                         state.Replace(row);
                         store.Save(owner, state, Now);
                         var response = await api.Submit(current, row.Selection, ct);

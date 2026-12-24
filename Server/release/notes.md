@@ -1,7 +1,7 @@
-# 0.6.16.0
+# 0.6.17.0
 
-Administrators can now save the Seerr API key next to its URL in Jellyfin → Plugins → My Plugins → Mediaflow. Leave the key field blank to keep the current key. Use the removal checkbox to clear it. A saved key takes priority over existing service settings.
+Only Seerr administrators can override the quality profile for queued movies and TV shows. For everyone else the queue leaves quality to Seerr, including requests from older clients. Permissions are checked again before submission.
 
-В настройках Mediaflow рядом с адресом Seerr появилось поле для API-ключа. Чтобы сохранить прежний ключ, оставьте поле пустым. Для удаления поставьте отдельную отметку и сохраните настройки. Указанный в плагине ключ имеет приоритет над настройками службы Jellyfin.
+В очереди фильмов и сериалов выбирать профиль качества могут только администраторы Seerr. Для остальных пользователей действуют правила качества Seerr, в том числе при запросах из старых версий приложения. Перед отправкой плагин повторно проверяет права.
 
-[Seerr setup · Настройка очереди](https://github.com/ionnim/Mediaflow/blob/jellyfin-v0.6.16.0/Server/docs/SeerrQueue.md)
+[Seerr setup · Настройка очереди](https://github.com/ionnim/Mediaflow/blob/jellyfin-v0.6.17.0/Server/docs/SeerrQueue.md)

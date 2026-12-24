@@ -145,7 +145,7 @@ internal sealed class QueueApi(HttpClient http, QueueTarget target, TimeProvider
         return new(data, selection.MediaType, actor.UserId);
     }
 
-    internal async Task Validate(QueueIdentity actor, QueueSelection selection, QueueMedia media, CancellationToken ct)
+    internal async Task<QueueSelection> Validate(QueueIdentity actor, QueueSelection selection, QueueMedia media, CancellationToken ct)
     {
         if (selection.Seasons is { } seasons)
         {
@@ -161,8 +161,11 @@ internal sealed class QueueApi(HttpClient http, QueueTarget target, TimeProvider
         }
         else if (!media.Dates.Any(Released)) throw new QueueProblem("release");
 
+        // Older clients and previously queued requests can still specify a profile.
+        // Omit it for non-admins so Seerr applies its routing rules at submission time.
+        if (!actor.Admin && selection.ProfileId is not null) selection = selection with { ProfileId = null };
         if (selection.ServerId is null && selection.ProfileId is null && selection.LanguageProfileId is null
-            && selection.Tags is null && selection.RootFolder is null) return;
+            && selection.Tags is null && selection.RootFolder is null) return selection;
         if (selection.RootFolder is not null && !actor.Admin) throw new QueueProblem("options");
         var path = "service/" + (selection.MediaType == "movie" ? "radarr" : "sonarr");
         var servers = (await Call(path, actor.UserId, ct)).Data.Items();
@@ -176,6 +179,7 @@ internal sealed class QueueApi(HttpClient http, QueueTarget target, TimeProvider
             selection.RootFolder is string root && !config.Items("rootFolders").Any(v => v.Text("path") == root) ||
             selection.Tags?.Any(tag => !config.Items("tags").Any(v => v.Number("id") == tag)) == true)
             throw new QueueProblem("options");
+        return selection;
     }
 
     bool Released(string? value) => DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture,
