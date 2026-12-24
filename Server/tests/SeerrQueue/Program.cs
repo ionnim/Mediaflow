@@ -218,6 +218,28 @@ dates.Api.Future = true;
 await Reject<QueueProblem>(() => dates.Add(Movie(104)), "digital release still pending");
 await Reject<QueueProblem>(() => dates.Add(Tv(105)), "no released episodes");
 Check(dates.Api.Posts.Count == 0, "release gate before POST");
+using var releases = new Fixture();
+releases.Api.ReleaseRecords = new object[] {
+    new { release_dates = new[] { new { type = 3, release_date = "2024-01-01" } } },
+    new { release_dates = new[] { new { type = 4, release_date = "2030-01-01T00:00:00.000Z" } } }
+};
+var rejected = await releases.Add(Movie(140), Movie(141));
+Check(releases.Api.Posts.Count == 0 && rejected.Events.Length == 2 &&
+    rejected.Events.All(e => e.Reason == "release" && e.Name == "Movie"),
+    "batch preserves titles and rejects theatrical or future releases");
+foreach (var type in new[] { 4, 5 })
+{
+    releases.Api.MovieSlots = 1;
+    releases.Api.ReleaseRecords = new object[] {
+        new { release_dates = Array.Empty<object>() },
+        new { iso_3166_1 = "US", release_dates = new[] { new { type, release_date = "2025-06-02T00:00:00.000Z" } } }
+    };
+    var sent = await releases.Add(Movie(140 + type));
+    Check(sent.Events.Any(e => e.MediaId == 140 + type && e.RequestId != null) &&
+        releases.Api.Posts.Last() == 140 + type, "Seerr 3.4.1 release_dates, type " + type);
+}
+releases.Api.ReleaseRecords = new object[] { new { release_dates = new[] { new { type = 5, release_date = "unknown" } } } };
+await Reject<QueueProblem>(() => releases.Add(Movie(146)), "invalid disc date cannot open release gate");
 using var local = new Fixture();
 local.Local.Add(112);
 var visible = await local.Add(Movie(112), Movie(113));
@@ -300,6 +322,7 @@ sealed class FakeSeerr : HttpMessageHandler
     public string Installation = "first", Mode = "", TestKey = Guid.NewGuid().ToString();
     public int MovieSlots = 1, TvSlots = 2, TvLimit = 2, Permissions = 32, Status = 1;
     public bool Partial = true, WrongUser, Disabled, HostMismatch, NoQuota, DefaultQuotas, Future;
+    public object[]? ReleaseRecords;
     public TaskCompletionSource Entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource Resume = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public List<int> Posts = [], Seasons = [];
@@ -380,6 +403,6 @@ sealed class FakeSeerr : HttpMessageHandler
         return Reply(new { id = media, name = "Show", title = "Movie",
             mediaInfo = new { status = Available.Contains(media) ? 5 : 1, requests },
             seasons = Enumerable.Range(1,4).Select(n => new { seasonNumber = n }),
-            releases = new { results = new[] { new { releaseDates = new[] { new { type = 4, releaseDate = Future ? "2030-01-01" : "2025-01-01" } } } } } });
+            releases = new { results = ReleaseRecords ?? new object[] { new { releaseDates = new[] { new { type = 4, releaseDate = Future ? "2030-01-01" : "2025-01-01" } } } } } });
     }
 }

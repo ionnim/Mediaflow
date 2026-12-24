@@ -1,7 +1,7 @@
-# 0.6.17.0
+# 0.6.18.0
 
-Only Seerr administrators can override the quality profile for queued movies and TV shows. For everyone else the queue leaves quality to Seerr, including requests from older clients. Permissions are checked again before submission.
+The queue now recognizes digital and disc release dates returned by Seerr 3.4.1. Previously, it could reject movies that were already out. Batch results keep the title of each rejected movie or series when available. Previously rejected requests are not resubmitted automatically.
 
-В очереди фильмов и сериалов выбирать профиль качества могут только администраторы Seerr. Для остальных пользователей действуют правила качества Seerr, в том числе при запросах из старых версий приложения. Перед отправкой плагин повторно проверяет права.
+Плагин распознаёт даты цифрового и дискового релиза в ответах Seerr 3.4.1. Раньше уже вышедшие фильмы могли получить отказ. Если Seerr передал название фильма или сериала, оно сохраняется в результате групповой заявки. Ранее отклонённые заявки автоматически не отправляются.
 
-[Seerr setup · Настройка очереди](https://github.com/ionnim/Mediaflow/blob/jellyfin-v0.6.17.0/Server/docs/SeerrQueue.md)
+[Seerr setup · Настройка очереди](https://github.com/ionnim/Mediaflow/blob/jellyfin-v0.6.18.0/Server/docs/SeerrQueue.md)

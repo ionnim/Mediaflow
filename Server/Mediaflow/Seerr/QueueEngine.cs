@@ -63,13 +63,18 @@ internal sealed class QueueEngine(QueueStore store, Func<Guid, QueueApi?> connec
                         (selection.MediaType == "movie" ? selection.Seasons != null :
                             selection.Seasons is not { Length: > 0 } || selection.Seasons.Any(n => n <= 0)))
                         throw new QueueProblem("invalid");
-                    try { await Add(api, actor, state, cmd.CommandId, selection, ct); }
+                    QueueMedia? media = null;
+                    try
+                    {
+                        media = await api.Media(actor, selection, ct);
+                        await Add(api, actor, state, cmd.CommandId, selection, media, ct);
+                    }
                     catch (QueueProblem e) when (cmd.Requests.Length > 1 && e.Reason is not ("identity" or "offline"))
                     {
                         // Never persist an invalid routing override, even for an item that failed in a batch.
                         var rejected = new QueueSelection(selection.MediaType, selection.MediaId, selection.Seasons);
-                        state.Finish(new(Guid.NewGuid(), cmd.CommandId, rejected, new($"#{selection.MediaId}", null, null),
-                            Now, []), e.Reason);
+                        var title = media is { Blocked: false } ? media.Title : new QueueTitle("", null, null);
+                        state.Finish(new(Guid.NewGuid(), cmd.CommandId, rejected, title, Now, []), e.Reason);
                     }
                 }
             }
@@ -84,9 +89,9 @@ internal sealed class QueueEngine(QueueStore store, Func<Guid, QueueApi?> connec
         finally { gate.Release(); }
     }
 
-    async Task Add(QueueApi api, QueueIdentity actor, QueueState state, Guid command, QueueSelection input, CancellationToken ct)
+    async Task Add(QueueApi api, QueueIdentity actor, QueueState state, Guid command, QueueSelection input,
+        QueueMedia media, CancellationToken ct)
     {
-        var media = await api.Media(actor, input, ct);
         var selection = input with { Seasons = input.Seasons?.Distinct().Order().ToArray() };
         if (media.Blocked) throw new QueueProblem("blocked");
         var same = state.Entries.Where(e => e.Selection.MediaType == selection.MediaType &&

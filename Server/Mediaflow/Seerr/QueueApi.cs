@@ -189,10 +189,14 @@ internal sealed class QueueApi(HttpClient http, QueueTarget target, TimeProvider
 internal sealed class QueueMedia(JsonElement data, string kind, int actor)
 {
     JsonElement Info => data.Field("mediaInfo");
-    internal QueueTitle Title => new(data.Text(kind == "tv" ? "name" : "title") ?? $"#{data.Number("id")}",
+    internal QueueTitle Title => new(data.Text(kind == "tv" ? "name" : "title")
+            ?? data.Text(kind == "tv" ? "originalName" : "originalTitle") ?? "",
         data.Text("posterPath"), data.Text(kind == "tv" ? "firstAirDate" : "releaseDate")?.Split('-')[0]);
+    // Seerr passes through TMDB's snake_case release records even when the movie itself uses camelCase.
     internal IEnumerable<string?> Dates => data.Field("releases").Items("results")
-        .SelectMany(region => region.Items("releaseDates")).Where(d => d.Number("type") is 4 or 5).Select(d => d.Text("releaseDate"));
+        .SelectMany(region => region.Items("release_dates").Concat(region.Items("releaseDates")))
+        .Where(d => d.Number("type") is 4 or 5)
+        .Select(d => d.Text("release_date") ?? d.Text("releaseDate"));
     internal HashSet<int> Seasons => data.Items("seasons").Select(s => s.Number("seasonNumber") ?? 0).Where(n => n > 0).ToHashSet();
     internal HashSet<int> Needed => Seasons.Where(n => Existing(n) is null).ToHashSet();
     internal bool Blocked => Info.Number("status") == 6;
