@@ -5,6 +5,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import sys
 from threading import Thread
@@ -29,6 +30,8 @@ def repository_url(source):
                 self.send_error(404)
                 return
             body = payloads[self.path]
+            if self.path.endswith(".zip"):
+                print(f"Test repository served {len(body)} ZIP bytes.", flush=True)
             self.send_response(200)
             self.send_header("Content-Type", "application/json" if self.path.endswith(".json") else "application/octet-stream")
             self.send_header("Content-Length", str(len(body)))
@@ -107,6 +110,49 @@ def locked_restarts(call, admin, viewer, previous, meta, plugin_path, restart):
     print("Unlock: Jellyfin removed the previous folder and kept auto-update enabled.", flush=True)
 
 
+def scheduled_upgrade(call, admin, previous, plugin_path, wait):
+    task, = [t for t in call("GET", "/ScheduledTasks", admin) if t.get("Key") == "PluginUpdates"]
+    path = "/ScheduledTasks/" + task["Id"]
+    installed = plugin_path / "meta.json"
+    prior = plugin_path.parent / ("Mediaflow_" + previous["version"]) / "meta.json"
+
+    def idle():
+        state = call("GET", path, admin)
+        return state if state["State"] == "Idle" else None
+
+    # Jellyfin also schedules this task at startup. A run already in flight
+    # may have captured the default repositories before our fixture was ready.
+    for attempt in range(2):
+        state = wait(idle)
+        if installed.is_file():
+            return
+        before = state.get("LastExecutionResult")
+        previous_meta = json.loads(prior.read_bytes())
+        plugins = [(p["Version"], p["Status"]) for p in call("GET", "/Plugins", admin)
+                   if UUID(p["Id"]) == UUID(previous["guid"])]
+        print(f"Before PluginUpdates {attempt + 1}: {plugins}, autoUpdate={previous_meta.get('autoUpdate')}", flush=True)
+        assert plugins == [(previous["version"], "Active")] and previous_meta["autoUpdate"]
+        call("POST", "/ScheduledTasks/Running/" + task["Id"], admin, expected=204)
+        def finished():
+            status = idle()
+            return status if status and (installed.is_file() or status.get("LastExecutionResult") != before) else None
+        result = wait(finished)
+        print("PluginUpdates finished:", (result.get("LastExecutionResult") or {}).get("Status"), flush=True)
+        if installed.is_file():
+            return
+    raise AssertionError("PluginUpdates completed without installing the requested package")
+
+
+def report_upgrade_failure(root):
+    # Only emit fixed event names and exception types from the disposable host.
+    events = (r'Loaded plugin: "Mediaflow"|Failed to load assembly|Unable to delete|Skipping disabled plugin|'
+              r"Error updating|Error downloading|Package installation failed|checksums didn't match|"
+              r"Refusing to install package|accessing the plugin manifest|\b[A-Za-z]+Exception\b")
+    for log in (root / "logs").glob("*.log"):
+        matches = re.findall(events, log.read_text(encoding="utf-8", errors="replace"))
+        print("Jellyfin upgrade diagnostics:", matches[-30:], flush=True)
+
+
 def run(client, admin, viewer, source, meta, plugin_path, previous, restart, wait, *, locked_upgrade=False):
     call = client.call
     guid = meta["guid"]
@@ -125,10 +171,11 @@ def run(client, admin, viewer, source, meta, plugin_path, previous, restart, wai
         route = "/Packages/Installed/Mediaflow?" + query
         call("POST", route, viewer, expected=403)
         if previous and previous["autoUpdate"]:
-            task, = [t for t in call("GET", "/ScheduledTasks", admin) if t.get("Key") == "PluginUpdates"]
-            call("POST", "/ScheduledTasks/Running/" + task["Id"], admin, expected=204)
-            wait(lambda: (plugin_path / "meta.json").is_file() and
-                 call("GET", "/ScheduledTasks/" + task["Id"], admin)["State"] == "Idle")
+            try:
+                scheduled_upgrade(call, admin, previous, plugin_path, wait)
+            except Exception:
+                report_upgrade_failure(plugin_path.parents[2])
+                raise
             method = "scheduled upgrade"
         else:
             call("POST", route, admin, expected=204)
