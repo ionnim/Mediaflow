@@ -52,8 +52,41 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  publish:
+  windows-upgrade:
     needs: build
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: jellyfin-release
+          path: build/jellyfin-release
+      - name: Test catalog upgrade across repeated Windows DLL locks
+        env:
+          PYTHONUTF8: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $work = Join-Path $env:RUNNER_TEMP 'jellyfin-upgrade'
+          New-Item -ItemType Directory -Path $work | Out-Null
+          function Get-VerifiedArchive($Url, $Name, $Expected) {
+            $path = Join-Path $work $Name
+            Invoke-WebRequest -Uri $Url -OutFile $path -MaximumRetryCount 3 -RetryIntervalSec 5
+            if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $Expected) {
+              throw "Unexpected checksum for $Name"
+            }
+          }
+          Get-VerifiedArchive 'https://repo.jellyfin.org/files/server/windows/stable/v12.4/amd64/jellyfin_12.4-amd64.zip' 'server.zip' 'd62b5b30390213680fd1fae5484082ae27b2a778cfd40a473ad7b1e4147d75a6'
+          Get-VerifiedArchive 'https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.19.0/Mediaflow-0.6.19.0-jellyfin-12.4.zip' 'previous.zip' '798f1c85ef73028c77ce8b4e5dab0808d508934370883268dee74b0cd21553d0'
+          Expand-Archive -LiteralPath "$work/server.zip" -DestinationPath $work
+          $zip = Get-ChildItem -Path 'build/jellyfin-release/Mediaflow-*-jellyfin-12.4.zip' -File
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath "$work/current"
+          python -B Server/tests/live.py --area catalog --locked-upgrade --previous-package "$work/previous.zip" --jellyfin "$work/jellyfin/jellyfin.exe" --ffmpeg "$work/jellyfin/ffmpeg.exe" --plugin "$work/current/Mediaflow.Plugin.dll" --repository build/jellyfin-release/manifest.json
+
+  publish:
+    needs: [build, windows-upgrade]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

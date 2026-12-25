@@ -1,9 +1,12 @@
 """Install the release via Jellyfin's own catalog, then verify the restarted server."""
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
+import stat
+import sys
 from threading import Thread
 from urllib.parse import urlencode, urlsplit
 from uuid import UUID
@@ -52,7 +55,59 @@ def repository_url(source):
             thread.join()
 
 
-def run(client, admin, viewer, source, meta, plugin_path, previous, restart, wait):
+def locked_restarts(call, admin, viewer, previous, meta, plugin_path, restart):
+    """Keep the original DLLs in a disposable server while Jellyfin deletes their manifest."""
+    assert previous["autoUpdate"]
+    old = plugin_path.parent / ("Mediaflow_" + previous["version"])
+    current = plugin_path / "meta.json"
+    expected = hashlib.sha256((plugin_path / "Mediaflow.Plugin.dll").read_bytes()).digest()
+
+    def check_active():
+        active = [p["Version"] for p in call("GET", "/Plugins", admin)
+                  if UUID(p["Id"]) == UUID(meta["guid"]) and p["Status"] == "Active"]
+        assert active == [meta["version"]], active
+        assert call("GET", "/Mediaflow/v1/capabilities", viewer)["apiVersion"] == 1
+        assert json.loads(current.read_text())["autoUpdate"] is True
+        assert hashlib.sha256((plugin_path / "Mediaflow.Plugin.dll").read_bytes()).digest() == expected
+
+    with ExitStack() as locks:
+        def lock():
+            for name in previous["assemblies"]:
+                dll = old / name
+                assert dll.is_file() and not dll.is_symlink()
+                if sys.platform == "win32":
+                    # The Windows CRT opens without FILE_SHARE_DELETE.
+                    locks.enter_context(dll.open("rb"))
+                elif sys.platform == "darwin":
+                    locks.callback(os.chflags, dll, dll.stat().st_flags)
+                    os.chflags(dll, stat.UF_IMMUTABLE)
+                else:
+                    raise RuntimeError("Run the DLL lock test on Windows or macOS")
+        def simulate_legacy_cleanup():
+            # A server upgrading with a pending deletion from the pre-fix host
+            # can lose its manifest during this very startup.
+            file = old / "meta.json"
+            legacy = json.loads(file.read_text())
+            legacy["status"] = "Deleted"
+            file.write_text(json.dumps(legacy))
+
+        for attempt, prepare in enumerate((lock, None, simulate_legacy_cleanup), start=1):
+            restart(prepare, upgrade=False)
+            check_active()
+            retired = json.loads((old / "meta.json").read_text())
+            assert UUID(retired["guid"]) == UUID(meta["guid"])
+            assert retired["version"] == previous["version"] and retired["status"] == "Disabled"
+            assert all((old / name).is_file() for name in previous["assemblies"])
+            if attempt == 3:
+                assert retired["autoUpdate"] is False
+            print(f"Locked cleanup {attempt}: {meta['version']} active, older DLLs isolated.", flush=True)
+    restart(upgrade=False)
+    check_active()
+    assert not old.exists()
+    print("Unlock: Jellyfin removed the previous folder and kept auto-update enabled.", flush=True)
+
+
+def run(client, admin, viewer, source, meta, plugin_path, previous, restart, wait, *, locked_upgrade=False):
     call = client.call
     guid = meta["guid"]
     version = meta["version"]
@@ -78,7 +133,10 @@ def run(client, admin, viewer, source, meta, plugin_path, previous, restart, wai
         else:
             call("POST", route, admin, expected=204)
             method = "manual upgrade" if previous else "clean install"
-        restart(upgrade=False)
+        if locked_upgrade:
+            locked_restarts(call, admin, viewer, previous, meta, plugin_path, restart)
+        else:
+            restart(upgrade=False)
         active, = [p for p in call("GET", "/Plugins", admin)
                    if UUID(p["Id"]) == UUID(guid) and p["Version"] == version]
         assert active["Status"] == "Active", active["Status"]

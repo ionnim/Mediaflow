@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Xml.Serialization;
@@ -60,10 +61,11 @@ public sealed class MediaflowPlugin : BasePlugin<Configuration>, IHasWebPages
     private readonly object settingsLock = new();
     internal Seerr.SeerrKeys SeerrKeys { get; }
 
-    public MediaflowPlugin(IApplicationPaths paths, IXmlSerializer xml) : base(paths, xml)
+    public MediaflowPlugin(IApplicationPaths paths, IXmlSerializer xml, ILogger<MediaflowPlugin> logger) : base(paths, xml)
     {
         SeerrKeys = new(paths.DataPath);
         Instance = this;
+        PluginUpdateGuard.Protect(paths.PluginsPath, Id, logger);
     }
 
     public IEnumerable<PluginPageInfo> GetPages() =>

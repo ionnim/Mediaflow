@@ -261,8 +261,9 @@ def exercise(root, args, port):
         if args.area == "catalog":
             import catalog_live
             catalog_live.run(client, admin, viewer, args.repository, plugin_info, plugin_path,
-                             previous if previous_path else None, restart, wait)
-            if tuple(map(int, plugin_info["version"].split("."))) < (0, 6, 13, 0):
+                             previous if previous_path else None, restart, wait, locked_upgrade=args.locked_upgrade)
+            previous_path = None  # The catalog has already upgraded this installation.
+            if args.locked_upgrade or tuple(map(int, plugin_info["version"].split("."))) < (0, 6, 13, 0):
                 return
         verify_history = args.area in ("statistics-v1", "statistics-v3") or (
             args.area == "all" and tuple(map(int, plugin_info["version"].split("."))) >= (0, 2, 0, 0)
@@ -492,12 +493,15 @@ def main():
                         help="Verify a real catalog file. Repeat per model. Legacy paths imply harrier.")
     parser.add_argument("--previous-package", type=Path, help="Start with an earlier ZIP, then upgrade the disposable server on restart")
     parser.add_argument("--repository", help="Local manifest file or public Mediaflow repository URL for the catalog test")
+    parser.add_argument("--locked-upgrade", action="store_true", help="Keep old plugin DLLs locked through repeated catalog restarts")
     parser.add_argument("--area", choices=["all", "models", "reviews", "index", "spotlight", "spotlight-benchmark", "catalog", "statistics", "statistics-v1",
                                          "statistics-v3", "statistics-map", "statistics-dashboard", "statistics-year", "statistics-session", "reviews-sync",
                                          "invitations", "stability", "kinopoisk", "seerr-config", "popular", "etv"], default="all")
     args = parser.parse_args()
     if args.area == "catalog" and not args.repository:
         parser.error("--area catalog requires --repository")
+    if args.locked_upgrade and (args.area != "catalog" or not args.previous_package):
+        parser.error("--locked-upgrade requires --area catalog and --previous-package")
     try:
         args.model = models_live.files_from_arguments(args.model)
     except ValueError as error:

@@ -25,6 +25,14 @@ Starting with 0.6.15.0, the optional Seerr queue submits confirmed movies and se
 
 The feeds target different .NET versions. If you move between these server versions, replace the repository URL and select the appropriate package. Each release includes the plugin, its managed dependency, notices and artwork. Existing external workers and downloaded models live outside the plugin directory. The server stores playback activity in its data directory. Access to library items follows the viewer’s Jellyfin permissions.
 
+### Windows updates
+
+When upgrading from 0.6.19.0 or earlier, let **Update Plugins** finish, then restart the Windows service once while nobody is watching. If an earlier rollback disabled automatic updates, install the current version from **Catalog**. Check **My Plugins** after the restart.
+
+Starting with 0.6.20.0, Mediaflow checks old Mediaflow installation folders once at startup. If Windows has kept an old DLL open, the old copy stays disabled until Jellyfin can remove it on a later restart. A temporary second folder is expected. Keep the active folder, plugin configuration and server data in place.
+
+If a previous update already left a folder without `meta.json` and Jellyfin keeps loading an earlier version, stop the service and back up the plugin directories. Move only the verified obsolete Mediaflow folders outside `plugins`. Start the service and install the latest package from the catalog if needed. The protection takes effect when the new plugin first loads.
+
 ## Установка
 
 Плагин хранит общую программу ETV на семь дней. Зрители без доступа к фильму видят только время передачи. Воспроизведение начинается при открытии канала в Mediaflow.
@@ -37,8 +45,18 @@ The feeds target different .NET versions. If you move between these server versi
 
 Для перехода между версиями Jellyfin из таблицы смените адрес репозитория и установите подходящий пакет. Плагин хранит историю воспроизведения в каталоге данных сервера и проверяет права зрителя при доступе к медиатеке. Настроенный обработчик Harrier и скачанные модели хранятся отдельно.
 
+### Обновления в Windows
+
+При переходе с версии 0.6.19.0 или старше дождитесь завершения задачи **Обновить плагины**. Когда на сервере нет активных просмотров, один раз перезапустите службу Windows. Если после прошлого отката автоматическое обновление отключилось, установите текущую версию через **Каталог**. После перезапуска проверьте номер в разделе **Мои плагины**.
+
+Начиная с 0.6.20.0 Mediaflow один раз при запуске проверяет папки своих старых версий. Если Windows удерживает DLL, старая копия останется отключённой. После освобождения файлов Jellyfin удалит её при следующем запуске. Временную вторую папку можно оставить на месте. Сохраняйте папку действующей версии, конфигурацию плагинов и данные сервера.
+
+Если после прежнего сбоя уже осталась папка без `meta.json` и Jellyfin продолжает запускать старую версию, остановите службу и сделайте резервную копию папок плагина. Перенесите за пределы `plugins` только проверенные устаревшие папки Mediaflow. Запустите службу и при необходимости установите последнюю версию через каталог. Защита начнёт работать при первом запуске новой версии.
+
 ## Building from source
 
 On Linux x64, install .NET SDKs 9.0.100 and 10.0.100, FFmpeg, Python 3.10+, curl and unzip. Run `bash Server/release/build-linux.sh` from the plugin branch. It checks the Jellyfin distributions against pinned SHA-256 values, builds both packages and tests installation through a temporary Jellyfin catalog.
+
+Before publishing, GitHub Actions also runs a Windows Jellyfin 12.4 upgrade from 0.6.19.0 with the old DLLs held open across restarts. It checks automatic updates, configuration, the active version and cleanup after release of the file handles.
 
 GitHub Actions publishes versioned ZIPs, the logo, two manifests and SHA256SUMS at `jellyfin-vX.Y.Z.W`. Jellyfin uses the checksum in the matching manifest. The repository URLs advance together after the public downloads have been checked. The project license and third-party notices are included in the archives.
