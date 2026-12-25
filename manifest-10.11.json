@@ -6,15 +6,15 @@
     "category": "General",
     "overview": "Playback statistics, ratings, reviews and library search for Mediaflow.",
     "description": "Connect Mediaflow to Jellyfin for viewing history, year recaps, reviews, invitations, Kinopoisk imports, Spotlight and recommendations. Optional integrations include Seerr, Harrier and a model mirror.",
-    "imageUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.19.0/mediaflow.png",
+    "imageUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.20.0/mediaflow.png",
     "versions": [
       {
-        "version": "0.6.19.0",
-        "changelog": "You can now request movies before digital or disc release and announced seasons before the first episode airs. Seerr approval, availability checks and quotas still apply. The queue also reports quota usage for estimated submission dates. Previously rejected requests must be submitted again.\n\nТеперь можно запросить фильм до цифрового или дискового релиза и объявленный сезон до премьеры первой серии. Проверки доступности, лимиты и правила одобрения Seerr сохранены. Для оценки времени отправки очередь передаёт расход лимита. Ранее отклонённые заявки нужно отправить заново.\n\n[Seerr setup · Настройка очереди](https://github.com/ionnim/Mediaflow/blob/jellyfin-v0.6.19.0/Server/docs/SeerrQueue.md)",
+        "version": "0.6.20.0",
+        "changelog": "Fixed an update rollback when Windows keeps an older Mediaflow DLL open across repeated Jellyfin restarts. Jellyfin can finish removing the old version once the files are released. On Windows, restart the Jellyfin service after the first upgrade to this version. Check that My Plugins shows 0.6.20.0.\n\nИсправлен откат обновления, когда Windows удерживает старые DLL Mediaflow при нескольких перезапусках Jellyfin. После освобождения файлов Jellyfin сам удаляет предыдущую версию. При первом переходе на этот выпуск в Windows перезапустите службу Jellyfin и проверьте версию 0.6.20.0 в разделе «Мои плагины».",
         "targetAbi": "10.11.11.0",
-        "sourceUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.19.0/Mediaflow-0.6.19.0-jellyfin-10.11.11.zip",
-        "checksum": "c9e19a1988225615386502307e97270d",
-        "timestamp": "2026-12-24T19:11:11Z"
+        "sourceUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.20.0/Mediaflow-0.6.20.0-jellyfin-10.11.11.zip",
+        "checksum": "738225c81fc3cd59c9cef84439f0060c",
+        "timestamp": "2026-12-25T13:17:02Z"
       }
     ]
   }
