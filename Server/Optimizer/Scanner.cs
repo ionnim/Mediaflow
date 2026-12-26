@@ -149,6 +149,7 @@ public sealed partial class OptimizerService
         var seen = new HashSet<Guid>();
         var skip = (scope.Selection.StartAt ?? 1) - 1;
         var limit = scope.Selection.Limit ?? 0;
+        var trailersOnly = scope.Selection.TrailersOnly == true;
         job.Phase = "counting";
         foreach (var root in scope.Enabled)
         {
@@ -164,7 +165,8 @@ public sealed partial class OptimizerService
                 var items = library.GetItemList(new InternalItemsQuery(user)
                 {
                     IsVirtualItem = false, IsFolder = false, Recursive = true,
-                    IncludeItemTypes = [BaseItemKind.Movie, BaseItemKind.Episode, BaseItemKind.Video],
+                    IncludeItemTypes = trailersOnly ? [BaseItemKind.Movie] :
+                        [BaseItemKind.Movie, BaseItemKind.Episode, BaseItemKind.Video],
                     GroupByPresentationUniqueKey = false, EnableTotalRecordCount = false,
                     OrderBy = [(ItemSortBy.SortName, SortOrder.Ascending)], StartIndex = offset, Limit = pageSize
                 }, new List<BaseItem> { root });
@@ -172,8 +174,11 @@ public sealed partial class OptimizerService
                 {
                     token.ThrowIfCancellationRequested();
                     job.IndexedTitles++;
-                    if (InScope(item, locations, user) && seen.Add(item.Id))
-                        candidates.Add((item.Id, item.SortName ?? item.Name ?? ""));
+                    if (!InScope(item, locations, user) || !seen.Add(item.Id)) continue;
+                    // Range positions in trailer mode count only movies with a linked local trailer.
+                    if (trailersOnly && (item is not Movie || !Trailers(item, user).Any(t => InLocation(t, locations))))
+                        continue;
+                    candidates.Add((item.Id, item.SortName ?? item.Name ?? ""));
                 }
                 if (items.Count < pageSize) break;
                 await Task.Yield();
@@ -207,9 +212,11 @@ public sealed partial class OptimizerService
                 if (library.GetItemById(id) is not { } item || !InScope(item, locations, user)) { job.Skipped++; continue; }
                 job.CurrentTitle = item.Name;
                 var all = item is Movie ? Trailers(item, user) : [];
-                var trailers = all.Where(t => t.Path != null && locations.Any(l => UnderRoot(t.Path, l.Path))).ToArray();
-                await Inspect(item, item, item is Movie ? "movie" : item is Episode ? "episode" : "video",
-                    item is Movie && all.Length == trailers.Length ? trailers.Length > 0 : null).ConfigureAwait(false);
+                var trailers = all.Where(t => InLocation(t, locations)).ToArray();
+                if (scope.Selection.TrailersOnly != true)
+                    await Inspect(item, item, item is Movie ? "movie" : item is Episode ? "episode" : "video",
+                        item is Movie && all.Length == trailers.Length ? trailers.Length > 0 : null).ConfigureAwait(false);
+                else if (trailers.Length == 0) job.Skipped++;
                 foreach (var trailer in trailers)
                     await Inspect(trailer, item, "trailer", null).ConfigureAwait(false);
             }
@@ -256,14 +263,18 @@ public sealed partial class OptimizerService
                         nfo = kind == "movie" && !disc && folder != null
                             ? new[] { File.Exists(Path.ChangeExtension(path, ".nfo")), File.Exists(Path.Combine(folder, "movie.nfo")) } : null
                     });
-                    var result = Store.Cached(c, job.Owner, stamp);
+                    // Keep the file identity used for dismissals. A legacy summary cannot
+                    // answer structured track queries, so refresh its probe once.
+                    var cacheKey = Store.Hash(new { schema = 2, stamp, scope.Selection.TargetLanguage });
+                    var result = Store.Cached(c, job.Owner, cacheKey);
                     if (result != null) job.Reused++;
-                    else result = await Analyzer.InspectAsync(asset, probe, scope.Selection.KeepLanguages, token, job.ReducedLoad).ConfigureAwait(false);
+                    else result = await Analyzer.InspectAsync(asset, probe, scope.Selection.KeepLanguages, token,
+                        job.ReducedLoad, scope.Selection.TargetLanguage).ConfigureAwait(false);
                     token.ThrowIfCancellationRequested();
                     file.Refresh();
                     if (!file.Exists || !Regular(path) || file.LastWriteTimeUtc.Ticks != mtime ||
                         (file is FileInfo final && final.Length != asset.SizeBytes)) { job.Skipped++; continue; }
-                    Store.Add(c, job, stamp, parent.Id.ToString("N"), asset, result);
+                    Store.Add(c, job, stamp, cacheKey, parent.Id.ToString("N"), asset, result);
                     job.Scanned++;
                 }
             }
@@ -271,6 +282,9 @@ public sealed partial class OptimizerService
         foreach (var root in scope.Enabled)
             if (!Locations(root, scope.Selection).All(l => Ready(l.Path))) throw new IOException("Library disconnected");
     }
+
+    private static bool InLocation(BaseItem item, Location[] locations) =>
+        item.Path != null && locations.Any(l => UnderRoot(item.Path, l.Path));
 
     private static BaseItem[] Trailers(BaseItem item, JUser user)
     {

@@ -123,7 +123,7 @@ public sealed class Store
         return cmd.ExecuteScalar() is string json ? JsonSerializer.Deserialize<AnalysisResult>(json) : null;
     }
 
-    internal static void Add(SqliteConnection c, Session job, string stamp, string subject, Asset a, AnalysisResult report)
+    internal static void Add(SqliteConnection c, Session job, string stamp, string cacheKey, string subject, Asset a, AnalysisResult report)
     {
         using var tx = c.BeginTransaction();
         if (report.Findings.All(f => f.Category != "probe"))
@@ -131,7 +131,7 @@ public sealed class Store
             using var cache = Command(c, """
                 INSERT INTO probes VALUES($o,$s,$r,$j)
                 ON CONFLICT(owner,stamp) DO UPDATE SET run=excluded.run
-                """, tx, ("o", job.Owner), ("s", stamp), ("r", job.RunId), ("j", JsonSerializer.Serialize(report)));
+                """, tx, ("o", job.Owner), ("s", cacheKey), ("r", job.RunId), ("j", JsonSerializer.Serialize(report)));
             cache.ExecuteNonQuery();
         }
 
@@ -143,7 +143,9 @@ public sealed class Store
         {
             string id = Hash(new { stamp, advice.Category, advice.Message });
             var row = new Finding(id, a.ItemId, a.Title, a.Library, a.Kind, name, a.SizeBytes, report.Container,
-                report.VideoCodec, report.Width, report.Height, advice.Category, advice.Message, advice.Detail, advice.Confidence);
+                report.VideoCodec, report.Width, report.Height, advice.Category, advice.Message, advice.Detail, advice.Confidence,
+                Media: advice.Category == "inventory" ? report.Media : null,
+                Dubbing: advice.Category is "inventory" or "tracks" ? report.Dubbing : null);
             using var insert = Command(c, "INSERT OR IGNORE INTO rows VALUES($run,$id,$item,$inv,$payload)", tx,
                 ("run", job.RunId), ("id", id), ("item", subject), ("inv", advice.Category == "inventory"),
                 ("payload", JsonSerializer.Serialize(row)));
@@ -180,19 +182,44 @@ public sealed class Store
         cmd.ExecuteNonQuery();
     }
 
-    internal (int Total, List<(string Subject, Finding Row)> Rows) Page(string owner, string run,
-        string? id, bool inventory, bool dismissed, int offset, int limit)
+    internal (int Total, List<(string Subject, Finding Row)> Rows, Dictionary<string, int>? Counts) Page(string owner, string run,
+        string? id, bool inventory, bool dismissed, int offset, int limit, string? category = null, string? dubbing = null)
     {
         using var c = Open();
         using var tx = c.BeginTransaction(deferred: true);
-        const string query = """
+        var query = """
              FROM rows r LEFT JOIN decisions d ON d.id=r.id AND d.owner=$o
              WHERE r.run=$r AND r.inventory=$inv AND
              (($id='' AND (d.id IS NOT NULL)=$dis) OR r.id=$id)
             """;
         (string, object)[] args = [("o", owner), ("r", run), ("inv", inventory), ("id", id ?? ""), ("dis", dismissed)];
-        using var count = Command(c, "SELECT count(*) " + query, tx, args);
-        int total = Convert.ToInt32(count.ExecuteScalar());
+        // The serialized properties are PascalCase in SQLite, including pre-0.1.4 reports.
+        // Filter before LIMIT so the page size, total and category counts stay consistent.
+        Dictionary<string, int>? counts = null;
+        int total;
+        if (!inventory && id == null)
+        {
+            counts = new();
+            using var groups = Command(c, "SELECT json_extract(r.payload,'$.Category'),count(*) " + query + " GROUP BY 1", tx, args);
+            using var entries = groups.ExecuteReader();
+            while (entries.Read()) counts[entries.GetString(0)] = entries.GetInt32(1);
+            total = category == null ? counts.Values.Sum() : counts.GetValueOrDefault(category);
+            if (category != null)
+            {
+                query += " AND json_extract(r.payload,'$.Category')=$category";
+                args = [.. args, ("category", category)];
+            }
+        }
+        else
+        {
+            if (dubbing != null)
+            {
+                query += " AND COALESCE(json_extract(r.payload,'$.Dubbing.State'),'unknown') IN ($dub,$also)";
+                args = [.. args, ("dub", dubbing), ("also", dubbing == "present" ? "later" : dubbing)];
+            }
+            using var count = Command(c, "SELECT count(*) " + query, tx, args);
+            total = Convert.ToInt32(count.ExecuteScalar());
+        }
         using var cmd = Command(c, "SELECT r.item,r.payload,d.id IS NOT NULL " + query +
             " ORDER BY r.rowid LIMIT $limit OFFSET $offset", tx, [.. args, ("limit", limit), ("offset", offset)]);
         using var reader = cmd.ExecuteReader();
@@ -200,7 +227,7 @@ public sealed class Store
         while (reader.Read())
             rows.Add((reader.GetString(0), JsonSerializer.Deserialize<Finding>(reader.GetString(1))!
                 with { Dismissed = reader.GetBoolean(2) }));
-        return (total, rows);
+        return (total, rows, counts);
     }
 
     internal bool Decide(string owner, string run, string id, bool dismiss)

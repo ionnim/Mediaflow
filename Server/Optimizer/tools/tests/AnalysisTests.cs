@@ -36,6 +36,37 @@ try
     Require(result.Findings.Any(f => f.Category == "trailer"), "missing trailer");
     var report = JsonSerializer.Serialize(result);
     Require(!report.Contains(scratch.FullName) && !report.Contains("not-for-report"), "redaction");
+    Require(result.Media is { Audio.Length: 3, Subtitles.Length: 1, ExternalSubtitles: 2, DurationSeconds: 7200 }
+        && result.Media.Audio[0].Channels == 8 && result.Media.Audio[1].Language == "rus"
+        && result.Media.Subtitles[0].Flags.Contains("forced"), "structured media");
+    Require(result.Dubbing?.State == "unknown", "language alone is not a dub");
+    var dubSource = source with { Kind = "episode", OriginalLanguage = "en" };
+    AnalysisResult Audio(string streams, string language = "ru")
+    {
+        using var doc = JsonDocument.Parse("{\"streams\":[" + streams + "]}");
+        return Analyzer.Evaluate(dubSource, ["eng", "ru"], doc, language);
+    }
+    const string first = """{"codec_type":"audio","index":2,"tags":{"language":"eng"},"disposition":{"default":1}}""";
+    const string second = """{"codec_type":"audio","index":7,"tags":{"language":"ru-RU","title":"DUB | /private/not-for-report"}}""";
+    const string sub = """{"codec_type":"subtitle","tags":{"language":"rus","title":"Дубляж"}}""";
+    var later = Audio(string.Join(",", first, sub, second));
+    Require(later.Dubbing is { State: "later", Position: 2, Language: "rus", DefaultPositions: [1] }
+        && later.Findings.Single(f => f.Category == "tracks").Detail.Contains("№2"), "audio order without video or subtitles");
+    Require(!JsonSerializer.Serialize(later).Contains("not-for-report"), "do not leak dubbing title");
+    Require(Audio(second + "," + first).Dubbing is { State: "present", Position: 1, DefaultPositions: [2] },
+        "physical order differs from default");
+    Require(Audio(first + "," + sub).Dubbing?.State == "absent", "subtitles do not count as dubs");
+    Require(Audio(first, "eng").Dubbing?.State == "original", "preferred language is original");
+    Require(Audio(second.Replace("DUB", "Дублированный")).Dubbing?.State == "present", "Russian title");
+    Require(Audio(second.Replace("DUB", "Дубляж")).Dubbing?.State == "present", "Russian dub");
+    Require(Audio(second.Replace("DUB", "Dubbed")).Dubbing?.State == "present", "English title");
+    Require(Audio(second.Replace("DUB", "не дубляж")).Dubbing?.State == "unknown", "negative title");
+    Require(Audio(second.Replace("DUB", "MVO")).Dubbing?.State == "absent", "voiceover is not a dub");
+    Require(Audio(second.Replace("ru-RU", "und")).Dubbing?.State == "unknown", "unknown language");
+    Require(Audio(second.Replace("DUB", "комментарий DUB")).Dubbing?.State == "absent", "commentary is not a dub");
+    Require(Audio(second.Replace("DUB", "тифлокомментарий")).Dubbing?.State == "absent", "audio description");
+    Require(Audio("""{"codec_type":"audio","tags":{"language":"rus"},"disposition":{"dub":1}}""")
+        .Dubbing is { State: "present", Position: 1, DefaultPositions.Length: 0 }, "explicit dub flag");
     var hdr = Analyzer.Evaluate(source with { Hdr = "DOVIWithHDR10" }, ["ru"], probe);
     Require(hdr.Findings.Single(f => f.Category == "video").Detail.Contains("Dolby Vision"), "protect Dolby Vision");
     var trailer = Analyzer.Evaluate(source with { Kind = "trailer" }, ["ru"], probe);
@@ -45,6 +76,8 @@ try
     Require(disc.Findings.Single().Category == "disc", "disc without probing");
     var fallback = await Analyzer.InspectAsync(source with { Path = file + ".m3u8", Kind = "episode" }, null, [], default);
     Require(fallback.Findings.Single().Category == "probe", "metadata-only fallback");
+    Require(fallback.Media?.Audio == null && fallback.Dubbing?.State == "unknown" &&
+        disc.Dubbing?.State == "unknown", "unprobed media cannot establish absence");
     using var cancelled = new CancellationTokenSource();
     cancelled.Cancel();
     try { await Analyzer.InspectAsync(source, null, [], cancelled.Token); throw new Exception("ignored cancellation"); }

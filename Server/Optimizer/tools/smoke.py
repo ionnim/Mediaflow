@@ -145,6 +145,11 @@ def fixtures(root, ffmpeg):
         if title == "Alpha":
             (directory / "Alpha-trailer.mkv").write_bytes(sample.read_bytes())
             (directory / "Alpha.ru.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nTest\n")
+        if title == "Beta":
+            subprocess.run([ffmpeg, "-nostdin", "-loglevel", "error", "-y", "-i", sample,
+                            "-map", "0:v", "-map", "0:a", "-map", "0:a", "-c", "copy",
+                            "-metadata:s:a:1", "language=rus", "-metadata:s:a:1", "title=Дубляж | not-for-report",
+                            "-disposition:a:0", "default", "-disposition:a:1", "0", directory / "Beta.mkv"], check=True)
 
 
 def snapshot(root):
@@ -220,11 +225,72 @@ def check_dashboard(client, admin, info):
         try:
             assert response.status == 200 and "text/html" in response.getheader("Content-Type", "")
             html = response.read()
-            assert b"mfoResume" in html
+            assert all(key in html for key in (b"mfoResume", b"mfoDubState", b"mfoCategories", b"mfoScope"))
             contents.append(html)
         finally:
             connection.close()
     assert contents[0] == contents[1]
+
+
+def check_reports(call, admin, page):
+    rows = page["rows"]
+    assert sum(page["counts"].values()) == page["total"]
+    for kind in ("video", "path", "trailer", "tracks", "disc", "probe"):
+        matching = [r for r in rows if r["category"] == kind]
+        for offset in (0, 1):
+            filtered = call("GET", API + f"/findings?category={kind}&limit=1&offset={offset}", admin)
+            assert filtered["total"] == len(matching) == page["counts"].get(kind, 0)
+            assert filtered["rows"] == matching[offset:offset+1] and filtered["counts"] == page["counts"]
+    for query in ("category=nonsense", "category=video&inventory=true", "dubbing=unknown", "inventory=true&dubbing=x"):
+        call("GET", API + "/findings?" + query, admin, expected=400)
+    for flag in ("present", "later"):
+        found = call("GET", API + "/findings?inventory=true&dubbing=" + flag, admin)
+        assert found["total"] == 1 and "not-for-report" not in json.dumps(found)
+        dub, = found["rows"]
+        assert dub["fileName"] == "Beta.mkv"
+        assert dub["dubbing"] == dict(language="rus", state="later", position=2, defaultPositions=[1])
+        assert [t["language"] for t in dub["media"]["audio"]] == ["eng", "rus"]
+        assert dub["media"]["durationSeconds"] > 0 and dub["media"]["bitrate"] > 0
+    absent = call("GET", API + "/findings?inventory=true&dubbing=absent", admin)
+    assert {r["fileName"] for r in absent["rows"]} == ALL_MOVIES - {"Beta.mkv"}
+    assert call("GET", API + "/findings?inventory=true&dubbing=unknown", admin)["total"] == 0
+
+
+def check_trailers(call, admin, selection, group, full):
+    def configure(**fields):
+        body = {**selection, "trailersOnly": True, "folders": [group], "startAt": 1, "limit": 1, **fields}
+        call("POST", API + "/libraries", admin, body, expected=204)
+        return call("GET", API + "/status", admin)
+
+    def run(state, expected):
+        call("POST", API + "/scan?revision=" + state["revision"], admin, expected=204)
+        wait(lambda: not call("GET", API + "/status", admin)["running"])
+        status = call("GET", API + "/status", admin)
+        assert status["phase"] == "completed" and status["trailersOnly"]
+        assert status["scanned"] == status["processedTitles"] == len(expected)
+        files = call("GET", API + "/findings?inventory=true", admin)
+        assert {r["fileName"] for r in files["rows"]} == expected
+        advice = call("GET", API + "/findings", admin)
+        assert all(r["kind"] == "trailer" and r["category"] not in ("path", "video")
+                   for r in advice["rows"] + files["rows"])
+        return status
+
+    call("POST", API + "/libraries", admin, {**selection, "dubLanguage": "eng"}, expected=400)
+    limited = configure(dubLanguage="fra")
+    assert limited["revision"] != full["revision"] and limited["dubLanguage"] == "fra" and not limited["updatedUtc"]
+    call("POST", API + "/scan?revision=" + full["revision"], admin, expected=409)
+    call("POST", API + "/libraries", admin, selection, expected=204)
+    assert call("GET", API + "/status", admin)["revision"] == limited["revision"]
+    run(limited, {"Alpha-trailer.mkv"})
+    assert call("GET", API + "/findings?inventory=true", admin)["rows"][0]["dubbing"]["language"] == "fra"
+    other = configure(dubLanguage="rus")
+    assert not other["updatedUtc"]
+    assert run(other, {"Alpha-trailer.mkv"})["reused"] == 1
+    run(configure(startAt=2), set())
+    run(configure(folders=[{**group, "relative": "Группа 1/Beta"}]), set())
+    restored = configure(folders=[], trailersOnly=False, limit=0)
+    assert restored["revision"] == full["revision"] and restored["runId"] == full["runId"]
+    assert call("GET", API + "/findings?inventory=true", admin)["total"] == len(ALL_MOVIES)
 
 
 def check_resume(client, admin, viewer, item, selection, prior):
@@ -425,6 +491,7 @@ def exercise(args, root):
             register_libraries(call, root, admin)
         state = call("GET", API + "/status", admin)
         assert state["apiVersion"] == 1 and state["version"] == info["version"] and state["readOnly"]
+        assert not state["trailersOnly"] and state["dubLanguage"] == "rus"
         assert not state["canResume"] and not state["reducedLoad"]
         assert state["probeAvailable"] and len(state["libraries"]) == 2 and str(root) not in json.dumps(state)
         assert state["folders"] == [] and state["startAt"] == 1 and state["limit"] == 0
@@ -434,6 +501,9 @@ def exercise(args, root):
             old_page = call("GET", API + "/findings?dismissed=true", admin)
             assert old_page["runId"] == original["runId"] and old_page["total"] == 1
             assert old_page["rows"][0]["id"] == original["rows"][0]["id"]
+            old_type = old_page["rows"][0]["category"]
+            assert call("GET", API + "/findings?dismissed=true&category=" + old_type, admin)["total"] == 1
+            assert call("GET", API + "/findings?inventory=true&dubbing=unknown", admin)["total"] == len(ALL_MOVIES)
             call("POST", API + "/findings/" + old_page["rows"][0]["id"] + "/restore", admin, expected=204)
         else:
             assert state["phase"] == "idle" and not any(lib["enabled"] for lib in state["libraries"])
@@ -464,6 +534,7 @@ def exercise(args, root):
         page = call("GET", API + "/findings?offset=0&limit=50&dismissed=false", admin)
         rows = page["rows"]
         assert len(rows) == page["total"] > 1
+        check_reports(call, admin, page)
         assert all(r["library"] == "Movies" and not r["dismissed"] for r in rows)
         assert all(r["category"] != "probe" for r in rows)
         assert any(r["kind"] == "trailer" and r["category"] == "trailer" for r in rows)
@@ -474,11 +545,14 @@ def exercise(args, root):
         finding = API + "/findings/" + rows[0]["id"]
         call("POST", finding + "/dismiss", viewer, expected=403)
         call("POST", finding + "/dismiss", admin, expected=204)
+        hidden = call("GET", API + "/findings?dismissed=true&category=" + rows[0]["category"], admin)
+        assert hidden["total"] == 1 and hidden["counts"] == {rows[0]["category"]: 1}
         repeated = scan()
         assert repeated["reused"] == len(ALL_MOVIES)
         assert call("GET", API + "/findings?dismissed=true", admin)["total"] == 1
         movie = next(r["itemId"] for r in rows if r["kind"] == "movie")
         repeated = check_resume(client, admin, viewer, movie, selection, repeated)
+        check_trailers(call, admin, selection, group, repeated)
         restricted = {**selection, "folders": [group], "startAt": 2, "limit": 1}
         call("POST", API + "/libraries", admin, restricted, expected=204)
         assert snapshot(root) == before
@@ -545,7 +619,7 @@ def exercise(args, root):
     print(f"PASS {info['targetAbi']} Optimizer {info['version']}, {len(rows)} findings, "
           f"dashboard aliases, 401/403, roots, folder search, ranges, progress, owner-only resume, throttling, pause/cancel, "
           f"missing mount, scope history, "
-          f"probe, trailer, paging, repeat scan, "
+          f"probe, categories, dubbing order/default, structured media, trailer-only scope, paging, repeat scan, "
           f"restart, dismiss/restore, upgrade: {previous['version'] if args.previous else 'clean install'}, "
           f"media hashes & mtimes unchanged, catalog: {bool(args.repository)}, co-installed Mediaflow: {bool(args.mediaflow)}", flush=True)
 

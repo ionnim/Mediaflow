@@ -1,5 +1,7 @@
-# 0.1.3.0
+# 0.1.4.0
 
-**Resume now** gets its own row on narrow screens so the label stays readable and the stop button is easy to distinguish. The administrator who started the scan can continue during playback at reduced load. The next scan pauses as usual. Reopen plugin settings after updating.
+В веб-панели появились цветные метки и фильтры рекомендаций. «Файлы» показывают характеристики видео, аудио и субтитров раздельно. Выберите язык дубляжа, чтобы увидеть пометки о наличии, порядке и дорожке по умолчанию. Для неопределённых случаев есть отдельный фильтр.
 
-На узких экранах кнопка **Продолжить сейчас** занимает отдельную строку. Подпись помещается целиком, кнопку легче отличить от «Остановить». Администратор, запустивший проверку, может продолжить её во время просмотра с пониженной нагрузкой. Следующая проверка снова ждёт окончания просмотра. После обновления заново откройте параметры плагина.
+«Только трейлеры» проверяет локальные ролики без анализа основных видео. После обновления заново откройте настройки и один раз повторите проверку для подробных данных о дорожках.
+
+The web dashboard now offers color-coded recommendation filters, structured file details, dub language and track order indicators, and a trailers-only scan. Reopen settings and rescan once to populate the new track fields.

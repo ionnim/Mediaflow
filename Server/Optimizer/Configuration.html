@@ -86,6 +86,52 @@
         .mfo .mfo-options .mfo-stack { gap:.65rem }
         .mfo .mfo-result { gap:.62rem }
         .mfo .mfo-result .mfo-badge { border:0; background:var(--tint) }
+        .mfo select { font:inherit; font-size:.92rem; color:inherit; background:var(--fill); padding:.58rem .75rem;
+            border:1px solid var(--line); border-radius:.8rem; min-height:2.75rem; max-width:100%; min-width:0 }
+        .mfo select option { background:Canvas; color:CanvasText }
+        .mfo select:focus-visible { outline:3px solid #269ddb; outline-offset:3px }
+        .mfo .mfo-label { display:flex; align-items:center; gap:.55rem; flex-wrap:wrap }
+        .mfo .mfo-label select { flex:1 1 11rem }
+        .mfo .mfo-scope { display:grid; gap:.6rem; padding-top:.85rem; border-top:1px solid var(--line) }
+        .mfo .mfo-scope .mfo-tabs { max-width:30rem }
+        .mfo [data-type] { --tone:#16b5a7 }
+        .mfo [data-type=video] { --tone:#338bfa }
+        .mfo [data-type=tracks] { --tone:#a06aff }
+        .mfo [data-type=trailer] { --tone:#f39413 }
+        .mfo [data-type=path] { --tone:#19b889 }
+        .mfo [data-type=probe], .mfo [data-type=absent] { --tone:#ed526b }
+        .mfo [data-type=disc] { --tone:#d55cc5 }
+        .mfo [data-type=present] { --tone:#14b875 }
+        .mfo [data-type=later] { --tone:#f39413 }
+        .mfo [data-type=unknown] { --tone:#8594ac }
+        .mfo .mfo-result .mfo-tag, .mfo .mfo-choices button[aria-pressed=true] {
+            background:color-mix(in srgb,var(--tone) 14%,transparent);
+            color:color-mix(in srgb,currentColor 34%,var(--tone)); font-weight:650 }
+        .mfo .mfo-choices { display:flex; align-items:center; flex-wrap:wrap; gap:.45rem }
+        .mfo .mfo-choices button { font-size:.87rem; padding:.46rem .8rem; min-height:2.5rem; border-radius:2rem }
+        .mfo .mfo-choices button[aria-pressed=true] { border-color:color-mix(in srgb,var(--tone) 67%,transparent) }
+        .mfo .mfo-choices button span { font-size:.8rem; font-variant-numeric:tabular-nums }
+        .mfo .mfo-choices button svg { width:1rem; height:1rem }
+        .mfo .mfo-result[data-type] { border-inline-start:.23rem solid color-mix(in srgb,var(--tone) 80%,transparent) }
+        .mfo .mfo-result strong { font-size:1.04rem }
+        .mfo .mfo-result .mfo-detail { font-size:.93rem; line-height:1.55 }
+        .mfo .mfo-specs { display:grid; gap:.8rem; grid-template-columns:repeat(auto-fit,minmax(min(7.6rem,100%),1fr));
+            background:var(--fill); border-radius:.9rem; padding:.85rem 1rem; font-variant-numeric:tabular-nums }
+        .mfo .mfo-specs dt { font-size:.8rem }
+        .mfo .mfo-specs dd { font-size:.97rem; letter-spacing:0; margin-top:.15rem }
+        @media (min-width:761px) {
+            .mfo .mfo-specs { grid-template-columns:repeat(4,minmax(0,1fr)) }
+            .mfo .mfo-specs:has(> div:last-child:is(:nth-child(5),:nth-child(6))) { grid-template-columns:repeat(3,minmax(0,1fr)) }
+        }
+        .mfo .mfo-dub { display:flex; gap:.45rem .8rem; align-items:center; flex-wrap:wrap }
+        .mfo .mfo-group { border-top:1px solid var(--line); padding-top:.65rem }
+        .mfo .mfo-group summary { cursor:pointer; font-weight:600; font-size:.94rem }
+        .mfo .mfo-stream { display:flex; gap:.3rem .6rem; align-items:center; font-size:.9rem; flex-wrap:wrap;
+            padding:.5rem 0; font-variant-numeric:tabular-nums }
+        .mfo .mfo-stream + .mfo-stream { border-top:1px solid var(--line) }
+        .mfo .mfo-stream b { min-width:min(9rem,100%); font-weight:590 }
+        .mfo .mfo-stream .mfo-badge { padding:.17rem .55rem; background:var(--fill); font-size:.78rem }
+        .mfo .mfo-stream .mfo-badge[data-type] { background:color-mix(in srgb,var(--tone) 16%,transparent) }
         .mfo button.mfo-link { border:0; background:transparent; font-size:.87rem; text-decoration:underline; text-underline-offset:.2rem; padding:.3rem; min-height:2rem }
         .mfo fieldset { border:0; padding:0; margin:0; min-width:0 }
         @keyframes mfoSpin { to { transform:rotate(360deg) } }
@@ -165,6 +211,14 @@
                             <section class="mfo-panel mfo-stack">
                                 <div class="mfo-row"><h2>Медиатеки</h2><span class="mfo-muted" id="mfoSelected"></span></div>
                                 <div class="mfo-libraries" id="mfoLibraries"></div>
+                                <div class="mfo-scope">
+                                    <h3>Что проверять</h3>
+                                    <div class="mfo-tabs" id="mfoScope" role="group" aria-label="Что проверять">
+                                        <button type="button" aria-pressed="true">Видео и трейлеры</button>
+                                        <button type="button" aria-pressed="false">Только трейлеры</button>
+                                    </div>
+                                    <p id="mfoScopeHelp"></p>
+                                </div>
                             </section>
                             <div class="mfo-options">
                                 <section class="mfo-panel mfo-stack">
@@ -179,12 +233,14 @@
                                         <label>Количество<input id="mfoLimit" type="number" inputmode="numeric" min="0" max="100000" value="25"></label>
                                     </div>
                                     <p id="mfoRangeHelp"></p>
-                                    <p>Порядок задаёт индекс Jellyfin. Эпизоды считаются отдельно. Версии и трейлеры могут увеличить число файлов.</p>
+                                    <p id="mfoOrder"></p>
                                 </section>
                                 <section class="mfo-panel mfo-stack">
                                     <h2>Аудио и субтитры</h2>
                                     <label>Предпочитаемые языки<input id="mfoLanguages" type="text" maxlength="160" placeholder="rus, eng" autocapitalize="off" autocomplete="off" spellcheck="false"></label>
                                     <p>Укажите коды из двух или трёх букв через запятую. Они влияют на рекомендации по дорожкам.</p>
+                                    <label class="mfo-label">Язык дубляжа<select id="mfoDubLanguage"></select></label>
+                                    <p>Ищем дубляж по меткам встроенного звука. Язык сам по себе не подтверждает тип перевода.</p>
                                     <p id="mfoProbe"></p>
                                 </section>
                             </div>
@@ -204,6 +260,17 @@
                                 <button id="mfoHidden" type="button" aria-pressed="false">Скрытые</button>
                             </div>
                         </div>
+                        <div id="mfoCategories" class="mfo-choices" role="group" aria-label="Тип рекомендации" hidden></div>
+                        <label class="mfo-label" id="mfoDubFilter" hidden><span id="mfoDubLabel">Дубляж</span>
+                            <select id="mfoDubState">
+                                <option value="">Все файлы</option>
+                                <option value="present">Есть дубляж</option>
+                                <option value="later">Дубляж не первой дорожкой</option>
+                                <option value="absent">Нет дубляжа</option>
+                                <option value="original">Оригинал на этом языке</option>
+                                <option value="unknown">Не определено</option>
+                            </select>
+                        </label>
                         <p id="mfoReportNote"></p>
                         <div id="mfoCount" aria-live="polite"></div>
                         <div id="mfoRows" class="mfo-stack"></div>
@@ -225,8 +292,20 @@
             scan: 'M8 3H4v5 M16 3h4v5 M8 21H4v-5 M16 21h4v-5 M2 12h20',
             check: 'M4 13l5 5L20 6', pause:'M8 5v14 M16 5v14', warn:'M12 5v9 M12 18v1',
             next:'m9 6 6 6-6 6', back:'m15 6-6 6 6 6', close:'M6 6l12 12M6 18 18 6',
-            folder:'M3 5h7l2 3h9v12H3Z', open:'M3 6h6l2 3h9v3M3 6v13h16l3-7H6l-3 7'
+            folder:'M3 5h7l2 3h9v12H3Z', open:'M3 6h6l2 3h9v3M3 6v13h16l3-7H6l-3 7',
+            video:'M3 5h18v14H3z M10 9l5 3-5 3z', tracks:'M3 10v4m4-8v12m5-15v18m5-15v12m4-8v4',
+            trailer:'M3 10h18v10H3z M3 10l-1-4 18-4 1 4z M7 5l4 3m2-4 4 3',
+            disc:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0'
         };
+        const categories = {video:'Видео',tracks:'Дорожки',trailer:'Трейлер',path:'Расположение',disc:'Структура диска',probe:'Потоки'};
+        const scopes = [...el('Scope').children];
+        const names = typeof Intl.DisplayNames === 'function' ? new Intl.DisplayNames(['ru'],{type:'language',fallback:'none'}) : null;
+        function language(code) {
+            if (!code) return 'Язык неизвестен';
+            const name = /^[a-z]{2,3}$/.test(code) && names?.of(code);
+            return name ? name[0].toUpperCase() + name.slice(1) : code.toUpperCase();
+        }
+        let trailersOnly = false, category = '';
         let state, draft, pending, timer, tick, toastTimer, action = '', dirty = false, rangeMode = 0;
         let epoch = 0, reportEpoch = 0, tab = 0, offset = 0, dismissed = false, disconnected = false;
         const requests = new Set(), pageSize = 25;
@@ -294,13 +373,25 @@
         }
 
         // Draft changes survive report refreshes. An empty custom selection never means "all".
+        function languages() {
+            return [...new Set(el('Languages').value.toLowerCase().split(/[,\s]+/).filter(Boolean))];
+        }
+        function languageOptions(preferred) {
+            const select = el('DubLanguage');
+            const codes = languages().filter(c => /^[a-z]{2,3}$/.test(c)).slice(0,32);
+            select.replaceChildren();
+            codes.forEach(code => { make(select,'option',language(code) + ' · ' + code.toUpperCase()).value = code; });
+            select.disabled = !codes.length;
+            select.value = codes.includes(preferred) ? preferred : codes.find(c => c === 'ru' || c === 'rus') || codes[0] || '';
+        }
         function selection() {
             const selected = draft.filter(lib => lib.enabled);
             const limit = rangeMode === 0 ? 0 : rangeMode === 1 ? 10 : el('Limit').valueAsNumber;
             const startAt = rangeMode === 2 ? el('Start').valueAsNumber : 1;
             const folders = selected.flatMap(lib => lib.chosen);
-            const keepLanguages = [...new Set(el('Languages').value.toLowerCase().split(/[,\s]+/).filter(Boolean))];
-            const body = { ids:selected.map(lib => lib.id), folders, keepLanguages, startAt, limit };
+            const keepLanguages = languages();
+            const body = { ids:selected.map(lib => lib.id), folders, keepLanguages, startAt, limit,
+                trailersOnly, dubLanguage:el('DubLanguage').value };
             let problem = '';
             if (selected.some(lib => lib.custom && !lib.chosen.length)) problem = 'Отметьте папку или выберите «Все папки».';
             else if (selected.some(lib => lib.chosen.some(f => !lib.roots.some(r => r.id === f.rootId)))) problem = 'Удалите недоступную папку из выбора.';
@@ -313,7 +404,8 @@
         }
         function key(body) {
             return JSON.stringify([body.ids.slice().sort(), body.keepLanguages.slice().sort(),
-                body.folders.map(f => JSON.stringify([f.libraryId,f.rootId,f.relative])).sort(), body.startAt, body.limit]);
+                body.folders.map(f => JSON.stringify([f.libraryId,f.rootId,f.relative])).sort(), body.startAt, body.limit,
+                !!body.trailersOnly,body.dubLanguage]);
         }
         function savedKey(s) { return key({ ...s, ids:s.libraries.filter(l => l.enabled).map(l => l.id) }); }
         function canResume(s) {
@@ -332,8 +424,14 @@
             const locked = !!pending || state.busy || disconnected;
             const range = problem ? '' : rangeText(body);
             text('Selected','Выбрано ' + n + ' из ' + draft.length);
-            text('RangeHelp',rangeMode === 0 ? 'Все видео в выбранных папках.' :
-                rangeMode === 1 ? 'Быстрая проба на первых десяти видео из всего выбора.' : range ? range + '. Укажите 0, чтобы проверить до конца.' : '');
+            scopes.forEach((b,i) => b.setAttribute('aria-pressed',String(trailersOnly === (i === 1))));
+            text('ScopeHelp',trailersOnly ? 'Только локальные трейлеры, привязанные к фильмам в Jellyfin. Основные файлы фильмов не проверяются.' :
+                'Проверяем видео, связанные с фильмами трейлеры и наличие локальных роликов.');
+            text('RangeHelp',rangeMode === 0 ? (trailersOnly ? 'Все найденные трейлеры в выбранных папках.' : 'Все видео в выбранных папках.') :
+                rangeMode === 1 ? (trailersOnly ? 'Трейлеры первых десяти фильмов с роликами.' : 'Первые десять видео из всего выбора.') :
+                range ? range + '. Укажите 0, чтобы проверить до конца.' : '');
+            text('Order',trailersOnly ? 'Диапазон учитывает только фильмы с трейлерами. У одного фильма может быть несколько роликов.' :
+                'Порядок задаёт индекс Jellyfin. Эпизоды считаются отдельно. Версии и трейлеры могут увеличить число файлов.');
             text('Summary',problem || (!n ? 'Выберите медиатеку' : 'Медиатек ' + n + ' · ' + range));
             text('Change', problem ? '' : dirty ? 'При запуске выбор сохранится автоматически.' :
                 state.busy ? 'Настройки доступны после завершения проверки.' : 'Настройки сохраняются для вашего аккаунта.');
@@ -352,8 +450,9 @@
             text('Stop',action === 'cancel' || state.phase === 'stopping' ? 'Останавливаем…' : 'Остановить');
         }
         function rangeText(body) {
-            if (!body.limit) return body.startAt === 1 ? 'Весь выбор' : 'С № ' + number(body.startAt) + ' до конца';
-            return '№ ' + number(body.startAt) + '–' + number(body.startAt + body.limit - 1);
+            const range = !body.limit ? body.startAt === 1 ? 'Весь выбор' : 'С № ' + number(body.startAt) + ' до конца' :
+                '№ ' + number(body.startAt) + '–' + number(body.startAt + body.limit - 1);
+            return (body.trailersOnly ? 'Только трейлеры · ' : '') + range;
         }
         function changed() {
             dirty = true;
@@ -367,6 +466,8 @@
                 return { ...lib, chosen, custom:!!chosen.length };
             });
             el('Languages').value = s.keepLanguages.join(', ');
+            languageOptions(s.dubLanguage);
+            trailersOnly = !!s.trailersOnly;
             el('Start').value = s.startAt;
             el('Limit').value = s.limit || (s.startAt === 1 ? 25 : 0);
             mode(s.limit === 0 && s.startAt === 1 ? 0 : s.startAt === 1 && s.limit === 10 ? 1 : 2);
@@ -558,8 +659,8 @@
                 info = canResume(s) ? 'Можно дождаться окончания просмотра или продолжить сейчас с пониженной нагрузкой только для этой проверки.' :
                     'Продолжим автоматически, когда на сервере закончится воспроизведение.';
             } else if (s.running) {
-                heading = s.phase === 'counting' ? 'Подсчитываем видео' :
-                    s.phase === 'preparing' ? 'Готовим проверку' : 'Проверяем файлы';
+                heading = s.phase === 'counting' ? (s.trailersOnly ? 'Ищем локальные трейлеры' : 'Подсчитываем видео') :
+                    s.phase === 'preparing' ? 'Готовим проверку' : s.trailersOnly ? 'Проверяем трейлеры' : 'Проверяем файлы';
                 info = current || 'Читаем индекс Jellyfin…';
             } else if (other) {
                 heading = 'Идёт другая проверка';
@@ -571,8 +672,9 @@
                 heading = s.phase === 'cancelled' ? 'Проверка отменена' : 'Проверка прервана';
                 info = s.updatedUtc ? 'Предыдущий отчёт от ' + date(s.updatedUtc) : 'Завершённых проверок для этого выбора нет.';
             } else if (done) {
-                heading = empty ? 'Файлы не проверены' : 'Проверка завершена';
+                heading = empty ? s.trailersOnly && !s.skipped ? 'Трейлеры не найдены' : 'Файлы не проверены' : 'Проверка завершена';
                 info = empty ? (s.skipped ? 'Проверьте доступ к файлам и папкам.' :
+                    s.trailersOnly ? 'В выбранном диапазоне нет фильмов с доступными локальными трейлерами.' :
                     'В выбранном диапазоне нет доступных видео. Проверьте индекс Jellyfin и границы диапазона.') :
                     date(s.updatedUtc) + ' · ' + choice;
             }
@@ -597,7 +699,7 @@
             meter.firstElementChild.style.width = (total ? pct : working ? 35 : 0) + '%';
             if (total) meter.setAttribute('aria-valuenow',String(pct));
             else meter.removeAttribute('aria-valuenow');
-            text('Progress',total ? number(completed) + ' из ' + number(total) + ' видео · ' + pct + '%' :
+            text('Progress',total ? number(completed) + ' из ' + number(total) + (s.trailersOnly ? ' · фильмы с трейлерами · ' : ' видео · ') + pct + '%' :
                 paused ? 'Ожидание' : stopping ? 'Остановка' : !starting && s.indexedTitles ?
                     'Просмотрено записей индекса · ' + number(s.indexedTitles) : 'Подготовка списка');
             if (starting) text('Elapsed',''); else elapsed();
@@ -625,6 +727,121 @@
         }
 
         // Keep the last published report separate from live metrics and update only on completion.
+        function categoryChips(counts) {
+            const box = el('Categories');
+            // Reuse controls to keep keyboard focus as the selected page loads.
+            if (!box.childElementCount) {
+                for (const [type,label] of Object.entries({'':'Все',...categories})) {
+                    const item = button(box,label,() => {
+                        if (category === type) return;
+                        category = type;
+                        offset = 0;
+                        report();
+                    });
+                    item.dataset.type = type || 'all';
+                    item.value = type;
+                    if (type) icon(item,type === 'path' ? 'folder' : type === 'probe' ? 'scan' : type);
+                    make(item,'span');
+                }
+            }
+            for (const item of box.children) {
+                const type = item.value;
+                item.setAttribute('aria-pressed',String(type === category));
+                const count = counts && (type ? counts[type] || 0 : Object.values(counts).reduce((a,b) => a+b,0));
+                item.lastElementChild.textContent = counts ? number(count) : '';
+                item.hidden = !!counts && !count && category !== type && ['disc','probe','path'].includes(type);
+            }
+        }
+        function tag(parent, label, type, symbol) {
+            const badge = make(parent,'span',label,'badge tag');
+            badge.dataset.type = type;
+            if (symbol) icon(badge,symbol);
+        }
+        function dubLabel(parent, dub) {
+            const line = make(parent,'div',null,'dub');
+            if (!dub) {
+                make(line,'small','Для определения дубляжа обновите отчёт повторной проверкой.');
+                return;
+            }
+            const lang = language(dub.language);
+            const title = {
+                present:'Дубляж · №1', later:'Дубляж не первый · №' + dub.position,
+                absent:'Нет дубляжа', original:'Оригинал', unknown:'Дубляж не определён'
+            };
+            tag(line,lang + ' · ' + (title[dub.state] || title.unknown),dub.state,
+                dub.state === 'present' ? 'check' : dub.state === 'later' ? 'warn' : 'tracks');
+            const defaults = dub.defaultPositions || [];
+            if (defaults.length)
+                make(line,'small','По умолчанию в файле ' + defaults.map(i => '№' + i).join(', '));
+            else if (dub.position) make(line,'small','В файле нет дорожки по умолчанию');
+        }
+        const codecName = code => ({h264:'H.264',hevc:'HEVC',eac3:'E-AC-3',ac3:'AC-3',truehd:'TrueHD',
+            subrip:'SRT',hdmv_pgs_subtitle:'PGS'}[code] || code?.toUpperCase());
+        function size(bytes) {
+            if (bytes == null) return '';
+            const gb = bytes >= 1073741824;
+            return (bytes/(gb ? 1073741824 : 1048576)).toLocaleString('ru-RU',{maximumFractionDigits:gb ? 2 : 1}) + (gb ? ' ГиБ' : ' МиБ');
+        }
+        function streamList(parent, title, list, audio, external) {
+            if (!list) return;
+            const label = title + (external ? ' · встроенные ' + list.length + ' · внешние ' + number(external) : ' · ' + list.length);
+            if (!list.length) { make(parent,'p',label,'group'); return; }
+            const group = make(parent,'details',null,'group');
+            group.open = audio && list.length <= 4;
+            make(group,'summary',label);
+            const labels = {default:'По умолчанию',original:'Оригинал',forced:'Принудительные',
+                'дубляж':'Дубляж','комментарий':'Комментарий','оригинал':'Оригинал','закадровый':'Закадровый',
+                'AD':'Тифлокомментарий','lossless':'Без потерь'};
+            list.forEach((track,i) => {
+                const row = make(group,'div',null,'stream');
+                make(row,'b','№' + (i+1) + ' · ' + language(track.language));
+                make(row,'span',[codecName(track.codec), track.channels === 2 ? 'Стерео' : track.channels === 1 ? 'Моно' :
+                    track.channels ? track.channels + ' кан.' : '', track.bitrate ? number(Math.round(track.bitrate/1000)) + ' кбит/с' : ''
+                ].filter(Boolean).join(' · '),'muted');
+                for (const flag of track.flags || []) {
+                    const chip = make(row,'span',labels[flag] || flag,'badge');
+                    if (flag === 'дубляж' || flag === 'default') chip.dataset.type = flag === 'default' ? 'video' : 'present';
+                }
+            });
+        }
+        function fileDetails(article, row, resolution) {
+            const media = row.media;
+            const specs = make(article,'dl',null,'specs');
+            function spec(label,value) {
+                if (!value) return;
+                const part = make(specs,'div');
+                make(part,'dt',label);
+                make(part,'dd',value);
+            }
+            spec('Контейнер',row.container?.toUpperCase());
+            spec('Видео',codecName(row.videoCodec));
+            spec('Разрешение',resolution);
+            spec('Размер',size(row.sizeBytes));
+            if (media) {
+                spec('Цвет',media.hdr);
+                if (media.bitrate) spec('Битрейт',(media.bitrate/1e6).toLocaleString('ru-RU',{maximumFractionDigits:2}) + ' Мбит/с');
+                if (media.durationSeconds) {
+                    const t = Math.round(media.durationSeconds);
+                    spec('Длительность',[Math.floor(t/3600), Math.floor(t/60)%60, t%60].map(n => String(n).padStart(2,'0')).join(':'));
+                }
+                if (media.hasLocalTrailer != null) spec('Трейлер',media.hasLocalTrailer ? 'Есть' : 'Нет');
+            }
+            specs.hidden = !specs.childElementCount;
+            if (row.kind === 'disc') { make(article,'p',row.detail); return; }
+            dubLabel(article,row.dubbing);
+            if (media) {
+                if (!media.audio) make(article,'p','Потоки не проверены. Показаны доступные данные Jellyfin.');
+                streamList(article,'Аудио',media.audio,true);
+                streamList(article,'Субтитры',media.subtitles,false,media.externalSubtitles);
+            } else {
+                // Older reports have a text summary only. Keep it readable without guessing track roles.
+                for (const piece of (row.detail || '').split(' · ')) {
+                    if (!piece || piece === resolution || piece === row.videoCodec?.toUpperCase()) continue;
+                    for (const line of piece.split(/, (?=Аудио |Субтитры )/))
+                        make(article,'p',line);
+                }
+            }
+        }
         function result(row) {
             const article = make(el('Rows'),'article',null,'panel stack result');
             const top = make(article,'div',null,'row');
@@ -635,16 +852,24 @@
                     ' · пропущено ' + number(row.skipped) + ' · рекомендаций ' + number(row.issueCount));
                 return;
             }
-            const categories = {video:'Видео',trailer:'Трейлер',disc:'Структура диска',tracks:'Дорожки',
-                probe:'Потоки',path:'Расположение',inventory:row.message};
             make(top,'h3',row.title || row.fileName);
-            make(top,'span',categories[row.category] || 'Проверка','badge');
-            make(article,'p',[row.library,row.fileName,row.container?.toUpperCase(),row.videoCodec?.toUpperCase(),
-                row.width && row.height ? row.width + '×' + row.height : '',
-                row.sizeBytes != null ? (row.sizeBytes/1048576).toFixed(1) + ' МиБ' : ''].filter(Boolean).join(' · '));
-            if (tab === 1) make(article,'strong',row.message);
-            make(article,'div',row.detail);
+            const resolution = row.width && row.height ? row.width + '×' + row.height : '';
+            const kind = {movie:'Фильм',episode:'Эпизод',trailer:'Трейлер',disc:'Диск',video:'Видео'};
+            const type = tab === 1 ? row.category : ['disc','trailer'].includes(row.kind) ? row.kind : 'video';
+            tag(top,tab === 1 ? categories[type] || 'Проверка' : kind[row.kind] || 'Видео',type,
+                type === 'path' ? 'folder' : type === 'probe' ? 'scan' : type);
+            if (tab === 2) {
+                make(article,'p',[row.library,row.fileName].filter(Boolean).join(' · '));
+                fileDetails(article,row,resolution);
+                return;
+            }
             if (tab === 1) {
+                article.dataset.type = type;
+                make(article,'p',[row.library,row.fileName,row.container?.toUpperCase(),codecName(row.videoCodec),
+                    resolution,size(row.sizeBytes)].filter(Boolean).join(' · '));
+                if (row.dubbing) dubLabel(article,row.dubbing);
+                make(article,'strong',row.message);
+                make(article,'div',row.detail,'detail');
                 const footer = make(article,'div',null,'row');
                 const confidence = {high:'высокая',medium:'средняя',low:'низкая'}[row.confidence];
                 make(footer,'small',confidence ? 'Уверенность ' + confidence : '');
@@ -669,20 +894,34 @@
             el('Prev').hidden = el('Next').hidden = true;
             if (!state || !tab) return;
             const history = tab === 3;
-            text('ReportNote',state.running ? 'Показан последний завершённый отчёт. Новые результаты появятся по окончании проверки.' :
+            if (tab === 1) {
+                if (!el('Categories').childElementCount) categoryChips();
+                for (const item of el('Categories').children)
+                    item.setAttribute('aria-pressed',String(item.value === category));
+            }
+            if (tab === 2) text('DubLabel','Дубляж · ' + language(state.dubLanguage));
+            const note = state.running ? 'Показан последний завершённый отчёт. Новые результаты появятся по окончании проверки.' :
                 dirty ? 'Отчёт относится к сохранённым настройкам. Текущий выбор ещё не применён.' :
                 history ? 'Завершённые проверки для текущего набора папок, диапазона и языков.' :
-                state.updatedUtc ? 'Отчёт от ' + date(state.updatedUtc) : '');
+                state.updatedUtc ? 'Отчёт от ' + date(state.updatedUtc) : '';
+            text('ReportNote',[state.trailersOnly ? 'Только трейлеры' : '',note,
+                tab === 2 ? 'Дубляж определяем по меткам встроенного аудио. Номер показывает порядок аудиодорожек в файле. Плеер может выбрать другую.' : ''
+            ].filter(Boolean).join(' · '));
             text('Count','Загружаем…');
             try {
                 const data = history ? await request('history') : await request('findings',{
-                    offset,limit:pageSize,inventory:tab === 2,dismissed:tab === 1 && dismissed
+                    offset,limit:pageSize,inventory:tab === 2,dismissed:tab === 1 && dismissed,
+                    ...(tab === 1 && category ? {category} : {}),
+                    ...(tab === 2 && el('DubState').value ? {dubbing:el('DubState').value} : {})
                 });
                 if (serial !== reportEpoch) return;
                 const total = history ? data.rows.length : data.total;
+                if (tab === 1) categoryChips(data.counts);
                 if (offset > 0 && offset >= total) { offset = Math.max(0, offset - pageSize); return report(); }
                 const blank = !state.updatedUtc ? state.running ? 'Дождитесь окончания первой проверки.' :
-                    'Для этого выбора пока нет отчётов.' : tab === 1 ? dismissed ? 'Скрытых рекомендаций нет.' :
+                    'Для этого выбора пока нет отчётов.' :
+                    (tab === 1 && category || tab === 2 && el('DubState').value) ? 'По этому фильтру ничего не найдено.' :
+                    tab === 1 ? dismissed ? 'Скрытых рекомендаций нет.' :
                     'Открытых рекомендаций нет.' : 'Нет записей.';
                 text('Count',total ? (offset + 1) + '–' + Math.min(total,offset + (history ? total : pageSize)) + ' из ' + number(total) : blank);
                 data.rows.forEach(result);
@@ -706,6 +945,8 @@
             el('Results').hidden = !tab;
             el('Results').setAttribute('aria-labelledby',tabs[i].id);
             el('Filter').hidden = i !== 1;
+            el('Categories').hidden = i !== 1;
+            el('DubFilter').hidden = i !== 2;
             text('Heading',tabs[i].textContent);
             report();
         }
@@ -720,15 +961,19 @@
                 tabs[index].focus();
             };
         });
-        function filter(hidden) {
+        function setVisibility(hidden) {
             dismissed = hidden;
             offset = 0;
             el('Active').setAttribute('aria-pressed',String(!hidden));
             el('Hidden').setAttribute('aria-pressed',String(hidden));
+        }
+        function filter(hidden) {
+            setVisibility(hidden);
             report();
         }
         el('Active').onclick = () => filter(false);
         el('Hidden').onclick = () => filter(true);
+        el('DubState').onchange = () => { offset = 0; report(); };
         el('Prev').onclick = () => { offset = Math.max(0,offset-pageSize); report(); };
         el('Next').onclick = () => { offset += pageSize; report(); };
         function schedule() {
@@ -806,6 +1051,11 @@
                     command === 'cancel' && s.running ? 'Дожидаемся остановки…' : '');
                 if (!poll || recovered || previous?.running !== s.running || previous?.updatedUtc !== s.updatedUtc) {
                     if (stored || begin || previous?.updatedUtc !== s.updatedUtc) offset = 0;
+                    if (previous?.revision !== s.revision) {
+                        category = el('DubState').value = '';
+                        el('Categories').replaceChildren();
+                        setVisibility(false);
+                    }
                     report();
                 }
             } catch (e) {
@@ -835,7 +1085,9 @@
             }
         }
         modes.forEach((b,i) => { b.onclick = () => { mode(i); changed(); }; });
-        el('Start').oninput = el('Limit').oninput = el('Languages').oninput = changed;
+        scopes.forEach((b,i) => { b.onclick = () => { trailersOnly = i === 1; changed(); }; });
+        el('Start').oninput = el('Limit').oninput = el('DubLanguage').onchange = changed;
+        el('Languages').oninput = () => { languageOptions(el('DubLanguage').value); changed(); };
         el('Save').onclick = () => refresh('save');
         el('Scan').onclick = el('StartBottom').onclick = () => refresh('start');
         el('Resume').onclick = () => refresh('resume');
@@ -851,6 +1103,10 @@
             requests.forEach(c => c.abort());
             pending = state = draft = null;
             dirty = disconnected = false;
+            category = el('DubState').value = '';
+            trailersOnly = false;
+            el('DubLanguage').replaceChildren();
+            el('Categories').replaceChildren();
             action = '';
             el('Rows').replaceChildren();
             el('Libraries').replaceChildren();

@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace Mediaflow.Optimizer;
 
@@ -77,8 +78,59 @@ public static partial class Analyzer
     private static string? Language(string? value) => value is { Length: > 0 and <= 35 }
         ? Languages.GetValueOrDefault(value.Trim().Split('-', '_')[0]) : null;
 
-    private static void CheckTracks(Asset asset, JsonElement[] audio, JsonElement[] subtitles, string[] keepLanguages,
-        List<Advice> findings, List<string> summary)
+    // Only expose normalized technical fields and a fixed set of labels. A stream
+    // title can contain private paths, release credits or untrusted markup.
+    private static TrackInfo Track(JsonElement stream)
+    {
+        bool sound = Text(stream, "codec_type") == "audio";
+        var tags = Field(stream, "tags");
+        var lang = Language(Text(tags, "language"));
+        var title = Text(tags, "title")?.ToLowerInvariant() ?? "";
+        var profile = Text(stream, "profile")?.ToLowerInvariant() ?? "";
+        var codec = Code(Text(stream, "codec_name"));
+        var flags = new List<string>();
+        if (Flag(stream, "default")) flags.Add("default");
+        if (Flag(stream, "forced")) flags.Add("forced");
+        if (Flag(stream, "hearing_impaired") || title.Contains("sdh")) flags.Add("SDH");
+        var description = Flag(stream, "visual_impaired") || title.Contains("audio description") || title.Contains("тифло");
+        var comment = Flag(stream, "comment") || title.Contains("commentary") || Regex.IsMatch(title, @"\bкомментар");
+        var original = Flag(stream, "original") || Regex.IsMatch(title, @"\b(original|оригинал)\b");
+        var voiceOver = sound && Regex.IsMatch(title, @"закадров|\b(mvo|dvo|avo|vo|voice[ -]?over)\b");
+        if (description) flags.Add("AD");
+        if (comment) flags.Add("комментарий");
+        if (voiceOver) flags.Add("закадровый");
+        if (original) flags.Add("оригинал");
+        var dub = sound && !description && !comment && !original && !voiceOver &&
+            (Flag(stream, "dub") || Regex.IsMatch(title, @"\b(dub|dubbed|дубляж|дублированн(ый|ая|ое)|дублировано)\b")) &&
+            !Regex.IsMatch(title, @"\b(не|без|no|not|non)[\s-]+(дубл|dub)|дубляж\s+(отсутствует|нет)");
+        if (dub) flags.Add("дубляж");
+        if (codec is "truehd" or "flac" or "alac" || profile.Contains("dts-hd ma")) flags.Add("lossless");
+        if (title.Contains("atmos") || profile.Contains("atmos")) flags.Add("Atmos?");
+        var rate = Number(stream, "bit_rate");
+        var channels = Number(stream, "channels");
+        return new(lang, codec, sound && channels is > 0 and <= 64 ? (int)channels.Value : null,
+            rate is > 0 and <= int.MaxValue ? (int)rate.Value : null, flags.ToArray());
+    }
+
+    private static DubbingInfo Dubbing(TrackInfo[] audio, string target, string? original)
+    {
+        var language = Language(target);
+        var defaults = audio.Select((t, i) => t.Flags.Contains("default") ? i + 1 : 0).Where(i => i != 0).ToArray();
+        DubbingInfo State(string state, int? position = null) => new(language ?? target, state, position, defaults);
+        if (language == null) return State("unknown");
+        // Audio order is independent of video/subtitle stream indices, default flags
+        // and any client/user-specific playback selection.
+        var index = Array.FindIndex(audio, t => t.Language == language && t.Flags.Contains("дубляж"));
+        if (index >= 0) return State(index == 0 ? "present" : "later", index + 1);
+        var candidates = audio.Where(t => !t.Flags.Any(f => f is "AD" or "комментарий" or "закадровый")).ToArray();
+        if (candidates.Any(t => t.Language == language && (original == language || t.Flags.Contains("оригинал"))))
+            return State("original");
+        if (candidates.Any(t => t.Language == null || t.Language == language)) return State("unknown");
+        return State("absent");
+    }
+
+    private static void CheckTracks(Asset asset, TrackInfo[] audio, TrackInfo[] subtitles, string[] keepLanguages,
+        List<Advice> findings, List<string> summary, DubbingInfo dubbing)
     {
         var original = Language(asset.OriginalLanguage);
         var kept = keepLanguages.Select(Language).ToHashSet();
@@ -87,34 +139,18 @@ public static partial class Analyzer
         var ordinal = 0;
         var notes = new List<string>();
         summary.Add($"Аудио ×{audio.Length}, встроенные субтитры ×{subtitles.Length}");
-        foreach (var stream in audio.Concat(subtitles))
+        foreach (var track in audio.Concat(subtitles))
         {
-            var sound = Text(stream, "codec_type") == "audio";
-            var tags = Field(stream, "tags");
-            var lang = Language(Text(tags, "language"));
-            var title = Text(tags, "title")?.ToLowerInvariant() ?? "";
-            var profile = Text(stream, "profile")?.ToLowerInvariant() ?? "";
-            var codec = Code(Text(stream, "codec_name"));
-            var flags = new List<string>();
-            if (Flag(stream, "default")) flags.Add("default");
-            if (Flag(stream, "forced")) flags.Add("forced");
-            if (Flag(stream, "hearing_impaired") || title.Contains("sdh")) flags.Add("SDH");
-            if (Flag(stream, "visual_impaired") || title.Contains("audio description") || title.Contains("тифло")) flags.Add("AD");
-            if (Flag(stream, "comment") || title.Contains("commentary") || title.Contains("комментар")) flags.Add("комментарий");
-            if (Flag(stream, "dub") || title.Contains("дубляж")) flags.Add("дубляж");
-            if (Flag(stream, "original")) flags.Add("оригинал");
-            if (codec is "truehd" or "flac" or "alac" || profile.Contains("dts-hd ma")) flags.Add("lossless");
-            if (title.Contains("atmos") || profile.Contains("atmos")) flags.Add("Atmos?");
+            var sound = ordinal < audio.Length;
+            var (lang, codec, channels, _, flags) = track;
             var only = (sound ? audio.Length : subtitles.Length) == 1;
-            var unknown = lang == null || (sound && original == null && !Flag(stream, "original"));
+            var unknown = lang == null || (sound && original == null && !flags.Contains("оригинал"));
             var outside = kept.Count > 0 && !kept.Contains(null) && !kept.Contains(lang) && original != lang;
-            if (unknown || only || flags.Count > 0 && outside) manual++;
+            if (unknown || only || flags.Length > 0 && outside) manual++;
             else if (outside) other++;
             if (ordinal++ < 12)
             {
-                // Never echo arbitrary stream titles or tags into the report.
-                var channels = Number(stream, "channels");
-                var layout = sound && channels is > 0 and <= 64 ? $" {channels} кан." : "";
+                var layout = channels != null ? $" {channels} кан." : "";
                 notes.Add($"{(sound ? "Аудио" : "Субтитры")} {lang ?? "?"} {codec ?? "?"}{layout} " + string.Join(" ", flags));
             }
         }
@@ -123,9 +159,12 @@ public static partial class Analyzer
         if (audio.Length == 0)
             findings.Add(new("tracks", "Проверить наличие звука",
                 "Встроенные аудиодорожки не обнаружены. Проверьте внешние дорожки и воспроизведение.", "medium"));
-        else if (other + manual > 0 && (audio.Length > 1 || subtitles.Length > 0 || Language(Text(Field(audio[0], "tags"), "language")) == null))
+        else if (dubbing.State == "later" ||
+            (other + manual > 0 && (audio.Length > 1 || subtitles.Length > 0 || audio[0].Language == null)))
         {
             var detail = new List<string>();
+            if (dubbing.State == "later")
+                detail.Add($"Дубляж {dubbing.Language.ToUpperInvariant()} стоит на позиции №{dubbing.Position}. Плеер может выбирать другую дорожку.");
             if (original == null) detail.Add("Язык оригинала не подтверждён.");
             if (other > 0) detail.Add($"Вне списка предпочитаемых языков — {other}. Сравните назначение, каналы и качество.");
             if (manual > 0) detail.Add($"Требуют ручной проверки — {manual}. Сохраните единственные, неопознанные и специальные варианты.");

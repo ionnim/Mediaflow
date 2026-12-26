@@ -7,17 +7,27 @@ public sealed record Asset(string ItemId, string Title, string LibraryId, string
     string? Hdr, int? ExternalSubtitleCount = null, string? Root = null);
 
 public sealed record Advice(string Category, string Message, string Detail, string Confidence);
+public sealed record TrackInfo(string? Language, string? Codec, int? Channels, int? Bitrate, string[] Flags);
+public sealed record DubbingInfo(string Language, string State, int? Position, int[] DefaultPositions);
+public sealed record MediaDetails(string? Hdr, long? Bitrate, double? DurationSeconds, bool? HasLocalTrailer,
+    int? ExternalSubtitles, TrackInfo[]? Audio, TrackInfo[]? Subtitles);
 public sealed record AnalysisResult(string? Container, string? VideoCodec, int? Width, int? Height,
-    List<Advice> Findings, string? Summary = null);
+    List<Advice> Findings, string? Summary = null, MediaDetails? Media = null, DubbingInfo? Dubbing = null);
 
 internal sealed record Finding(string Id, string ItemId, string Title, string Library, string Kind,
     string FileName, long? SizeBytes, string? Container, string? VideoCodec, int? Width, int? Height,
-    string Category, string Message, string Detail, string Confidence, bool Dismissed = false);
+    string Category, string Message, string Detail, string Confidence, bool Dismissed = false,
+    MediaDetails? Media = null, DubbingInfo? Dubbing = null);
 public sealed record FolderSelection(string LibraryId, string RootId, string Relative);
 // Omitted fields from the first client keep the current restrictions. Explicit [] and
 // 1/0 clear folder and range restrictions, respectively.
 public sealed record LibrarySelection(string[] Ids, string[] KeepLanguages, FolderSelection[]? Folders = null,
-    int? StartAt = null, int? Limit = null);
+    int? StartAt = null, int? Limit = null, bool? TrailersOnly = null, string? DubLanguage = null)
+{
+    // Older versions saved the languages in alphabetical order, not preference order.
+    internal string DefaultLanguage => KeepLanguages.FirstOrDefault(c => c is "rus" or "ru") ?? KeepLanguages[0];
+    internal string TargetLanguage => DubLanguage ?? DefaultLanguage;
+}
 internal sealed record Snapshot(string RunId, string Scope, DateTimeOffset? UpdatedUtc, int Scanned,
     int Reused, int Skipped, int IssueCount, int? ProcessedTitles = null, DateTimeOffset? StartedUtc = null);
 internal sealed record Session(string RunId, string Owner, CancellationTokenSource Cancellation)

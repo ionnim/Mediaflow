@@ -9,29 +9,30 @@ public static partial class Analyzer
     private const long GiB = 1024 * MiB;
 
     public static async Task<AnalysisResult> InspectAsync(Asset asset, string? probePath, string[] keepLanguages,
-        CancellationToken token, bool reducedLoad = false)
+        CancellationToken token, bool reducedLoad = false, string? dubLanguage = null)
     {
         token.ThrowIfCancellationRequested();
         using var probe = asset.Kind == "disc" ? null :
             await AnalysisProbe.ReadAsync(probePath, asset.Path, token, reducedLoad).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
-        return Evaluate(asset, keepLanguages, probe);
+        return Evaluate(asset, keepLanguages, probe, dubLanguage);
     }
 
-    internal static AnalysisResult Evaluate(Asset asset, string[] keepLanguages, JsonDocument? probe)
+    internal static AnalysisResult Evaluate(Asset asset, string[] keepLanguages, JsonDocument? probe, string? dubLanguage = null)
     {
         var findings = new List<Advice>();
         var container = Code(asset.Container);
         var codec = Code(asset.VideoCodec);
         var width = asset.Width;
         var height = asset.Height;
-        AnalysisResult Report(string summary) => new(container, codec, width, height, findings, summary);
+        var target = dubLanguage ?? keepLanguages.FirstOrDefault() ?? "und";
+        DubbingInfo dubbing = new(target, "unknown", null, []);
 
         if (asset.Kind == "disc")
         {
             findings.Add(new("disc", "Проверить структуру диска перед переносом в MKV",
                 "Нужен выбор фильма или эпизодов, версии, ракурса, глав и языков. Самая длинная программа может быть сборником. Содержимое диска не проверялось.", "medium"));
-            return Report("Дисковая структура. Потоки не исследовались.");
+            return new(container, codec, width, height, findings, "Дисковая структура. Потоки не исследовались.", Dubbing: dubbing);
         }
 
         if (asset.Kind == "movie")
@@ -79,12 +80,21 @@ public static partial class Analyzer
         if (width is > 0 && height is > 0) summary.Add($"{width}×{height}");
         if (hdr != null) summary.Add(hdr);
         if (bitrate is > 0 and < 1e12) summary.Add(FormattableString.Invariant($"{bitrate.Value / 1e6:F2} Мбит/с"));
+        TrackInfo[]? sound = null, captions = null;
         if (probe != null)
-            CheckTracks(asset, audio, subtitles, keepLanguages, findings, summary);
+        {
+            sound = audio.Select(Track).ToArray();
+            captions = subtitles.Select(Track).ToArray();
+            // A local trailer may have a different original language from its parent film.
+            dubbing = Dubbing(sound, target, asset.Kind == "trailer" ? null : Language(asset.OriginalLanguage));
+            CheckTracks(asset, sound, captions, keepLanguages, findings, summary, dubbing);
+        }
         else summary.Add("Только сведения Jellyfin");
         if (asset.ExternalSubtitleCount is > 0) summary.Add($"Внешние субтитры ×{asset.ExternalSubtitleCount}");
         if (asset.Kind == "movie" && asset.HasLocalTrailer == true) summary.Add("Есть локальный трейлер");
-        return Report(string.Join(" · ", summary));
+        var media = new MediaDetails(hdr, bitrate is > 0 and < 1e12 ? (long)bitrate.Value : null,
+            duration, asset.HasLocalTrailer, asset.ExternalSubtitleCount, sound, captions);
+        return new(container, codec, width, height, findings, string.Join(" · ", summary), media, dubbing);
     }
 
     private static void CheckVideo(Asset asset, JsonElement video, int videoCount, string? codec, int? height,

@@ -65,7 +65,11 @@ public sealed partial class OptimizerService : IHostedService
             .Select(l => new { l.Id, l.Name, l.PhysicalLocations });
         // Keep the 0.1.0 report visible until the user actually restricts the scan.
         object identity = config.Folders is not { Length: > 0 } && (config.StartAt ?? 1) == 1 && (config.Limit ?? 0) == 0
-            ? new { config.Ids, config.KeepLanguages } : config;
+            ? new { config.Ids, config.KeepLanguages }
+            : new { config.Ids, config.KeepLanguages, config.Folders, config.StartAt, config.Limit };
+        // Preserve the exact old hash, including folder/range reports, for the default mode.
+        if (config.TrailersOnly == true || config.TargetLanguage != config.DefaultLanguage)
+            identity = new { selection = identity, trailersOnly = config.TrailersOnly == true, config.TargetLanguage };
         var revision = Store.Hash(new { owner, config = identity, selected, users.GetUserDto(user).Policy });
         return new(owner, revision, config, roots);
     }
@@ -152,6 +156,7 @@ public sealed partial class OptimizerService : IHostedService
                 ffmpegAvailable = tools.Encoder != null, issueCount = job?.IssueCount ?? last.IssueCount,
                 folders = (scope.Selection.Folders ?? []).Where(f => scope.Enabled.Any(l => l.Id.ToString("N") == f.LibraryId)).ToArray(),
                 startAt = scope.Selection.StartAt ?? 1, limit = scope.Selection.Limit ?? 0,
+                trailersOnly = scope.Selection.TrailersOnly == true, dubLanguage = scope.Selection.TargetLanguage,
                 libraryCount = libs.Length, libraries = libs, scope.Selection.KeepLanguages, error = attempt.Error
             };
         }
@@ -173,7 +178,10 @@ public sealed partial class OptimizerService : IHostedService
         {
             Folders = selection.Folders ?? scope.Selection.Folders ?? [],
             StartAt = selection.StartAt ?? scope.Selection.StartAt ?? 1,
-            Limit = selection.Limit ?? scope.Selection.Limit ?? 0
+            Limit = selection.Limit ?? scope.Selection.Limit ?? 0,
+            TrailersOnly = selection.TrailersOnly ?? scope.Selection.TrailersOnly ?? false,
+            DubLanguage = selection.DubLanguage ?? (selection.KeepLanguages.Contains(scope.Selection.TargetLanguage)
+                ? scope.Selection.TargetLanguage : selection.DefaultLanguage)
         };
         if (selection.Folders != null && selection.Folders.Any(f => !selection.Ids.Contains(f.LibraryId))) return 400;
         // File-system and network-share checks must never run under the scan gate.
@@ -206,15 +214,16 @@ public sealed partial class OptimizerService : IHostedService
         return item.Path != null && locations.Any(l => UnderRoot(item.Path, l.Path, true));
     }
 
-    internal object Page(JUser user, string? id, bool inventory, bool dismissed, int offset, int limit)
+    internal object Page(JUser user, string? id, bool inventory, bool dismissed, int offset, int limit,
+        string? category, string? dubbing)
     {
         var scope = Current(user);
         var snapshot = store.Last(scope.Owner, scope.Revision);
-        var page = store.Page(scope.Owner, snapshot.RunId, id, inventory, dismissed, offset, limit);
+        var page = store.Page(scope.Owner, snapshot.RunId, id, inventory, dismissed, offset, limit, category, dubbing);
         var locations = page.Rows.Count == 0 ? [] : scope.Enabled.SelectMany(l => Locations(l, scope.Selection)).ToArray();
         var allowed = page.Rows.Select(p => p.Subject).Distinct().Where(s => Visible(s, user, locations)).ToHashSet();
         var rows = page.Rows.Where(p => allowed.Contains(p.Subject)).Select(p => p.Row).ToArray();
-        return new { page.Total, rows, snapshot.RunId };
+        return new { page.Total, page.Counts, rows, snapshot.RunId };
     }
 
     internal int Decide(JUser user, string id, bool dismiss)

@@ -87,6 +87,7 @@ public sealed class OptimizerController(OptimizerService optimizer, IUserManager
             || selection.Folders is { Length: > 64 }
             || selection.Folders?.Any(f => f == null || !Guid.TryParse(f.LibraryId, out _) ||
                 !ValidId(f.RootId) || f.Relative is not { Length: <= 1024 }) == true
+            || (selection.DubLanguage != null && !selection.KeepLanguages.Contains(selection.DubLanguage, StringComparer.OrdinalIgnoreCase))
             || selection.Ids.Any(id => !Guid.TryParse(id, out _))
             || selection.KeepLanguages.Any(code => code is not { Length: 2 or 3 } || !code.All(char.IsAsciiLetter)))
             return BadRequest();
@@ -96,7 +97,7 @@ public sealed class OptimizerController(OptimizerService optimizer, IUserManager
             selection.Folders?.Select(f => f with { LibraryId = Guid.Parse(f.LibraryId).ToString("N") })
                 .OrderBy(f => f.LibraryId, StringComparer.Ordinal).ThenBy(f => f.RootId, StringComparer.Ordinal)
                 .ThenBy(f => f.Relative, StringComparer.Ordinal).ToArray(),
-            selection.StartAt, selection.Limit);
+            selection.StartAt, selection.Limit, selection.TrailersOnly, selection.DubLanguage?.ToLowerInvariant());
         return StatusCode(optimizer.Configure(admin, normalized));
     }
 
@@ -117,11 +118,16 @@ public sealed class OptimizerController(OptimizerService optimizer, IUserManager
 
     [HttpGet("findings")]
     public IActionResult Findings([FromQuery] int offset = 0, [FromQuery] int limit = 50,
-        [FromQuery] bool dismissed = false, [FromQuery] string? id = null, [FromQuery] bool inventory = false)
+        [FromQuery] bool dismissed = false, [FromQuery] string? id = null, [FromQuery] bool inventory = false,
+        [FromQuery] string? category = null, [FromQuery] string? dubbing = null)
     {
         if (Administrator() is not { } admin) return Forbid();
         if (offset < 0 || limit is < 1 or > 100 || (id != null && !ValidId(id))) return BadRequest();
-        return Reply(admin, optimizer.Page(admin, id, inventory, dismissed, offset, limit));
+        if (category != null && (inventory || id != null || category is not ("video" or "tracks" or "trailer" or "path" or "disc" or "probe")))
+            return BadRequest();
+        if (dubbing != null && (!inventory || id != null || dubbing is not ("present" or "later" or "absent" or "unknown" or "original")))
+            return BadRequest();
+        return Reply(admin, optimizer.Page(admin, id, inventory, dismissed, offset, limit, category, dubbing));
     }
 
     [HttpPost("findings/{id}/dismiss")]
