@@ -1,0 +1,21 @@
+[
+  {
+    "guid": "8c73466f-94f2-4c06-a9a1-eb29a96b50d0",
+    "name": "Mediaflow Optimizer",
+    "owner": "ionnim",
+    "category": "General",
+    "overview": "Read-only video library analysis for Jellyfin and Mediaflow.",
+    "description": "Review video codecs, audio, subtitles, disc structures, movie folders and local trailers. Only administrators can select libraries, scan and review recommendations. Media files are never changed.",
+    "imageUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-optimizer-v0.1.0.0/mediaflow.png",
+    "versions": [
+      {
+        "version": "0.1.0.0",
+        "targetAbi": "12.4.0.0",
+        "timestamp": "2026-12-26T12:22:22Z",
+        "changelog": "First read-only release of Mediaflow Optimizer. Administrators can select video libraries, inspect local files and trailers, review codecs, audio, subtitles, movie folders and disc structures, and hide or restore recommendations. Scans are manual. Media files are never modified. The interface and recommendations are in Russian.\n\nПервый выпуск для анализа без изменения медиатеки. Администратор выбирает библиотеки и языки, запускает проверку и видит список файлов, локальных трейлеров и рекомендаций. Доступны проверка кодеков, дорожек, папок фильмов и обнаружение дисковых структур. Результаты можно скрыть и вернуть. Устанавливается отдельно от Mediaflow.",
+        "sourceUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-optimizer-v0.1.0.0/Mediaflow-Optimizer-0.1.0.0-jellyfin-12.4.zip",
+        "checksum": "01b9329e4b225c6e25d313adc56e4e0e"
+      }
+    ]
+  }
+]
