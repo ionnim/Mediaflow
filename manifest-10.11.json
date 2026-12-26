@@ -6,15 +6,15 @@
     "category": "General",
     "overview": "Read-only video library analysis for Jellyfin and Mediaflow.",
     "description": "Review video codecs, audio, subtitles, disc structures, movie folders and local trailers. Only administrators can select libraries, scan and review recommendations. Media files are never changed.",
-    "imageUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-optimizer-v0.1.1.0/mediaflow.png",
+    "imageUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-optimizer-v0.1.2.0/mediaflow.png",
     "versions": [
       {
-        "version": "0.1.1.0",
+        "version": "0.1.2.0",
         "targetAbi": "10.11.11.0",
-        "timestamp": "2026-12-26T13:39:09Z",
-        "changelog": "A new dashboard shows scan stages, live progress, the current title, playback pauses and the final result. Select library locations or subfolders, try the first ten titles, or specify a range. Start directly with the new selection. Full and partial reports are kept separately within the recent scan history. Media files are read only.\n\nОбновили страницу Optimizer в стиле Mediaflow. Кнопка запуска сохраняет выбор и начинает проверку. Видны текущий этап, название, прогресс, причина паузы и итог. В каждой медиатеке можно выбрать отдельные расположения и вложенные папки. Для короткой проверки есть первые десять фильмов или эпизодов и свой диапазон. Частичная проверка сохраняет предыдущий полный отчёт в пределах истории. Файлы медиатеки остаются без изменений.",
-        "sourceUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-optimizer-v0.1.1.0/Mediaflow-Optimizer-0.1.1.0-jellyfin-10.11.11.zip",
-        "checksum": "3340c06e967c34087488e90396c0fd9d"
+        "timestamp": "2026-12-26T14:21:50Z",
+        "changelog": "During a playback pause, the administrator who started the scan can choose **Resume now**. Only this scan continues at reduced load. Optimizer spaces out index reads and file checks, and lowers the priority of its own ffprobe process where supported. The next scan pauses during playback as usual. Reopen the plugin settings after upgrading to load the new page.\n\nВо время паузы из-за просмотра администратор, запустивший проверку, может нажать **Продолжить сейчас**. До конца этого запуска Optimizer делает перерывы при чтении индекса и между файлами. Где позволяет система, он снижает приоритет своего процесса ffprobe. Следующая проверка снова ждёт окончания просмотра. После обновления откройте «Параметры» плагина заново.",
+        "sourceUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-optimizer-v0.1.2.0/Mediaflow-Optimizer-0.1.2.0-jellyfin-10.11.11.zip",
+        "checksum": "7af186f90bdecf634873b9332be34187"
       }
     ]
   }
