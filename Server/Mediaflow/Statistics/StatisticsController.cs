@@ -16,7 +16,7 @@ namespace Mediaflow.Plugin.Statistics;
 [ApiController, Authorize, Route("Mediaflow/v1/statistics")]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 public sealed partial class StatisticsController(PluginDatabase db, ViewerAccess access, StatisticsStore store, IMemoryCache cache,
-    ILibraryManager libraryManager, IUserManager userManager, ISessionManager sessionManager, GeoDatabase geo) : ControllerBase
+    ILibraryManager libraryManager, IUserManager userManager, ISessionManager sessionManager, PlaybackLocations locations) : ControllerBase
 {
     private static readonly string Board = StatsSql.Read("Leaderboard");
     private static readonly string CombinedBoard = StatsSql.Read("CombinedLeaderboard");

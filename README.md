@@ -18,7 +18,7 @@ Starting with 0.6.22.0, an unconfigured server automatically downloads [DB-IP Ci
 
 Under **Plugins → My Plugins → Mediaflow → Map · GeoIP**, choose DB-IP, [MaxMind GeoLite2 City](https://dev.maxmind.com/geoip/geolite2-free-geolocation-data/) with your own account ID and license key, a local .mmdb file (up to 192 MiB), or disable lookups. Use HTTPS. Existing settings are preserved. Deleting a database stops updates. Removing a saved key is a separate action.
 
-Only administrators can see approximate areas and open the associated active sessions. Lookups run locally. Local networks and unknown locations have no pins. With a reverse proxy, check [Jellyfin’s trusted proxies](https://jellyfin.org/docs/general/post-install/networking/reverse-proxy/). An existing MEDIAFLOW_GEOIP_FILE selects external read-only SQLite mode.
+Only administrators can see approximate areas and open the associated active sessions. Lookups run locally. From 0.6.23.0 the map retains the approximate start location in memory for the current playback, including pauses. A new play gets a new lookup. Local networks and unknown locations have no pins. With a reverse proxy, check [Jellyfin’s trusted proxies](https://jellyfin.org/docs/general/post-install/networking/reverse-proxy/). An existing MEDIAFLOW_GEOIP_FILE selects external read-only SQLite mode.
 
 ## Installation
 
@@ -59,7 +59,7 @@ If a previous update already left a folder without `meta.json` and Jellyfin keep
 
 В разделе **Плагины → Мои плагины → Mediaflow → Карта · GeoIP** можно выбрать DB-IP, [MaxMind GeoLite2 City](https://dev.maxmind.com/geoip/geolite2-free-geolocation-data/) со своим ID аккаунта и ключом, локальный файл .mmdb до 192 МиБ или отключить геолокацию. Используйте HTTPS. Существующие настройки сохраняются. Удаление файла отключает обновления. Сохранённый ключ удаляется отдельно.
 
-В разделе «Сейчас смотрят» администратор видит примерный район подключения и может перейти к зрителям и сеансам. Адреса обрабатываются локально. Если все зрители отображаются как локальные, проверьте настройки [доверенных прокси Jellyfin](https://jellyfin.org/docs/general/post-install/networking/reverse-proxy/). При заданной MEDIAFLOW_GEOIP_FILE используется внешняя база SQLite только для чтения.
+В разделе «Сейчас смотрят» администратор видит примерный район подключения и может перейти к зрителям и сеансам. Адреса обрабатываются локально. С версии 0.6.23.0 в памяти остаётся примерное место начала текущего просмотра, в том числе на паузе. При новом запуске область определяется заново. Если все зрители отображаются как локальные, проверьте настройки [доверенных прокси Jellyfin](https://jellyfin.org/docs/general/post-install/networking/reverse-proxy/). При заданной MEDIAFLOW_GEOIP_FILE используется внешняя база SQLite только для чтения.
 
 ### Обновления в Windows
 

@@ -23,11 +23,10 @@ public sealed partial class StatisticsController
         if (target is null || KeyFor(target) is not { } key || !access.VisibleIds(viewer, [key.ItemId]).Any()) return NotFound();
 
         var observation = ReadLiveObservation(key, target.LastPlaybackCheckIn);
-        using var directory = new GeoDirectory(geo);
-        var area = GeoDirectory.Recent(target, DateTime.UtcNow) ? directory.Locate(target.RemoteEndPoint) : null;
+        var area = locations.Current(target, key, locations.Available);
         var mayControl = observation != null && target.SupportsRemoteControl && MayControl(viewer.Id, target);
-        if (access.Current(User) is not { } fresh || !ViewerAccess.IsAdmin(fresh)) return Forbid();
-        if (!target.IsActive || KeyFor(target) != key) return NotFound();
+        if (access.Current(User) is not { } fresh || fresh.Id != viewer.Id || !ViewerAccess.IsAdmin(fresh)) return Forbid();
+        if (!ReferenceEquals(CurrentPlayback(sessionId), target) || KeyFor(target) != key) return NotFound();
         return new JsonResult(new
         {
             target = key,

@@ -26,12 +26,6 @@ internal sealed class GeoDirectory : IDisposable
 
     public void Dispose() => database?.Dispose();
 
-    internal static bool Recent(SessionInfo session, DateTime now)
-    {
-        var last = session.LastPlaybackCheckIn.ToUniversalTime();
-        return session.IsActive && last <= now && now - last <= TimeSpan.FromSeconds(30);
-    }
-
     internal static SqliteConnection? Open()
     {
         var path = FilePath;
@@ -104,8 +98,9 @@ internal sealed class GeoDirectory : IDisposable
 }
 
 [ApiController, Authorize(Policy = "RequiresElevation"), Route("Mediaflow/v1/statistics/admin/map")]
+[ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 public sealed class StatisticsMapController(ViewerAccess access, ISessionManager sessions,
-    GeoDatabase geo, IServerApplicationHost host) : ControllerBase
+    PlaybackLocations locations, IServerApplicationHost host) : ControllerBase
 {
     [HttpGet]
     public IActionResult Get([FromQuery] bool includeTargets = false)
@@ -113,24 +108,22 @@ public sealed class StatisticsMapController(ViewerAccess access, ISessionManager
         var admin = access.Current(User);
         if (admin == null || !ViewerAccess.IsAdmin(admin)) return Forbid();
         var now = DateTime.UtcNow;
-        var streams = sessions.Sessions.Where(s => GeoDirectory.Recent(s, now))
-            .Select(s => (Session: s, Target: StatisticsController.KeyFor(s), s.RemoteEndPoint))
+        var streams = sessions.Sessions.Where(s => s.IsActive)
+            .Select(s => (Session: s, Target: StatisticsController.KeyFor(s)))
             .Where(s => s.Target != null).ToArray();
         var visible = access.VisibleIds(admin, streams.Select(s => s.Target!.ItemId));
-        using var provider = new GeoDirectory(geo);
+        var available = locations.Available;
         var groups = new Dictionary<GeoArea, List<LiveKey>>();
         foreach (var stream in streams)
         {
             var key = stream.Target!;
-            if (!visible.Contains(key.ItemId) || StatisticsController.KeyFor(stream.Session) != key
-                || stream.RemoteEndPoint != stream.Session.RemoteEndPoint) continue;
-            var area = provider.Locate(stream.RemoteEndPoint);
+            if (!visible.Contains(key.ItemId) || locations.Current(stream.Session, key, available) is not { } area) continue;
             if (!groups.TryGetValue(area, out var group)) groups[area] = group = [];
             group.Add(key);
         }
         if (access.Current(User) is not { } current || current.Id != admin.Id || !ViewerAccess.IsAdmin(current)) return Forbid();
         var source = "jellyfinSessionRemoteEndpoint";
-        var lookup = provider.Readable ? "localDatabase" : "unavailable";
+        var lookup = available ? "localDatabase" : "unavailable";
         var ordered = groups.OrderBy(g => g.Key.State).ThenBy(g => g.Key.Region);
         if (includeTargets)
             return Ok(new { source, lookup, observedUtc = now, serverId = host.SystemId, linked = true,

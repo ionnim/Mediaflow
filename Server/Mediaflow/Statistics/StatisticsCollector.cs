@@ -22,6 +22,7 @@ public static class StatisticsServices
     public static void AddStatistics(IServiceCollection services)
     {
         services.AddSingleton<StatisticsStore>();
+        services.AddSingleton<PlaybackLocations>();
         services.AddSingleton<StatisticsCollector>();
         services.AddHostedService(sp => sp.GetRequiredService<StatisticsCollector>());
         services.AddScoped<IEventConsumer<PlaybackStartEventArgs>, PlaybackConsumer>();
@@ -38,7 +39,7 @@ public sealed class PlaybackConsumer(StatisticsCollector collector) :
     public Task OnEvent(PlaybackStopEventArgs e) => collector.Report(e, "stop");
 }
 
-public sealed class StatisticsCollector(StatisticsStore store, ISessionManager sessions, IActivityManager activity,
+public sealed class StatisticsCollector(StatisticsStore store, ISessionManager sessions, IActivityManager activity, PlaybackLocations locations,
     ILogger<StatisticsCollector> logger) : BackgroundService
 {
     private const int Capacity = 1024;
@@ -62,6 +63,9 @@ public sealed class StatisticsCollector(StatisticsStore store, ISessionManager s
         var session = e.Session;
         var item = e.Item?.Id ?? e.MediaInfo?.Id ?? Guid.Empty;
         if (session == null || item == Guid.Empty || session.UserId == Guid.Empty) return Task.CompletedTask;
+        // The endpoint in SessionInfo can change on the next request, even during a pause.
+        // Capture the coarse result before queuing anything. Never persist an IP or a location.
+        locations.Report(session, item, kind, e.PlaySessionId);
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var state = session.PlayState;
         var paused = kind == "start" ? state?.IsPaused == true : e.IsPaused;
@@ -227,7 +231,11 @@ public sealed class StatisticsCollector(StatisticsStore store, ISessionManager s
                 foreach (var session in sessions.Sessions)
                 {
                     var item = session.NowPlayingItem;
-                    if (item == null || item.Id == Guid.Empty || session.UserId == Guid.Empty) continue;
+                    if (item == null || item.Id == Guid.Empty || session.UserId == Guid.Empty)
+                    {
+                        locations.ClearIfIdle(session);
+                        continue;
+                    }
                     present.Add(session.Id);
                     var last = new DateTimeOffset(session.LastPlaybackCheckIn.ToUniversalTime()).ToUnixTimeMilliseconds();
                     if (last < now - 30_000 || last > now) continue;

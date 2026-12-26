@@ -48,6 +48,14 @@ def run_map(client, admin, viewer, item):
         play = FixturePlayback(origin, viewer, item)
         play.report(0)
         try:
+            if state == "region":
+                # Change the network before the admin opens the map. A paused client may send
+                # no further telemetry, even while Jellyfin still lists it as actively playing.
+                origin.forwarded_for = "203.0.113.64"
+                play.report(1, "Progress", paused=True)
+                time.sleep(32)
+                current, = (s for s in call("GET", "/Sessions", admin) if s.get("NowPlayingItem"))
+                assert current["PlayState"]["IsPaused"] and current["RemoteEndPoint"] == origin.forwarded_for
             result = client.call("GET", BASE + "/admin/map", admin)
             assert result["lookup"] == "localDatabase"
             group, = result["groups"]
@@ -63,10 +71,16 @@ def run_map(client, admin, viewer, item):
             assert group["state"] == state and group["streams"] == group["viewers"] == 1
             if state == "region":
                 assert (group["region"],group["latitude"],group["longitude"],group["radiusKm"]) == ("Fixture",48.1,11.9,38)
+                play.report(1, "Progress", paused=False)
+                resumed, = call("GET", linked, admin)["groups"]
+                assert resumed["state"] == "region" and resumed["targets"] == [target]
+                assert call("GET", BASE + "/admin/live/session?" + urlencode({"sessionId": target["sessionId"]}), admin)["area"] == details["area"]
             else:
                 assert all(group[key] is None for key in ("region","latitude","longitude","radiusKm"))
         finally:
             play.report(1, "Stopped")
+        # The next iteration replays the same item on the same connection from a different network.
+        assert not call("GET", linked, admin)["groups"]
         assert call("GET", linked, admin)["groups"] == []
     password = secrets.token_urlsafe(24)
     call("POST", "/Users/New", admin, {"Name": "Map-viewer", "Password": password})
@@ -85,7 +99,7 @@ def run_map(client, admin, viewer, item):
     finally:
         for stream in sessions:
             stream.report(1, "Stopped")
-    print("Map: local proxy with region, overlapping VPN and unknown network; coarse coordinates and counts verified.", flush=True)
+    print("Map: start location, long pause, network change, resume, stop, replay, VPN, unknown and shared viewer counts passed.", flush=True)
 
 
 @contextlib.contextmanager
