@@ -70,7 +70,7 @@ def main():
     parser.add_argument("--jellyfin12", type=Path, required=True, help="12.4 server directory")
     parser.add_argument("--dotnet9", default="dotnet")
     parser.add_argument("--dotnet10", default="dotnet")
-    parser.add_argument("--output", type=Path, default=ROOT / "build/optimizer-010/out")
+    parser.add_argument("--output", type=Path, default=ROOT / "build/optimizer/out")
     args = parser.parse_args()
     meta = json.loads((PLUGIN / "meta.json").read_text())
     version = ET.parse(PROJECT).findtext("./PropertyGroup/Version")

@@ -13,7 +13,7 @@ from zipfile import ZipFile
 
 PLUGIN = Path(__file__).resolve().parents[1]
 ROOT = PLUGIN.parents[1]
-OUT = ROOT / "build/optimizer-010/out"
+OUT = ROOT / "build/optimizer/out"
 REPOSITORY = "ionnim/Mediaflow"
 PROJECT = "https://github.com/" + REPOSITORY
 PREFIX = "jellyfin-optimizer-v"

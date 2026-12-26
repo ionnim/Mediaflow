@@ -12,28 +12,102 @@ namespace Mediaflow.Optimizer;
 
 public sealed partial class OptimizerService
 {
-    // The only paths we accept come from the selected collection's Jellyfin sources.
-    // Normalize by path segment. Reject junctions and links from the volume root down.
-    private static bool UnderRoot(string file, string root)
+    private sealed record Location(string Root, string Path);
+    private sealed record Plan(CollectionFolder Library, Location[] Locations, Guid Id);
+
+    private static bool PathError(Exception error) =>
+        error is UnauthorizedAccessException or IOException or ArgumentException or NotSupportedException;
+
+    private static bool AllowedSegment(string name)
+    {
+        if (name.Length is 0 or > 255 || name is "." or ".." || name.EndsWith('.') || name.EndsWith(' ')
+            || name.IndexOfAny(['/', '\\', ':', '\0']) >= 0 || name.Any(char.IsControl)) return false;
+        var key = name.ToUpperInvariant();
+        if (key is "$RECYCLE.BIN" or "RECYCLEBIN" or "RECYCLER" or "SYSTEM VOLUME INFORMATION" or "@EADIR" or "#RECYCLE"
+            or ".SNAPSHOT" or ".SPOTLIGHT-V100" or ".FSEVENTSD" or ".TEMPORARYITEMS" ||
+            key.StartsWith(".TRASH", StringComparison.Ordinal)) return false;
+        if (!OperatingSystem.IsWindows()) return true;
+        var stem = key.Split('.')[0].TrimEnd();
+        return stem is not ("CON" or "PRN" or "AUX" or "NUL" or "CONIN$" or "CONOUT$") &&
+            !(stem.Length == 4 && (stem.StartsWith("COM", StringComparison.Ordinal) ||
+                stem.StartsWith("LPT", StringComparison.Ordinal)) && "0123456789¹²³".Contains(stem[3]));
+    }
+
+    private static bool UnderRoot(string file, string root, bool includeRoot = false)
     {
         if (!Path.IsPathFullyQualified(file) || !Path.IsPathFullyQualified(root)) return false;
         if (OperatingSystem.IsWindows() && (file.StartsWith(@"\\?\") || file.StartsWith(@"\\.\")
             || file.AsSpan(Path.GetPathRoot(file)!.Length).Contains(':'))) return false;
-        string rel = Path.GetRelativePath(root, file);
-        return rel is not ("." or "..") && !Path.IsPathRooted(rel)
-            && !rel.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal);
+        var rel = Path.TrimEndingDirectorySeparator(Path.GetRelativePath(root, file));
+        return rel == "." ? includeRoot : !Path.IsPathRooted(rel) && rel.Split(Path.DirectorySeparatorChar).All(AllowedSegment);
     }
 
     private static bool Regular(string path)
     {
+        // Check ancestors before touching any child of a symlink or junction.
+        var parents = new Stack<string>();
         for (string? p = Path.GetFullPath(path); p != null; p = Path.GetDirectoryName(p))
-            if ((File.GetAttributes(p) & FileAttributes.ReparsePoint) != 0) return false;
-        return true;
+            parents.Push(p);
+        return parents.All(p => (File.GetAttributes(p) & FileAttributes.ReparsePoint) == 0);
     }
 
-    private static bool Ready(string path) => Path.IsPathFullyQualified(path) && Directory.Exists(path) && Regular(path);
+    private static bool Ready(string path) => Path.IsPathFullyQualified(path) && Regular(path) && Directory.Exists(path);
 
-    private async Task WaitForIdle(Session job, CancellationToken token)
+    private static Location? Resolve(CollectionFolder[] libraries, FolderSelection choice)
+    {
+        var library = libraries.FirstOrDefault(l => l.Id.ToString("N") == choice.LibraryId);
+        if (library == null || choice.Relative is not { Length: <= 1024 }) return null;
+        var root = MediaRoots(library).FirstOrDefault(r => RootId(library, r) == choice.RootId);
+        if (root == null || !Path.IsPathFullyQualified(root)) return null;
+        if (choice.Relative == "") return new(root, root);
+        var parts = choice.Relative.Split('/');
+        if (!parts.All(AllowedSegment)) return null;
+        var path = Path.GetFullPath(Path.Combine(root, Path.Combine(parts)));
+        return UnderRoot(path, root) ? new(root, path) : null;
+    }
+
+    internal (int Status, object? Page) Folders(JUser admin, FolderSelection parent, int offset, int limit,
+        string? search, CancellationToken token)
+    {
+        try
+        {
+            var scope = Current(admin);
+            if (Resolve(scope.Libraries, parent) is not { } target || !Ready(target.Path)) return (400, null);
+            var options = new EnumerationOptions
+            {
+                IgnoreInaccessible = true, RecurseSubdirectories = false,
+                AttributesToSkip = FileAttributes.ReparsePoint | FileAttributes.System | FileAttributes.Hidden
+            };
+            var names = new List<string>();
+            foreach (var folder in new DirectoryInfo(target.Path).EnumerateDirectories("*", options))
+            {
+                token.ThrowIfCancellationRequested();
+                if ((string.IsNullOrEmpty(search) || folder.Name.Contains(search, StringComparison.OrdinalIgnoreCase)) &&
+                    AllowedSegment(folder.Name) &&
+                    folder.Name.Length + (parent.Relative.Length == 0 ? 0 : parent.Relative.Length + 1) <= 1024)
+                    names.Add(folder.Name);
+            }
+            if (!Ready(target.Path) || Current(admin).Revision != scope.Revision) return (409, null);
+            var rows = names.Order(StringComparer.OrdinalIgnoreCase).ThenBy(n => n, StringComparer.Ordinal)
+                .Skip(offset).Take(limit).Select(name => new
+                {
+                    name, relative = parent.Relative.Length == 0 ? name : parent.Relative + "/" + name
+                }).ToArray();
+            return (200, new { rows, hasMore = names.Count > offset + limit });
+        }
+        catch (Exception ex) when (PathError(ex)) { return (400, null); }
+    }
+
+    private static Location[] Locations(CollectionFolder library, LibrarySelection selection)
+    {
+        var id = library.Id.ToString("N");
+        var filters = (selection.Folders ?? []).Where(f => f.LibraryId == id).ToArray();
+        // An unavailable or removed selection must never silently widen to the whole library.
+        return filters.Length == 0 ? MediaRoots(library).Select(path => new Location(path, path)).ToArray()
+            : filters.Select(f => Resolve([library], f) ?? throw new IOException("Unknown folder")).ToArray();
+    }
+
+    private async Task WaitForIdle(Session job, Scope scope, Location[] locations, CancellationToken token)
     {
         while (sessions.Sessions.Any(s => s.NowPlayingItem != null && s.PlayState?.IsPaused != true &&
             s.LastPlaybackCheckIn >= DateTime.UtcNow.AddSeconds(-45)))
@@ -41,53 +115,98 @@ public sealed partial class OptimizerService
             job.Paused = true;
             await Task.Delay(TimeSpan.FromSeconds(10), token).ConfigureAwait(false);
         }
-        job.Paused = false;
         token.ThrowIfCancellationRequested();
+        if (job.Paused)
+        {
+            Validate(scope);
+            if (!locations.All(l => Ready(l.Path))) throw new IOException("Library unavailable after pause");
+            job.Paused = false;
+        }
     }
 
-    private async Task ScanAsync(SqliteConnection c, Session job, Scope scope, CancellationToken token)
+    private static bool InScope(BaseItem item, Location[] locations, JUser user) =>
+        item is Video && !item.IsVirtualItem && item.ExtraType == null && !item.IsThemeMedia &&
+        item.Path != null && locations.Any(l => UnderRoot(item.Path, l.Path, true)) &&
+        item.IsVisible(user) && item.GetParents().All(p => p.IsVisible(user, true));
+
+    // Count using Jellyfin's index, retaining only IDs and sort keys, not streams or full DTOs.
+    // The requested interval is global across libraries. Equal names use the ID as a stable tie breaker.
+    private async Task<List<Plan>> PlanAsync(Session job, Scope scope, CancellationToken token)
     {
         const int pageSize = 100;
-        var seen = new HashSet<string>();
-        var probe = Tool(encoder.ProbePath);
-        var probeVersion = probe == null ? 0 : File.GetLastWriteTimeUtc(probe).Ticks;
+        var plan = new List<Plan>();
+        var seen = new HashSet<Guid>();
+        var skip = (scope.Selection.StartAt ?? 1) - 1;
+        var limit = scope.Selection.Limit ?? 0;
+        job.Phase = "counting";
         foreach (var root in scope.Enabled)
         {
-            if (!root.PhysicalLocations.All(Ready)) throw new IOException("Library unavailable");
+            job.CurrentLibrary = root.Name;
+            var locations = Locations(root, scope.Selection);
+            if (!locations.All(l => Ready(l.Path))) throw new IOException("Library unavailable");
+            var candidates = new List<(Guid Id, string SortName)>();
             for (int offset = 0; ; offset += pageSize)
             {
-                await WaitForIdle(job, token).ConfigureAwait(false);
+                await WaitForIdle(job, scope, locations, token).ConfigureAwait(false);
                 var user = Validate(scope);
                 var items = library.GetItemList(new InternalItemsQuery(user)
                 {
                     IsVirtualItem = false, IsFolder = false, Recursive = true,
-                    IncludeItemTypes = [BaseItemKind.Movie, BaseItemKind.Episode],
+                    IncludeItemTypes = [BaseItemKind.Movie, BaseItemKind.Episode, BaseItemKind.Video],
                     GroupByPresentationUniqueKey = false, EnableTotalRecordCount = false,
                     OrderBy = [(ItemSortBy.SortName, SortOrder.Ascending)], StartIndex = offset, Limit = pageSize
                 }, new List<BaseItem> { root });
                 foreach (var item in items)
                 {
                     token.ThrowIfCancellationRequested();
-                    if (item is not (Movie or Episode) || !item.IsVisible(user)
-                        || item.GetParents().Any(p => !p.IsVisible(user, true))) continue;
-                    try
-                    {
-                        var trailers = item is Movie ? Trailers(item, user) : [];
-                        await Inspect(item, item, item is Movie ? "movie" : "episode",
-                            item is Movie ? trailers.Length > 0 : null).ConfigureAwait(false);
-                        foreach (var trailer in trailers)
-                            await Inspect(trailer, item, "trailer", null).ConfigureAwait(false);
-                    }
-                    catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or ArgumentException or NotSupportedException)
-                    {
-                        // A file can disappear during indexing. Never label a failed read as corruption.
-                        job.Skipped++;
-                    }
+                    job.IndexedTitles++;
+                    if (InScope(item, locations, user) && seen.Add(item.Id))
+                        candidates.Add((item.Id, item.SortName ?? item.Name ?? ""));
                 }
                 if (items.Count < pageSize) break;
-                await Task.Delay(50, token).ConfigureAwait(false);
+                await Task.Yield();
             }
-            if (!root.PhysicalLocations.All(Ready)) throw new IOException("Library disconnected");
+            foreach (var candidate in candidates.OrderBy(t => t.SortName, StringComparer.OrdinalIgnoreCase).ThenBy(t => t.Id))
+            {
+                if (skip > 0) { skip--; continue; }
+                plan.Add(new(root, locations, candidate.Id));
+                if (limit > 0 && plan.Count == limit) return plan;
+            }
+        }
+        return plan;
+    }
+
+    private async Task ScanAsync(SqliteConnection c, Session job, Scope scope, CancellationToken token)
+    {
+        var seen = new HashSet<string>();
+        var probe = Tools().Probe;
+        var probeVersion = probe == null ? 0 : File.GetLastWriteTimeUtc(probe).Ticks;
+        var plan = await PlanAsync(job, scope, token).ConfigureAwait(false);
+        job.TotalTitles = plan.Count;
+        job.Phase = "scanning";
+        var user = Validate(scope);
+        foreach (var (root, locations, id) in plan)
+        {
+            await WaitForIdle(job, scope, locations, token).ConfigureAwait(false);
+            if (job.ProcessedTitles % 50 == 0) user = Validate(scope);
+            job.CurrentLibrary = root.Name;
+            try
+            {
+                if (library.GetItemById(id) is not { } item || !InScope(item, locations, user)) { job.Skipped++; continue; }
+                job.CurrentTitle = item.Name;
+                var all = item is Movie ? Trailers(item, user) : [];
+                var trailers = all.Where(t => t.Path != null && locations.Any(l => UnderRoot(t.Path, l.Path))).ToArray();
+                await Inspect(item, item, item is Movie ? "movie" : item is Episode ? "episode" : "video",
+                    item is Movie && all.Length == trailers.Length ? trailers.Length > 0 : null).ConfigureAwait(false);
+                foreach (var trailer in trailers)
+                    await Inspect(trailer, item, "trailer", null).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (PathError(ex)) { job.Skipped++; }
+            finally
+            {
+                job.CurrentTitle = null;
+                job.ProcessedTitles++;
+            }
 
             async Task Inspect(BaseItem item, BaseItem parent, string kind, bool? hasTrailer)
             {
@@ -96,12 +215,12 @@ public sealed partial class OptimizerService
                 if (sources.Count == 0) job.Skipped++;
                 foreach (var source in sources)
                 {
-                    await WaitForIdle(job, token).ConfigureAwait(false);
+                    await WaitForIdle(job, scope, locations, token).ConfigureAwait(false);
                     if (Admin(users, Guid.Parse(job.Owner)) == null) throw new OperationCanceledException();
                     if (source.Protocol.ToString() != "File" || string.IsNullOrEmpty(source.Path) ||
-                        root.PhysicalLocations.FirstOrDefault(r => UnderRoot(source.Path, r)) is not { } location ||
-                        !Regular(source.Path)) { job.Skipped++; continue; }
-
+                        locations.FirstOrDefault(l => UnderRoot(source.Path, l.Path, true)) is not { } selected)
+                        continue;
+                    if (!Regular(source.Path)) { job.Skipped++; continue; }
                     var path = Path.GetFullPath(source.Path);
                     var directory = Directory.Exists(path);
                     var disc = Path.GetExtension(path).Equals(".iso", StringComparison.OrdinalIgnoreCase) ||
@@ -114,7 +233,7 @@ public sealed partial class OptimizerService
                     if (!seen.Add(key)) continue;
                     FileSystemInfo file = directory ? new DirectoryInfo(path) : new FileInfo(path);
                     var mtime = file.LastWriteTimeUtc.Ticks;
-                    var asset = Describe(item, parent, root, source, disc ? "disc" : kind, path, location,
+                    var asset = Describe(item, parent, root, source, disc ? "disc" : kind, path, selected.Root,
                         file is FileInfo info ? info.Length : null, hasTrailer);
                     string? folder = Path.GetDirectoryName(path);
                     var stamp = Store.Hash(new
@@ -135,6 +254,8 @@ public sealed partial class OptimizerService
                 }
             }
         }
+        foreach (var root in scope.Enabled)
+            if (!Locations(root, scope.Selection).All(l => Ready(l.Path))) throw new IOException("Library disconnected");
     }
 
     private static BaseItem[] Trailers(BaseItem item, JUser user)

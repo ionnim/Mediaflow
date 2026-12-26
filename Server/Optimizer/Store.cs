@@ -27,6 +27,8 @@ public sealed class Store
                 finished TEXT, scanned INTEGER NOT NULL DEFAULT 0, reused INTEGER NOT NULL DEFAULT 0,
                 skipped INTEGER NOT NULL DEFAULT 0, issues INTEGER NOT NULL DEFAULT 0);
             CREATE INDEX IF NOT EXISTS scans_owner ON scans(owner,finished);
+            CREATE TABLE IF NOT EXISTS run_details(run TEXT PRIMARY KEY REFERENCES scans(run) ON DELETE CASCADE,
+                started TEXT NOT NULL, titles INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS rows(run TEXT NOT NULL REFERENCES scans(run) ON DELETE CASCADE,
                 id TEXT NOT NULL, item TEXT NOT NULL, inventory INTEGER NOT NULL, payload TEXT NOT NULL,
                 PRIMARY KEY(run,id));
@@ -81,7 +83,7 @@ public sealed class Store
     {
         using var c = Open();
         using var cmd = Command(c, """
-            SELECT run,finished,scanned,reused,skipped,issues FROM scans
+            SELECT run,finished,scanned,reused,skipped,issues,titles,started FROM scans LEFT JOIN run_details USING(run)
             WHERE owner=$owner AND scope=$scope AND finished IS NOT NULL ORDER BY finished DESC LIMIT 1
             """, null, ("owner", owner), ("scope", scope));
         using var r = cmd.ExecuteReader();
@@ -90,13 +92,15 @@ public sealed class Store
 
     private static Snapshot SnapshotAt(SqliteDataReader r, string scope) =>
         new(r.GetString(0), scope, DateTimeOffset.Parse(r.GetString(1), System.Globalization.CultureInfo.InvariantCulture),
-            r.GetInt32(2), r.GetInt32(3), r.GetInt32(4), r.GetInt32(5));
+            r.GetInt32(2), r.GetInt32(3), r.GetInt32(4), r.GetInt32(5),
+            r.IsDBNull(6) ? null : r.GetInt32(6),
+            r.IsDBNull(7) ? null : DateTimeOffset.Parse(r.GetString(7), System.Globalization.CultureInfo.InvariantCulture));
 
     internal List<Snapshot> History(string owner, string scope)
     {
         using var c = Open();
         using var cmd = Command(c, """
-            SELECT run,finished,scanned,reused,skipped,issues FROM scans
+            SELECT run,finished,scanned,reused,skipped,issues,titles,started FROM scans LEFT JOIN run_details USING(run)
             WHERE owner=$owner AND scope=$scope AND finished IS NOT NULL ORDER BY finished DESC LIMIT 20
             """, null, ("owner", owner), ("scope", scope));
         using var r = cmd.ExecuteReader();
@@ -134,6 +138,7 @@ public sealed class Store
         string name = Path.GetFileName(Path.TrimEndingDirectorySeparator(a.Path));
         var inventory = new Advice("inventory", a.Kind == "trailer" ? "Локальный трейлер" : "Сведения о файле",
             report.Summary ?? "Информация о потоках недоступна.", "high");
+        var added = 0;
         foreach (var advice in report.Findings.Prepend(inventory))
         {
             string id = Hash(new { stamp, advice.Category, advice.Message });
@@ -142,9 +147,10 @@ public sealed class Store
             using var insert = Command(c, "INSERT OR IGNORE INTO rows VALUES($run,$id,$item,$inv,$payload)", tx,
                 ("run", job.RunId), ("id", id), ("item", subject), ("inv", advice.Category == "inventory"),
                 ("payload", JsonSerializer.Serialize(row)));
-            insert.ExecuteNonQuery();
+            if (insert.ExecuteNonQuery() > 0 && advice.Category != "inventory") added++;
         }
         tx.Commit();
+        job.IssueCount += added;
     }
 
     internal static void Finish(SqliteConnection c, Session job)
@@ -153,12 +159,16 @@ public sealed class Store
         using var cmd = Command(c, """
             UPDATE scans SET finished=$now,scanned=$n,reused=$reused,skipped=$skipped,
               issues=(SELECT count(*) FROM rows WHERE run=$r AND inventory=0) WHERE run=$r;
-            DELETE FROM rows WHERE run IN (SELECT run FROM scans WHERE owner=$o AND run<>$r);
-            DELETE FROM probes WHERE owner=$o AND run<>$r;
+            INSERT INTO run_details(run,started,titles) VALUES($r,$start,$titles);
+            -- A partial scan must not discard the latest full report (and vice versa).
+            DELETE FROM rows WHERE run IN (SELECT run FROM scans WHERE owner=$o AND run<>$r
+              AND scope=(SELECT scope FROM scans WHERE run=$r));
             DELETE FROM scans WHERE owner=$o AND run NOT IN
               (SELECT run FROM scans WHERE owner=$o ORDER BY finished DESC LIMIT 20);
+            DELETE FROM probes WHERE owner=$o AND run NOT IN (SELECT run FROM scans WHERE owner=$o);
             """, tx, ("now", DateTimeOffset.UtcNow.ToString("O")), ("n", job.Scanned), ("reused", job.Reused),
-            ("skipped", job.Skipped), ("o", job.Owner), ("r", job.RunId));
+            ("skipped", job.Skipped), ("o", job.Owner), ("r", job.RunId),
+            ("start", job.StartedUtc.ToString("O")), ("titles", job.ProcessedTitles));
         cmd.ExecuteNonQuery();
         job.Cancellation.Token.ThrowIfCancellationRequested();
         tx.Commit();

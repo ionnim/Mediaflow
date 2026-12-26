@@ -2,183 +2,840 @@
 <html lang="ru">
 <head><title>Mediaflow Optimizer</title></head>
 <body>
-<div id="mfOptimizer" data-role="page" class="page type-interior pluginConfigurationPage"
-     data-require="emby-input,emby-button,emby-checkbox">
+<div id="mfOptimizer" data-role="page" class="page type-interior pluginConfigurationPage">
+    <style>
+        /* Match Mediaflow's Jellyfin dashboard. Keep selectors local when both pages are cached. */
+        #mfOptimizer {
+            --line: color-mix(in srgb, currentColor 14%, transparent);
+            --muted: color-mix(in srgb, currentColor 71%, transparent);
+            --fill: color-mix(in srgb, currentColor 5%, transparent);
+            --accent: #45d6cc;
+            --ink: #09262b;
+            --tint: #14b8a624;
+        }
+        #mfOptimizer [hidden] { display: none !important }
+        .mfo { margin: auto; padding: 1.5rem 1rem 3rem; max-width: 62rem; overflow-wrap: anywhere; font-weight: 400; line-height: 1.48 }
+        .mfo *, .mfo *::before, .mfo *::after { box-sizing: border-box }
+        .mfo :is(h1,h2,h3,p,dd,dl) { margin: 0 }
+        .mfo h1 { font-size: 1.7rem; font-weight: 720; letter-spacing: -.035em }
+        .mfo h2 { font-size: 1.28rem; font-weight: 660; letter-spacing: -.02em }
+        .mfo h3 { font-size: 1rem; font-weight: 620 }
+        .mfo :is(p,small,dt,.mfo-muted) { font-size: .89rem; color: var(--muted) }
+        .mfo :is(p:empty,[role="status"]:empty,[role="alert"]:empty) { display:none }
+        .mfo svg { width: 1.26rem; height: 1.26rem; stroke: currentColor; fill: none; stroke-width: 1.8; flex: none; stroke-linecap: round; stroke-linejoin: round }
+        .mfo .mfo-row, .mfo .mfo-actions { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; margin: 0 }
+        .mfo .mfo-row { justify-content: space-between }
+        .mfo.mfo-stack, .mfo .mfo-stack { display: grid; align-content: start; gap: 1rem; grid-template-columns: minmax(0,1fr) }
+        .mfo .mfo-panel { border: 1px solid var(--line); border-radius: 1.35rem; padding: clamp(1rem, 3vw, 1.5rem); background: var(--fill); min-width: 0 }
+        .mfo .mfo-hero { background: linear-gradient(132deg,var(--tint), transparent 68%),var(--fill); scroll-margin-top: 6rem }
+        .mfo :is(input,button) { font: inherit; color: inherit; min-width: 0; max-width: 100%; margin:0 }
+        .mfo :is(button,input[type=checkbox],summary) { cursor:pointer }
+        .mfo button { display: inline-flex; gap: .5rem; justify-content: center; align-items: center; font-size: .91rem;
+            min-height: 2.75rem; padding: .58rem 1rem; border: 1px solid var(--line); border-radius: .86rem; background: var(--fill);
+            font-weight: 580; text-transform: none; white-space: normal }
+        .mfo button.mfo-primary, .mfo button[aria-selected=true], .mfo button[aria-pressed=true] { color:var(--ink); background:var(--accent); border-color:transparent }
+        .mfo button.mfo-danger { background: #d34d5420; border-color: #e5535d88 }
+        .mfo button.mfo-icon { width: 2.75rem; padding: 0; border-radius: 50%; flex: none }
+        .mfo button:enabled:hover, .mfo summary:hover { box-shadow: inset 0 0 0 100px #7f8d9f25 }
+        .mfo :is(button,input):disabled { opacity:.48; cursor:default }
+        .mfo :focus-visible { outline:3px solid #269ddb; outline-offset:3px }
+        .mfo input:not([type=checkbox]) { display:block; width:100%; padding:.76rem; border:1px solid var(--line); border-radius:.8rem; background:var(--fill); font-size:1rem; min-height:2.9rem; margin-top:.4rem }
+        .mfo input[type=checkbox] { width:1.26rem; height:1.26rem; flex:none; accent-color:#169e99 }
+        .mfo label { font-size:.95rem; font-weight:550 }
+        .mfo label.mfo-check { flex:1; display:flex; align-items:center; gap:.8rem; min-width:0; cursor:pointer }
+        .mfo label small { display:block; margin-top:.1rem; font-weight:400 }
+        .mfo .mfo-tabs { display:flex; gap:.25rem; padding:.28rem; border-radius:1.12rem; background:var(--fill) }
+        .mfo .mfo-tabs button { flex:1 1 0; border-color:transparent; padding:.52rem .32rem }
+        .mfo .mfo-tabs button:not([aria-selected=true]):not([aria-pressed=true]) { background:transparent }
+        .mfo .mfo-badge { display:inline-flex; gap:.52rem; align-items:center; padding:.3rem .7rem; border:1px solid var(--line); border-radius:2rem; font-size:.82rem; font-weight:580 }
+        .mfo .mfo-badge svg { width:1rem; height:1rem }
+        .mfo .mfo-stage { display:flex; align-items:center; gap:.9rem; flex:1; min-width:min(100%,17rem) }
+        .mfo .mfo-mark { position:relative; flex:none; display:grid; place-items:center; width:3.25rem; height:3.25rem; border-radius:50%; background:var(--tint); color:inherit }
+        .mfo .mfo-mark svg { width:1.55rem; height:1.55rem }
+        .mfo .mfo-mark[data-state=warning] { background:#e5a43629 }
+        .mfo .mfo-mark[data-state=busy]::before { content:""; position:absolute; inset:0; border-radius:50%; border:3px solid #16b9ac38; border-top-color:#15b9ac; animation:mfoSpin .85s linear infinite }
+        .mfo .mfo-meter { height:.65rem; background:color-mix(in srgb,currentColor 10%,transparent); border-radius:1rem; overflow:hidden; margin-top:.55rem }
+        .mfo .mfo-meter div { height:100%; background:linear-gradient(90deg,#16aa9f,#45d6cc); border-radius:inherit; transition:width .45s ease }
+        .mfo .mfo-meter[data-moving=true] div { animation:mfoSlide 1.6s ease-in-out infinite alternate }
+        .mfo .mfo-metrics { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:.8rem; font-variant-numeric:tabular-nums; border-top:1px solid var(--line); padding-top:1rem }
+        .mfo dd { font-weight:650; font-size:1.42rem; letter-spacing:-.025em }
+        .mfo .mfo-metrics dt { font-size:.84rem }
+        .mfo .mfo-message:not(:empty) { border-radius:.8rem; padding:.8rem 1rem; background:var(--fill); font-size:.9rem; border-inline-start:.22rem solid #16afa2 }
+        .mfo .mfo-message[data-error=true]:not(:empty) { border-color:#e5a436; background:#e5a43611 }
+        .mfo #mfoToast { position:fixed; z-index:10; bottom:max(1rem,env(safe-area-inset-bottom)); left:50%;
+            transform:translateX(-50%); width:max-content; max-width:calc(100% - 2rem); box-shadow:0 .25rem 1.5rem #0005 }
+        .mfo .mfo-libraries>div { padding:.85rem 0; border-top:1px solid var(--line) }
+        .mfo .mfo-libraries>div:last-child { padding-bottom:0 }
+        .mfo .mfo-branch { background:var(--fill); border-radius:1rem; padding:1rem; margin-top:.85rem; gap:.7rem }
+        .mfo .mfo-branch .mfo-row { gap:.45rem }
+        .mfo .mfo-branch button:not(.mfo-icon) { padding:.46rem .72rem; min-height:2.4rem; font-size:.86rem }
+        .mfo .mfo-branch button.mfo-chip { background:var(--tint); border-color:#15b9ac47; text-align:left }
+        .mfo button.mfo-chip svg { width:.95rem; height:.95rem }
+        .mfo .mfo-children>div { padding:.48rem 0; border-top:1px solid var(--line) }
+        .mfo .mfo-children label { font-weight:450; font-size:.92rem }
+        .mfo .mfo-options { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:1rem }
+        .mfo #mfoFilter button { flex:1 0 auto; padding-inline:1rem }
+        .mfo .mfo-search { display:flex; align-items:center; gap:.55rem; flex-wrap:wrap }
+        .mfo .mfo-search input { flex:1 1 11rem; margin:0 }
+        .mfo .mfo-search button { flex:none }
+        .mfo .mfo-footer button { white-space:normal; overflow-wrap:normal }
+        .mfo .mfo-range { display:grid; gap:.75rem; grid-template-columns:repeat(2,minmax(0,1fr)) }
+        .mfo .mfo-options .mfo-stack { gap:.65rem }
+        .mfo .mfo-result { gap:.62rem }
+        .mfo .mfo-result .mfo-badge { border:0; background:var(--tint) }
+        .mfo button.mfo-link { border:0; background:transparent; font-size:.87rem; text-decoration:underline; text-underline-offset:.2rem; padding:.3rem; min-height:2rem }
+        .mfo fieldset { border:0; padding:0; margin:0; min-width:0 }
+        @keyframes mfoSpin { to { transform:rotate(360deg) } }
+        @keyframes mfoSlide { from { transform:translateX(-20%) } to { transform:translateX(215%) } }
+        @media (prefers-reduced-motion: reduce) {
+            .mfo .mfo-mark[data-state=busy]::before, .mfo .mfo-meter[data-moving=true] div { animation:none }
+            .mfo .mfo-meter div { transition:none }
+        }
+        @media (max-width:760px) {
+            .mfo .mfo-options { grid-template-columns: minmax(0,1fr) }
+            .mfo .mfo-tabs button { flex-direction:column; font-size:.84rem; gap:.28rem }
+        }
+        @media (max-width:560px) {
+            .mfo { padding:.85rem .5rem 2rem }
+            .mfo h1 { font-size:1.45rem }
+            .mfo .mfo-metrics, .mfo .mfo-tabs[role=tablist] { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)) }
+            .mfo .mfo-tabs[role=tablist] button { flex-direction:row; gap:.4rem }
+            .mfo .mfo-stage { min-width:100% }
+            .mfo .mfo-runcontrols { flex:1 }
+            .mfo .mfo-runcontrols button:not(.mfo-icon) { flex:1 }
+            .mfo .mfo-footer { width:100% }
+            .mfo .mfo-footer button { flex:1 0 7rem; padding-inline:.5rem }
+            .mfo .mfo-footer button.mfo-primary { flex:2 0 9rem }
+            .mfo .mfo-librow label { flex-basis:100% }
+            .mfo .mfo-librow button { width:100% }
+            .mfo .mfo-branch { padding:.7rem }
+        }
+    </style>
     <div data-role="content">
         <div class="content-primary">
-            <h2 class="sectionTitle">Mediaflow Optimizer</h2>
-            <p>Проверка читает файлы выбранных медиатек. Видео, дорожки, папки и метаданные остаются без изменений.</p>
-            <p id="mfoStatus" role="status" aria-live="polite">Загрузка…</p>
-            <p id="mfoFeedback" role="alert"></p>
-            <div id="mfoMain" hidden>
-                <h3>Медиатеки</h3>
-                <div id="mfoLibraries"></div>
-                <div class="inputContainer">
-                    <label class="inputLabel inputLabelUnfocused" for="mfoLanguages">Языки аудио и субтитров</label>
-                    <input id="mfoLanguages" type="text" is="emby-input" maxlength="160" autocomplete="off">
-                    <div class="fieldDescription">Коды из двух или трёх букв через запятую, например rus, eng. Выбор сохраняется для вашего аккаунта на этом сервере.</div>
+            <div class="mfo mfo-stack">
+                <div class="mfo-row">
+                    <h1>Mediaflow Optimizer</h1>
+                    <span class="mfo-badge"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 3.5 5.5V12q0 6 8.5 10 8.5-4 8.5-10V5.5Z M8 12l3 3 5-6"/></svg> Только анализ</span>
                 </div>
-                <button type="button" class="raised" is="emby-button" id="mfoSave">Сохранить выбор</button>
-                <button type="button" class="raised button-submit" is="emby-button" id="mfoScan">Проверить</button>
-                <button type="button" class="raised" is="emby-button" id="mfoStop">Остановить</button>
-                <button type="button" class="raised" is="emby-button" id="mfoReload">Обновить</button>
-                <h3>Последний завершённый отчёт</h3>
-                <label for="mfoMode">Раздел</label>
-                <select id="mfoMode" class="emby-select">
-                    <option value="active">Рекомендации</option>
-                    <option value="inventory">Все проверенные файлы</option>
-                    <option value="dismissed">Скрытые рекомендации</option>
-                    <option value="history">История проверок</option>
-                </select>
-                <p id="mfoCount" aria-live="polite"></p>
-                <div id="mfoRows"></div>
-                <button type="button" class="raised" is="emby-button" id="mfoPrev">Назад</button>
-                <button type="button" class="raised" is="emby-button" id="mfoNext">Далее</button>
+                <section id="mfoHero" class="mfo-panel mfo-hero mfo-stack" aria-label="Состояние проверки">
+                    <div class="mfo-row">
+                        <div class="mfo-stage">
+                            <div id="mfoMark" class="mfo-mark" data-state="busy" aria-hidden="true"></div>
+                            <div><h2 id="mfoStatus" aria-live="polite">Подключаемся к Jellyfin…</h2><p id="mfoInfo"></p></div>
+                        </div>
+                        <div class="mfo-actions mfo-runcontrols">
+                            <button id="mfoScan" class="mfo-primary" type="button" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v16l13-8Z"/></svg><span>Проверить</span></button>
+                            <button id="mfoStop" class="mfo-danger" type="button" hidden>Остановить</button>
+                            <button id="mfoReload" class="mfo-icon" type="button" title="Обновить состояние" aria-label="Обновить состояние"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6v5h-5 M20 11a8 8 0 1 0-2 7"/></svg></button>
+                        </div>
+                    </div>
+                    <div id="mfoTrack" hidden>
+                        <div class="mfo-row"><strong id="mfoProgress"></strong><span id="mfoElapsed" class="mfo-muted"></span></div>
+                        <div id="mfoMeter" role="progressbar" aria-label="Проверка выбранных видео" class="mfo-meter"><div></div></div>
+                    </div>
+                    <dl class="mfo-metrics" id="mfoMetrics" hidden>
+                        <div><dt>Проверено файлов</dt><dd id="mfoScanned">0</dd></div>
+                        <div><dt>Из кэша</dt><dd id="mfoReused">0</dd></div>
+                        <div><dt>Пропущено</dt><dd id="mfoSkipped">0</dd></div>
+                        <div><dt>Рекомендаций</dt><dd id="mfoIssues">0</dd></div>
+                    </dl>
+                    <div id="mfoFeedback" class="mfo-message" role="status" aria-live="polite"></div>
+                    <div id="mfoAlert" class="mfo-message" role="alert" data-error="true"></div>
+                    <button id="mfoToast" type="button" class="mfo-primary" hidden></button>
+                </section>
+                <div id="mfoMain" class="mfo-stack" hidden>
+                    <div class="mfo-tabs" role="tablist" aria-label="Optimizer">
+                        <button id="mfoTabScan" type="button" role="tab" aria-selected="true" aria-controls="mfoSettings"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7.5h2M7 17h2"/></svg>Проверка</button>
+                        <button id="mfoTabReport" type="button" role="tab" aria-selected="false" aria-controls="mfoResults" tabindex="-1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 16c0-3-3-4-3-7a7 7 0 1 1 14 0c0 3-3 4-3 7ZM9 19h6M10 22h4"/></svg>Рекомендации</button>
+                        <button id="mfoTabFiles" type="button" role="tab" aria-selected="false" aria-controls="mfoResults" tabindex="-1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h7l2 3h9v12H3Z"/></svg>Файлы</button>
+                        <button id="mfoTabHistory" type="button" role="tab" aria-selected="false" aria-controls="mfoResults" tabindex="-1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5v5h5M4 10a8.5 8.5 0 1 1 1.5 7M12 7v5l3 2"/></svg>История</button>
+                    </div>
+                    <section role="tabpanel" id="mfoSettings" aria-labelledby="mfoTabScan" class="mfo-stack">
+                        <fieldset id="mfoFields" class="mfo-stack" disabled>
+                            <section class="mfo-panel mfo-stack">
+                                <div class="mfo-row"><h2>Медиатеки</h2><span class="mfo-muted" id="mfoSelected"></span></div>
+                                <div class="mfo-libraries" id="mfoLibraries"></div>
+                            </section>
+                            <div class="mfo-options">
+                                <section class="mfo-panel mfo-stack">
+                                    <h2>Объём проверки</h2>
+                                    <div class="mfo-tabs" id="mfoModes" role="group" aria-label="Объём проверки">
+                                        <button type="button" aria-pressed="true">Всё</button>
+                                        <button type="button" aria-pressed="false">Первые 10</button>
+                                        <button type="button" aria-pressed="false">Диапазон</button>
+                                    </div>
+                                    <div id="mfoRange" class="mfo-range" hidden>
+                                        <label>Начать с номера<input id="mfoStart" type="number" inputmode="numeric" min="1" max="10000000" value="1"></label>
+                                        <label>Количество<input id="mfoLimit" type="number" inputmode="numeric" min="0" max="100000" value="25"></label>
+                                    </div>
+                                    <p id="mfoRangeHelp"></p>
+                                    <p>Порядок задаёт индекс Jellyfin. Эпизоды считаются отдельно. Версии и трейлеры могут увеличить число файлов.</p>
+                                </section>
+                                <section class="mfo-panel mfo-stack">
+                                    <h2>Аудио и субтитры</h2>
+                                    <label>Предпочитаемые языки<input id="mfoLanguages" type="text" maxlength="160" placeholder="rus, eng" autocapitalize="off" autocomplete="off" spellcheck="false"></label>
+                                    <p>Укажите коды из двух или трёх букв через запятую. Они влияют на рекомендации по дорожкам.</p>
+                                    <p id="mfoProbe"></p>
+                                </section>
+                            </div>
+                            <div class="mfo-row">
+                                <div><h3 id="mfoSummary"></h3><p id="mfoChange"></p></div>
+                                <div class="mfo-actions mfo-footer">
+                                    <button type="button" id="mfoSave">Сохранить</button>
+                                    <button type="button" id="mfoStartBottom" class="mfo-primary">Проверить</button>
+                                </div>
+                            </div>
+                        </fieldset>
+                    </section>
+                    <section role="tabpanel" class="mfo-stack" id="mfoResults" hidden>
+                        <div class="mfo-row"><h2 id="mfoHeading"></h2>
+                            <div id="mfoFilter" role="group" class="mfo-tabs" aria-label="Рекомендации">
+                                <button id="mfoActive" type="button" aria-pressed="true">Открытые</button>
+                                <button id="mfoHidden" type="button" aria-pressed="false">Скрытые</button>
+                            </div>
+                        </div>
+                        <p id="mfoReportNote"></p>
+                        <div id="mfoCount" aria-live="polite"></div>
+                        <div id="mfoRows" class="mfo-stack"></div>
+                        <div class="mfo-row"><button id="mfoPrev" type="button" hidden>Назад</button><button id="mfoNext" type="button" hidden>Далее</button></div>
+                    </section>
+                    <p class="mfo-row"><span id="mfoVersion"></span><span>Видео, дорожки и метаданные остаются без изменений.</span></p>
+                </div>
             </div>
         </div>
     </div>
     <script>
     (() => {
+        'use strict';
         const page = document.querySelector('#mfOptimizer');
         const el = key => page.querySelector('#mfo' + key);
         const api = window.ApiClient, base = 'MediaflowOptimizer/v1/';
-        const get = (path, params) => api.getJSON(api.getUrl(base + path, params || {}));
-        const count = 25;
-        let timer, state, offset = 0, pending = false, dirty = false, generation = 0;
-        function add(parent, tag, value) {
+        const tabs = [...page.querySelectorAll('[role=tab]')], modes = [...el('Modes').children];
+        const paths = {
+            scan: 'M8 3H4v5 M16 3h4v5 M8 21H4v-5 M16 21h4v-5 M2 12h20',
+            check: 'M4 13l5 5L20 6', pause:'M8 5v14 M16 5v14', warn:'M12 5v9 M12 18v1',
+            next:'m9 6 6 6-6 6', back:'m15 6-6 6 6 6', close:'M6 6l12 12M6 18 18 6',
+            folder:'M3 5h7l2 3h9v12H3Z', open:'M3 6h6l2 3h9v3M3 6v13h16l3-7H6l-3 7'
+        };
+        let state, draft, pending, timer, tick, toastTimer, action = '', dirty = false, rangeMode = 0;
+        let epoch = 0, reportEpoch = 0, tab = 0, offset = 0, dismissed = false, disconnected = false;
+        const requests = new Set(), pageSize = 25;
+        const number = n => (n ?? 0).toLocaleString('ru-RU');
+        const date = value => new Date(value).toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'medium'});
+        const text = (key, value) => { if (el(key).textContent !== value) el(key).textContent = value; };
+        function make(parent, tag, value, cls) {
             const node = document.createElement(tag);
-            node.textContent = value;
+            if (value != null) node.textContent = value;
+            if (cls) node.className = cls.split(' ').map(c => 'mfo-' + c).join(' ');
             parent.appendChild(node);
             return node;
         }
-        function edit(enabled) {
-            for (const box of el('Libraries').querySelectorAll('input')) box.disabled = !enabled;
-            el('Languages').disabled = !enabled;
-            el('Save').disabled = !enabled || !dirty;
-            el('Scan').disabled = !enabled || dirty || !state?.libraries.some(l => l.enabled);
-            el('Stop').disabled = pending || !state?.running;
-            el('Stop').hidden = !state?.running;
+        function button(parent, title, click, cls) {
+            const b = make(parent,'button',title,cls);
+            b.type = 'button';
+            b.onclick = click;
+            return b;
         }
-        function render(s) {
-            state = s;
-            el('Main').hidden = false;
-            const status = s.paused ? 'Пауза на время просмотра' : s.running ? 'Проверка выполняется' :
-                s.busy ? 'Другой администратор выполняет проверку' :
-                s.updatedUtc ? new Date(s.updatedUtc).toLocaleString() : 'Готово к первой проверке';
-            el('Status').textContent = [status, 'Проверено ' + s.scanned, 'Из кэша ' + s.reused,
-                'Пропущено ' + s.skipped, s.probeAvailable ? 'ffprobe доступен' : 'Только данные Jellyfin',
-                s.error].filter(Boolean).join(' · ');
-            if (!dirty) {
-                el('Libraries').replaceChildren();
-                for (const lib of s.libraries) {
-                    const row = add(el('Libraries'), 'div', '');
-                    row.className = 'checkboxContainer';
-                    const label = add(row, 'label', '');
-                    const box = add(label, 'input', '');
-                    box.type = 'checkbox';
-                    box.value = lib.id;
-                    box.checked = lib.enabled;
-                    add(label, 'span', ' ' + lib.name + ' · папок ' + lib.rootCount);
-                }
-                if (!s.libraries.length) add(el('Libraries'), 'p', 'Нет доступных видеотек.');
-                el('Languages').value = s.keepLanguages.join(', ');
-            }
+        function icon(parent, name) {
+            const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
+            svg.setAttribute('viewBox','0 0 24 24');
+            svg.setAttribute('aria-hidden','true');
+            const path = document.createElementNS(svg.namespaceURI,'path');
+            path.setAttribute('d',paths[name]);
+            svg.appendChild(path);
+            parent.prepend(svg);
         }
-        async function report(epoch) {
-            const mode = el('Mode').value;
-            const result = mode === 'history' ? await get('history') :
-                await get('findings', { offset, limit: count, inventory: mode === 'inventory', dismissed: mode === 'dismissed' });
-            if (epoch !== generation) return;
-            if (offset > 0 && result.total <= offset) {
-                offset = Math.max(0, offset - count);
-                return report(epoch);
-            }
-            const list = el('Rows');
-            list.replaceChildren();
-            const total = result.total ?? result.rows.length;
-            el('Count').textContent = total ? (offset + 1) + '–' + (offset + result.rows.length) + ' / ' + total : 'Пока нет записей';
-            for (const row of result.rows) {
-                const article = add(list, 'section', '');
-                if (mode === 'history') {
-                    add(article, 'h4', new Date(row.updatedUtc).toLocaleString());
-                    add(article, 'p', 'Проверено ' + row.scanned + ' · повторно использовано ' + row.reused +
-                        ' · пропущено ' + row.skipped + ' · рекомендаций ' + row.issueCount);
-                    continue;
-                }
-                add(article, 'h4', row.title + ' · ' + row.message);
-                const confidence = {high:'высокая',medium:'средняя',low:'низкая'}[row.confidence];
-                add(article, 'div', [row.library, row.fileName, row.container, row.videoCodec,
-                    row.width && row.height ? row.width + '×' + row.height : '',
-                    row.sizeBytes != null ? (row.sizeBytes / 1048576).toFixed(1) + ' МиБ' : '',
-                    mode !== 'inventory' && confidence ? 'Уверенность ' + confidence : ''].filter(Boolean).join(' · ')).className = 'fieldDescription';
-                add(article, 'p', row.detail);
-                if (mode !== 'inventory') {
-                    const button = add(article, 'button', row.dismissed ? 'Вернуть рекомендацию' : 'Скрыть рекомендацию');
-                    button.className = 'raised emby-button';
-                    button.type = 'button';
-                    button.onclick = () => refresh('findings/' + row.id + (row.dismissed ? '/restore' : '/dismiss'));
-                }
-            }
-            el('Prev').hidden = offset === 0;
-            el('Next').hidden = offset + count >= total;
+        function notify(message, failed = false) {
+            text('Feedback',message);
+            el('Feedback').dataset.error = String(failed);
         }
-        async function refresh(action, body, poll = false) {
-            if (pending) return;
-            pending = true;
-            const epoch = ++generation;
-            clearTimeout(timer);
-            edit(false);
-            el('Feedback').textContent = '';
+        function toast(message) {
+            clearTimeout(toastTimer);
+            const box = el('Hero').getBoundingClientRect();
+            el('Toast').hidden = !message || (box.bottom > 110 && box.top < window.innerHeight);
+            if (el('Toast').hidden) return;
+            text('Toast',message + ' · К проверке ↑');
+            toastTimer = setTimeout(() => { el('Toast').hidden = true; },8000);
+        }
+        async function request(path, params = {}, body, stamp = epoch) {
+            const controller = new AbortController();
+            requests.add(controller);
+            const timeout = setTimeout(() => controller.abort(), 20000);
             try {
-                if (action) {
-                    const headers = { 'Content-Type': 'application/json' };
-                    api.setRequestHeaders(headers);
-                    const response = await fetch(api.getUrl(base + action), {
-                        method:'POST', headers, body: body && JSON.stringify(body), redirect:'error'
-                    });
-                    if (!response.ok) throw response.status;
-                    if (epoch !== generation) return;
-                    if (action === 'libraries') { dirty = false; offset = 0; }
+                const headers = { Accept:'application/json' };
+                const post = body !== undefined;
+                if (post) headers['Content-Type'] = 'application/json';
+                api.setRequestHeaders(headers);
+                const res = await fetch(api.getUrl(base + path, params), {
+                    method: post ? 'POST' : 'GET', headers, redirect:'error', cache:'no-store',
+                    body: body == null ? undefined : JSON.stringify(body), signal:controller.signal
+                });
+                if (!res.ok) throw res.status;
+                const data = post ? null : await res.json();
+                if (stamp !== epoch) throw 'stale';
+                return data;
+            } finally { clearTimeout(timeout); requests.delete(controller); }
+        }
+        function errorText(error) {
+            if (error === 400 || error === 413) return 'Проверьте доступность папок, диапазон и коды языков.';
+            if (error === 401 || error === 403) return 'Нужна действующая сессия администратора Jellyfin.';
+            if (error === 409) return 'Выбор или состояние проверки изменились. Обновите страницу перед запуском.';
+            return 'Нет ответа от Optimizer. Проверьте подключение и обновите состояние.';
+        }
+
+        // Draft changes survive report refreshes. An empty custom selection never means "all".
+        function selection() {
+            const selected = draft.filter(lib => lib.enabled);
+            const limit = rangeMode === 0 ? 0 : rangeMode === 1 ? 10 : el('Limit').valueAsNumber;
+            const startAt = rangeMode === 2 ? el('Start').valueAsNumber : 1;
+            const folders = selected.flatMap(lib => lib.chosen);
+            const keepLanguages = [...new Set(el('Languages').value.toLowerCase().split(/[,\s]+/).filter(Boolean))];
+            const body = { ids:selected.map(lib => lib.id), folders, keepLanguages, startAt, limit };
+            let problem = '';
+            if (selected.some(lib => lib.custom && !lib.chosen.length)) problem = 'Отметьте папку или выберите «Все папки».';
+            else if (selected.some(lib => lib.chosen.some(f => !lib.roots.some(r => r.id === f.rootId)))) problem = 'Удалите недоступную папку из выбора.';
+            else if (folders.length > 64) problem = 'Выберите не более 64 папок.';
+            else if (rangeMode === 2 && (!Number.isInteger(startAt) || startAt < 1 || startAt > 10000000 ||
+                !Number.isInteger(limit) || limit < 0 || limit > 100000)) problem = 'Номер от 1 до 10 000 000, количество от 0 до 100 000.';
+            else if (!keepLanguages.length || keepLanguages.length > 32 || keepLanguages.some(c => !/^[a-z]{2,3}$/.test(c)))
+                problem = 'Укажите от 1 до 32 языков кодами из двух или трёх латинских букв.';
+            return { body, problem };
+        }
+        function key(body) {
+            return JSON.stringify([body.ids.slice().sort(), body.keepLanguages.slice().sort(),
+                body.folders.map(f => JSON.stringify([f.libraryId,f.rootId,f.relative])).sort(), body.startAt, body.limit]);
+        }
+        function savedKey(s) { return key({ ...s, ids:s.libraries.filter(l => l.enabled).map(l => l.id) }); }
+        function mode(index) {
+            rangeMode = index;
+            modes.forEach((b,i) => b.setAttribute('aria-pressed',String(i === index)));
+            el('Range').hidden = index !== 2;
+        }
+        function edit() {
+            if (!state || !draft) return;
+            const { body, problem } = selection();
+            const n = body.ids.length;
+            const locked = !!pending || state.busy || disconnected;
+            const range = problem ? '' : rangeText(body);
+            text('Selected','Выбрано ' + n + ' из ' + draft.length);
+            text('RangeHelp',rangeMode === 0 ? 'Все видео в выбранных папках.' :
+                rangeMode === 1 ? 'Быстрая проба на первых десяти видео из всего выбора.' : range ? range + '. Укажите 0, чтобы проверить до конца.' : '');
+            text('Summary',problem || (!n ? 'Выберите медиатеку' : 'Медиатек ' + n + ' · ' + range));
+            text('Change', problem ? '' : dirty ? 'При запуске выбор сохранится автоматически.' :
+                state.busy ? 'Настройки доступны после завершения проверки.' : 'Настройки сохраняются для вашего аккаунта.');
+            el('Fields').disabled = locked;
+            el('Save').disabled = locked || !dirty || !!problem;
+            el('Scan').disabled = el('StartBottom').disabled = locked || !n || !!problem;
+            el('Scan').hidden = state.running;
+            el('Stop').hidden = !state.running;
+            el('Stop').disabled = !!pending || state.phase === 'stopping';
+            const title = action === 'start' ? 'Запускаем…' : dirty ? 'Сохранить и проверить' : 'Проверить';
+            el('Scan').querySelector('span').textContent = title;
+            text('StartBottom',title);
+            text('Stop',action === 'cancel' || state.phase === 'stopping' ? 'Останавливаем…' : 'Остановить');
+        }
+        function rangeText(body) {
+            if (!body.limit) return body.startAt === 1 ? 'Весь выбор' : 'С № ' + number(body.startAt) + ' до конца';
+            return '№ ' + number(body.startAt) + '–' + number(body.startAt + body.limit - 1);
+        }
+        function changed() {
+            dirty = true;
+            notify('');
+            edit();
+            hero();
+        }
+        function libraries(s) {
+            draft = s.libraries.map(lib => {
+                const chosen = s.folders.filter(f => f.libraryId === lib.id);
+                return { ...lib, chosen, custom:!!chosen.length };
+            });
+            el('Languages').value = s.keepLanguages.join(', ');
+            el('Start').value = s.startAt;
+            el('Limit').value = s.limit || (s.startAt === 1 ? 25 : 0);
+            mode(s.limit === 0 && s.startAt === 1 ? 0 : s.startAt === 1 && s.limit === 10 ? 1 : 2);
+            const host = el('Libraries');
+            host.replaceChildren();
+            if (!draft.length) make(host,'p','Jellyfin не вернул доступных видеотек. Проверьте типы медиатек и права доступа.');
+            draft.forEach(lib => library(host,lib));
+        }
+        function library(host,lib) {
+            const card = make(host,'div');
+            const row = make(card,'div',null,'row librow');
+            const label = make(row,'label',null,'check');
+            const enabled = make(label,'input');
+            enabled.type = 'checkbox';
+            enabled.checked = lib.enabled;
+            const name = make(label,'span',lib.name);
+            const caption = make(name,'small');
+            const picker = button(row,'',() => {
+                branch.hidden = !branch.hidden;
+                if (branch.hidden) generation++;
+                else showRoots();
+                summary();
+            });
+            const branch = make(card,'div',null,'branch stack');
+            branch.hidden = true;
+            let generation = 0;
+            const controls = make(branch,'div',null,'row');
+            make(controls,'h3','Папки для проверки');
+            const reset = button(controls,'Все папки',() => {
+                lib.custom = false;
+                lib.chosen = [];
+                lib.enabled = enabled.checked = true;
+                update();
+            });
+            const chips = make(branch,'div',null,'actions');
+            const hint = make(branch,'p');
+            const tree = make(branch,'div',null,'stack');
+            const rootName = id => lib.roots.find(root => root.id === id)?.name || 'Недоступная папка';
+            const describe = f => [rootName(f.rootId), f.relative].filter(Boolean).join(' / ');
+            let redraw = () => {};
+            function summary() {
+                caption.textContent = lib.custom ? lib.chosen.map(describe).join(' · ') || 'Нужно выбрать папку' :
+                    'Все папки · ' + lib.roots.length;
+                picker.textContent = branch.hidden ? 'Выбрать папки' : 'Свернуть';
+                icon(picker,branch.hidden ? 'folder' : 'open');
+                picker.setAttribute('aria-expanded',String(!branch.hidden));
+                picker.setAttribute('aria-label',picker.textContent + ' · ' + lib.name);
+                reset.hidden = !lib.custom;
+                hint.textContent = !lib.custom ? 'По умолчанию выбраны все папки медиатеки. Отметьте только нужные или откройте папку, чтобы выбрать вложенные.' :
+                    lib.chosen.length ? 'Проверим отмеченные папки со всеми вложенными папками.' : 'Отметьте хотя бы одну папку или нажмите «Все папки».';
+                chips.hidden = !lib.chosen.length;
+                chips.replaceChildren();
+                lib.chosen.forEach(f => {
+                    const remove = button(chips,describe(f),() => { lib.chosen = lib.chosen.filter(x => x !== f); update(); },'chip');
+                    remove.setAttribute('aria-label','Убрать из выбора ' + describe(f));
+                    icon(remove,'close');
+                });
+            }
+            function update() { summary(); redraw(); changed(); }
+            enabled.onchange = () => { lib.enabled = enabled.checked; changed(); };
+            const inside = (parent,child) => parent === '' || child.startsWith(parent + '/');
+            function entry(list, rootId, relative, title, current = false) {
+                const line = make(list,'div',null,'row');
+                const label = make(line,'label',null,'check');
+                const box = make(label,'input');
+                box.type = 'checkbox';
+                const same = lib.chosen.filter(f => f.rootId === rootId);
+                const exact = same.find(f => f.relative === relative);
+                const inherited = !exact && same.some(f => inside(f.relative,relative));
+                box.checked = !!exact || inherited;
+                box.indeterminate = !box.checked && same.some(f => inside(relative,f.relative));
+                box.disabled = inherited;
+                make(label,'span',title);
+                box.onchange = () => {
+                    lib.chosen = lib.chosen.filter(f => f.rootId !== rootId ||
+                        (f.relative !== relative && !inside(relative,f.relative)));
+                    if (box.checked) lib.chosen.push({libraryId:lib.id,rootId,relative});
+                    lib.enabled = enabled.checked = lib.custom = true;
+                    update();
+                };
+                if (!current) {
+                    const open = button(line,'Открыть',() => browse(rootId,relative,0));
+                    open.setAttribute('aria-label','Открыть ' + title);
+                    icon(open,'next');
                 }
-                const s = await get('status');
-                if (epoch !== generation) return;
-                render(s);
-                if (!poll || !s.busy) await report(epoch);
+            }
+            function showRoots() {
+                generation++;
+                redraw = () => {
+                    tree.replaceChildren();
+                    const list = make(tree,'div',null,'children');
+                    lib.roots.forEach(root => entry(list,root.id,'',root.name));
+                };
+                redraw();
+            }
+            async function browse(rootId, relative, pos, search = '') {
+                const serial = ++generation;
+                tree.replaceChildren();
+                redraw = () => {};
+                const nav = make(tree,'div',null,'row');
+                const up = button(nav,relative ? 'На уровень выше' : 'К расположениям',() =>
+                    relative ? browse(rootId,relative.split('/').slice(0,-1).join('/'),0) : showRoots());
+                icon(up,'back');
+                make(nav,'strong',describe({rootId,relative}));
+                const searchBox = make(tree,'div',null,'search');
+                const query = make(searchBox,'input');
+                query.type = 'search';
+                query.maxLength = 128;
+                query.value = search;
+                query.placeholder = 'Поиск на этом уровне';
+                query.setAttribute('aria-label','Часть названия вложенной папки');
+                const find = () => browse(rootId,relative,0,query.value.trim());
+                query.onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); find(); } };
+                button(searchBox,'Найти',find);
+                if (search) button(searchBox,'Сбросить',() => browse(rootId,relative,0));
+                const body = make(tree,'div',null,'stack');
+                const status = make(body,'p','Загружаем папки…');
+                status.setAttribute('role','status');
+                try {
+                    const data = await request('folders',{libraryId:lib.id,rootId,relative,offset:pos,limit:50,search});
+                    if (generation !== serial || !card.isConnected) return;
+                    redraw = () => {
+                        body.replaceChildren();
+                        if (!search) entry(body,rootId,relative,'Вся эта папка',true);
+                        else make(body,'p','Результаты поиска. Отметьте нужные папки для проверки.');
+                        const list = make(body,'div',null,'children');
+                        data.rows.forEach(item => entry(list,rootId,item.relative,item.name));
+                        if (!data.rows.length) make(list,'p',search ? 'Совпадений нет.' : 'Нет доступных вложенных папок. Можно выбрать всю эту папку.');
+                        if (pos || data.hasMore) {
+                            const pager = make(body,'div',null,'row');
+                            if (pos) button(pager,'Предыдущие',() => browse(rootId,relative,pos-50,search));
+                            make(pager,'small',(pos + 1) + '–' + (pos + data.rows.length));
+                            if (data.hasMore) button(pager,'Следующие',() => browse(rootId,relative,pos+50,search));
+                        }
+                    };
+                    redraw();
+                } catch (e) {
+                    if (serial !== generation || !card.isConnected) return;
+                    status.textContent = 'Не удалось прочитать папку. Проверьте подключение и права службы Jellyfin.';
+                    button(body,'Повторить',() => browse(rootId,relative,pos,search));
+                }
+            }
+            summary();
+        }
+        function duration(start, end) {
+            if (!start) return '';
+            const seconds = Math.max(0, Math.floor(((end ? Date.parse(end) : Date.now()) - Date.parse(start))/1000));
+            return [Math.floor(seconds / 3600), Math.floor(seconds/60) % 60, seconds % 60]
+                .map(n => String(n).padStart(2,'0')).join(':');
+        }
+        function elapsed() {
+            if (!state) return;
+            text('Elapsed',duration(state.startedUtc, state.running ? null : state.updatedUtc));
+        }
+        function hero() {
+            const s = state;
+            if (!s) return;
+            const starting = action === 'start';
+            const stopping = action === 'cancel' || s.phase === 'stopping';
+            const active = s.running || starting;
+            const other = !active && s.busy;
+            const done = !active && !other && !s.error && !!s.updatedUtc;
+            const paused = s.paused && !stopping;
+            const available = draft.some(l => l.enabled);
+            const {problem, body} = selection();
+            const failed = !!s.error && !active;
+            const empty = done && !s.scanned;
+            const warn = disconnected || failed || paused || empty || (dirty && !!problem);
+            const working = active && !paused && !disconnected;
+            const current = [s.currentLibrary,s.currentTitle].filter(Boolean).join(' · ');
+            const choice = 'Медиатек ' + body.ids.length + (body.folders.length ? ' · отмечено папок ' + body.folders.length : '') +
+                ' · ' + rangeText(body);
+            let heading = available ? 'Можно начинать' : 'Выберите медиатеку';
+            let info = available ? choice : 'Отметьте медиатеки или откройте нужные папки ниже.';
+            if (disconnected) {
+                heading = 'Состояние неизвестно';
+                info = 'Последние данные могут устареть. Повторяем подключение…';
+            } else if (starting) {
+                heading = 'Запускаем проверку…';
+                info = dirty ? 'Сохраняем выбранные папки и объём проверки.' : 'Ждём подтверждения от сервера.';
+            } else if (stopping) {
+                heading = 'Останавливаем проверку…';
+                info = 'Последний завершённый отчёт сохранится.';
+            } else if (paused) {
+                heading = 'Пауза на время просмотра';
+                info = 'Продолжим автоматически, когда на сервере закончится воспроизведение.';
+            } else if (s.running) {
+                heading = s.phase === 'counting' ? 'Подсчитываем видео' :
+                    s.phase === 'preparing' ? 'Готовим проверку' : 'Проверяем файлы';
+                info = current || 'Читаем индекс Jellyfin…';
+            } else if (other) {
+                heading = 'Идёт другая проверка';
+                info = 'Другой администратор уже запустил проверку. Дождитесь её завершения.';
+            } else if (dirty) {
+                heading = problem ? 'Уточните выбор' : available ? 'Выбор изменён' : 'Выберите медиатеку';
+                info = problem || info;
+            } else if (failed) {
+                heading = s.phase === 'cancelled' ? 'Проверка отменена' : 'Проверка прервана';
+                info = s.updatedUtc ? 'Предыдущий отчёт от ' + date(s.updatedUtc) : 'Завершённых проверок для этого выбора нет.';
+            } else if (done) {
+                heading = empty ? 'Файлы не проверены' : 'Проверка завершена';
+                info = empty ? (s.skipped ? 'Проверьте доступ к файлам и папкам.' :
+                    'В выбранном диапазоне нет доступных видео. Проверьте индекс Jellyfin и границы диапазона.') :
+                    date(s.updatedUtc) + ' · ' + choice;
+            }
+            text('Status',heading);
+            text('Info',info);
+            text('Alert',failed && !dirty ? s.error : '');
+            const mark = el('Mark');
+            const symbol = warn ? paused ? 'pause' : 'warn' : done && !dirty ? 'check' : 'scan';
+            mark.dataset.state = warn ? 'warning' : working ? 'busy' : 'ready';
+            if (mark.dataset.icon !== symbol) {
+                mark.dataset.icon = symbol;
+                mark.replaceChildren();
+                icon(mark,symbol);
+            }
+            const total = starting ? 0 : s.totalTitles;
+            const completed = starting ? 0 : Math.min(s.processedTitles,total);
+            const pct = total ? Math.floor(completed*100/total) : 0;
+            el('Track').hidden = !(active || (done && total && !dirty && !empty));
+            const meter = el('Meter');
+            meter.dataset.moving = String(!total && working);
+            meter.firstElementChild.style.width = (total ? pct : working ? 35 : 0) + '%';
+            if (total) meter.setAttribute('aria-valuenow',String(pct));
+            else meter.removeAttribute('aria-valuenow');
+            text('Progress',total ? number(completed) + ' из ' + number(total) + ' видео · ' + pct + '%' :
+                paused ? 'Ожидание' : stopping ? 'Остановка' : !starting && s.indexedTitles ?
+                    'Просмотрено записей индекса · ' + number(s.indexedTitles) : 'Подготовка списка');
+            if (starting) text('Elapsed',''); else elapsed();
+            el('Metrics').hidden = starting || dirty || other || !(s.running || s.updatedUtc);
+            text('Scanned',number(s.scanned));
+            text('Reused',number(s.reused));
+            text('Skipped',number(s.skipped));
+            text('Issues',number(s.issueCount));
+        }
+        function render(s, reset) {
+            if (!s.revision || !Array.isArray(s.folders)) throw 409;
+            const previous = state;
+            state = s;
+            disconnected = false;
+            if (reset || !draft || (!dirty && previous?.revision !== s.revision)) {
+                dirty = false;
+                libraries(s);
+            }
+            el('Main').hidden = false;
+            text('Version','Mediaflow Optimizer ' + s.version);
+            text('Probe',s.probeAvailable ? 'ffprobe доступен для подробной проверки потоков.' :
+                'ffprobe не найден. Доступны только данные Jellyfin. Проверьте путь к FFmpeg и права службы.');
+            hero();
+            edit();
+        }
+
+        // Keep the last published report separate from live metrics and update only on completion.
+        function result(row) {
+            const article = make(el('Rows'),'article',null,'panel stack result');
+            const top = make(article,'div',null,'row');
+            if (tab === 3) {
+                make(top,'h3',date(row.updatedUtc));
+                if (row.startedUtc) make(top,'span',duration(row.startedUtc,row.updatedUtc),'badge');
+                make(article,'p','Файлов ' + number(row.scanned) + ' · из кэша ' + number(row.reused) +
+                    ' · пропущено ' + number(row.skipped) + ' · рекомендаций ' + number(row.issueCount));
+                return;
+            }
+            const categories = {video:'Видео',trailer:'Трейлер',disc:'Структура диска',tracks:'Дорожки',
+                probe:'Потоки',path:'Расположение',inventory:row.message};
+            make(top,'h3',row.title || row.fileName);
+            make(top,'span',categories[row.category] || 'Проверка','badge');
+            make(article,'p',[row.library,row.fileName,row.container?.toUpperCase(),row.videoCodec?.toUpperCase(),
+                row.width && row.height ? row.width + '×' + row.height : '',
+                row.sizeBytes != null ? (row.sizeBytes/1048576).toFixed(1) + ' МиБ' : ''].filter(Boolean).join(' · '));
+            if (tab === 1) make(article,'strong',row.message);
+            make(article,'div',row.detail);
+            if (tab === 1) {
+                const footer = make(article,'div',null,'row');
+                const confidence = {high:'высокая',medium:'средняя',low:'низкая'}[row.confidence];
+                make(footer,'small',confidence ? 'Уверенность ' + confidence : '');
+                const decision = button(footer,row.dismissed ? 'Вернуть рекомендацию' : 'Скрыть рекомендацию',async () => {
+                    const serial = reportEpoch;
+                    decision.disabled = true;
+                    try {
+                        await request('findings/' + row.id + (row.dismissed ? '/restore' : '/dismiss'),{},null);
+                        if (serial === reportEpoch) report();
+                    } catch (e) {
+                        if (serial !== reportEpoch) return;
+                        decision.disabled = false;
+                        text('Count',errorText(e));
+                    }
+                },'link');
+            }
+        }
+        async function report() {
+            const serial = ++reportEpoch;
+            const rows = el('Rows');
+            rows.replaceChildren();
+            el('Prev').hidden = el('Next').hidden = true;
+            if (!state || !tab) return;
+            const history = tab === 3;
+            text('ReportNote',state.running ? 'Показан последний завершённый отчёт. Новые результаты появятся по окончании проверки.' :
+                dirty ? 'Отчёт относится к сохранённым настройкам. Текущий выбор ещё не применён.' :
+                history ? 'Завершённые проверки для текущего набора папок, диапазона и языков.' :
+                state.updatedUtc ? 'Отчёт от ' + date(state.updatedUtc) : '');
+            text('Count','Загружаем…');
+            try {
+                const data = history ? await request('history') : await request('findings',{
+                    offset,limit:pageSize,inventory:tab === 2,dismissed:tab === 1 && dismissed
+                });
+                if (serial !== reportEpoch) return;
+                const total = history ? data.rows.length : data.total;
+                if (offset > 0 && offset >= total) { offset = Math.max(0, offset - pageSize); return report(); }
+                const blank = !state.updatedUtc ? state.running ? 'Дождитесь окончания первой проверки.' :
+                    'Для этого выбора пока нет отчётов.' : tab === 1 ? dismissed ? 'Скрытых рекомендаций нет.' :
+                    'Открытых рекомендаций нет.' : 'Нет записей.';
+                text('Count',total ? (offset + 1) + '–' + Math.min(total,offset + (history ? total : pageSize)) + ' из ' + number(total) : blank);
+                data.rows.forEach(result);
+                el('Prev').hidden = !offset;
+                el('Next').hidden = history || offset + pageSize >= total;
             } catch (e) {
-                if (epoch !== generation) return;
-                el('Feedback').textContent = e === 400 ? 'Проверьте выбор библиотек и коды языков.' :
-                    e === 409 ? 'Состояние изменилось. Обновите отчёт.' :
-                    'Не удалось получить данные Optimizer. Проверьте права администратора и подключение к серверу.';
-            } finally {
-                if (epoch === generation) {
-                    pending = false;
-                    edit(!state?.busy);
-                    if (state?.busy) timer = setTimeout(() => refresh(null, null, true), 4000);
+                if (serial === reportEpoch) {
+                    text('Count',errorText(e));
+                    button(rows,'Повторить',report);
                 }
             }
         }
-        el('Libraries').onchange = el('Languages').oninput = () => { dirty = true; edit(!pending && !state?.busy); };
-        el('Save').onclick = () => refresh('libraries', {
-            ids: [...el('Libraries').querySelectorAll('input:checked')].map(box => box.value),
-            keepLanguages: el('Languages').value.split(/[,\s]+/).filter(Boolean)
+        function activate(i) {
+            tab = i;
+            offset = 0;
+            tabs.forEach((b,j) => {
+                b.tabIndex = i === j ? 0 : -1;
+                b.setAttribute('aria-selected',String(i === j));
+            });
+            el('Settings').hidden = !!tab;
+            el('Results').hidden = !tab;
+            el('Results').setAttribute('aria-labelledby',tabs[i].id);
+            el('Filter').hidden = i !== 1;
+            text('Heading',tabs[i].textContent);
+            report();
+        }
+        tabs.forEach((b,i) => {
+            b.onclick = () => activate(i);
+            b.onkeydown = event => {
+                const target = {ArrowRight:i+1,ArrowLeft:i-1,Home:0,End:tabs.length-1}[event.key];
+                if (typeof target !== 'number') return;
+                event.preventDefault();
+                const index = (target+tabs.length)%tabs.length;
+                activate(index);
+                tabs[index].focus();
+            };
         });
-        el('Scan').onclick = () => refresh('scan');
+        function filter(hidden) {
+            dismissed = hidden;
+            offset = 0;
+            el('Active').setAttribute('aria-pressed',String(!hidden));
+            el('Hidden').setAttribute('aria-pressed',String(hidden));
+            report();
+        }
+        el('Active').onclick = () => filter(false);
+        el('Hidden').onclick = () => filter(true);
+        el('Prev').onclick = () => { offset = Math.max(0,offset-pageSize); report(); };
+        el('Next').onclick = () => { offset += pageSize; report(); };
+        function schedule() {
+            clearTimeout(timer);
+            if (state?.busy || disconnected)
+                timer = setTimeout(() => refresh('poll'),disconnected || state?.paused ? 4000 : 1600);
+        }
+        async function refresh(command = 'reload') {
+            if (pending && (action !== 'poll' || command === 'poll')) return;
+            const stamp = epoch;
+            const ticket = pending = {};
+            const valid = () => stamp === epoch && pending === ticket;
+            const poll = command === 'poll';
+            const begin = command === 'start';
+            const save = command === 'save' || (begin && dirty);
+            action = command;
+            clearTimeout(timer);
+            if (!poll) {
+                if (begin || save) {
+                    toast('');
+                    el('Hero').scrollIntoView({block:'start'});
+                }
+                notify(begin ? 'Отправляем запрос на запуск…' : save ? 'Сохраняем выбор…' :
+                    command === 'cancel' ? 'Запрошена остановка…' : 'Обновляем состояние…');
+                hero();
+                edit();
+            }
+            const previous = state;
+            let stored = false;
+            try {
+                let latest = state;
+                if (save) {
+                    const {body, problem} = selection();
+                    if (problem || (begin && !body.ids.length)) throw 400;
+                    await request('libraries',{},body);
+                    if (!valid()) return;
+                    stored = true;
+                    latest = await request('status');
+                    if (!valid()) return;
+                    if (key(body) !== savedKey(latest)) throw 409;
+                    if (begin) notify('Выбор сохранён. Запускаем проверку…');
+                }
+                if (begin || command === 'cancel') {
+                    if (begin) await request('scan',{revision:latest.revision},null);
+                    else await request('cancel',{},null);
+                    if (!valid()) return;
+                    if (begin) notify('Сервер принял запрос. Получаем состояние…');
+                }
+                const s = save && !begin ? latest : await request('status');
+                if (!valid()) return;
+                const recovered = disconnected;
+                action = '';
+                render(s,stored);
+                if ((begin || previous?.running) && !s.running) toast(el('Status').textContent);
+                else if (s.paused && !previous?.paused) toast('Пауза на время просмотра');
+                if (s.error) notify('');
+                else if (s.running && (begin || recovered || previous?.paused !== s.paused))
+                    notify(s.paused ? 'Запрос принят. Просмотр на сервере имеет приоритет.' : 'Проверка идёт. Страницу можно закрыть.');
+                else if (!s.running && (begin || previous?.running) && s.updatedUtc)
+                    notify('Готово. Проверено файлов ' + number(s.scanned) + ', рекомендаций ' + number(s.issueCount) + '. Результаты доступны во вкладках ниже.');
+                else if (!poll || recovered) notify(save && !begin ? 'Выбор сохранён. Можно начинать проверку.' :
+                    command === 'cancel' && s.running ? 'Дожидаемся остановки…' : '');
+                if (!poll || recovered || previous?.running !== s.running || previous?.updatedUtc !== s.updatedUtc) {
+                    if (stored || begin || previous?.updatedUtc !== s.updatedUtc) offset = 0;
+                    report();
+                }
+            } catch (e) {
+                if (!valid()) return;
+                action = '';
+                if (e === 401 || e === 403) {
+                    clear();
+                    el('Mark').dataset.state = 'warning';
+                    text('Status','Нет доступа');
+                    notify(errorText(e),true);
+                    return;
+                }
+                disconnected = e !== 400 && e !== 409 && e !== 413;
+                if (state) hero();
+                else {
+                    text('Status','Не удалось получить состояние');
+                    el('Mark').dataset.state = 'warning';
+                }
+                notify(errorText(e),true);
+            } finally {
+                if (valid()) {
+                    pending = null;
+                    action = '';
+                    edit();
+                    schedule();
+                }
+            }
+        }
+        modes.forEach((b,i) => { b.onclick = () => { mode(i); changed(); }; });
+        el('Start').oninput = el('Limit').oninput = el('Languages').oninput = changed;
+        el('Save').onclick = () => refresh('save');
+        el('Scan').onclick = el('StartBottom').onclick = () => refresh('start');
         el('Stop').onclick = () => refresh('cancel');
         el('Reload').onclick = () => refresh();
-        el('Mode').onchange = () => { offset = 0; refresh(); };
-        el('Prev').onclick = () => { offset = Math.max(0, offset - count); refresh(); };
-        el('Next').onclick = () => { offset += count; refresh(); };
-        page.addEventListener('pageshow', () => { offset = 0; dirty = false; refresh(); });
-        page.addEventListener('pagehide', () => {
-            ++generation;
+        el('Toast').onclick = () => { toast(''); el('Hero').scrollIntoView({block:'start'}); };
+        function clear() {
+            ++epoch;
+            ++reportEpoch;
             clearTimeout(timer);
-            pending = false;
-            state = null;
+            clearInterval(tick);
+            toast('');
+            requests.forEach(c => c.abort());
+            pending = state = draft = null;
+            dirty = disconnected = false;
+            action = '';
             el('Rows').replaceChildren();
             el('Libraries').replaceChildren();
-            el('Status').textContent = '';
-            el('Main').hidden = true;
+            el('Languages').value = '';
+            for (const id of ['Main','Stop','Track','Metrics']) el(id).hidden = true;
+            el('Scan').disabled = true;
+            el('Scan').hidden = false;
+            el('Scan').querySelector('span').textContent = 'Проверить';
+            text('Status','Подключаемся к Jellyfin…');
+            for (const key of ['Info','Feedback','Alert','ReportNote','Count','Progress','Elapsed']) text(key,'');
+            el('Mark').dataset.state = 'busy';
+        }
+        page.addEventListener('pageshow',() => {
+            clear();
+            activate(0);
+            filter(false);
+            tick = setInterval(() => { if (state?.running && !disconnected) elapsed(); },1000);
+            refresh();
         });
+        page.addEventListener('pagehide',clear);
     })();
     </script>
 </div>

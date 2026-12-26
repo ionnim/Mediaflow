@@ -46,7 +46,7 @@ jobs:
             sudo apt-get install -y --no-install-recommends ffmpeg
           fi
           work=$(mktemp -d)
-          out=build/optimizer-010/out
+          out=build/optimizer/out
           export SOURCE_DATE_EPOCH=$(git show -s --format=%ct "$GITHUB_SHA")
           declare -A hosts
           prepare() {
@@ -59,11 +59,11 @@ jobs:
             binary=$(find "$host" -type f -name jellyfin -print -quit)
             test -x "$binary"
             hosts[$target]=$(dirname "$binary")
-            curl -fsSL --retry 4 "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.20.0/Mediaflow-0.6.20.0-jellyfin-$target.zip" -o "$host/mediaflow.zip"
+            curl -fsSL --retry 4 "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.21.0/Mediaflow-0.6.21.0-jellyfin-$target.zip" -o "$host/mediaflow.zip"
             printf '%s  %s\n' "$plugin_checksum" "$host/mediaflow.zip" | sha256sum --check
           }
-          prepare 10.11.11 9f7f194a7e37777cfde0d107c088fc47e81c7904440046ac0ceb7a289546cf79 3f633247ee36f62dc6b7385736b25a93cfe07a0d65a09fba5230c03d57181701
-          prepare 12.4 e835e224571ac9186eed1d2239eeb0e972ab31eb61ade44594289afc94c15875 b1be372fdce56df09588d1f711a564fd7e57cad71479ef294d676cde0b4f9eb0
+          prepare 10.11.11 9f7f194a7e37777cfde0d107c088fc47e81c7904440046ac0ceb7a289546cf79 d3f4dacb62ec5ec34431fe8f2e0ea79d59631db13a7faa72e68379b97c393e23
+          prepare 12.4 e835e224571ac9186eed1d2239eeb0e972ab31eb61ade44594289afc94c15875 1d26ea42cff8b82d0590d80efedb4520b21aeb8cd37a3a5209998fba2a839e22
           python3 -B Server/Optimizer/tools/build.py --jellyfin10 "${hosts[10.11.11]}" --jellyfin12 "${hosts[12.4]}" --output "$out"
           python3 -B Server/Optimizer/release/catalog.py --output "$out"
           ffmpeg -nostdin -loglevel error -f lavfi -i color=s=128x72:r=5 -f lavfi -i anullsrc \
@@ -93,7 +93,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: optimizer-release
-          path: build/optimizer-010/out/
+          path: build/optimizer/out/
           if-no-files-found: error
           retention-days: 7
 
@@ -110,7 +110,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: optimizer-release
-          path: build/optimizer-010/out
+          path: build/optimizer/out
       - name: Publish verified Optimizer release and advance its separate catalogs
         env:
           GH_TOKEN: ${{ github.token }}

@@ -13,13 +13,25 @@ public sealed record AnalysisResult(string? Container, string? VideoCodec, int? 
 internal sealed record Finding(string Id, string ItemId, string Title, string Library, string Kind,
     string FileName, long? SizeBytes, string? Container, string? VideoCodec, int? Width, int? Height,
     string Category, string Message, string Detail, string Confidence, bool Dismissed = false);
-public sealed record LibrarySelection(string[] Ids, string[] KeepLanguages);
+public sealed record FolderSelection(string LibraryId, string RootId, string Relative);
+// Omitted fields from the first client keep the current restrictions. Explicit [] and
+// 1/0 clear folder and range restrictions, respectively.
+public sealed record LibrarySelection(string[] Ids, string[] KeepLanguages, FolderSelection[]? Folders = null,
+    int? StartAt = null, int? Limit = null);
 internal sealed record Snapshot(string RunId, string Scope, DateTimeOffset? UpdatedUtc, int Scanned,
-    int Reused, int Skipped, int IssueCount);
+    int Reused, int Skipped, int IssueCount, int? ProcessedTitles = null, DateTimeOffset? StartedUtc = null);
 internal sealed record Session(string RunId, string Owner, CancellationTokenSource Cancellation)
 {
-    internal int Scanned;
-    internal int Reused;
-    internal int Skipped;
-    internal bool Paused;
+    internal readonly DateTimeOffset StartedUtc = DateTimeOffset.UtcNow;
+    internal volatile int Scanned;
+    internal volatile int Reused;
+    internal volatile int Skipped;
+    internal volatile bool Paused;
+    internal volatile int IndexedTitles;
+    internal volatile int ProcessedTitles;
+    internal volatile int TotalTitles;
+    internal volatile int IssueCount;
+    internal volatile string Phase = "preparing";
+    internal volatile string? CurrentLibrary;
+    internal volatile string? CurrentTitle;
 }

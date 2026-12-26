@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install one Optimizer ZIP into a disposable loopback Jellyfin and test the app API."""
+"""Install or upgrade Optimizer in a disposable loopback Jellyfin and test the app API."""
 import argparse
 import contextlib
 import hashlib
@@ -21,6 +21,9 @@ from zipfile import ZipFile
 
 API = "/MediaflowOptimizer/v1"
 GUID = "8c73466f-94f2-4c06-a9a1-eb29a96b50d0"
+ALPHA = {"Alpha.mkv", "Alpha-trailer.mkv"}
+GROUP = ALPHA | {"Beta.mkv"}
+ALL_MOVIES = GROUP | {"Gamma.mkv", "Delta.mkv"}
 
 
 def wait(check, timeout=100):
@@ -132,7 +135,9 @@ def fixtures(root, ffmpeg):
     subprocess.run([ffmpeg, "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "color=s=128x72:r=5",
                     "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-t", "8", "-c:v", "libx264",
                     "-threads", "1", "-c:a", "aac", "-metadata:s:a:0", "language=eng", sample], check=True)
-    for folder, title in [("Movies", "Alpha"), ("Movies", "Beta"), ("Excluded", "Hidden")]:
+    # Prefix siblings, a second physical root of the same library, and a separate library.
+    for folder, title in [("Archive/Группа 1", "Alpha"), ("Archive/Группа 1", "Beta"),
+                          ("Archive/Группа 10", "Gamma"), ("Extra", "Delta"), ("Excluded", "Hidden")]:
         directory = root / folder / title
         directory.mkdir(parents=True)
         (directory / (title + ".mkv")).write_bytes(sample.read_bytes())
@@ -144,7 +149,85 @@ def fixtures(root, ffmpeg):
 
 def snapshot(root):
     return {p.relative_to(root): (p.stat().st_mtime_ns, hashlib.sha256(p.read_bytes()).digest() if p.is_file() else None)
-            for label in ["Movies", "Excluded"] for p in (root / label).rglob("*")}
+            for label in ["Archive", "Extra", "Excluded"] for p in (root / label).rglob("*")}
+
+
+def register_libraries(call, root, admin):
+    for label, paths in [("Movies", ["Archive", "Extra"]), ("Excluded", ["Excluded"])]:
+        query = urlencode(dict(name=label, collectionType="movies", refreshLibrary="false"))
+        call("POST", "/Library/VirtualFolders?" + query, admin, {"LibraryOptions": {
+            "PathInfos": [{"Path": str(root / path)} for path in paths],
+            "TypeOptions": [{"Type": "Movie", "MetadataFetchers": [], "ImageFetchers": []}],
+            "EnableRealtimeMonitor": False, "EnableChapterImageExtraction": False}}, expected=204)
+    call("POST", "/Library/Refresh", admin, expected=204)
+    wait(lambda: len(call("GET", "/Items?Recursive=true&IncludeItemTypes=Movie", admin)["Items"]) == 5)
+    wait(lambda: not any(t["Key"] == "RefreshLibrary" and t["State"] != "Idle"
+                         for t in call("GET", "/ScheduledTasks", admin) if "Key" in t))
+
+
+def selection_for(state):
+    library = next(lib["id"] for lib in state["libraries"] if lib["name"] == "Movies")
+    return {"ids": [library], "keepLanguages": ["fra", "rus"]}
+
+
+def check_folders(call, root, admin, state, selection):
+    movies, = [lib for lib in state["libraries"] if lib["name"] == "Movies"]
+    excluded, = [lib for lib in state["libraries"] if lib["name"] == "Excluded"]
+    assert len(movies["roots"]) == movies["rootCount"] == 2
+    assert len(excluded["roots"]) == excluded["rootCount"] == 1
+    assert all(r["name"] and "/" not in r["name"] and "\\" not in r["name"] for r in movies["roots"])
+    root_id, = [r["id"] for r in movies["roots"] if r["name"].endswith("Archive")]
+    location = dict(libraryId=movies["id"], rootId=root_id, relative="")
+
+    def browse(expected=200, **values):
+        query = urlencode({**location, **values})
+        return call("GET", API + "/folders?" + query, admin, expected=expected)
+
+    link = root / "Archive" / "link"
+    link.symlink_to(root / "Excluded", target_is_directory=True)
+    try:
+        for offset, name in enumerate(["Группа 1", "Группа 10"]):
+            page = browse(offset=offset, limit=1)
+            assert page["rows"] == [{"name": name, "relative": name}] and page["hasMore"] == (offset == 0)
+        match = browse(search=" пА 10 ", limit=1)
+        assert match["rows"] == [{"name": "Группа 10", "relative": "Группа 10"}] and not match["hasMore"]
+        assert browse(search="пА 10", offset=1)["rows"] == []
+        assert browse(search="x" * 128)["rows"] == []
+        browse(search="x" * 129, expected=400)
+        assert browse(relative="Группа 1")["rows"] == [
+            {"name": name, "relative": "Группа 1/" + name} for name in ("Alpha", "Beta")]
+        for bad in [{"relative": p} for p in ("..", "../Excluded", "/Excluded", "a\\b", "link", "link/Hidden")] + [
+                {"rootId": excluded["roots"][0]["id"]}]:
+            browse(expected=400, **bad)
+            call("POST", API + "/libraries", admin, {**selection, "folders": [{**location, **bad}]}, expected=400)
+    finally:
+        link.unlink()
+    group = {**location, "relative": "Группа 1"}
+    for bad in [{"startAt": 0}, {"limit": -1}, {"limit": 100001}, {"folders": [location, group]}]:
+        call("POST", API + "/libraries", admin, {**selection, **bad}, expected=400)
+    assert call("GET", API + "/status", admin)["revision"] == state["revision"]
+    return group
+
+
+def check_pause_and_cancel(call, admin, viewer, item, selection, prior):
+    playing = {"ItemId": item, "MediaSourceId": item, "PlaySessionId": secrets.token_hex(16),
+               "PlayMethod": "DirectPlay", "CanSeek": True, "PositionTicks": 0}
+    call("POST", "/Sessions/Playing", viewer, playing, expected=204)
+    try:
+        call("POST", API + "/scan", admin, expected=204)
+        wait(lambda: call("GET", API + "/status", admin)["paused"], timeout=10)
+        state = call("GET", API + "/status", admin)
+        assert state["running"] and state["phase"] == "paused" and state["currentLibrary"] == "Movies"
+        assert state["startedUtc"] and state["currentTitle"] is None
+        assert state["indexedTitles"] == state["processedTitles"] == 0
+        call("POST", API + "/scan", admin, expected=409)
+        call("POST", API + "/libraries", admin, selection, expected=409)
+        call("POST", API + "/cancel", admin, expected=204)
+        wait(lambda: not call("GET", API + "/status", admin)["running"])
+        assert call("GET", API + "/status", admin)["phase"] == "cancelled"
+        assert call("GET", API + "/findings", admin)["runId"] == prior["runId"]
+    finally:
+        call("POST", "/Sessions/Playing/Stopped", viewer, playing, expected=204)
 
 
 @contextlib.contextmanager
@@ -208,6 +291,9 @@ def exercise(args, root):
     else:
         info = install(args.package, root, GUID)
     assert info["guid"] == GUID and info["autoUpdate"]
+    if args.previous:
+        previous = install(args.previous, root, GUID)
+        assert previous["targetAbi"] == info["targetAbi"] and previous["version"] != info["version"]
     fixtures(root, args.ffmpeg)
     password = secrets.token_urlsafe(24)
     with server(args, root, client, info):
@@ -218,6 +304,17 @@ def exercise(args, root):
         other = secrets.token_urlsafe(24)
         call("POST", "/Users/New", admin, {"Name": "Fixture-viewer", "Password": other})
         viewer, _ = client.login("Fixture-viewer", other)
+        if args.previous:
+            register_libraries(call, root, admin)
+            old = call("GET", API + "/status", admin)
+            assert old["version"] == previous["version"]
+            selection = selection_for(old)
+            call("POST", API + "/libraries", admin, selection, expected=204)
+            call("POST", API + "/scan", admin, expected=204)
+            wait(lambda: not call("GET", API + "/status", admin)["running"])
+            original = call("GET", API + "/findings", admin)
+            assert original["total"] > 0
+            call("POST", API + "/findings/" + original["rows"][0]["id"] + "/dismiss", admin, expected=204)
         if args.repository:
             with repository(args, info) as url:
                 call("POST", "/Repositories", admin, [{"Name": info["name"], "Url": url, "Enabled": True}], expected=204)
@@ -230,37 +327,50 @@ def exercise(args, root):
     with server(args, root, client, info):
         admin, _ = client.login("Fixture-admin", password)
         viewer, _ = client.login("Fixture-viewer", other)
-        installed, = [p for p in call("GET", "/Plugins", admin) if UUID(p["Id"]) == UUID(GUID)]
-        assert installed["Status"] == "Active" and installed["Version"] == info["version"]
+        installed, = [p for p in call("GET", "/Plugins", admin) if UUID(p["Id"]) == UUID(GUID) and p["Status"] == "Active"]
+        assert installed["Version"] == info["version"]
         for method, route, body in [("GET", "/status", None), ("GET", "/findings", None),
+                                    ("GET", "/history", None), ("GET", "/folders?libraryId=0&rootId=0", None),
                                     ("POST", "/scan", None), ("POST", "/cancel", None),
                                     ("POST", "/libraries", {"ids": [], "keepLanguages": ["eng"]})]:
             call(method, API + route, body=body, expected=401)
             call(method, API + route, viewer, body, expected=403)
-        for label in ["Movies", "Excluded"]:
-            query = urlencode(dict(name=label, collectionType="movies", paths=str(root / label), refreshLibrary="false"))
-            call("POST", "/Library/VirtualFolders?" + query, admin, {"LibraryOptions": {
-                "TypeOptions": [{"Type": "Movie", "MetadataFetchers": [], "ImageFetchers": []}],
-                "EnableRealtimeMonitor": False, "EnableChapterImageExtraction": False}}, expected=204)
-        call("POST", "/Library/Refresh", admin, expected=204)
-        wait(lambda: len(call("GET", "/Items?Recursive=true&IncludeItemTypes=Movie", admin)["Items"]) == 3)
-        wait(lambda: not any(t["Key"] == "RefreshLibrary" and t["State"] != "Idle"
-                             for t in call("GET", "/ScheduledTasks", admin) if "Key" in t))
+        if not args.previous:
+            register_libraries(call, root, admin)
         state = call("GET", API + "/status", admin)
         assert state["apiVersion"] == 1 and state["version"] == info["version"] and state["readOnly"]
-        assert state["probeAvailable"] and not any(lib["enabled"] for lib in state["libraries"])
-        assert len(state["libraries"]) == 2
-        library = next(lib["id"] for lib in state["libraries"] if lib["name"] == "Movies")
-        selection = {"ids": [library], "keepLanguages": ["rus", "eng"]}
+        assert state["probeAvailable"] and len(state["libraries"]) == 2 and str(root) not in json.dumps(state)
+        assert state["folders"] == [] and state["startAt"] == 1 and state["limit"] == 0
+        if args.previous:
+            assert [lib["id"] for lib in state["libraries"] if lib["enabled"]] == selection["ids"]
+            assert state["keepLanguages"] == selection["keepLanguages"]
+            old_page = call("GET", API + "/findings?dismissed=true", admin)
+            assert old_page["runId"] == original["runId"] and old_page["total"] == 1
+            assert old_page["rows"][0]["id"] == original["rows"][0]["id"]
+            call("POST", API + "/findings/" + old_page["rows"][0]["id"] + "/restore", admin, expected=204)
+        else:
+            assert state["phase"] == "idle" and not any(lib["enabled"] for lib in state["libraries"])
+            selection = selection_for(state)
+        group = check_folders(call, root, admin, state, selection)
         call("POST", API + "/libraries", admin, selection, expected=204)
         before = snapshot(root)
 
-        def scan():
-            call("POST", API + "/scan", admin, expected=204)
+        def scan(files=ALL_MOVIES):
+            revision = call("GET", API + "/status", admin)["revision"]
+            call("POST", API + "/scan?revision=" + revision, admin, expected=204)
             wait(lambda: not call("GET", API + "/status", admin)["running"])
             result = call("GET", API + "/status", admin)
             assert not result.get("error"), result.get("error")
-            assert result["scanned"] >= 3 and result["updatedUtc"]
+            assert result["phase"] == "completed" and result["updatedUtc"] and result["startedUtc"]
+            assert result["processedTitles"] == result["totalTitles"] == len(files - {"Alpha-trailer.mkv"})
+            assert result["scanned"] == len(files)
+            inventory = call("GET", API + "/findings?inventory=true", admin)
+            assert inventory["total"] == len(files) and {r["fileName"] for r in inventory["rows"]} == files
+            assert inventory["runId"] == result["runId"]
+            report = call("GET", API + "/findings", admin)
+            assert all(r["fileName"] in files and r["library"] == "Movies" for r in report["rows"])
+            history = call("GET", API + "/history", admin)["rows"]
+            assert history[0]["runId"] == result["runId"] and history[0]["processedTitles"] == result["processedTitles"]
             return result
 
         scan()
@@ -277,8 +387,13 @@ def exercise(args, root):
         finding = API + "/findings/" + rows[0]["id"]
         call("POST", finding + "/dismiss", viewer, expected=403)
         call("POST", finding + "/dismiss", admin, expected=204)
-        assert scan()["reused"] >= 3
+        repeated = scan()
+        assert repeated["reused"] == len(ALL_MOVIES)
         assert call("GET", API + "/findings?dismissed=true", admin)["total"] == 1
+        movie = next(r["itemId"] for r in rows if r["kind"] == "movie")
+        check_pause_and_cancel(call, admin, viewer, movie, selection, repeated)
+        restricted = {**selection, "folders": [group], "startAt": 2, "limit": 1}
+        call("POST", API + "/libraries", admin, restricted, expected=204)
         assert snapshot(root) == before
 
     if args.mediaflow:
@@ -288,15 +403,61 @@ def exercise(args, root):
         admin, _ = client.login("Fixture-admin", password)
         if args.mediaflow:
             assert "statistics" in call("GET", "/Mediaflow/v1/capabilities", admin)["features"]
+        persisted = call("GET", API + "/status", admin)
+        assert all(persisted[k] == restricted[k] for k in ("folders", "startAt", "limit", "keepLanguages"))
+        assert call("GET", API + "/findings?dismissed=true", admin)["total"] == 0
+        call("POST", API + "/libraries", admin, {**selection, "folders": [], "startAt": 1, "limit": 0}, expected=204)
         dismissed = call("GET", API + "/findings?dismissed=true", admin)
         assert dismissed["total"] == 1 and dismissed["rows"][0]["id"] == rows[0]["id"]
         call("POST", finding + "/restore", admin, expected=204)
+        assert call("GET", API + "/findings", admin)["total"] == len(rows)
+
+        def restrict(folders, start=1, limit=0):
+            body = {**selection, "folders": folders, "startAt": start, "limit": limit}
+            call("POST", API + "/libraries", admin, body, expected=204)
+            state = call("GET", API + "/status", admin)
+            assert (state["folders"], state["startAt"], state["limit"]) == (folders, start, limit)
+            return state
+
+        restrict([group])
+        call("POST", API + "/scan?revision=" + repeated["revision"], admin, expected=409)
+        assert call("GET", API + "/findings", admin)["total"] == 0
+        group_result = scan(GROUP)
+        restrict([group], start=2, limit=1)
+        # A legacy client toggling a library and editing languages must not widen its scope.
+        call("POST", API + "/libraries", admin, {**selection, "ids": []}, expected=204)
+        call("POST", API + "/libraries", admin, {**selection, "keepLanguages": ["eng"]}, expected=204)
+        saved = call("GET", API + "/status", admin)
+        assert saved["folders"] == [group] and saved["startAt"] == 2 and saved["limit"] == 1
+        scan({"Beta.mkv"})
+        restrict([{**group, "relative": "Группа 1/Alpha"}])
+        scan(ALPHA)
+        restrict([{**group, "relative": ""}])
+        scan(GROUP | {"Gamma.mkv"})
+        restrict([], limit=1)
+        scan(ALPHA)
+        restrict([], start=2, limit=1)
+        scan({"Beta.mkv"})
+        restrict([], start=5, limit=100000)
+        scan(set())
+        # A selected mount disappearing must never widen the scan to the whole library.
+        with tempfile.TemporaryDirectory(dir=root / "Archive") as mount:
+            restrict([{**group, "relative": Path(mount).name}])
+        call("POST", API + "/scan", admin, expected=204)
+        wait(lambda: not call("GET", API + "/status", admin)["running"])
+        assert call("GET", API + "/status", admin)["phase"] == "failed"
+        assert call("GET", API + "/findings?inventory=true", admin)["total"] == 0
+        assert restrict([group])["runId"] == group_result["runId"]
+        assert call("GET", API + "/findings?inventory=true", admin)["total"] == len(GROUP)
+        assert restrict([])["runId"] == repeated["runId"]
         assert call("GET", API + "/findings", admin)["total"] == len(rows)
         call("POST", API + "/libraries", admin, {**selection, "ids": []}, expected=204)
         assert call("GET", API + "/findings", admin)["total"] == 0
     assert snapshot(root) == before
     print(f"PASS {info['targetAbi']} Optimizer {info['version']}, {len(rows)} findings, "
-          f"401/403, library scope, probe, trailer, paging, repeat scan, restart, dismiss/restore, "
+          f"401/403, roots, folder search, ranges, progress, pause/cancel, missing mount, scope history, "
+          f"probe, trailer, paging, repeat scan, "
+          f"restart, dismiss/restore, upgrade: {previous['version'] if args.previous else 'clean install'}, "
           f"media hashes & mtimes unchanged, catalog: {bool(args.repository)}, co-installed Mediaflow: {bool(args.mediaflow)}", flush=True)
 
 
@@ -306,5 +467,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ["jellyfin", "ffmpeg", "package", "mediaflow", "repository"]:
         parser.add_argument("--" + name, type=lambda s: Path(s).resolve(strict=True), required=name not in ("mediaflow", "repository"))
+    parser.add_argument("--previous", type=lambda s: Path(s).resolve(strict=True),
+                        help="Install an earlier ZIP, scan and dismiss before upgrading through --repository")
+    options = parser.parse_args()
+    if options.previous and not options.repository:
+        parser.error("--previous requires --repository")
     with tempfile.TemporaryDirectory(prefix="optimizer-test-") as directory:
-        exercise(parser.parse_args(), Path(directory).resolve())
+        exercise(options, Path(directory).resolve())

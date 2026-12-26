@@ -1,5 +1,5 @@
-# 0.1.0.0
+# 0.1.1.0
 
-First read-only release of Mediaflow Optimizer. Administrators can select video libraries, inspect local files and trailers, review codecs, audio, subtitles, movie folders and disc structures, and hide or restore recommendations. Scans are manual. Media files are never modified. The interface and recommendations are in Russian.
+A new dashboard shows scan stages, live progress, the current title, playback pauses and the final result. Select library locations or subfolders, try the first ten titles, or specify a range. Start directly with the new selection. Full and partial reports are kept separately within the recent scan history. Media files are read only.
 
-Первый выпуск для анализа без изменения медиатеки. Администратор выбирает библиотеки и языки, запускает проверку и видит список файлов, локальных трейлеров и рекомендаций. Доступны проверка кодеков, дорожек, папок фильмов и обнаружение дисковых структур. Результаты можно скрыть и вернуть. Устанавливается отдельно от Mediaflow.
+Обновили страницу Optimizer в стиле Mediaflow. Кнопка запуска сохраняет выбор и начинает проверку. Видны текущий этап, название, прогресс, причина паузы и итог. В каждой медиатеке можно выбрать отдельные расположения и вложенные папки. Для короткой проверки есть первые десять фильмов или эпизодов и свой диапазон. Частичная проверка сохраняет предыдущий полный отчёт в пределах истории. Файлы медиатеки остаются без изменений.

@@ -20,7 +20,7 @@ public sealed partial class OptimizerService : IHostedService
     private readonly ISessionManager sessions;
     private readonly ILogger<OptimizerService> log;
     private readonly object gate = new();
-    private readonly Dictionary<string, (string Run, string? Error)> lastAttempt = new();
+    private readonly Dictionary<string, (string Run, string Phase, string? Error)> lastAttempt = new();
     private Session? active;
     private Task worker = Task.CompletedTask;
     private bool stopping;
@@ -58,37 +58,99 @@ public sealed partial class OptimizerService : IHostedService
         var owner = Owner(user);
         var config = store.Selection(owner);
         var roots = library.GetUserRootFolder().GetChildren(user, true).OfType<CollectionFolder>()
-            .Where(l => l.PhysicalLocations.Length > 0 && (l.CollectionType?.ToString().ToLowerInvariant() is
+            .Where(l => MediaRoots(l).Length > 0 && (l.CollectionType?.ToString().ToLowerInvariant() is
                 "movies" or "tvshows" or "mixed" or "homevideos" or null or ""))
             .OrderBy(l => l.Id).ToArray();
         var selected = roots.Where(l => config.Ids.Contains(l.Id.ToString("N")))
             .Select(l => new { l.Id, l.Name, l.PhysicalLocations });
-        var revision = Store.Hash(new { owner, config, selected, users.GetUserDto(user).Policy });
+        // Keep the 0.1.0 report visible until the user actually restricts the scan.
+        object identity = config.Folders is not { Length: > 0 } && (config.StartAt ?? 1) == 1 && (config.Limit ?? 0) == 0
+            ? new { config.Ids, config.KeepLanguages } : config;
+        var revision = Store.Hash(new { owner, config = identity, selected, users.GetUserDto(user).Policy });
         return new(owner, revision, config, roots);
     }
 
     private static string? Tool(string? value) =>
         !string.IsNullOrWhiteSpace(value) && Path.IsPathFullyQualified(value) && File.Exists(value) ? value : null;
 
+    private (string? Encoder, string? Probe) Tools()
+    {
+        var probe = Tool(encoder.ProbePath);
+        var ffmpeg = Tool(encoder.EncoderPath);
+        // On Windows Jellyfin can expose the bare command "ffmpeg". Only use the
+        // server installation itself for that fallback, never PATH or the working directory.
+        if (OperatingSystem.IsWindows() && ffmpeg == null &&
+            string.Equals(Path.GetDirectoryName(typeof(IMediaEncoder).Assembly.Location),
+                Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory), StringComparison.OrdinalIgnoreCase))
+            ffmpeg = Tool(Path.Combine(AppContext.BaseDirectory, "ffmpeg.exe"));
+        var suffix = OperatingSystem.IsWindows() ? ".exe" : "";
+        if (probe == null && ffmpeg != null &&
+            string.Equals(Path.GetFileName(ffmpeg), "ffmpeg" + suffix, StringComparison.OrdinalIgnoreCase))
+        {
+            var adjacent = Tool(Path.Combine(Path.GetDirectoryName(ffmpeg)!, "ffprobe" + suffix));
+            try
+            {
+                if (adjacent != null && Regular(ffmpeg) && Regular(adjacent)) probe = adjacent;
+            }
+            catch (Exception ex) when (PathError(ex)) { /* Keep metadata-only scanning available. */ }
+        }
+        return (ffmpeg, probe);
+    }
+
+    private static string[] MediaRoots(CollectionFolder library)
+    {
+        // Jellyfin can append the virtual collection directory containing its own
+        // .mblink files. It remains in the legacy revision hash, never in the browser or scanner.
+        var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var system = string.IsNullOrEmpty(library.Path) ? null : Path.TrimEndingDirectorySeparator(library.Path);
+        return library.PhysicalLocations.Where(Path.IsPathFullyQualified)
+            .Select(Path.TrimEndingDirectorySeparator)
+            .Where(p => !comparer.Equals(p, system)).Distinct(comparer).ToArray();
+    }
+
+    private static string RootId(CollectionFolder library, string root) =>
+        Store.Hash(new { library.Id, root = Path.TrimEndingDirectorySeparator(root) });
+
+    private static string RootName(string root, int index)
+    {
+        var name = Path.GetFileName(Path.TrimEndingDirectorySeparator(root));
+        var drive = OperatingSystem.IsWindows() && root.Length >= 2 && root[1] == ':' ? $" · {root[0]}:" : "";
+        return $"{index + 1}{drive} · {(name.Length == 0 ? "Корень" : name)}";
+    }
+
     internal object Status(JUser admin)
     {
         var scope = Current(admin);
+        var tools = Tools();
         lock (gate)
         {
             var last = store.Last(scope.Owner, scope.Revision);
             var attempt = lastAttempt.GetValueOrDefault(scope.Owner);
             var job = active?.Owner == scope.Owner ? active : null;
-            var libs = scope.Libraries.Select(l => new { id = l.Id.ToString("N"), name = l.Name,
-                enabled = scope.Selection.Ids.Contains(l.Id.ToString("N")), rootCount = l.PhysicalLocations.Length }).ToArray();
+            var libs = scope.Libraries.Select(l =>
+            {
+                var roots = MediaRoots(l).Select((root, index) => new { id = RootId(l, root), name = RootName(root, index) }).ToArray();
+                return new { id = l.Id.ToString("N"), name = l.Name, roots,
+                    enabled = scope.Selection.Ids.Contains(l.Id.ToString("N")), rootCount = roots.Length };
+            }).ToArray();
             return new
             {
                 version = typeof(OptimizerPlugin).Assembly.GetName().Version!.ToString(),
-                apiVersion = 1, readOnly = true, running = job != null, busy = active != null,
+                apiVersion = 1, readOnly = true, revision = scope.Revision, running = job != null, busy = active != null,
+                phase = job == null ? attempt.Phase ?? (last.UpdatedUtc == null ? "idle" : "completed")
+                    : job.Cancellation.IsCancellationRequested ? "stopping" : job.Paused ? "paused" : job.Phase,
+                currentLibrary = job?.CurrentLibrary, currentTitle = job?.CurrentTitle,
+                startedUtc = job == null ? last.StartedUtc : job.StartedUtc,
+                indexedTitles = job?.IndexedTitles ?? 0,
+                processedTitles = job?.ProcessedTitles ?? last.ProcessedTitles ?? 0,
+                totalTitles = job?.TotalTitles ?? last.ProcessedTitles ?? 0,
                 paused = job?.Paused ?? false, runId = job?.RunId ?? attempt.Run ?? last.RunId,
                 scanned = job?.Scanned ?? last.Scanned, total = job == null ? last.Scanned : 0,
                 reused = job?.Reused ?? last.Reused, skipped = job?.Skipped ?? last.Skipped,
-                last.UpdatedUtc, probeAvailable = Tool(encoder.ProbePath) != null,
-                ffmpegAvailable = Tool(encoder.EncoderPath) != null, last.IssueCount,
+                last.UpdatedUtc, probeAvailable = tools.Probe != null,
+                ffmpegAvailable = tools.Encoder != null, issueCount = job?.IssueCount ?? last.IssueCount,
+                folders = (scope.Selection.Folders ?? []).Where(f => scope.Enabled.Any(l => l.Id.ToString("N") == f.LibraryId)).ToArray(),
+                startAt = scope.Selection.StartAt ?? 1, limit = scope.Selection.Limit ?? 0,
                 libraryCount = libs.Length, libraries = libs, scope.Selection.KeepLanguages, error = attempt.Error
             };
         }
@@ -98,27 +160,49 @@ public sealed partial class OptimizerService : IHostedService
     {
         var scope = Current(user);
         return new { rows = store.History(scope.Owner, scope.Revision)
-            .Select(s => new { s.RunId, s.UpdatedUtc, s.Scanned, s.Reused, s.Skipped, s.IssueCount }) };
+            .Select(s => new { s.RunId, s.UpdatedUtc, s.Scanned, s.Reused, s.Skipped, s.IssueCount, s.StartedUtc,
+                processedTitles = s.ProcessedTitles ?? 0 }) };
     }
 
     internal int Configure(JUser user, LibrarySelection selection)
     {
+        var scope = Current(user);
+        if (selection.Ids.Any(id => !scope.Libraries.Any(l => l.Id.ToString("N") == id))) return 400;
+        var next = selection with
+        {
+            Folders = selection.Folders ?? scope.Selection.Folders ?? [],
+            StartAt = selection.StartAt ?? scope.Selection.StartAt ?? 1,
+            Limit = selection.Limit ?? scope.Selection.Limit ?? 0
+        };
+        if (selection.Folders != null && selection.Folders.Any(f => !selection.Ids.Contains(f.LibraryId))) return 400;
+        // File-system and network-share checks must never run under the scan gate.
+        try
+        {
+            var paths = new List<string>();
+            foreach (var f in next.Folders.Where(f => next.Ids.Contains(f.LibraryId)))
+            {
+                var location = Resolve(scope.Libraries, f);
+                if (location == null || paths.Any(path => UnderRoot(location.Path, path, true)
+                    || UnderRoot(path, location.Path, true)) || !Ready(location.Path)) return 400;
+                paths.Add(location.Path);
+            }
+        }
+        catch (Exception ex) when (PathError(ex)) { return 400; }
         lock (gate)
         {
             if (active != null || stopping) return 409;
-            var scope = Current(user);
-            if (selection.Ids.Any(id => !scope.Libraries.Any(l => l.Id.ToString("N") == id))) return 400;
-            store.Configure(scope.Owner, selection);
+            if (Admin(users, user.Id) is not { } current || scope.Revision != Current(current).Revision) return 409;
+            store.Configure(scope.Owner, next);
             lastAttempt.Remove(scope.Owner);
             return 204;
         }
     }
 
-    private bool Visible(string id, JUser user, CollectionFolder[] roots)
+    private bool Visible(string id, JUser user, Location[] locations)
     {
         if (!Guid.TryParse(id, out var guid) || library.GetItemById(guid) is not { } item ||
             !item.IsVisible(user) || item.GetParents().Any(p => !p.IsVisible(user, true))) return false;
-        return item.Path != null && roots.Any(l => l.PhysicalLocations.Any(r => UnderRoot(item.Path, r)));
+        return item.Path != null && locations.Any(l => UnderRoot(item.Path, l.Path, true));
     }
 
     internal object Page(JUser user, string? id, bool inventory, bool dismissed, int offset, int limit)
@@ -126,8 +210,8 @@ public sealed partial class OptimizerService : IHostedService
         var scope = Current(user);
         var snapshot = store.Last(scope.Owner, scope.Revision);
         var page = store.Page(scope.Owner, snapshot.RunId, id, inventory, dismissed, offset, limit);
-        var roots = scope.Enabled;
-        var allowed = page.Rows.Select(p => p.Subject).Distinct().Where(s => Visible(s, user, roots)).ToHashSet();
+        var locations = page.Rows.Count == 0 ? [] : scope.Enabled.SelectMany(l => Locations(l, scope.Selection)).ToArray();
+        var allowed = page.Rows.Select(p => p.Subject).Distinct().Where(s => Visible(s, user, locations)).ToHashSet();
         var rows = page.Rows.Where(p => allowed.Contains(p.Subject)).Select(p => p.Row).ToArray();
         return new { page.Total, rows, snapshot.RunId };
     }
@@ -139,21 +223,23 @@ public sealed partial class OptimizerService : IHostedService
             var scope = Current(user);
             var snapshot = store.Last(scope.Owner, scope.Revision);
             var page = store.Page(scope.Owner, snapshot.RunId, id, false, false, 0, 1);
-            if (page.Rows.Count == 0 || !Visible(page.Rows[0].Subject, user, scope.Enabled)) return 404;
+            if (page.Rows.Count == 0 || !Visible(page.Rows[0].Subject, user,
+                scope.Enabled.SelectMany(l => Locations(l, scope.Selection)).ToArray())) return 404;
             return store.Decide(scope.Owner, snapshot.RunId, id, dismiss) ? 204 : 404;
         }
     }
 
-    internal int Start(JUser user)
+    internal int Start(JUser user, string? revision)
     {
         lock (gate)
         {
             if (active != null || stopping) return 409;
             var scope = Current(user);
+            if (!string.IsNullOrEmpty(revision) && revision != scope.Revision) return 409;
             if (scope.Enabled.Length == 0 || scope.Enabled.Length != scope.Selection.Ids.Length) return 400;
             var job = new Session(Guid.NewGuid().ToString("N"), scope.Owner, new CancellationTokenSource());
             active = job;
-            lastAttempt[scope.Owner] = (job.RunId, null);
+            lastAttempt[scope.Owner] = (job.RunId, "preparing", null);
             worker = Task.Run(() => ExecuteAsync(job, scope));
             return 204;
         }
@@ -188,17 +274,18 @@ public sealed partial class OptimizerService : IHostedService
             }
             catch { Store.Abort(c, job); throw; }
         }
-        catch (OperationCanceledException) { error = "Проверка отменена. Сохранён предыдущий отчёт."; }
+        catch (OperationCanceledException) { error = "Проверка отменена. Неполные результаты не записаны в отчёт."; }
         catch (Exception ex)
         {
             log.LogWarning("Optimizer scan stopped ({Type})", ex.GetType().Name);
-            error = "Проверка остановлена. Проверьте доступ к библиотекам и папкам. Сохранён предыдущий отчёт.";
+            error = "Проверьте доступ Jellyfin к выбранным медиатекам и папкам. Неполные результаты не записаны в отчёт.";
         }
         finally
         {
             lock (gate)
             {
-                lastAttempt[scope.Owner] = (job.RunId, error);
+                lastAttempt[scope.Owner] = (job.RunId, error == null ? "completed" :
+                    job.Cancellation.IsCancellationRequested ? "cancelled" : "failed", error);
                 active = null;
                 job.Cancellation.Dispose();
             }

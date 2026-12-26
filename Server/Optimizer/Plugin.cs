@@ -58,22 +58,44 @@ public sealed class OptimizerController(OptimizerService optimizer, IUserManager
     [HttpGet("history")]
     public IActionResult History() => Administrator() is { } admin ? Reply(admin, optimizer.History(admin)) : Forbid();
 
-    [HttpPost("libraries"), RequestSizeLimit(16384)]
+    [HttpGet("folders")]
+    public IActionResult Folders([FromQuery] string libraryId, [FromQuery] string rootId,
+        [FromQuery] string? relative = null, [FromQuery] int offset = 0, [FromQuery] int limit = 50,
+        [FromQuery] string? search = null)
+    {
+        if (Administrator() is not { } admin) return Forbid();
+        if (!Guid.TryParse(libraryId, out var library) || !ValidId(rootId) ||
+            offset is < 0 or > 10_000_000 || limit is < 1 or > 100 || search is { Length: > 128 }) return BadRequest();
+        var (status, page) = optimizer.Folders(admin, new(library.ToString("N"), rootId, relative ?? ""),
+            offset, limit, search?.Trim(), HttpContext.RequestAborted);
+        return page != null ? Reply(admin, page) : StatusCode(status);
+    }
+
+    [HttpPost("libraries"), RequestSizeLimit(512 * 1024)]
     public IActionResult Configure([FromBody] LibrarySelection selection)
     {
         if (Administrator() is not { } admin) return Forbid();
         if (selection.Ids is not { Length: <= 128 } || selection.KeepLanguages is not { Length: > 0 and <= 32 }
+            || selection.StartAt is < 1 or > 10_000_000 || selection.Limit is < 0 or > 100_000
+            || selection.Folders is { Length: > 64 }
+            || selection.Folders?.Any(f => f == null || !Guid.TryParse(f.LibraryId, out _) ||
+                !ValidId(f.RootId) || f.Relative is not { Length: <= 1024 }) == true
             || selection.Ids.Any(id => !Guid.TryParse(id, out _))
             || selection.KeepLanguages.Any(code => code is not { Length: 2 or 3 } || !code.All(char.IsAsciiLetter)))
             return BadRequest();
         var normalized = new LibrarySelection(
             selection.Ids.Select(id => Guid.Parse(id).ToString("N")).Distinct().Order().ToArray(),
-            selection.KeepLanguages.Select(code => code.ToLowerInvariant()).Distinct().Order().ToArray());
+            selection.KeepLanguages.Select(code => code.ToLowerInvariant()).Distinct().Order().ToArray(),
+            selection.Folders?.Select(f => f with { LibraryId = Guid.Parse(f.LibraryId).ToString("N") })
+                .OrderBy(f => f.LibraryId, StringComparer.Ordinal).ThenBy(f => f.RootId, StringComparer.Ordinal)
+                .ThenBy(f => f.Relative, StringComparer.Ordinal).ToArray(),
+            selection.StartAt, selection.Limit);
         return StatusCode(optimizer.Configure(admin, normalized));
     }
 
     [HttpPost("scan")]
-    public IActionResult Scan() => Administrator() is { } admin ? StatusCode(optimizer.Start(admin)) : Forbid();
+    public IActionResult Scan([FromQuery] string? revision = null) =>
+        Administrator() is { } admin ? StatusCode(optimizer.Start(admin, revision)) : Forbid();
 
     [HttpPost("cancel")]
     public IActionResult Cancel() => Administrator() is { } admin ? StatusCode(optimizer.Cancel(admin)) : Forbid();
@@ -93,7 +115,7 @@ public sealed class OptimizerController(OptimizerService optimizer, IUserManager
     [HttpPost("findings/{id}/restore")]
     public IActionResult Restore(string id) => Decide(id, false);
 
-    private static bool ValidId(string id) => id.Length == 64 && id.All(char.IsAsciiHexDigit);
+    private static bool ValidId(string? id) => id is { Length: 64 } && id.All(char.IsAsciiHexDigit);
     private IActionResult Decide(string id, bool dismiss)
     {
         if (Administrator() is not { } admin) return Forbid();
