@@ -8,12 +8,12 @@ public sealed class GeoDatabaseController(ViewerAccess access, GeoDatabase datab
 {
     private bool Authorized() => access.Current(User) is { } user && ViewerAccess.IsAdmin(user);
 
-    [HttpGet]
+    [HttpGet, ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public IActionResult Get() => Authorized() ? Ok(database.Status()) : Forbid();
 
     [HttpPost("settings"), RequestSizeLimit(4096)]
     public IActionResult Configure([FromBody] GeoSettings input) =>
-        Change(() => database.Configure(input.Revision, input.Account, input.LicenseKey, input.RemoveKey, input.Automatic));
+        Change(() => database.Configure(input.Revision, input.Account, input.LicenseKey, input.RemoveKey, input.Automatic, input.Source));
 
     [HttpPost("update")]
     public IActionResult Update([FromQuery] long revision) => Change(() => database.RequestCheck(revision));
@@ -39,6 +39,7 @@ public sealed class GeoDatabaseController(ViewerAccess access, GeoDatabase datab
     public sealed class GeoSettings
     {
         public long Revision { get; set; }
+        public string? Source { get; set; }
         public string? Account { get; set; }
         public string? LicenseKey { get; set; }
         public bool RemoveKey { get; set; }

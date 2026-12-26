@@ -14,7 +14,9 @@ Starting with 0.6.15.0, the optional Seerr queue submits confirmed movies and se
 
 ## Live map
 
-Under **Plugins → My Plugins → Mediaflow → GeoIP**, install your licensed GeoLite2-City.mmdb (up to 192 MiB) or enter your [MaxMind account ID and license key](https://dev.maxmind.com/geoip/geolite2-free-geolocation-data/). Use HTTPS. Save the settings and check for updates, or enable automatic checks on save and once a day. Downloads use the [MaxMind database service](https://dev.maxmind.com/geoip/updating-databases/). No database is bundled. Respect the license and keep your database current.
+Starting with 0.6.22.0, an unconfigured server automatically downloads [DB-IP City Lite](https://db-ip.com/db/download/ip-to-city-lite). No account is needed. The plugin checks daily for new monthly editions over HTTPS at db-ip.com and download.db-ip.com. A failed update leaves the last working file in use. DB-IP supplies approximate coordinates without an accuracy radius. IP Geolocation by [DB-IP](https://db-ip.com/) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Coordinates are rounded for display.
+
+Under **Plugins → My Plugins → Mediaflow → Map · GeoIP**, choose DB-IP, [MaxMind GeoLite2 City](https://dev.maxmind.com/geoip/geolite2-free-geolocation-data/) with your own account ID and license key, a local .mmdb file (up to 192 MiB), or disable lookups. Use HTTPS. Existing settings are preserved. Deleting a database stops updates. Removing a saved key is a separate action.
 
 Only administrators can see approximate areas and open the associated active sessions. Lookups run locally. Local networks and unknown locations have no pins. With a reverse proxy, check [Jellyfin’s trusted proxies](https://jellyfin.org/docs/general/post-install/networking/reverse-proxy/). An existing MEDIAFLOW_GEOIP_FILE selects external read-only SQLite mode.
 
@@ -53,7 +55,9 @@ If a previous update already left a folder without `meta.json` and Jellyfin keep
 
 ### Карта просмотров
 
-Откройте **Плагины → Мои плагины → Mediaflow → GeoIP** по HTTPS. Установите свой файл GeoLite2-City.mmdb до 192 МиБ или укажите ID аккаунта и лицензионный ключ [MaxMind](https://dev.maxmind.com/geoip/geolite2-free-geolocation-data/). Сохраните настройки и нажмите «Проверить обновления сейчас». При включённом автообновлении первая проверка начнётся автоматически, затем будет повторяться раз в сутки. Плагин сверяет SHA-256 и проверяет базу перед заменой. При ошибке загрузки предыдущая база остаётся доступна. Следите за датой выпуска и соблюдайте условия лицензии. Удаление базы отключает обновления. Сохранённый ключ удаляется отдельно.
+С версии 0.6.22.0 при отсутствии настроенной базы плагин автоматически скачивает [DB-IP City Lite](https://db-ip.com/db/download/ip-to-city-lite) без аккаунта и ключа. Сервер ежедневно проверяет наличие нового ежемесячного выпуска по HTTPS через db-ip.com и download.db-ip.com. При ошибке обновления сохраняется рабочая база. [DB-IP](https://db-ip.com/) предоставляет примерные координаты без радиуса точности на условиях [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Координаты округляются для отображения.
+
+В разделе **Плагины → Мои плагины → Mediaflow → Карта · GeoIP** можно выбрать DB-IP, [MaxMind GeoLite2 City](https://dev.maxmind.com/geoip/geolite2-free-geolocation-data/) со своим ID аккаунта и ключом, локальный файл .mmdb до 192 МиБ или отключить геолокацию. Используйте HTTPS. Существующие настройки сохраняются. Удаление файла отключает обновления. Сохранённый ключ удаляется отдельно.
 
 В разделе «Сейчас смотрят» администратор видит примерный район подключения и может перейти к зрителям и сеансам. Адреса обрабатываются локально. Если все зрители отображаются как локальные, проверьте настройки [доверенных прокси Jellyfin](https://jellyfin.org/docs/general/post-install/networking/reverse-proxy/). При заданной MEDIAFLOW_GEOIP_FILE используется внешняя база SQLite только для чтения.
 

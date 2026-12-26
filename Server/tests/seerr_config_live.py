@@ -2,6 +2,7 @@
 
 import json
 import secrets
+import time
 import xml.etree.ElementTree as ET
 
 
@@ -46,6 +47,7 @@ def run(client, administrator, viewer, restart, config_path):
         assert b"Seerr" in html and b"Mediaflow/v1/index/status" in html and b"mediaflowRefreshIndex" in html
         assert b'mediaflowSeerrKey' in html and b'type="password"' in html and b'mediaflowRemoveKey' in html
         assert b'geoUpload' in html and b'geoAutomatic' in html and b'geoLicense' in html
+        assert b'geoSource' in html and b'db-ip.com' in html and b'maxmind' in html
     finally:
         connection.close()
 
@@ -61,17 +63,32 @@ def run(client, administrator, viewer, restart, config_path):
             assert response.status == code
         finally:
             connection.close()
-    initial = call("GET", geo, administrator)
-    assert not initial["hasKey"] and not initial["automatic"] and not initial["ready"]
-    call("POST", geo + "/update", administrator, expected=400)
+    def idle():
+        for _ in range(100):
+            state = call("GET", geo, administrator)
+            if not state["busy"] and state["checkedUtc"]:
+                return state
+            time.sleep(.1)
+        raise AssertionError("The isolated server did not finish its GeoIP check")
+
+    # The fixture blocks outbound HTTP. A clean install tries DB-IP without credentials.
+    initial = idle()
+    assert initial["source"] == "dbip" and not initial["hasKey"] and initial["automatic"]
+    assert not initial["ready"] and initial["result"] == "network" and initial["nextUtc"]
+    call("POST", geo + "/update", administrator, expected=202)
+    assert idle()["result"] == "network"
+    call("POST", geo + "/settings", administrator, {"source": "other"}, expected=400)
     call("POST", geo + "/settings", administrator, {"automatic": True}, expected=400)
     geo_key = secrets.token_urlsafe(32)
     call("POST", geo + "/settings", administrator, {"account": "42", "licenseKey": geo_key}, 204)
     saved = call("GET", geo, administrator)
-    assert saved["hasKey"] and not saved["automatic"] and geo_key not in json.dumps(saved)
+    assert saved["source"] == "maxmind" and saved["hasKey"] and not saved["automatic"] and geo_key not in json.dumps(saved)
     call("POST", geo + "/settings", administrator, {"removeKey": True}, 409)
     call("POST", geo + "/settings", administrator, {"revision": saved["revision"], "account": "43"}, 400)
-    call("POST", geo + "/settings", administrator, {"revision": saved["revision"], "removeKey": True}, 204)
+    call("POST", geo + "/settings", administrator, {"revision": saved["revision"], "source": "dbip", "automatic": True}, 204)
+    switched = idle()
+    assert switched["source"] == "dbip" and switched["hasKey"] and switched["result"] == "network"
+    call("POST", geo + "/settings", administrator, {"revision": switched["revision"], "source": "off", "removeKey": True}, 204)
     assert not call("GET", geo, administrator)["hasKey"]
     original_config = call("GET", CONFIGURATION, administrator)
     assert original_config["EnableModelMirror"] is True
@@ -96,6 +113,9 @@ def run(client, administrator, viewer, restart, config_path):
 
     restart()
     read_route(FIXTURE_URL)
+    disabled = call("GET", geo, administrator)
+    assert disabled["source"] == "off" and not disabled["automatic"] and not disabled["nextUtc"]
+    call("POST", geo + "/update?revision=" + str(disabled["revision"]), administrator, expected=400)
     stored = call("GET", CONFIGURATION, administrator)
     assert stored["EnableModelMirror"] is True
     assert stored["ModelQuotaBytes"] == original_config["ModelQuotaBytes"]

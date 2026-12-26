@@ -134,7 +134,7 @@ public sealed class StatisticsMapController(ViewerAccess access, ISessionManager
         var ordered = groups.OrderBy(g => g.Key.State).ThenBy(g => g.Key.Region);
         if (includeTargets)
             return Ok(new { source, lookup, observedUtc = now, serverId = host.SystemId, linked = true,
-                groups = ordered.Select(g => new { g.Key.State, g.Key.Region, g.Key.Latitude, g.Key.Longitude,
+                groups = ordered.Select(g => new { g.Key.State, g.Key.Region, g.Key.Latitude, g.Key.Longitude, g.Key.Provider,
                     g.Key.RadiusKm, streams = g.Value.Count, viewers = g.Value.Select(t => t.UserId).Distinct().Count(),
                     targets = g.Value }) });
         // Preserve the aggregate-only contract for callers that did not opt in to playback links.

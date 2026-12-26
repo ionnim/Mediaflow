@@ -1,5 +1,5 @@
-# 0.6.21.0
+# 0.6.22.0
 
-Administrators can open active playback sessions from the Mediaflow map. Under My Plugins → Mediaflow, install a GeoLite2 City file or save MaxMind credentials for optional daily updates. Locations are approximate. IP lookups stay on the server. Existing external SQLite directories remain read-only.
+New installations download DB-IP City Lite automatically, with no account or key. Lookups stay local. The redesigned settings page separates the map, Seerr and search. Existing MaxMind credentials, manual uploads and external databases are preserved. IP Geolocation by DB-IP (https://db-ip.com, CC BY 4.0).
 
-Администратор может открыть текущий сеанс с карты Mediaflow. В разделе «Мои плагины → Mediaflow» можно установить файл GeoLite2 City или сохранить данные MaxMind для ежедневных обновлений. Геолокация приблизительная. IP обрабатываются на сервере. Существующие внешние базы SQLite работают в режиме чтения.
+Карта автоматически загружает DB-IP City Lite без регистрации и ключа. Поиск по IP выполняется на сервере. Для карты, Seerr и поиска появились отдельные вкладки. Существующие настройки MaxMind, ручные и внешние базы сохранены.

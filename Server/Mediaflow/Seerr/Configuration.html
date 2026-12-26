@@ -2,76 +2,217 @@
 <html lang="en">
 <head><title>Mediaflow</title></head>
 <body>
-<div id="mediaflowConfiguration" data-role="page" class="page type-interior pluginConfigurationPage"
-     data-require="emby-input,emby-button,emby-checkbox">
+<div id="mediaflowConfiguration" data-role="page" class="page type-interior pluginConfigurationPage">
+    <style>
+        #mediaflowConfiguration {
+            --mf-line: color-mix(in srgb, currentColor 14%, transparent);
+            --mf-subtle: color-mix(in srgb, currentColor 71%, transparent);
+            --mf-fill: color-mix(in srgb, currentColor 5%, transparent);
+            --mf-accent: #45d6cc;
+            --mf-ink: #09262b;
+        }
+        #mediaflowConfiguration [hidden], #mediaflowConfiguration .hide { display: none !important }
+        .mf-shell { max-width: 62rem; margin: auto; padding: 1.5rem 1rem 3rem; line-height: 1.48; overflow-wrap: anywhere; font-weight: 400 }
+        .mf-shell *, .mf-shell *::before, .mf-shell *::after { box-sizing: border-box }
+        .mf-shell :is(h1,h2,h3,p,dl,dd) { margin: 0 }
+        .mf-shell h1 { font-size: 1.7rem; font-weight: 720; letter-spacing: -.035em }
+        .mf-shell h2 { font-size: 1.28rem; font-weight: 660; letter-spacing: -.02em }
+        .mf-shell h3 { font-size: 1rem; font-weight: 620 }
+        .mf-shell :is(p,dt,.mf-note) { font-size: .89rem; color: var(--mf-subtle) }
+        .mf-shell :is(p:empty,.mf-note:empty) { display: none }
+        .mf-shell a { color: inherit; text-underline-offset: .2em }
+        .mf-shell svg { width: 1.26rem; height: 1.26rem; stroke: currentColor; fill: none; stroke-width: 1.8; flex: none; stroke-linecap: round; stroke-linejoin: round }
+        .mf-row, .mf-actions { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap }
+        .mf-row { justify-content: space-between }
+        .mf-stack { display: grid; gap: 1.1rem; align-content: start; grid-template-columns: minmax(0,1fr) }
+        .mf-grid { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit,minmax(min(100%,22rem),1fr)); align-items: start }
+        .mf-card { border: 1px solid var(--mf-line); border-radius: 1.35rem; padding: clamp(1rem, 3vw, 1.5rem); background: var(--mf-fill); min-width: 0 }
+        .mf-summary { background: linear-gradient(132deg,rgba(20,184,166,.14),transparent 60%),var(--mf-fill) }
+        .mf-shell .mf-banner { display: inline-flex; gap: .52rem; align-items: center; width: fit-content; padding: .3rem .7rem;
+            border: 1px solid var(--mf-line); border-radius: 2rem; font-size: .83rem; font-weight: 580 }
+        .mf-banner::before { content:""; width: .56rem; height: .56rem; background: currentColor; border-radius: 50%; flex: none }
+        .mf-banner[data-state="ok"]::before { background: #20be8b; box-shadow: 0 0 0 3px #20be8b25 }
+        .mf-banner[data-state="warning"]::before { background: #e5a436 }
+        .mf-banner[data-state="busy"]::before { background: #27b4f7 }
+        .mf-shell .mf-tabs { display: flex; padding: .28rem; gap: .25rem; margin: 1.3rem 0 1.1rem; border-radius: 1.12rem; background: var(--mf-fill) }
+        .mf-shell :is(button,input,select) { font: inherit; color: inherit; min-width: 0; max-width: 100% }
+        .mf-shell :is(button,summary,select,input[type="checkbox"]) { cursor: pointer }
+        .mf-shell button { display: inline-flex; gap: .55rem; justify-content: center; align-items: center; font-size: .91rem;
+            min-height: 2.75rem; padding: .58rem 1rem; border: 1px solid var(--mf-line); border-radius: .86rem; background: var(--mf-fill);
+            font-weight: 580; text-transform: none; white-space: normal; margin: 0 }
+        .mf-tabs button { flex: 1 1 0; border-color: transparent; background: transparent; padding: .5rem .3rem }
+        .mf-tabs button[aria-selected="true"], .mf-shell .mf-primary { color: var(--mf-ink); background: var(--mf-accent); border-color: transparent }
+        .mf-shell .mf-danger { background: #d34d5420; border-color: #e5535d88 }
+        .mf-shell .mf-icon { width: 2.75rem; padding: 0; border-radius: 50% }
+        .mf-shell button:enabled:hover, .mf-shell summary:hover { box-shadow: inset 0 0 0 100px #7f8d9f25 }
+        .mf-shell :is(button,input,select):disabled { opacity: .48; cursor: default }
+        .mf-shell :focus-visible { outline: 3px solid #269ddb; outline-offset: 3px }
+        .mf-shell :is(input:not([type="checkbox"]),select) { display: block; width: 100%; padding: .76rem; background: var(--mf-fill);
+            border: 1px solid var(--mf-line); border-radius: .8rem; min-height: 2.9rem; margin: .45rem 0; font-size: 1rem }
+        .mf-shell option { background: Canvas; color: CanvasText }
+        .mf-shell .mf-select { position: relative }
+        .mf-shell .mf-select::after { content: ""; width: .45rem; height: .45rem; position: absolute; inset-inline-end: 1.1rem; top: 38%;
+            transform: rotate(45deg); border: solid currentColor; border-width: 0 2px 2px 0; pointer-events: none }
+        .mf-shell select { -webkit-appearance: none; appearance: none; padding-inline-end: 2.8rem; cursor: pointer }
+        .mf-shell input[type="checkbox"] { width: 1.27rem; height: 1.27rem; flex: none; margin: .12rem 0; accent-color: #169e99 }
+        .mf-shell label { font-weight: 550; font-size: .95rem }
+        .mf-shell .mf-toggle { display: flex; align-items: flex-start; gap: .8rem }
+        .mf-toggle small { display: block; font-size: .87rem; font-weight: 400; color: var(--mf-subtle); margin-top: .18rem }
+        .mf-shell input[role="switch"] { appearance: none; width: 2.75rem; height: 1.6rem; padding: 3px; margin: 0;
+            border: 0; border-radius: 2rem; background: #818a98; display: flex; align-items: center }
+        .mf-shell input[role="switch"]::after { content: ""; width: 1.2rem; height: 1.2rem; border-radius: 50%; background: white; box-shadow: 0 1px 3px #0004 }
+        .mf-shell input[role="switch"]:checked { background: #128e85; justify-content: flex-end }
+        .mf-shell .mf-switch { justify-content: space-between; flex-direction: row-reverse }
+        .mf-shell dl>div { display: flex; justify-content: space-between; gap: .55rem; align-items: baseline; flex-wrap: wrap; padding: .8rem 0; border-top: 1px solid var(--mf-line) }
+        .mf-shell dd { font-variant-numeric: tabular-nums; font-size: .94rem; font-weight: 550 }
+        .mf-shell details { border-top: 1px solid var(--mf-line); padding-top: 1rem; font-size: .91rem }
+        .mf-shell summary { width: fit-content; font-weight: 550 }
+        .mf-shell details[open] summary { margin-bottom: 1rem }
+        .mf-shell [role="status"]:not(:empty) { color: inherit; background: var(--mf-fill); border-radius: .8rem; padding: .8rem 1rem; font-size: .9rem }
+        .mf-shell [role="status"][data-error="true"] { border-inline-start: .22rem solid #e5a436 }
+        .mf-shell .mf-help { margin-top: 1rem; display: flex; gap: .6rem; align-items: flex-start }
+        .mf-shell progress { width: 100%; height: .7rem; appearance: none; border: 0; border-radius: 1rem; overflow: hidden; background: var(--mf-fill); accent-color: #15b9ac }
+        .mf-shell progress::-webkit-progress-bar { background: var(--mf-fill) }
+        .mf-shell progress::-webkit-progress-value { background: #15b9ac; border-radius: 1rem }
+        .mf-shell progress::-moz-progress-bar { background: #15b9ac }
+        .mf-shell #geoFeedback:not(:empty) { margin-top: .9rem }
+        @media (max-width: 560px) {
+            .mf-shell { padding: .85rem .5rem 2rem }
+            .mf-shell .mf-tabs button { flex-direction: column; font-size: .83rem; gap: .3rem }
+            .mf-shell .mf-actions>button:not(.mf-icon) { flex: 1 }
+            .mf-shell h1 { font-size: 1.45rem }
+        }
+    </style>
     <div data-role="content">
         <div class="content-primary">
-            <section id="mediaflowGeo">
-                <h2 class="sectionTitle">GeoIP · GeoLite2 City</h2>
-                <p id="geoStatus" role="status" aria-live="polite"></p>
-                <p id="geoDates" class="fieldDescription"></p>
-                <p id="geoHelp"></p>
-                <div id="geoSettings" hidden>
-                    <div class="inputContainer">
-                        <label for="geoAccount" class="inputLabel inputLabelUnfocused"></label>
-                        <input id="geoAccount" is="emby-input" type="text" inputmode="numeric" maxlength="20" autocomplete="off">
-                    </div>
-                    <div class="inputContainer">
-                        <label for="geoLicense" class="inputLabel inputLabelUnfocused"></label>
-                        <input id="geoLicense" is="emby-input" type="password" maxlength="512" autocomplete="new-password"
-                               autocapitalize="none" autocorrect="off" spellcheck="false">
-                        <div id="geoKeyInfo" class="fieldDescription"></div>
-                    </div>
-                    <div class="checkboxContainer">
-                        <label><input id="geoAutomatic" is="emby-checkbox" type="checkbox"><span id="geoAutoLabel"></span></label>
-                    </div>
-                    <div class="checkboxContainer" id="geoForgetRow" hidden>
-                        <label><input id="geoForget" is="emby-checkbox" type="checkbox"><span id="geoForgetLabel"></span></label>
-                    </div>
-                    <button id="geoSave" is="emby-button" type="button" class="raised button-submit"></button>
-                    <button id="geoUpdate" is="emby-button" type="button" class="raised"></button>
-                    <h3 id="geoManual"></h3>
-                    <input type="file" id="geoFile" accept=".mmdb">
-                    <button id="geoUpload" is="emby-button" type="button" class="raised"></button>
-                    <button id="geoRemove" is="emby-button" type="button" class="raised"></button>
+            <div class="mf-shell">
+                <h1>Mediaflow</h1>
+                <div class="mf-tabs" role="tablist" aria-label="Mediaflow">
+                    <button id="mfMapTab" type="button" role="tab" aria-selected="true" aria-controls="mediaflowGeo">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4" ry="9.5"/><path d="M3 9h18M3 15h18"/></svg>
+                        <span id="mfMapLabel">GeoIP</span>
+                    </button>
+                    <button id="mfSeerrTab" type="button" role="tab" tabindex="-1" aria-selected="false" aria-controls="mfSeerr">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="4"/><path d="M8 9h8M8 13h5M8 16h3"/></svg>Seerr
+                    </button>
+                    <button id="mfSearchTab" type="button" role="tab" tabindex="-1" aria-selected="false" aria-controls="mfSearch">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6.8"/><path d="m15 15 6 6M10 7v6M7 10h6"/></svg>
+                        <span id="mfSearchLabel">Harrier</span>
+                    </button>
                 </div>
-                <button id="geoRefresh" is="emby-button" type="button" class="raised"></button>
-                <p id="geoFeedback" role="status" aria-live="polite"></p>
-                <p class="fieldDescription">GeoLite2 data created by <a href="https://www.maxmind.com/" rel="noreferrer" target="_blank">MaxMind</a>.</p>
-            </section>
-            <section>
-                <h2 class="sectionTitle">Microsoft Harrier 270M</h2>
-                <p id="mediaflowIndexStatus" role="status" aria-live="polite"></p>
-                <button id="mediaflowRefreshIndex" is="emby-button" type="button" class="raised">Refresh</button>
-            </section>
-            <form>
-                <h2 class="sectionTitle">Seerr</h2>
-                <div class="inputContainer">
-                    <label class="inputLabel inputLabelUnfocused" for="mediaflowSeerrUrl">Seerr URL</label>
-                    <input id="mediaflowSeerrUrl" is="emby-input" type="url" inputmode="url"
-                           placeholder="https://requests.example.org" maxlength="2048" autocomplete="off"
-                           aria-describedby="mediaflowSeerrHelp" disabled>
-                    <div id="mediaflowSeerrHelp" class="fieldDescription">Use the Seerr HTTPS address reachable from users’ devices. Leave it empty to turn off automatic connection.</div>
-                </div>
-                <div class="inputContainer">
-                    <label class="inputLabel inputLabelUnfocused" for="mediaflowSeerrKey">Seerr API key</label>
-                    <input id="mediaflowSeerrKey" is="emby-input" type="password" maxlength="4096"
-                           autocomplete="new-password" autocapitalize="none" autocorrect="off" spellcheck="false"
-                           aria-describedby="mediaflowKeyInfo mediaflowKeyHelp" disabled>
-                    <div id="mediaflowKeyInfo" class="fieldDescription" aria-live="polite"></div>
-                    <div id="mediaflowKeyHelp" class="fieldDescription"></div>
-                </div>
-                <div id="mediaflowRemoveKeyRow" class="checkboxContainer hide">
-                    <label>
-                        <input id="mediaflowRemoveKey" is="emby-checkbox" type="checkbox" disabled>
-                        <span id="mediaflowRemoveKeyText">Remove the saved key when saving</span>
+                <section id="mediaflowGeo" role="tabpanel" aria-labelledby="mfMapTab">
+                    <div class="mf-grid">
+                        <div class="mf-card mf-summary mf-stack">
+                            <div class="mf-row">
+                                <span class="mf-banner" id="geoStatus" aria-live="polite"></span>
+                                <button type="button" class="mf-icon" id="geoRefresh">
+                                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v6h-6M20 11a8 8 0 1 0-1.6 6.1"/></svg>
+                                </button>
+                            </div>
+                            <div>
+                                <h2 id="geoTitle">GeoIP</h2>
+                                <p id="geoHelp"></p>
+                            </div>
+                            <dl id="geoDates" hidden>
+                                <div><dt id="geoBuiltLabel"></dt><dd id="geoBuilt"></dd></div>
+                                <div><dt id="geoLastLabel"></dt><dd id="geoLast"></dd></div>
+                                <div><dt id="geoNextLabel"></dt><dd id="geoNext"></dd></div>
+                            </dl>
+                            <p id="geoResult" role="status" aria-live="polite"></p>
+                            <button type="button" id="geoUpdate" hidden></button>
+                            <p id="geoAttribution" hidden>
+                                <a href="https://db-ip.com/" rel="noopener noreferrer" target="_blank">IP Geolocation by DB-IP</a>
+                                · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>
+                            </p>
+                            <p id="geoMaxCredit" hidden>GeoLite2 © <a href="https://www.maxmind.com/" rel="noopener noreferrer" target="_blank">MaxMind</a></p>
+                        </div>
+                        <div id="geoSettings" class="mf-stack mf-card" hidden>
+                            <h2 id="geoSettingsTitle"></h2>
+                            <div>
+                                <label for="geoSource" id="geoSourceLabel"></label>
+                                <div class="mf-select"><select id="geoSource" aria-describedby="geoSourceHelp">
+                                    <option value="dbip">DB-IP City Lite</option>
+                                    <option value="maxmind">MaxMind GeoLite2 City</option>
+                                    <option value="manual"></option>
+                                    <option value="off"></option>
+                                </select></div>
+                                <p id="geoSourceHelp"></p>
+                            </div>
+                            <div id="geoCredentials" class="mf-stack" hidden>
+                                <div>
+                                    <label for="geoAccount"></label>
+                                    <input id="geoAccount" type="text" inputmode="numeric" maxlength="20" autocomplete="off">
+                                </div>
+                                <div>
+                                    <label for="geoLicense"></label>
+                                    <input id="geoLicense" type="password" maxlength="512" autocomplete="new-password" aria-describedby="geoKeyInfo"
+                                        autocapitalize="none" autocorrect="off" spellcheck="false">
+                                    <p id="geoKeyInfo"></p>
+                                    <p><a id="geoMaxLink" rel="noopener noreferrer" target="_blank" href="https://dev.maxmind.com/geoip/geolite2-free-geolocation-data/"></a></p>
+                                </div>
+                            </div>
+                            <label class="mf-toggle mf-switch" id="geoAutoRow">
+                                <input id="geoAutomatic" type="checkbox" role="switch">
+                                <span><span id="geoAutoLabel"></span><small id="geoAutoHelp"></small></span>
+                            </label>
+                            <div id="geoManual" hidden>
+                                <label for="geoFile" id="geoFileLabel"></label>
+                                <input type="file" id="geoFile" accept=".mmdb">
+                                <button type="button" class="mf-primary" id="geoUpload"></button>
+                            </div>
+                            <div class="mf-actions" id="geoChanges" hidden>
+                                <button type="button" class="mf-primary" id="geoSave"></button>
+                                <button type="button" id="geoCancel"></button>
+                            </div>
+                            <p class="mf-help">
+                                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 4 5v6c0 5 4 9 8 11 4-2 8-6 8-11V5zM8 12l3 3 5-6"/></svg>
+                                <span id="geoPrivacy"></span>
+                            </p>
+                            <details id="geoAdvanced" hidden>
+                                <summary id="geoMore"></summary>
+                                <div class="mf-actions">
+                                    <button type="button" class="mf-danger" id="geoForget" hidden></button>
+                                    <button type="button" class="mf-danger" id="geoRemove" hidden></button>
+                                </div>
+                            </details>
+                        </div>
+                    </div>
+                    <p id="geoFeedback" role="status" aria-live="polite"></p>
+                </section>
+                <form id="mfSeerr" class="mf-stack mf-card" role="tabpanel" aria-labelledby="mfSeerrTab" hidden>
+                    <h2>Seerr</h2>
+                    <div>
+                        <label for="mediaflowSeerrUrl">Seerr URL</label>
+                        <input id="mediaflowSeerrUrl" type="url" inputmode="url" placeholder="https://requests.example.org"
+                            maxlength="2048" autocomplete="off" aria-describedby="mediaflowSeerrHelp" disabled>
+                        <p id="mediaflowSeerrHelp"></p>
+                    </div>
+                    <div>
+                        <label for="mediaflowSeerrKey">Seerr API key</label>
+                        <input id="mediaflowSeerrKey" type="password" maxlength="4096" autocomplete="new-password"
+                            autocapitalize="none" autocorrect="off" spellcheck="false" aria-describedby="mediaflowKeyInfo mediaflowKeyHelp" disabled>
+                        <p id="mediaflowKeyInfo" aria-live="polite"></p>
+                        <p id="mediaflowKeyHelp"></p>
+                    </div>
+                    <label class="mf-toggle hide" id="mediaflowRemoveKeyRow">
+                        <input id="mediaflowRemoveKey" type="checkbox" disabled>
+                        <span id="mediaflowRemoveKeyText"></span>
                     </label>
-                </div>
-                <button is="emby-button" type="submit" class="raised button-submit block" disabled>
-                    <span>${Save}</span>
-                </button>
-                <p role="status" aria-live="polite"></p>
-            </form>
+                    <div class="mf-actions"><button type="submit" class="mf-primary" disabled></button></div>
+                    <p role="status" aria-live="polite"></p>
+                </form>
+                <section id="mfSearch" class="mf-stack mf-card" role="tabpanel" aria-labelledby="mfSearchTab" hidden>
+                    <div class="mf-row"><h2>Microsoft Harrier 270M</h2><span class="mf-banner" id="mediaflowIndexStatus" aria-live="polite"></span></div>
+                    <p id="mfSearchHelp"></p>
+                    <progress id="mfProgress" max="1" value="0" aria-labelledby="mfCountLabel"></progress>
+                    <dl>
+                        <div><dt id="mfCountLabel"></dt><dd id="mfCount"></dd></div>
+                        <div><dt id="mfQueueLabel"></dt><dd id="mfQueue"></dd></div>
+                        <div><dt id="mfLongLabel"></dt><dd id="mfLong"></dd></div>
+                    </dl>
+                    <div class="mf-actions"><button id="mediaflowRefreshIndex" type="button"></button></div>
+                </section>
+            </div>
         </div>
     </div>
     <script>
@@ -90,129 +231,241 @@
         let initialUrl = '';
         let generation = 0;
         const russian = /^ru(?:-|$)/i.test(document.documentElement.lang);
-        // Independent of the Seerr form. No credentials in the URL or in the status response.
+        const choose = (en, ru) => russian ? ru : en;
+        const id = name => page.querySelector('#' + name);
+        const label = (name, en, ru) => { id(name).textContent = choose(en, ru); };
+        const tabs = Array.from(page.querySelectorAll('[role="tab"]'));
+        function activate(tab) {
+            tabs.forEach(item => {
+                const shown = tab === item;
+                item.setAttribute('aria-selected', String(shown));
+                item.tabIndex = shown ? 0 : -1;
+                id(item.getAttribute('aria-controls')).hidden = !shown;
+            });
+        }
+        tabs.forEach((tab, i) => {
+            tab.addEventListener('click', () => activate(tab));
+            tab.addEventListener('keydown', event => {
+                const next = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[event.key];
+                if (typeof next !== 'number') return;
+                event.preventDefault();
+                const target = tabs[(next + tabs.length) % tabs.length];
+                activate(target);
+                target.focus();
+            });
+        });
+        label('mfMapLabel', 'Map · GeoIP', 'Карта · GeoIP');
+        label('mfSearchLabel', 'Search', 'Поиск');
+        button.textContent = choose('Save Seerr settings', 'Сохранить настройки Seerr');
+
+        // GeoIP has its own revision, credentials and lifecycle, independent of Seerr.
         (() => {
-            const field = id => page.querySelector('#geo' + id);
-            const choose = (en, ru) => russian ? ru : en;
+            const field = name => id('geo' + name);
             const base = 'Mediaflow/v1/statistics/admin/geoip';
             const key = field('License'), account = field('Account'), auto = field('Automatic');
-            const forget = field('Forget'), file = field('File'), feedback = field('Feedback');
-            const message = {
-                current: choose('Already up to date', 'Установлена последняя версия'),
-                updated: choose('Database updated', 'База обновлена'),
-                uploaded: choose('Database installed from file', 'База установлена из файла'),
-                credentials: choose('Check your MaxMind ID and license key', 'Проверьте ID и лицензионный ключ MaxMind'),
-                storage: choose('Check server storage and permissions', 'Проверьте свободное место и права службы'),
-                network: choose('Could not download from MaxMind', 'Не удалось получить данные MaxMind'),
-                invalid: choose('Database verification failed', 'База не прошла проверку')
+            const source = field('Source'), file = field('File'), feedback = field('Feedback');
+            const names = {
+                dbip: 'DB-IP City Lite', maxmind: 'MaxMind GeoLite2 City',
+                manual: choose('Local file', 'Локальный файл'), off: choose('Disabled', 'Выключено'),
+                external: choose('External database', 'Внешняя база')
             };
+            const help = {
+                dbip: choose('No account needed. New editions are released monthly.',
+                    'Без регистрации и ключа. Новая база выходит раз в месяц.'),
+                maxmind: choose('Use your MaxMind account and license key over HTTPS.',
+                    'Для загрузки нужны аккаунт и ключ MaxMind. Используйте HTTPS.'),
+                manual: choose('Use the installed database or upload a City file up to 192 MiB. Updates will be manual.',
+                    'Оставьте текущую базу или загрузите файл City до 192 МиБ. Обновления будут ручными.'),
+                off: choose('Stop lookups and updates. Your file and saved key stay on the server.',
+                    'Поиск и обновления остановятся. Файл и сохранённый ключ останутся на сервере.')
+            };
+            const errors = {
+                credentials: choose('Check your MaxMind account ID and license key.', 'Проверьте ID аккаунта и ключ MaxMind.'),
+                storage: choose('Check free space and server permissions.', 'Проверьте место на диске и права службы.'),
+                network: choose('Could not reach the download service.', 'Не удалось подключиться к источнику.'),
+                invalid: choose('Database verification failed.', 'База не прошла проверку.')
+            };
+            label('geoBuiltLabel', 'Edition', 'Выпуск базы');
+            label('geoLastLabel', 'Last checked', 'Последняя проверка');
+            label('geoNextLabel', 'Next check', 'Следующая проверка');
+            label('geoSettingsTitle', 'Map settings', 'Настройки карты');
+            label('geoSourceLabel', 'Data source', 'Источник данных');
+            label('geoMaxLink', 'How to get a MaxMind key', 'Как получить ключ MaxMind');
+            label('geoAutoLabel', 'Automatic updates', 'Автообновление');
+            label('geoAutoHelp', 'Check daily and download only new editions.', 'Проверять ежедневно и скачивать только новые версии.');
+            label('geoUpdate', 'Check for updates', 'Проверить обновления');
+            label('geoSave', 'Save changes', 'Сохранить изменения');
+            label('geoCancel', 'Cancel', 'Отменить');
+            label('geoFileLabel', 'Database file (.mmdb)', 'Файл базы (.mmdb)');
+            label('geoUpload', 'Install file', 'Установить из файла');
+            label('geoRemove', 'Delete database', 'Удалить базу');
+            label('geoForget', 'Remove MaxMind key', 'Удалить ключ MaxMind');
+            label('geoMore', 'Manage saved data', 'Управление данными');
+            label('geoPrivacy', 'Only approximate cities or regions are shown. IP addresses are looked up on this server.',
+                'На карте виден примерный город или регион. IP-адреса зрителей обрабатываются на этом сервере.');
+            field('Refresh').title = choose('Refresh status', 'Обновить статус');
+            field('Refresh').setAttribute('aria-label', field('Refresh').title);
             page.querySelector('label[for="geoAccount"]').textContent = choose('MaxMind account ID', 'ID аккаунта MaxMind');
             page.querySelector('label[for="geoLicense"]').textContent = choose('License key', 'Лицензионный ключ');
-            field('AutoLabel').textContent = choose('Check daily and install new versions', 'Проверять ежедневно и устанавливать новые версии');
-            field('ForgetLabel').textContent = choose('Remove credentials on save and stop updates', 'При сохранении удалить ключ и отключить обновления');
-            field('Save').textContent = choose('Save GeoIP settings', 'Сохранить настройки GeoIP');
-            field('Update').textContent = choose('Check for updates now', 'Проверить обновления сейчас');
-            field('Refresh').textContent = choose('Refresh status', 'Обновить статус');
-            field('Manual').textContent = choose('Local file · GeoLite2-City.mmdb', 'Установка из файла GeoLite2-City.mmdb');
-            field('Upload').textContent = choose('Install file', 'Установить из файла');
-            field('Remove').textContent = choose('Delete database', 'Удалить базу');
-            let info, timer, epoch = 0, pending = false, dirty = false;
-            function enable() {
+            for (const option of source.options) option.textContent = names[option.value];
+            const date = (value, time = true) => value ? new Date(value).toLocaleString(russian ? 'ru-RU' : 'en', {
+                dateStyle: 'medium', timeStyle: time ? 'short' : undefined, timeZone: time ? undefined : 'UTC'
+            }) : '—';
+            let info, timer, epoch = 0, pending = false;
+            const canUpdate = s => s === 'dbip' || s === 'maxmind';
+            function sync() {
+                const provider = source.value, max = provider === 'maxmind', manual = provider === 'manual';
                 const locked = !info || info.busy || pending || info.external;
-                for (const el of [account, key, auto]) el.disabled = locked || forget.checked;
-                for (const el of [forget, field('Save'), file]) el.disabled = locked;
-                field('Update').disabled = locked || dirty || !info.hasKey;
-                field('Upload').disabled = locked || dirty || !file.files.length;
-                field('Remove').disabled = locked || dirty || !info.installed;
-                field('Refresh').disabled = pending;
+                const changed = info && !info.external && (provider !== info.source || auto.checked !== info.automatic ||
+                    (max && (key.value.length > 0 || account.value !== (info.account || ''))));
+                const staged = manual && file.files.length > 0;
+                for (const el of [source, account, key, auto, file]) el.disabled = locked;
+                field('Credentials').hidden = !max;
+                field('Manual').hidden = !manual;
+                field('AutoRow').hidden = !canUpdate(provider);
+                field('SourceHelp').textContent = help[provider] || '';
+                field('Update').hidden = !info || !canUpdate(info.source);
+                field('Update').disabled = locked || changed || staged;
+                field('Refresh').disabled = pending || changed || staged;
+                field('Changes').hidden = !changed && !staged;
+                field('Save').hidden = staged;
+                field('Save').disabled = locked || !changed;
+                field('Upload').disabled = locked || !staged;
+                field('Cancel').disabled = locked;
+                field('Remove').disabled = field('Forget').disabled = locked || changed || staged;
             }
             function render(s) {
                 info = s;
-                const dates = [];
-                function date(label, value) {
-                    if (value) dates.push(label + ' ' + new Date(value).toLocaleString());
-                }
-                date(choose('Edition', 'Выпуск'), s.builtUtc);
-                date(choose('Last check', 'Проверка'), s.checkedUtc);
-                date(choose('Next check', 'Следующая проверка'), s.nextUtc);
-                field('Status').textContent = [
-                    s.ready ? choose('Database ready', 'База подключена') : choose('Database unavailable', 'База недоступна'),
-                    s.busy ? choose('Checking…', 'Идёт проверка…') : message[s.result]
-                ].filter(Boolean).join(' · ');
-                field('Dates').textContent = dates.join(' · ');
-                field('Help').textContent = s.external
-                    ? choose('Read-only external database set by MEDIAFLOW_GEOIP_FILE.', 'Внешняя база задана через MEDIAFLOW_GEOIP_FILE. Доступно только чтение.')
-                    : choose('Locations are approximate. IPs stay on this server. Install a file or save MaxMind credentials for downloads. Use HTTPS.',
-                        'Местоположение определяется приблизительно и локально. Для установки выберите файл или сохраните данные MaxMind для скачивания. Используйте HTTPS.');
+                const active = s.installedSource || s.source;
+                const error = errors[s.result];
+                const off = s.source === 'off';
+                const waiting = s.busy || (s.automatic && !s.checkedUtc);
+                const badge = field('Status');
+                badge.dataset.state = waiting ? 'busy' : off ? '' : error || !s.ready ? 'warning' : 'ok';
+                badge.textContent = waiting ? choose('Checking…', 'Идёт проверка…') : off ? names.off
+                    : s.ready ? choose('Database ready', 'База активна') : choose('No active database', 'Нет активной базы');
+                field('Title').textContent = names[active] || 'GeoIP';
+                field('Help').textContent = s.external ? choose('Read-only. Managed by MEDIAFLOW_GEOIP_FILE.', 'Только чтение. Путь задан в MEDIAFLOW_GEOIP_FILE.')
+                    : off ? choose('Location lookup is disabled.', 'Определение местоположения отключено.')
+                    : s.ready && active !== s.source && canUpdate(s.source)
+                        ? choose('Using this file until the new source is ready.', 'Эта база действует до успешной загрузки из нового источника.')
+                    : s.ready && s.result === 'current' ? choose('Already up to date.', 'Установлена последняя версия.')
+                    : s.ready ? choose('Now used for current streams.', 'Используется для текущих просмотров.')
+                    : waiting ? choose('Preparing the map for the first time.', 'Готовим карту к первому запуску.')
+                    : choose('Streams remain visible without locations.', 'Потоки пока видны без привязки к карте.');
+                field('Dates').hidden = s.external || off;
+                field('Built').textContent = date(s.builtUtc, false);
+                field('Last').textContent = date(s.checkedUtc);
+                field('Next').textContent = s.automatic ? date(s.nextUtc) : choose('Manual', 'Вручную');
+                field('Result').textContent = waiting || off ? '' : error ?
+                    error + (s.ready ? choose(' The previous database is still in use.', ' Предыдущая база продолжает работать.') : '')
+                    : '';
+                field('Result').dataset.error = String(!!error);
                 field('Settings').hidden = s.external;
-                field('ForgetRow').hidden = !s.hasKey;
-                field('KeyInfo').textContent = s.hasKey ? choose('Key saved. Leave blank to keep it.', 'Ключ сохранён. Оставьте поле пустым, чтобы сохранить его.') : '';
+                field('Attribution').hidden = active !== 'dbip' && s.source !== 'dbip';
+                field('MaxCredit').hidden = active !== 'maxmind' && s.source !== 'maxmind';
+                field('Advanced').hidden = !s.installed && !s.hasKey;
+                field('Forget').hidden = !s.hasKey;
+                field('Remove').hidden = !s.installed;
+                field('KeyInfo').textContent = s.hasKey ? choose('Key saved. Leave blank to keep it.', 'Ключ сохранён. Оставьте поле пустым, чтобы использовать его.') : '';
+                source.value = s.source;
                 account.value = s.account || '';
                 auto.checked = s.automatic;
-                forget.checked = dirty = false;
-                key.value = '';
-                if (s.busy || (s.automatic && !s.checkedUtc)) timer = setTimeout(() => refresh(), 2500);
+                key.value = file.value = '';
+                if (waiting) timer = setTimeout(() => refresh(), 2500);
+            }
+            function tell(message, failed = false) {
+                feedback.textContent = message;
+                feedback.dataset.error = String(failed);
             }
             async function refresh(action, body, saved) {
                 clearTimeout(timer);
                 const current = ++epoch;
                 pending = true;
-                enable();
+                sync();
                 const api = window.ApiClient;
                 try {
                     if (action) {
-                        feedback.textContent = choose('Working…', 'Выполняется…');
+                        tell(choose('Working…', 'Выполняется…'));
                         const headers = { 'Content-Type': action === 'upload' ? 'application/octet-stream' : 'application/json' };
                         api.setRequestHeaders(headers);
                         const url = api.getUrl(base + '/' + action, action === 'settings' ? {} : { revision: info.revision });
                         const response = await fetch(url, { method: 'POST', headers, body, redirect: 'error' });
                         if (current !== epoch) return;
                         if (!response.ok) throw response.status;
-                        feedback.textContent = saved || '';
                     }
                     const s = await api.getJSON(api.getUrl(base));
-                    if (current === epoch) render(s);
+                    if (current !== epoch) return;
+                    render(s);
+                    tell(saved || '');
                 } catch (error) {
                     if (current !== epoch) return;
-                    feedback.textContent = error === 409
-                        ? choose('Settings changed or update in progress. Refresh the status.', 'Настройки изменились или идёт обновление. Обновите статус.')
-                        : error === 400 && action === 'upload' ? message.invalid : error === 400 ? message.credentials
-                        : choose('GeoIP request failed. Refresh the status and try again.', 'Запрос GeoIP не удался. Обновите статус и повторите попытку.');
+                    if (!info) field('Status').textContent = choose('Unavailable', 'Статус недоступен');
+                    tell(error === 409
+                        ? choose('Settings changed. Refresh the status.', 'Настройки изменились. Обновите статус.')
+                        : error === 400 && action === 'upload' ? errors.invalid : error === 400 ? errors.credentials
+                        : choose('Request failed. Refresh the status and try again.', 'Запрос не удался. Обновите статус и повторите попытку.'), true);
                 } finally {
-                    if (current === epoch) { pending = false; enable(); }
+                    if (current === epoch) { pending = false; sync(); }
                 }
             }
-            for (const el of [account, key, auto, forget]) el.addEventListener('input', () => {
-                dirty = true;
-                if (forget.checked) key.value = '';
-                enable();
+            source.addEventListener('change', () => {
+                key.value = file.value = '';
+                account.value = info.account || '';
+                auto.checked = source.value === info.source ? info.automatic : canUpdate(source.value);
+                tell('');
+                sync();
             });
-            file.addEventListener('change', enable);
+            for (const el of [account, key, auto, file]) el.addEventListener('input', sync);
+            file.addEventListener('change', sync);
+            field('Cancel').addEventListener('click', () => { tell(''); render(info); sync(); });
             field('Save').addEventListener('click', () => {
-                const data = { account: account.value.trim(), licenseKey: key.value.trim(), removeKey: forget.checked,
-                    automatic: auto.checked, revision: info.revision };
+                const max = source.value === 'maxmind';
+                if (max && (!/^\d{1,20}$/.test(account.value.trim()) ||
+                    (!key.value.trim() && (!info.hasKey || account.value.trim() !== info.account)))) {
+                    tell(errors.credentials, true);
+                    return;
+                }
+                const data = { source: source.value, account: max ? account.value.trim() : null,
+                    licenseKey: max ? key.value.trim() : null, automatic: auto.checked, revision: info.revision };
                 key.value = '';
                 refresh('settings', JSON.stringify(data), choose('Settings saved.', 'Настройки сохранены.'));
             });
-            field('Refresh').addEventListener('click', () => { feedback.textContent = ''; refresh(); });
+            field('Refresh').addEventListener('click', () => refresh());
             field('Update').addEventListener('click', () => refresh('update'));
             field('Upload').addEventListener('click', () => {
                 const upload = file.files[0];
-                if (!upload || (info.installed && !window.confirm(choose('Replace this database?', 'Заменить текущую базу?')))) return;
+                if (!upload) return;
+                if (!/\.mmdb$/i.test(upload.name) || !upload.size || upload.size > 192 * 1024 * 1024) {
+                    tell(choose('Choose a .mmdb file up to 192 MiB.', 'Выберите файл .mmdb размером до 192 МиБ.'), true);
+                    return;
+                }
+                if (info.installed && !window.confirm(choose('Replace this database and use manual updates?', 'Заменить базу и перейти на ручное обновление?'))) return;
                 file.value = '';
-                refresh('upload', upload);
+                refresh('upload', upload, choose('Database installed.', 'База установлена.'));
             });
             field('Remove').addEventListener('click', () => {
-                if (window.confirm(choose('Delete the database and turn off automatic updates? The saved key will be kept.',
-                    'Удалить базу и отключить автообновление? Ключ останется сохранённым.'))) refresh('remove');
+                if (window.confirm(choose('Delete the database and stop updates? The saved key will be kept.',
+                    'Удалить базу и отключить обновления? Сохранённый ключ останется.'))) refresh('remove');
+            });
+            field('Forget').addEventListener('click', () => {
+                if (window.confirm(choose('Remove the saved MaxMind key? MaxMind updates will stop.',
+                    'Удалить сохранённый ключ MaxMind? Обновления MaxMind прекратятся.')))
+                    refresh('settings', JSON.stringify({source: info.source, removeKey: true,
+                        automatic: info.automatic, revision: info.revision}));
             });
             function clear() {
                 ++epoch;
                 clearTimeout(timer);
                 info = null;
-                field('Settings').hidden = true;
+                field('Settings').hidden = field('Dates').hidden = field('Update').hidden = true;
+                field('Attribution').hidden = field('MaxCredit').hidden = true;
+                field('Advanced').open = false;
                 key.value = account.value = file.value = feedback.textContent = '';
-                field('Status').textContent = field('Dates').textContent = '';
+                field('Title').textContent = 'GeoIP';
+                field('Status').dataset.state = 'busy';
+                field('Status').textContent = choose('Loading…', 'Загрузка…');
+                field('Help').textContent = field('Result').textContent = '';
             }
             page.addEventListener('pagehide', clear);
             page.addEventListener('pageshow', () => { clear(); refresh(); });
@@ -220,6 +473,10 @@
         const indexStatus = page.querySelector('#mediaflowIndexStatus');
         const refresh = page.querySelector('#mediaflowRefreshIndex');
         refresh.textContent = russian ? 'Обновить статус' : 'Refresh status';
+        label('mfSearchHelp', 'The index helps Mediaflow find films by description.', 'Индекс помогает Mediaflow находить фильмы по описанию.');
+        label('mfCountLabel', 'Indexed films', 'Проиндексировано фильмов');
+        label('mfQueueLabel', 'Waiting', 'В очереди');
+        label('mfLongLabel', 'Descriptions too long', 'Слишком длинные описания');
         const states = {
             checking: ['Checking model', 'Проверяем модель'],
             missingWorker: ['Worker missing', 'Обработчик не установлен'],
@@ -229,22 +486,38 @@
             ready: ['Ready', 'Готово'],
             retrying: ['Retrying after an error', 'Повтор после ошибки']
         };
+        let indexGeneration = 0;
         async function refreshStatus() {
-            if (refresh.disabled) return;
+            const current = ++indexGeneration;
             refresh.disabled = true;
             try {
                 const api = window.ApiClient;
                 const info = await api.getJSON(api.getUrl('Mediaflow/v1/index/status'));
-                const state = states[info.worker][russian ? 1 : 0];
-                indexStatus.textContent = [state, info.encoded + ' / ' + info.movies,
-                    (russian ? 'В очереди ' : 'Pending ') + info.pending,
-                    (russian ? 'Слишком длинных описаний ' : 'Over context ') + info.overContext].join(' · ');
+                if (current !== indexGeneration) return;
+                indexStatus.textContent = states[info.worker][russian ? 1 : 0];
+                indexStatus.dataset.state = info.worker === 'ready' ? 'ok' : info.worker === 'encoding' ? 'busy' : 'warning';
+                id('mfCount').textContent = info.encoded + ' / ' + info.movies;
+                id('mfQueue').textContent = info.pending;
+                id('mfLong').textContent = info.overContext;
+                id('mfProgress').max = Math.max(1, info.movies);
+                id('mfProgress').value = info.encoded;
+                id('mfProgress').hidden = !info.movies;
             } catch {
-                indexStatus.textContent = russian ? 'Статус индекса недоступен.' : 'Index status unavailable.';
+                if (current !== indexGeneration) return;
+                indexStatus.textContent = choose('Index unavailable', 'Индекс недоступен');
+                indexStatus.dataset.state = 'warning';
+                id('mfProgress').hidden = true;
+                for (const name of ['mfCount', 'mfQueue', 'mfLong']) id(name).textContent = '—';
             } finally {
-                refresh.disabled = false;
+                if (current === indexGeneration) refresh.disabled = false;
             }
         }
+        page.addEventListener('pagehide', () => {
+            ++indexGeneration;
+            indexStatus.textContent = '';
+            id('mfProgress').hidden = true;
+            for (const name of ['mfCount', 'mfQueue', 'mfLong']) id(name).textContent = '';
+        });
         refresh.addEventListener('click', refreshStatus);
         page.addEventListener('pageshow', refreshStatus);
         const text = russian ? {

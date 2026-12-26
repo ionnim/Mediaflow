@@ -7,6 +7,10 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="MaxMind.Db" Version="[5.1.0]" />
+    <PackageReference Include="HtmlAgilityPack" Version="[1.12.4]" />
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <Compile Include="../../Mediaflow/Statistics/DbIpDownload.cs" />
+    <Compile Include="../../Mediaflow/Statistics/GeoDatabase.cs" />
     <Compile Include="../../Mediaflow/Statistics/GeoLiteDownload.cs" />
   </ItemGroup>
 </Project>

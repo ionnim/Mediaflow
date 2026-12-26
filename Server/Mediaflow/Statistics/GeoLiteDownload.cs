@@ -4,12 +4,14 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json.Serialization;
 using MaxMind.Db;
 
 namespace Mediaflow.Plugin.Statistics;
 
 internal sealed record GeoArea(string State, string? Region = null, double? Latitude = null,
-    double? Longitude = null, int? RadiusKm = null);
+    double? Longitude = null, int? RadiusKm = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Provider = null);
 
 // The only remote requests are for the whole database. No lookup address is accepted here.
 internal sealed class GeoLiteDownload(HttpClient http)
@@ -115,14 +117,15 @@ internal sealed class CityRecord
         [MapKey("accuracy_radius")] public int? Radius { get; init; }
     }
 
-    internal GeoArea? Area()
+    internal GeoArea? Area(bool dbip = false)
     {
         var name = City?.Label ?? Subdivisions?.FirstOrDefault()?.Label;
         if (string.IsNullOrWhiteSpace(name) || name.Length > 120 || name.Any(char.IsControl)
             || Location?.Latitude is not (>= -90 and <= 90) || Location.Longitude is not (>= -180 and <= 180)
-            || Location.Radius is not (> 0 and <= 20000)) return null;
+            || (!dbip && Location.Radius is not (> 0 and <= 20000))) return null;
         if (Country?.Code is { Length: 2 } code && code.All(char.IsAsciiLetter)) name += ", " + code;
         return new("region", name, Math.Round(Location.Latitude.Value, 1),
-            Math.Round(Location.Longitude.Value, 1), Math.Max(25, Location.Radius.Value + 8));
+            Math.Round(Location.Longitude.Value, 1), dbip ? null : Math.Max(25, Location.Radius!.Value + 8),
+            dbip ? "dbip" : null);
     }
 }
