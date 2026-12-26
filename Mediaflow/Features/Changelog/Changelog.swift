@@ -10,6 +10,22 @@ enum Changelog {
     #endif
 
     static let entries: [ChangelogEntry] = [
+        // MARK: Mediaflow 0.9.1
+        ChangelogEntry(
+            version: "0.9.1",
+            highlights: [
+                ChangelogHighlight(
+                    .new, .init("Mediaflow Optimizer", table: "Administration"),
+                    .init("optimizer.release.scope", table: "Administration"),
+                    icon: "magnifyingglass.circle"
+                ),
+                ChangelogHighlight(
+                    .improve, .init("Resume now", table: "Administration"),
+                    .init("optimizer.release.resume", table: "Administration"),
+                    icon: "play.circle"
+                ),
+            ]
+        ),
         // MARK: Mediaflow 0.9.0
         ChangelogEntry(
             version: "0.9.0",

@@ -105,6 +105,244 @@ struct ServerAdministrationTests {
         #expect(api.revoked)
     }
 
+    #if !os(tvOS)
+    @Test func optimizerIsOptionalAndBoundToTheCurrentAdministrator() async throws {
+        AdminFixtureProtocol.reset { $0.rejection = 404 }
+        let api = service()
+        await #expect(throws: AdminFailure.unavailable) { try await api.load(.optimizer) }
+        #expect(api.active)
+        #expect(AdminFixtureProtocol.snapshot.paths == ["/prefix/Users/Me", "/prefix/MediaflowOptimizer/v1/status"])
+        AdminFixtureProtocol.reset { $0.mismatch = "role" }
+        await #expect(throws: AdminFailure.denied) { try await api.load(.optimizerFindings(offset: 0, dismissed: false)) }
+        #expect(api.revoked)
+        #expect(AdminFixtureProtocol.snapshot.paths == ["/prefix/Users/Me"])
+    }
+
+    @Test func optimizerChecksRunIdentityAndPreservesLanguagePolicy() async throws {
+        var status = try AdminResource.optimizer.validated(.object([
+            "apiVersion": .number(1), "readOnly": .flag(true), "running": .flag(false), "runId": .text("a"),
+            "libraries": .array([.object(["id": .text("library"), "enabled": .flag(true)])]),
+            "keepLanguages": .array([.text("rus"), .text("eng")])
+        ]))
+        let api = service()
+        let save = AdminAction.optimizerLibraries(status, ids: [])
+        let prepared = try await save.prepare(status, api)
+        #expect(prepared.request.path == "MediaflowOptimizer/v1/libraries")
+        #expect(prepared.request.body?.fields["folders"] == nil)
+        #expect(prepared.request.body?.fields["limit"] == nil)
+        #expect(prepared.request.body?.fields["startAt"] == nil)
+        #expect(prepared.request.body?["keepLanguages"] == status["keepLanguages"])
+        #expect(prepared.request.body?["ids"] == .array([]))
+        var saved = status
+        saved["keepLanguages"] = .array([.text("eng"), .text("rus")])
+        saved["libraries"] = .array([.object(["id": .text("library"), "enabled": .flag(false)])])
+        #expect(prepared.observed(saved, .null))
+        let start = AdminAction.optimizerScan(status, start: true)
+        let scan = try await start.prepare(status, api)
+        #expect(scan.request.path == "MediaflowOptimizer/v1/scan")
+        #expect(scan.request.method == "POST")
+        #expect(!scan.observed(status, nil))
+        status["runId"] = .text("b")
+        #expect(scan.observed(status, nil))
+        await #expect(throws: AdminFailure.conflict) { try await start.prepare(status, api) }
+        status["running"] = .flag(true)
+        let cancel = try await AdminAction.optimizerScan(status, start: false).prepare(status, api)
+        #expect(cancel.request.path == "MediaflowOptimizer/v1/cancel")
+        #expect(!cancel.observed(status, .null))
+        status["running"] = .flag(false)
+        #expect(cancel.observed(status, .null))
+        status["keepLanguages"] = .array([.text("fra")])
+        await #expect(throws: AdminFailure.conflict) { try await save.prepare(status, api) }
+        status["readOnly"] = .flag(false)
+        #expect(throws: AdminFailure.invalid) { try AdminResource.optimizer.validated(status) }
+    }
+
+    private var pausedScan: AdminJSON {
+        .object([
+            "apiVersion": .number(1), "readOnly": .flag(true), "running": .flag(true), "busy": .flag(true),
+            "paused": .flag(true), "canResume": .flag(true), "reducedLoad": .flag(false),
+            "runId": .text(String(repeating: "a1", count: 16)), "libraries": .array([]), "keepLanguages": .array([])
+        ])
+    }
+
+    @Test func optimizerResumesOnlyAnEligiblePausedRun() async throws {
+        let status = try AdminResource.optimizer.validated(pausedScan)
+        let api = service()
+        let action = AdminAction.optimizerResume(status)
+        #expect(status.optimizerCanResume)
+        let change = try await action.prepare(status, api)
+        #expect(change.request.path == "MediaflowOptimizer/v1/resume")
+        #expect(change.request.method == "POST")
+        #expect(change.request.query == ["runId": status.optimizerRunID])
+        #expect(change.request.body == nil)
+        #expect(!change.observed(status, .null))
+        var old = status.fields
+        old.removeValue(forKey: "canResume")
+        old.removeValue(forKey: "reducedLoad")
+        #expect(!AdminJSON.object(old).optimizerCanResume)
+        let fields: [(String, AdminJSON)] = [
+            ("running", .flag(false)), ("paused", .flag(false)), ("canResume", .flag(false)),
+            ("reducedLoad", .flag(true)), ("runId", .text("")), ("runId", .text("../resume")),
+            ("runId", .text(String(repeating: "g", count: 32))), ("runId", .text(String(repeating: "1", count: 31)))
+        ]
+        for (key, value) in fields {
+            var stale = status
+            stale[key] = value
+            #expect(!stale.optimizerCanResume)
+            await #expect(throws: AdminFailure.conflict) { try await action.prepare(stale, api) }
+        }
+        var updated = status
+        updated["paused"] = .flag(false)
+        updated["canResume"] = .flag(false)
+        #expect(!change.observed(updated, .null))
+        updated["reducedLoad"] = .flag(true)
+        #expect(change.observed(updated, nil))
+        updated["running"] = .flag(false)
+        updated["reducedLoad"] = .flag(false)
+        #expect(change.observed(updated, .null))
+    }
+
+    @Test func optimizerResumeRejectsReplacedRunsAndNeverReplaysTheRequest() async throws {
+        let original = pausedScan
+        let action = AdminAction.optimizerResume(original)
+        var next = original
+        next["runId"] = .text(String(repeating: "b2", count: 16))
+        let api = service()
+        AdminFixtureProtocol.reset { $0.optimizerBefore = next }
+        await #expect(throws: AdminFailure.conflict) { try await api.apply(action) }
+        #expect(AdminFixtureProtocol.snapshot.writes == 0)
+        for code in [204, 0, 409] {
+            AdminFixtureProtocol.reset {
+                $0.optimizerBefore = original
+                $0.optimizerAfter = next
+                $0.resumeCode = code
+            }
+            let failure: AdminFailure = code == 409 ? .rejected(409) : .conflict
+            await #expect(throws: failure) { try await api.apply(action) }
+            #expect(AdminFixtureProtocol.snapshot.writes == 1)
+            #expect(api.pending == nil)
+        }
+        var resumed = original
+        resumed["paused"] = .flag(false)
+        resumed["canResume"] = .flag(false)
+        resumed["reducedLoad"] = .flag(true)
+        for code in [204, 0] {
+            AdminFixtureProtocol.reset {
+                $0.optimizerBefore = original
+                $0.optimizerAfter = resumed
+                $0.resumeCode = code
+            }
+            let result = try await api.apply(action)
+            #expect(result == resumed)
+            #expect(AdminFixtureProtocol.snapshot.writes == 1)
+            #expect(api.pending == nil)
+        }
+    }
+
+    @Test func optimizerBrowseRequiresImmediateChildrenOfTheRequestedRoot() async throws {
+        let parent = OptimizerFolder(library: "a", root: String(repeating: "1", count: 64), relative: "Я+")
+        let page = AdminResource.optimizerFolders(parent: parent, offset: 50)
+        #expect(page.request.path == "MediaflowOptimizer/v1/folders")
+        #expect(page.request.query == ["libraryId": "a", "rootId": parent.root, "relative": "Я+", "limit": "50", "offset": "50"])
+        func response(_ name: String, _ path: String) -> AdminJSON {
+            .object(["hasMore": .flag(false), "rows": .array([.object(["name": .text(name), "relative": .text(path)])])])
+        }
+        let ok = response("Фильм #1", "Я+/Фильм #1")
+        #expect(try page.validated(ok) == ok)
+        for path in ["Я+/..", "/a", "Я+/a/b", "Я+/C:\\b", "Я+/a/./b", "Я+/a\\b"] {
+            let name = String(path.dropFirst(3))
+            #expect(throws: AdminFailure.invalid) { try page.validated(response(name, path)) }
+        }
+        #expect(throws: AdminFailure.invalid) { try page.validated(response("a", "Б/a")) }
+        AdminFixtureProtocol.reset { $0.mismatch = "server" }
+        let api = service()
+        await #expect(throws: AdminFailure.denied) { try await api.load(page) }
+        #expect(AdminFixtureProtocol.snapshot.paths == ["/prefix/Users/Me"])
+    }
+
+    @Test func optimizerChoosingParentCollapsesDescendantsWithinOneRoot() throws {
+        let root = OptimizerFolder(library: "a", root: "1")
+        let a = try #require(root.child(named: "A"))
+        let ab = try #require(root.child(named: "AB"))
+        let sub = try #require(a.child(named: "2026"))
+        let second = OptimizerFolder(library: "a", root: "2", relative: "A/2026")
+        let chosen = try #require(a.toggled(in: [sub, ab, second]))
+        #expect(Set(chosen) == Set([a, ab, second]))
+        #expect(sub.toggled(in: chosen) == nil)
+        #expect(root.toggled(in: chosen) == [second, root])
+        #expect(a.toggled(in: [a]) == [])
+        let full = (1...64).compactMap { root.child(named: String($0)) }
+        #expect(a.toggled(in: full) == nil)
+        #expect(root.toggled(in: full) == [root])
+        #expect(root.child(named: String(repeating: "🚀", count: 513)) == nil)
+    }
+
+    @Test func optimizerFolderAndRangeChangesRequireFreshStatusAndVerifiedSave() async throws {
+        let api = service()
+        let folder = OptimizerFolder(library: "a", root: String(repeating: "2", count: 64), relative: "К")
+        let root = AdminJSON.object(["id": .text(folder.root), "name": .text("Movies")])
+        let library = AdminJSON.object(["id": .text("a"), "enabled": .flag(true), "roots": .array([root])])
+        let original = try AdminResource.optimizer.validated(.object([
+            "apiVersion": .number(1), "readOnly": .flag(true), "running": .flag(false), "runId": .text(""),
+            "libraries": .array([library]), "keepLanguages": .array([.text("rus")]), "revision": .text("revision"),
+            "folders": .array([folder.json]), "startAt": .number(8), "limit": .number(20)
+        ]))
+        let preserved = try await AdminAction.optimizerLibraries(original, ids: ["a"]).prepare(original, api)
+        #expect(preserved.request.body?["folders"] == original["folders"])
+        #expect(preserved.request.body?["startAt"] == .number(8))
+        #expect(preserved.request.body?["limit"] == .number(20))
+        let scan = AdminAction.optimizerScan(original, start: true)
+        let prepared = try await scan.prepare(original, api)
+        #expect(prepared.request.query["revision"] == "revision")
+        var draft = original
+        draft["folders"] = .array([])
+        draft["startAt"] = .number(1)
+        draft["limit"] = .number(0)
+        let action = AdminAction.optimizerLibraries(original, ids: ["a"], draft: draft)
+        let change = try await action.prepare(original, api)
+        #expect(change.request.body?["folders"] == .array([]))
+        #expect(!change.observed(original, nil))
+        #expect(change.observed(draft, .null))
+        await #expect(throws: AdminFailure.conflict) { try await scan.prepare(draft, api) }
+        var stale = original
+        stale["revision"] = .text("changed")
+        await #expect(throws: AdminFailure.conflict) { try await action.prepare(stale, api) }
+        await #expect(throws: AdminFailure.conflict) { try await scan.prepare(stale, api) }
+        for (field, invalid) in [("startAt", 0), ("startAt", 10_000_001), ("limit", -1), ("limit", 100_001)] {
+            var invalidDraft = original
+            invalidDraft[field] = .number(Decimal(invalid))
+            let invalidAction = AdminAction.optimizerLibraries(original, ids: ["a"], draft: invalidDraft)
+            await #expect(throws: AdminFailure.invalid) { try await invalidAction.prepare(original, api) }
+        }
+    }
+
+    @Test func optimizerUsesStableReportIDsAndSeparatesInventory() async throws {
+        let page = AdminResource.optimizerFindings(offset: 50, dismissed: true)
+        #expect(page.request.query == ["limit": "50", "offset": "50", "dismissed": "true", "inventory": "false"])
+        let inventory = AdminResource.optimizerFindings(offset: 0, dismissed: false, inventory: true)
+        #expect(inventory.request.query["inventory"] == "true")
+        let id = String(repeating: "af42", count: 16)
+        var item = AdminJSON.object(["id": .text(id), "dismissed": .flag(false), "category": .text("video")])
+        let results = AdminJSON.object(["total": .number(1), "rows": .array([item])])
+        #expect(throws: AdminFailure.invalid) { try inventory.validated(results) }
+        #expect(throws: AdminFailure.invalid) { try page.validated(results) }
+        #expect(throws: AdminFailure.conflict) { try AdminResource.optimizerFinding(id: "0").validated(results) }
+        let hide = AdminAction.optimizerFinding(id: id, dismiss: true)
+        #expect(try hide.resource.validated(results) == item)
+        let prepared = try await hide.prepare(item, service())
+        #expect(prepared.request.path == "MediaflowOptimizer/v1/findings/\(id)/dismiss")
+        #expect(!prepared.observed(item, .null))
+        item["dismissed"] = .flag(true)
+        #expect(prepared.observed(item, nil))
+        let show = try await AdminAction.optimizerFinding(id: id, dismiss: false).prepare(item, service())
+        #expect(show.request.path == "MediaflowOptimizer/v1/findings/\(id)/restore")
+        item["id"] = .text("../scan")
+        await #expect(throws: AdminFailure.conflict) {
+            try await AdminAction.optimizerFinding(id: "../scan", dismiss: false).prepare(item, service())
+        }
+    }
+    #endif
+
     @Test func droppedResponseRequiresReadBackAndNeverReplaysTheMutation() async throws {
         for applied in [true, false] {
             AdminFixtureProtocol.reset { $0.persist = applied }
@@ -184,6 +422,11 @@ private nonisolated final class AdminFixtureProtocol: URLProtocol, @unchecked Se
         var persist = false
         var paths: [String] = []
         var writes = 0
+        #if !os(tvOS)
+        var optimizerBefore: AdminJSON?
+        var optimizerAfter: AdminJSON?
+        var resumeCode = 204
+        #endif
 
         mutating func response(_ path: String, write: Bool) -> (Int, AdminJSON) {
             paths.append(path)
@@ -194,6 +437,15 @@ private nonisolated final class AdminFixtureProtocol: URLProtocol, @unchecked Se
                                       "Policy": .object(["IsAdministrator": .flag(admin)])]))
             }
             if let rejection { return (rejection, .null) }
+            #if !os(tvOS)
+            if path == "/prefix/MediaflowOptimizer/v1/status", let before = optimizerBefore {
+                return (200, writes == 0 ? before : optimizerAfter ?? before)
+            }
+            if write, path == "/prefix/MediaflowOptimizer/v1/resume" {
+                writes += 1
+                return (resumeCode, .null)
+            }
+            #endif
             if write { writes += 1; return (0, .null) }
             return (200, .object(["ServerName": .text(persist && writes > 0 ? "after" : "before")]))
         }
@@ -217,7 +469,7 @@ private nonisolated final class AdminFixtureProtocol: URLProtocol, @unchecked Se
         }
         let response = HTTPURLResponse(url: url, statusCode: code, httpVersion: nil, headerFields: nil)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: try! JSONEncoder().encode(body))
+        if code != 204 { client?.urlProtocol(self, didLoad: try! JSONEncoder().encode(body)) }
         client?.urlProtocolDidFinishLoading(self)
     }
 }

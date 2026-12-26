@@ -86,6 +86,7 @@
 		05981F3888BC22BC24273562 /* ProfileShellLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE9658D96EBC99525BA83AC5 /* ProfileShellLayout.swift */; };
 		05BC701F0E1193E9199B018D /* HomeViewModel+Rows.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4815B2E163F74797465BE54C /* HomeViewModel+Rows.swift */; };
 		05CDD42DFBD42BEB3B2442B2 /* MultiviewLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D415D01B60ADF75A67EEF4DF /* MultiviewLayoutTests.swift */; };
+		05D0B3EE40A4F71C19734340 /* AdminOptimizerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D57D010FE96B9C16E244597 /* AdminOptimizerView.swift */; };
 		05DD8305F0EB4F372B1886A6 /* AppShortcuts.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 94D018628321BDB877D275F1 /* AppShortcuts.xcstrings */; };
 		0614D043B5F75F62ED9B6A42 /* SeerrMetadataRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 68E2D0A11AA8A1187A1288F4 /* SeerrMetadataRow.swift */; };
 		0655D82EC4D034967AAA24C8 /* ForegroundReloadGateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED76CC00BE566FA8C156601D /* ForegroundReloadGateTests.swift */; };
@@ -1163,6 +1164,7 @@
 		6613A20D6A6F4915CA9EECE3 /* PlayerPresentationMode.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D348A999B87DDDA7FEA6E58 /* PlayerPresentationMode.swift */; };
 		66483BF1B19F6F32BC584DB8 /* TopShelfCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2298020AA550DBD02063A21 /* TopShelfCache.swift */; };
 		66625659E6F929A5408FD3DE /* HomeLibraryFanOutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA17B5C5E0EE9474D8E17378 /* HomeLibraryFanOutTests.swift */; };
+		666697C7168E8B5FF922AD2D /* AdminOptimizerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D57D010FE96B9C16E244597 /* AdminOptimizerView.swift */; };
 		666A6FE39415F1E451807334 /* SiriRemoteEdgeClick.swift in Sources */ = {isa = PBXBuildFile; fileRef = BFBB5BC08173C99F5DFD60B8 /* SiriRemoteEdgeClick.swift */; };
 		666EA30851BE1EF7BB00858F /* LibraryChannelWeeklySchedule.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54865B4BBAF03581D0025B9C /* LibraryChannelWeeklySchedule.swift */; };
 		669422D3AB237AA8CFEF0028 /* AVThemeSongOutput.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5DB44D42C54DA36910E41AF9 /* AVThemeSongOutput.swift */; };
@@ -2692,6 +2694,7 @@
 		ED6A6F9F00D26C65088342AA /* MyMediaLibraries.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7DAC2B6DA5FF6F7E669ADB5 /* MyMediaLibraries.swift */; };
 		ED95945A3EBEF6411AAAB6BE /* PlayerLockProgress.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BDC697899FF7D7C0C7B6664 /* PlayerLockProgress.swift */; };
 		EDB73422C2D6003FBFD7E829 /* ContentLogoBudgetTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7DC2D6D62D02724FD7A9BCB /* ContentLogoBudgetTests.swift */; };
+		EDEDBF7DA54F8952D325ED50 /* AdminOptimizerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D57D010FE96B9C16E244597 /* AdminOptimizerView.swift */; };
 		EDF4AF738197DDBFE304C111 /* DisplayRefreshMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A7D26EBFACE3BFF757E3AE4 /* DisplayRefreshMonitor.swift */; };
 		EE0459112C9D6301F858834C /* LiveTvPagingDropTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 03D61D4D802E0E484A0CC88A /* LiveTvPagingDropTests.swift */; };
 		EE24B3554823D1253FB96E78 /* AppTabProfilesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15C3D7656409E3F4F31381B3 /* AppTabProfilesTests.swift */; };
@@ -3274,6 +3277,7 @@
 		3C409B5FE5BEC2C19994F2D8 /* SkipSegmentResolverTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SkipSegmentResolverTests.swift; sourceTree = "<group>"; };
 		3CB807A4E940811AB0FF5F93 /* ProfileSettingsContainerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileSettingsContainerTests.swift; sourceTree = "<group>"; };
 		3D2A59A7BDF647C939CAEC39 /* ParentalControlsSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ParentalControlsSettingsView.swift; sourceTree = "<group>"; };
+		3D57D010FE96B9C16E244597 /* AdminOptimizerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdminOptimizerView.swift; sourceTree = "<group>"; };
 		3D681A1D8DC3EE4331959A01 /* LibraryChannelStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryChannelStore.swift; sourceTree = "<group>"; };
 		3DA2DE49FCD7B5CD02ADAED1 /* MetadataIdentifyPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetadataIdentifyPage.swift; sourceTree = "<group>"; };
 		3E197F771BF12A74C759A556 /* PlatformImage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlatformImage.swift; sourceTree = "<group>"; };
@@ -4436,6 +4440,7 @@
 				FF93B1C5B0935F0E33A9ED39 /* AdminLibrariesView.swift */,
 				E0531711426DD1AC4F64CC0C /* AdminLiveTVView.swift */,
 				71E062FB89B7FB7D77064A1A /* AdminMaintenanceViews.swift */,
+				3D57D010FE96B9C16E244597 /* AdminOptimizerView.swift */,
 				9A45155D9F21AF966DA728C5 /* AdminTasksView.swift */,
 				30C90FC069C49FA8758BCE00 /* ServerAdministrationView.swift */,
 			);
@@ -7234,6 +7239,7 @@
 				32EAFB45A25BAA3E21D375BD /* AdminLibraryActions.swift in Sources */,
 				E379DA499ABD1F16DFB8FDF9 /* AdminLiveTVView.swift in Sources */,
 				18488AF0CF3D64728D6CBD09 /* AdminMaintenanceViews.swift in Sources */,
+				05D0B3EE40A4F71C19734340 /* AdminOptimizerView.swift in Sources */,
 				EB652A8D8A0EA64B6C8EBA7D /* AdminTasksView.swift in Sources */,
 				A6B9B54010382BDDC65B4248 /* AlbumDetailView.swift in Sources */,
 				DEF4C52CDE8F440EF32BD5BB /* AlphaTrim.swift in Sources */,
@@ -7974,6 +7980,7 @@
 				9C4D0D096AB214786E837E10 /* AdminLibraryActions.swift in Sources */,
 				6E9B5C27BA35CA9D7DD73E06 /* AdminLiveTVView.swift in Sources */,
 				31521C24CAB1094290D405E3 /* AdminMaintenanceViews.swift in Sources */,
+				EDEDBF7DA54F8952D325ED50 /* AdminOptimizerView.swift in Sources */,
 				52F2C21F8721F0AA6A7D3862 /* AdminTasksView.swift in Sources */,
 				FA392590206837183FDAA64C /* AlbumDetailView.swift in Sources */,
 				9738514469D1B57DC170261D /* AlphaTrim.swift in Sources */,
@@ -8763,6 +8770,7 @@
 				E0AFDA896CCB1214A6366E89 /* AdminLibraryActions.swift in Sources */,
 				D50D234419B08387BDE278E9 /* AdminLiveTVView.swift in Sources */,
 				A45858C9F55E5466D1600C11 /* AdminMaintenanceViews.swift in Sources */,
+				666697C7168E8B5FF922AD2D /* AdminOptimizerView.swift in Sources */,
 				9770CBD940C88380D93283BE /* AdminTasksView.swift in Sources */,
 				7EAC9FED300C0D18C1AE54D8 /* AirPlayRouteButton.swift in Sources */,
 				20A569D799AB7A3A93F79E46 /* AlbumDetailView.swift in Sources */,
@@ -9803,7 +9811,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 17;
+				CURRENT_PROJECT_VERSION = 18;
 				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 4NY63S72W9;
@@ -9822,7 +9830,7 @@
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 0.9.0;
+				MARKETING_VERSION = 0.9.1;
 				MEDIAFLOW_IOS_DEVELOPMENT_TEAM = 4NY63S72W9;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
@@ -9879,7 +9887,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 17;
+				CURRENT_PROJECT_VERSION = 18;
 				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = 4NY63S72W9;
@@ -9904,7 +9912,7 @@
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 0.9.0;
+				MARKETING_VERSION = 0.9.1;
 				MEDIAFLOW_IOS_DEVELOPMENT_TEAM = 4NY63S72W9;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
@@ -10197,7 +10205,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 17;
+				CURRENT_PROJECT_VERSION = 18;
 				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = 4NY63S72W9;
@@ -10222,7 +10230,7 @@
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 0.9.0;
+				MARKETING_VERSION = 0.9.1;
 				MEDIAFLOW_IOS_DEVELOPMENT_TEAM = 4NY63S72W9;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;

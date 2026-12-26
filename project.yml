@@ -20,8 +20,8 @@ configFiles:
   Release: SupportingFiles/Mediaflow-Sharing.xcconfig
 settings:
   base:
-    MARKETING_VERSION: "0.9.0"
-    CURRENT_PROJECT_VERSION: "17"
+    MARKETING_VERSION: "0.9.1"
+    CURRENT_PROJECT_VERSION: "18"
     SWIFT_VERSION: "6.0"
     # Xcode's project template sets this, XcodeGen does not, so without it the build-setting
     # default (NO) applies and Xcode keeps offering to "fix" it in the UI, which would only
