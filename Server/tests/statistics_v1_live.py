@@ -102,7 +102,7 @@ def run(client, admin, viewer, viewer_on_second_device, other_viewer, movies, se
     assert identity(viewer_on_second_device)[0] == user_a and not policy_a["IsAdministrator"]
     user_b, policy_b = identity(other_viewer)
     assert user_b != user_a and not policy_b["IsAdministrator"]
-    for route in (caps_route, admin_route, self_route):
+    for route in (caps_route, caps_route + "?featuresOnly=true", admin_route, self_route):
         call("GET", route, expected=401)
     for token in (viewer, viewer_on_second_device, other_viewer):
         call("GET", admin_route, token, expected=403)
@@ -120,6 +120,9 @@ def run(client, admin, viewer, viewer_on_second_device, other_viewer, movies, se
             connection.close()
 
     status = call("GET", caps_route, viewer)
+    fast = call("GET", caps_route + "?featuresOnly=true", viewer)
+    assert fast["features"] == status["features"] and "live" not in fast["features"]
+    assert fast["coverage"]["asOf"] and not fast["coverage"].get("collectionStartedAt")
     assert status["apiVersion"] == 1 and key(status["serverId"]) == key(server_id)
     initial = status["coverage"]
     assert since(initial["collectionStartedAt"]) <= since(initial["asOf"])
@@ -136,8 +139,20 @@ def run(client, admin, viewer, viewer_on_second_device, other_viewer, movies, se
     first_id = row(viewer, own=True)["id"]
     second = FixturePlayback(client, viewer_on_second_device, item)
     second.fetch_media()
+    # Force the race in which reconciliation sees NowPlayingItem just before playback start.
+    database, = (data / "data" / "mediaflow").glob("*/mediaflow.db")
+    transport = next(s["Id"] for s in call("GET", "/Sessions", admin) if s["DeviceId"] == client.devices[viewer_on_second_device])
+    with closing(sqlite3.connect(database)) as db, db:
+        at = int(time.time() * 1000)
+        placeholder = db.execute("""
+            INSERT INTO mf_sessions(transport,viewer,item,client,started,last_seen,state,source,source_zone)
+            VALUES(?,?,?,'Fixture',?,?,'observed','jellyfin.poll','UTC')
+            """, (transport, key(user_a), item, at, at)).lastrowid
+        db.execute("INSERT INTO mf_events(session,stamp,kind,source_id) VALUES(?,?,'poll',?)", (placeholder, at, item))
+        db.execute("INSERT INTO mf_playback_views(session,view_id) VALUES(?,?)", (placeholder, placeholder))
     second.report(0)
-    second_id = row(viewer, own=True, excluded=(first_id,))["id"]
+    second_id = row(viewer, own=True, excluded=(first_id,), ready=lambda r: r["positionTicks"] is not None)["id"]
+    assert second_id == str(placeholder), "A poll followed by start must keep a single row"
     # Warm both reporters before starting their clocks. The first request may include JIT
     # and media probing, which a real player would spend preparing the clip.
     first_origin = time.monotonic()
@@ -245,7 +260,6 @@ def run(client, admin, viewer, viewer_on_second_device, other_viewer, movies, se
     continued = history(admin, userId=user_a, client=finished["client"], method="DirectPlay", sort="oldest",
                         limit=1, cursor=filtered["nextCursor"])
     assert continued["rows"][0]["id"] == second_id and continued["activeSeconds"] == filtered["activeSeconds"]
-    database, = (data / "data" / "mediaflow").glob("*/mediaflow.db")
     with sqlite3.connect(database) as db:
         inside, = db.execute("""SELECT start FROM mf_intervals WHERE session=? AND kind='active'
             AND position_end IS NOT NULL AND finish-start>=1500 ORDER BY start LIMIT 1""", (first_id,)).fetchone()
@@ -264,7 +278,9 @@ def run(client, admin, viewer, viewer_on_second_device, other_viewer, movies, se
     # Jellyfin's automatic ticks and session polls cannot stand in for the vanished client.
     later = row(viewer, own=True, row_id=resume_id)
     assert later["activeSeconds"] == open_row["activeSeconds"] and later["positionTicks"] == last_observed
-    interrupted = row(viewer, own=True, row_id=resume_id, ready=lambda r: r.get("endedAt"), timeout=55)
+    # A still-listed player gets two minutes for a delayed report, then expires even
+    # when Jellyfin is still advancing the position on its own timer.
+    interrupted = row(viewer, own=True, row_id=resume_id, ready=lambda r: r.get("endedAt"), timeout=145)
     assert interrupted["isIncomplete"] and interrupted["activeSeconds"] == open_row["activeSeconds"]
     print("Statistics API: real Jellyfin reports, pause, seek, resume, overlapping intervals, and missing stop passed.",
           flush=True)

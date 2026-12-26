@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Jellyfin.Api.Helpers;
 using MediaBrowser.Common.Extensions;
 using MediaBrowser.Controller.Session;
@@ -15,7 +16,7 @@ public sealed partial class StatisticsController
     private static readonly JsonSerializerOptions LiveWireFormat = new(JsonSerializerDefaults.Web);
 
     [HttpGet("admin/live/session"), Authorize(Policy = "RequiresElevation")]
-    public IActionResult LiveSession(string sessionId)
+    public async Task<IActionResult> LiveSession(string sessionId, [FromQuery] bool inspectStream = false)
     {
         var viewer = access.Current(User);
         if (viewer == null || !ViewerAccess.IsAdmin(viewer)) return Forbid();
@@ -24,6 +25,27 @@ public sealed partial class StatisticsController
 
         var observation = ReadLiveObservation(key, target.LastPlaybackCheckIn);
         var area = locations.Current(target, key, locations.Available);
+        string? sourceContainer = null;
+        LiveStreamSample? sample = null;
+        if (inspectStream)
+        {
+            var source = collector.ResolveEdition(key.ItemId, key.MediaSourceId,
+                target.FullNowPlayingItem, target.NowPlayingItem, "details");
+            sourceContainer = source?.Container;
+            if (observation?.PlayKey is { } play && source?.Id is { } sourceId &&
+                target.PlayState?.PlayMethod is PlayMethod.Transcode or PlayMethod.DirectStream)
+            {
+                sample = await streamProbe.Read(play, target.DeviceId, sourceId, HttpContext.RequestAborted)
+                    .ConfigureAwait(false);
+                // Progress can race a probe. Drop the stale sample and controls for this
+                // refresh rather than telling the client that a still-listed session ended.
+                if (sample != null && ReadLiveObservation(key, target.LastPlaybackCheckIn)?.Id != observation.Id)
+                {
+                    observation = null;
+                    sample = null;
+                }
+            }
+        }
         var mayControl = observation != null && target.SupportsRemoteControl && MayControl(viewer.Id, target);
         if (access.Current(User) is not { } fresh || fresh.Id != viewer.Id || !ViewerAccess.IsAdmin(fresh)) return Forbid();
         if (!ReferenceEquals(CurrentPlayback(sessionId), target) || KeyFor(target) != key) return NotFound();
@@ -32,6 +54,8 @@ public sealed partial class StatisticsController
             target = key,
             area,
             observation,
+            sourceContainer,
+            sample,
             canControlPlayback = mayControl && target.SupportsMediaControl,
             canDisplayMessage = mayControl && target.SupportedCommands.Contains(GeneralCommandType.DisplayMessage)
         }, LiveWireFormat);
@@ -107,10 +131,12 @@ public sealed partial class StatisticsController
         using var command = c.Command("""
             SELECT s.id,s.started,CASE WHEN s.source='jellyfin.start' THEN s.started END,
                 (SELECT sum(finish-start) FROM mf_intervals WHERE session=s.id AND kind='active'
-                    AND position_start IS NOT NULL AND position_end IS NOT NULL),e.bitrate,e.bitrate_source,e.method
+                    AND position_start IS NOT NULL AND position_end IS NOT NULL),e.bitrate,e.bitrate_source,e.method,s.play_key
             FROM mf_sessions s
             LEFT JOIN mf_events e ON e.id=(SELECT max(id) FROM mf_events WHERE session=s.id)
-            WHERE s.transport=$transport AND s.viewer=$viewer AND s.item=$item AND s.state IN ('playing','paused','observed')
+            -- A provisional poll can still be claimed by the first real start.
+            -- Never issue a remote control target on that basis alone.
+            WHERE s.transport=$transport AND s.viewer=$viewer AND s.item=$item AND s.state IN ('playing','paused')
                 AND s.last_seen >= $checkIn
                 AND ($source IS NULL OR e.source_id IS NULL OR e.source_id=$source)
             """, ("transport", key.SessionId), ("viewer", key.UserId.ToString("N")), ("item", key.ItemId.ToString("N")),
@@ -120,11 +146,12 @@ public sealed partial class StatisticsController
         using var row = command.ExecuteReader();
         return row.Read() ? new(row.GetInt64(0), row.GetInt64(1), row.IsDBNull(2) ? null : row.GetInt64(2),
             row.IsDBNull(3) ? null : row.GetInt64(3), row.IsDBNull(4) ? null : row.GetInt32(4),
-            row.IsDBNull(5) ? null : row.GetString(5), row.IsDBNull(6) ? null : row.GetString(6)) : null;
+            row.IsDBNull(5) ? null : row.GetString(5), row.IsDBNull(6) ? null : row.GetString(6),
+            row.IsDBNull(7) ? null : row.GetString(7)) : null;
     }
 
     public sealed record LivePlaybackKey(string SessionId, Guid UserId, Guid ItemId, string? PlaylistItemId, string? MediaSourceId, string? LiveStreamId);
     public sealed record LiveCommandRequest(LivePlaybackKey? Target, long? ObservationId, string Command, string? Text);
     private sealed record LiveObservation(long Id, long ObservedSinceUtcMs, long? StartedUtcMs, long? ActiveMs,
-        int? AdvertisedBitrate, string? BitrateSource, string? PlaybackMethod);
+        int? AdvertisedBitrate, string? BitrateSource, string? PlaybackMethod, [property: JsonIgnore] string? PlayKey);
 }

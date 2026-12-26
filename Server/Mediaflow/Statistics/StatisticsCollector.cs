@@ -24,6 +24,7 @@ public static class StatisticsServices
         services.AddSingleton<StatisticsStore>();
         services.AddSingleton<PlaybackLocations>();
         services.AddSingleton<StatisticsCollector>();
+        services.AddSingleton<LiveStreamProbe>();
         services.AddHostedService(sp => sp.GetRequiredService<StatisticsCollector>());
         services.AddScoped<IEventConsumer<PlaybackStartEventArgs>, PlaybackConsumer>();
         services.AddScoped<IEventConsumer<PlaybackProgressEventArgs>, PlaybackConsumer>();
@@ -55,8 +56,9 @@ public sealed class StatisticsCollector(StatisticsStore store, ISessionManager s
     private abstract record Work(long At);
     private sealed record Playback(Observation Value) : Work(Value.At);
     private sealed record DownloadRequest(long Id, long Stamp, Guid Viewer, Guid Item) : Work(Stamp);
-    private sealed record Maintenance(long Stamp, HashSet<string> Present) : Work(Stamp);
+    private sealed record Maintenance(long Stamp, HashSet<PlaybackPresence> Present) : Work(Stamp);
     private sealed record Pending(Work Work, long GapAt);
+    internal const int PollSeconds = 15;
 
     internal Task Report(PlaybackProgressEventArgs e, string kind)
     {
@@ -118,7 +120,7 @@ public sealed class StatisticsCollector(StatisticsStore store, ISessionManager s
             episode?.ParentIndexNumber, episode?.IndexNumber, episode?.IndexNumberEnd);
     }
 
-    private MediaSourceInfo? ResolveEdition(Guid item, string? requested, BaseItem? libraryItem, BaseItemDto? media, string kind)
+    internal MediaSourceInfo? ResolveEdition(Guid item, string? requested, BaseItem? libraryItem, BaseItemDto? media, string kind)
     {
         if (kind == "stop" && string.IsNullOrEmpty(requested)) return null;
         if (libraryItem?.Id == item)
@@ -148,7 +150,7 @@ public sealed class StatisticsCollector(StatisticsStore store, ISessionManager s
     private static MediaSourceInfo? SelectEdition(IReadOnlyList<MediaSourceInfo> sources, string? requested)
     {
         if (string.IsNullOrEmpty(requested)) return sources.Count == 1 ? sources[0] : null;
-        return sources.FirstOrDefault(source => string.Equals(SourceKey(source.Id), requested, StringComparison.OrdinalIgnoreCase));
+        return sources.FirstOrDefault(source => string.Equals(SourceKey(source.Id), SourceKey(requested), StringComparison.OrdinalIgnoreCase));
     }
 
     private static string? SourceKey(string? id) => Guid.TryParse(id, out var guid) ? guid.ToString("N") : id;
@@ -221,13 +223,13 @@ public sealed class StatisticsCollector(StatisticsStore store, ISessionManager s
 
     private async Task Reconcile(CancellationToken ct)
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(15));
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(PollSeconds));
         do
         {
             try
             {
                 var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                var present = new HashSet<string>();
+                var present = new HashSet<PlaybackPresence>();
                 foreach (var session in sessions.Sessions)
                 {
                     var item = session.NowPlayingItem;
@@ -236,7 +238,8 @@ public sealed class StatisticsCollector(StatisticsStore store, ISessionManager s
                         locations.ClearIfIdle(session);
                         continue;
                     }
-                    present.Add(session.Id);
+                    if (!session.IsActive) continue;
+                    present.Add(new(session.Id, session.UserId.ToString("N"), item.Id.ToString("N")));
                     var last = new DateTimeOffset(session.LastPlaybackCheckIn.ToUniversalTime()).ToUnixTimeMilliseconds();
                     if (last < now - 30_000 || last > now) continue;
                     var state = session.PlayState;

@@ -14,7 +14,7 @@ namespace Mediaflow.Plugin.Statistics;
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 public sealed class StatisticsHistoryController(
     PluginDatabase db, ViewerAccess access, StatisticsStore store, IServerApplicationHost host,
-    IUserManager users, ILibraryManager library, GeoDatabase geo) : ControllerBase
+    IUserManager users, GeoDatabase geo) : ControllerBase
 {
     private static readonly JsonSerializerOptions WireFormat = new(JsonSerializerDefaults.Web);
     private static readonly string StageHistory = StatsSql.Read("StageHistory");
@@ -24,7 +24,7 @@ public sealed class StatisticsHistoryController(
     private string Origin => Path.GetFileName(db.DirectoryPath);
 
     [HttpGet("capabilities")]
-    public IActionResult Capabilities()
+    public IActionResult Capabilities([FromQuery] bool featuresOnly = false)
     {
         _ = store; // Ensure the statistics schema has been initialized before reading it.
         var viewer = access.Current(User);
@@ -34,12 +34,15 @@ public sealed class StatisticsHistoryController(
         using var transaction = c.BeginTransaction(deferred: true);
         var admin = ViewerAccess.IsAdmin(viewer);
         var policy = JsonSerializer.Serialize(users.GetUserDto(viewer).Policy);
-        ScopeItems(transaction, viewer, admin);
         List<string> features = ["history", "summary", "leaderboard", "activity", "patterns", "outcomes", "compatibility", "quality",
             "titles", "marathons", "libraryCoverage", "delivery", "dashboardTraffic", "yearRecap", "yearRecapHighlights", "combinedHistory"];
         if (admin) features.AddRange(["live", "liveMap", "liveMapTargets", "libraryAnalytics", "serverLibraryCoverage", "users", "downloadRequests", "dashboardHistory",
             "downloadHistory", "libraryHistory"]);
-        var coverage = ReadCoverage(transaction, now, admin ? null : viewer.Id.ToString("N"));
+        // Navigation only needs a server clock and feature flags. Full coverage stays
+        // viewer-scoped on the default route and is always included with history.
+        if (!featuresOnly) ScopeItems(transaction, viewer, admin);
+        var coverage = featuresOnly ? new Coverage(null, null, null, [], Instant(now), false, null)
+            : ReadCoverage(transaction, now, admin ? null : viewer.Id.ToString("N"));
         var current = access.Current(User);
         if (current == null || (admin && !ViewerAccess.IsAdmin(current))) return Forbid();
         if (policy != JsonSerializer.Serialize(users.GetUserDto(current).Policy)) return Conflict();
@@ -122,21 +125,24 @@ public sealed class StatisticsHistoryController(
                 AND ($viewer IS NULL OR viewer=$viewer)
             """, ("viewer", admin ? null : viewer.Id.ToString("N")), ("combined", combined), ("origin", Origin));
         using var r = select.ExecuteReader();
-        var batch = new List<Guid>(128);
+        var roots = access.AvailableRoots(viewer);
+        using var insert = t.Command("INSERT OR IGNORE INTO mf_history_items VALUES($id,$title,$type)",
+            ("id", ""), ("title", ""), ("type", ""));
+        var batch = new List<Guid>(256);
         do
         {
             batch.Clear();
-            while (batch.Count < 128 && r.Read())
+            while (batch.Count < 256 && r.Read())
                 if (Guid.TryParse(r.GetString(0), out var id)) batch.Add(id);
             HttpContext.RequestAborted.ThrowIfCancellationRequested();
-            foreach (var id in access.VisibleIds(viewer, batch))
+            foreach (var item in access.VisibleItems(viewer, batch, roots))
             {
-                var item = library.GetItemById(id);
-                if (item != null)
-                    t.Execute("INSERT INTO mf_history_items VALUES($id,$title,$type)",
-                        ("id", id.ToString("N")), ("title", item.Name ?? string.Empty), ("type", item.GetType().Name));
+                insert.Parameters["$id"].Value = item.Id.ToString("N");
+                insert.Parameters["$title"].Value = item.Name ?? string.Empty;
+                insert.Parameters["$type"].Value = item.GetType().Name;
+                insert.ExecuteNonQuery();
             }
-        } while (batch.Count == 128);
+        } while (batch.Count == 256);
     }
 
     private void ScopeUserNames(SqliteTransaction t, bool admin, bool combined)

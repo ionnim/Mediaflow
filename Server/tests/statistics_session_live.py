@@ -78,7 +78,7 @@ def run(client, administrator, viewer, admin_id, movies):
                          and row.get("SupportsMediaControl")), None)
 
         native = poll(target_from_jellyfin, "native session and WebSocket capabilities")
-        details_path = ROOT + "/session?" + urlencode({"sessionId": native["Id"]})
+        details_path = ROOT + "/session?" + urlencode({"sessionId": native["Id"], "inspectStream": "true"})
 
         def details_with_observation():
             current = call("GET", details_path, administrator)
@@ -88,6 +88,8 @@ def run(client, administrator, viewer, admin_id, movies):
         assert initial["canControlPlayback"] and initial["canDisplayMessage"]
         assert initial["observation"]["startedUtcMs"] == initial["observation"]["observedSinceUtcMs"]
         assert initial["observation"]["activeMs"] is None
+        assert initial["sourceContainer"] and initial.get("sample") is None
+        assert "playKey" not in initial["observation"]
         assert "remoteEndpoint" not in initial and "deviceId" not in initial["target"]
         # A player reports continually. A single delayed report may legitimately be
         # recorded as an unknown interval by the 1x continuity rule.
@@ -169,5 +171,44 @@ def run(client, administrator, viewer, admin_id, movies):
         call("POST", COMMANDS, administrator, body("Pause", observationId=restarted["observation"]["id"]), expected=204)
         assert read_event("Playstate")["Command"] == "Pause"
         call("POST", official + "/Playing/Stopped", viewer, now_playing, 204)
+
+        # Generate the actual output rather than mocking the FFmpeg report.
+        now_playing.update(PlaySessionId=uuid4().hex, PlayMethod="Transcode", PositionTicks=0)
+        query = urlencode(dict(MediaSourceId=item, PlaySessionId=now_playing["PlaySessionId"],
+                               DeviceId=client.devices[viewer], VideoCodec="h264", AllowVideoStreamCopy="false",
+                               MaxWidth=96, VideoBitRate=500000, SegmentContainer="ts", SegmentLength=3,
+                               RuntimeTicks=600000000, ActualSegmentLengthTicks=30000000))
+        connection, response = client.request("GET", f"/Videos/{item}/hls1/main/0.ts?" + query, viewer)
+        try:
+            assert response.status == 200 and response.read(), f"HLS output failed ({response.status})"
+        finally:
+            connection.close()
+        call("POST", official + "/Playing", viewer, now_playing, 204)
+        def encoded():
+            current = details_with_observation()
+            return current if current and current.get("sample") else None
+        output = poll(encoded, "current HLS sample")
+        sample = output["sample"]
+        assert sample["container"] == "ts" and sample["video"]["width"] == 96
+        assert sample["video"]["codec"] == "h264" and sample["video"]["framesPerSecond"] == 5
+        assert sample["video"]["bitrate"] > 0 and sample["video"]["profile"]
+        assert not call("GET", details_path.split("&")[0], administrator).get("sample")
+        call("POST", official + "/Playing/Stopped", viewer, now_playing, 204)
+        print("Verified actual HLS output, source container and opt-in inspection.", flush=True)
+
+        now_playing.update(PlaySessionId=uuid4().hex, PlayMethod="DirectStream", PositionTicks=0)
+        call("POST", official + "/Playing", viewer, now_playing, 204)
+        def direct():
+            current = details_with_observation()
+            return current if current and current["observation"]["playbackMethod"] == "DirectStream" else None
+        original = poll(direct, "direct stream")
+        time.sleep(47)  # Two 15-second maintenance periods and the old 30-second cutoff.
+        now_playing["PositionTicks"] = 470000000
+        call("POST", official + "/Playing/Progress", viewer, now_playing, 204)
+        resumed = poll(direct, "slow client progress")
+        assert resumed["observation"]["id"] == original["observation"]["id"]
+        assert not resumed["observation"]["activeMs"]
+        call("POST", official + "/Playing/Stopped", viewer, now_playing, 204)
+        print("Slow Direct Stream retained its session without crediting the 47-second gap.", flush=True)
 
     print("Active session: original start and active time, rights, stale and restarted playback guards, capability checks, and all four WebSocket commands passed.", flush=True)

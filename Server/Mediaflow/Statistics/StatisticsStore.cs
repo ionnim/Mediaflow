@@ -42,6 +42,8 @@ internal static class StatsSql
     }
 }
 
+internal readonly record struct PlaybackPresence(string Transport, string Viewer, string Item);
+
 internal sealed record Observation(string Kind, long At, string Transport, string? PlayKey, Guid Viewer, Guid Item,
     string? Client, string? DeviceType, bool Paused, long? Position, long? Runtime, string? SourceId,
     string? Method, int? Bitrate, string? BitrateSource, string? Video, string? Audio, int? AudioIndex,
@@ -90,21 +92,31 @@ public sealed class StatisticsStore
             }
         }
         long? id = null;
+        var adoptPoll = false;
         using (var lookup = transaction.Command("""
-            SELECT id,play_key,viewer,item,last_seen,state FROM mf_sessions
+            SELECT id,play_key,viewer,item,last_seen,state,
+              CASE WHEN state='observed' THEN (SELECT source_id FROM mf_events WHERE session=mf_sessions.id ORDER BY id DESC LIMIT 1) END
+            FROM mf_sessions
             WHERE transport=$transport AND state IN ('playing','paused','observed')
             """, ("transport", e.Transport)))
         using (var r = lookup.ExecuteReader())
         {
             if (r.Read())
             {
-                if (e.At < r.GetInt64(4)) return;
                 var same = r.GetString(2) == e.Viewer.ToString("N") && r.GetString(3) == e.Item.ToString("N")
                     && (r.IsDBNull(1) || e.PlayKey == null || r.GetString(1) == e.PlayKey);
+                // SessionInfo can be visible just before the start event reaches the queue.
+                // Upgrade only a placeholder from this reconciliation period. A busy
+                // server can take several seconds to deliver the matching first event.
+                adoptPoll = same && e.Kind == "start" && r.GetString(5) == "observed" &&
+                    r.IsDBNull(1) && Math.Abs(e.At - r.GetInt64(4)) <= StatisticsCollector.PollSeconds * 1000 &&
+                    (r.IsDBNull(6) || e.SourceId == null || string.Equals(r.GetString(6), e.SourceId, StringComparison.OrdinalIgnoreCase));
+                if (!adoptPoll && e.At < r.GetInt64(4)) return;
                 if (e.Kind == "poll" && same) return;
-                if (same && (e.Kind != "start" || (!r.IsDBNull(1) && e.PlayKey != null))) id = r.GetInt64(0);
+                if (same && (e.Kind != "start" || adoptPoll || (!r.IsDBNull(1) && e.PlayKey != null))) id = r.GetInt64(0);
             }
         }
+        var beginsView = id == null || adoptPoll;
         if (id == null)
         {
             // A late stop may follow a timeout or refer to the item replaced on this transport.
@@ -122,6 +134,14 @@ public sealed class StatisticsStore
                 ("item", e.Item.ToString("N")), ("client", e.Client), ("device", e.DeviceType), ("at", e.At),
                 ("state", "observed"), ("source", "jellyfin." + e.Kind));
             id = (long)insert.ExecuteScalar()!;
+        }
+        if (adoptPoll)
+            transaction.Execute("UPDATE mf_sessions SET started=$at,source='jellyfin.start' WHERE id=$id",
+                ("at", e.At), ("id", id));
+        if (beginsView)
+        {
+            // Start may be the first event or replace a poll-only row. Keep the same
+            // resume logic in either case. Existing confirmed views remain unchanged.
             var viewId = id.Value;
             if (e.Kind == "start" && e.Position > 1000 && e.Runtime > e.Position && !string.IsNullOrEmpty(e.SourceId))
             {
@@ -130,12 +150,13 @@ public sealed class StatisticsStore
                     ("runtime", e.Runtime), ("position", e.Position));
                 if (previous.ExecuteScalar() is long resumed) viewId = resumed;
             }
-            transaction.Execute("INSERT INTO mf_playback_views VALUES($id,$view,$series,$season,$episode,$episodeEnd)",
+            transaction.Execute("INSERT OR REPLACE INTO mf_playback_views VALUES($id,$view,$series,$season,$episode,$episodeEnd)",
                 ("id", id), ("view", viewId), ("series", e.Series?.ToString("N")), ("season", e.Season),
                 ("episode", e.Episode), ("episodeEnd", e.EpisodeEnd));
         }
         if (e.Kind == "stop") e = RestoreStopMetadata(transaction, e, id.Value);
-        transaction.Execute(AppendInterval, ("id", id), ("at", e.At), ("position", e.Position), ("source", e.SourceId));
+        if (!adoptPoll)
+            transaction.Execute(AppendInterval, ("id", id), ("at", e.At), ("position", e.Position), ("source", e.SourceId));
         transaction.Execute("""
             INSERT INTO mf_events(session,stamp,kind,paused,position_ms,runtime_ms,source_id,method,bitrate,bitrate_source,
                                   video,audio,audio_index,transcode_reasons)
@@ -186,20 +207,25 @@ public sealed class StatisticsStore
         };
     }
 
-    internal void Maintain(long now, HashSet<string> present)
+    internal void Maintain(long now, HashSet<PlaybackPresence> present)
     {
         using var c = _db.Open();
-        var stale = new List<string>();
-        using (var lookup = c.Command("SELECT transport,state FROM mf_sessions WHERE state IN ('playing','paused','observed') AND last_seen<$stale", ("stale", now - 30_000)))
+        var stale = new List<long>();
+        // A slow client's next report still belongs to this playback. Presence keeps the
+        // identity only. AppendInterval marks the entire gap unknown, even across a pause.
+        // Jellyfin can retain NowPlayingItem after a player vanishes without sending
+        // Stop. Allow for a missed minute heartbeat, but do not keep ghosts indefinitely.
+        using (var lookup = c.Command("SELECT id,transport,viewer,item,state,last_seen FROM mf_sessions WHERE state IN ('playing','paused','observed') AND last_seen<$stale", ("stale", now - 30_000)))
         using (var reader = lookup.ExecuteReader())
             while (reader.Read())
-                if (reader.GetString(1) != "paused" || !present.Contains(reader.GetString(0)))
-                    stale.Add(reader.GetString(0));
+                if (!present.Contains(new(reader.GetString(1), reader.GetString(2), reader.GetString(3))) ||
+                    (reader.GetString(4) != "paused" && reader.GetInt64(5) < now - 120_000))
+                    stale.Add(reader.GetInt64(0));
         if (stale.Count == 0) return;
         using var transaction = c.BeginTransaction();
-        foreach (var key in stale)
-            transaction.Execute("UPDATE mf_sessions SET state='signalLost' WHERE transport=$key AND state IN ('playing','paused','observed') AND last_seen<$stale",
-                ("key", key), ("stale", now - 30_000));
+        foreach (var id in stale)
+            transaction.Execute("UPDATE mf_sessions SET state='signalLost' WHERE id=$id AND state IN ('playing','paused','observed') AND last_seen<$stale",
+                ("id", id), ("stale", now - 30_000));
         transaction.Commit();
     }
 
