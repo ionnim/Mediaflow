@@ -6,15 +6,15 @@
     "category": "General",
     "overview": "Playback statistics, ratings, reviews and library search for Mediaflow.",
     "description": "Connect Mediaflow to Jellyfin for viewing history, year recaps, reviews, invitations, Kinopoisk imports, Spotlight and recommendations. Optional integrations include Seerr, Harrier and a model mirror.",
-    "imageUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.20.0/mediaflow.png",
+    "imageUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.21.0/mediaflow.png",
     "versions": [
       {
-        "version": "0.6.20.0",
-        "changelog": "Fixed an update rollback when Windows keeps an older Mediaflow DLL open across repeated Jellyfin restarts. Jellyfin can finish removing the old version once the files are released. On Windows, restart the Jellyfin service after the first upgrade to this version. Check that My Plugins shows 0.6.20.0.\n\nИсправлен откат обновления, когда Windows удерживает старые DLL Mediaflow при нескольких перезапусках Jellyfin. После освобождения файлов Jellyfin сам удаляет предыдущую версию. При первом переходе на этот выпуск в Windows перезапустите службу Jellyfin и проверьте версию 0.6.20.0 в разделе «Мои плагины».",
+        "version": "0.6.21.0",
+        "changelog": "Administrators can open active playback sessions from the Mediaflow map. Under My Plugins → Mediaflow, install a GeoLite2 City file or save MaxMind credentials for optional daily updates. Locations are approximate. IP lookups stay on the server. Existing external SQLite directories remain read-only.\n\nАдминистратор может открыть текущий сеанс с карты Mediaflow. В разделе «Мои плагины → Mediaflow» можно установить файл GeoLite2 City или сохранить данные MaxMind для ежедневных обновлений. Геолокация приблизительная. IP обрабатываются на сервере. Существующие внешние базы SQLite работают в режиме чтения.",
         "targetAbi": "10.11.11.0",
-        "sourceUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.20.0/Mediaflow-0.6.20.0-jellyfin-10.11.11.zip",
-        "checksum": "738225c81fc3cd59c9cef84439f0060c",
-        "timestamp": "2026-12-25T13:17:02Z"
+        "sourceUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.21.0/Mediaflow-0.6.21.0-jellyfin-10.11.11.zip",
+        "checksum": "c00ab3694e1902fe331ff4bc295c2b7f",
+        "timestamp": "2026-12-26T12:06:33Z"
       }
     ]
   }
