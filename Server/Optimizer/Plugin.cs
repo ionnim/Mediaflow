@@ -21,8 +21,15 @@ public sealed class OptimizerPlugin(IApplicationPaths paths, IXmlSerializer xml)
 {
     public override string Name => "Mediaflow Optimizer";
     public override Guid Id => Guid.Parse("8c73466f-94f2-4c06-a9a1-eb29a96b50d0");
-    public IEnumerable<PluginPageInfo> GetPages() =>
-        [new() { Name = Name, EmbeddedResourcePath = "Mediaflow.Optimizer.Configuration.html" }];
+    public IEnumerable<PluginPageInfo> GetPages()
+    {
+        // Jellyfin Web links to the first configuration page. Give each release a fresh
+        // URL while keeping existing bookmarks to the original page functional.
+        const string resource = "Mediaflow.Optimizer.Configuration.html";
+        yield return new PluginPageInfo { Name = $"MediaflowOptimizer-{typeof(OptimizerPlugin).Assembly.GetName().Version}",
+            DisplayName = Name, EmbeddedResourcePath = resource };
+        yield return new PluginPageInfo { Name = Name, EmbeddedResourcePath = resource };
+    }
 }
 
 public sealed class Registration : IPluginServiceRegistrator
@@ -96,6 +103,14 @@ public sealed class OptimizerController(OptimizerService optimizer, IUserManager
     [HttpPost("scan")]
     public IActionResult Scan([FromQuery] string? revision = null) =>
         Administrator() is { } admin ? StatusCode(optimizer.Start(admin, revision)) : Forbid();
+
+    [HttpPost("resume")]
+    public IActionResult Resume([FromQuery] string? runId)
+    {
+        if (Administrator() is not { } admin) return Forbid();
+        if (!Guid.TryParseExact(runId, "N", out var run)) return BadRequest();
+        return StatusCode(optimizer.Resume(admin, run.ToString("N")));
+    }
 
     [HttpPost("cancel")]
     public IActionResult Cancel() => Administrator() is { } admin ? StatusCode(optimizer.Cancel(admin)) : Forbid();

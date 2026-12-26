@@ -8,11 +8,12 @@ public static partial class Analyzer
     private const long MiB = 1024L * 1024;
     private const long GiB = 1024 * MiB;
 
-    public static async Task<AnalysisResult> InspectAsync(Asset asset, string? probePath, string[] keepLanguages, CancellationToken token)
+    public static async Task<AnalysisResult> InspectAsync(Asset asset, string? probePath, string[] keepLanguages,
+        CancellationToken token, bool reducedLoad = false)
     {
         token.ThrowIfCancellationRequested();
         using var probe = asset.Kind == "disc" ? null :
-            await AnalysisProbe.ReadAsync(probePath, asset.Path, token).ConfigureAwait(false);
+            await AnalysisProbe.ReadAsync(probePath, asset.Path, token, reducedLoad).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
         return Evaluate(asset, keepLanguages, probe);
     }

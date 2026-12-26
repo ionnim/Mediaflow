@@ -209,23 +209,108 @@ def check_folders(call, root, admin, state, selection):
     return group
 
 
-def check_pause_and_cancel(call, admin, viewer, item, selection, prior):
+def check_dashboard(client, admin, info):
+    names = [f"MediaflowOptimizer-{info['version']}", info["name"]]
+    pages = client.call("GET", "/web/ConfigurationPages", admin)
+    assert set(names) <= {page["Name"] for page in pages}
+    contents = []
+    for name in names:
+        route = "/web/ConfigurationPage?" + urlencode({"name": name})
+        connection, response = client.request("GET", route, admin)
+        try:
+            assert response.status == 200 and "text/html" in response.getheader("Content-Type", "")
+            html = response.read()
+            assert b"mfoResume" in html
+            contents.append(html)
+        finally:
+            connection.close()
+    assert contents[0] == contents[1]
+
+
+def check_resume(client, admin, viewer, item, selection, prior):
+    call = client.call
+    password = secrets.token_urlsafe(24)
+    call("POST", "/Users/New", admin, {"Name": "Fixture-admin2", "Password": password})
+    other, user_id = client.login("Fixture-admin2", password)
+    policy = call("GET", "/Users/Me", other)["Policy"]
+    call("POST", f"/Users/{user_id}/Policy", admin, {**policy, "IsAdministrator": True}, expected=204)
+    other, _ = client.login("Fixture-admin2", password, device_id="Fixture-admin2-promoted")
+
+    def status():
+        return call("GET", API + "/status", admin)
+
+    def resume(run_id, expected, token=admin):
+        call("POST", API + "/resume?" + urlencode({"runId": run_id}), token, expected=expected)
+
+    def start_paused():
+        call("POST", API + "/scan", admin, expected=204)
+        wait(lambda: status()["paused"], timeout=10)
+        state = status()
+        assert state["running"] and state["phase"] == "paused" and state["currentLibrary"] == "Movies"
+        assert state["canResume"] and not state["reducedLoad"] and re.fullmatch("[0-9a-fA-F]{32}", state["runId"])
+        assert state["startedUtc"] and state["currentTitle"] is None
+        assert state["indexedTitles"] == state["processedTitles"] == 0
+        return state["runId"]
+
+    def cancel(run_id, report):
+        call("POST", API + "/cancel", admin, expected=204)
+        wait(lambda: not status()["running"])
+        state = status()
+        assert state["phase"] == "cancelled" and not state["canResume"] and not state["reducedLoad"]
+        assert call("GET", API + "/findings", admin)["runId"] == report["runId"]
+        resume(run_id, 409)
+
+    resume(prior["runId"], 409)
     playing = {"ItemId": item, "MediaSourceId": item, "PlaySessionId": secrets.token_hex(16),
                "PlayMethod": "DirectPlay", "CanSeek": True, "PositionTicks": 0}
     call("POST", "/Sessions/Playing", viewer, playing, expected=204)
     try:
-        call("POST", API + "/scan", admin, expected=204)
-        wait(lambda: call("GET", API + "/status", admin)["paused"], timeout=10)
-        state = call("GET", API + "/status", admin)
-        assert state["running"] and state["phase"] == "paused" and state["currentLibrary"] == "Movies"
-        assert state["startedUtc"] and state["currentTitle"] is None
-        assert state["indexedTitles"] == state["processedTitles"] == 0
+        run_id = start_paused()
         call("POST", API + "/scan", admin, expected=409)
         call("POST", API + "/libraries", admin, selection, expected=409)
-        call("POST", API + "/cancel", admin, expected=204)
-        wait(lambda: not call("GET", API + "/status", admin)["running"])
-        assert call("GET", API + "/status", admin)["phase"] == "cancelled"
-        assert call("GET", API + "/findings", admin)["runId"] == prior["runId"]
+        resume(run_id, 401, None)
+        resume(run_id, 403, viewer)
+        hidden = call("GET", API + "/status", other)
+        assert hidden["busy"] and not hidden["running"] and not hidden["canResume"]
+        assert hidden["runId"] != run_id
+        resume(run_id, 409, other)
+        call("POST", API + "/resume", admin, expected=400)
+        for invalid in ("x" * 32, run_id[:-1], str(UUID(run_id))):
+            resume(invalid, 400)
+        resume(prior["runId"], 409)
+        assert status()["paused"]
+
+        started = time.monotonic()
+        resume(run_id, 204)
+        state = status()
+        assert state["running"] and state["reducedLoad"] and not state["paused"] and not state["canResume"]
+        assert state["runId"] == run_id and not call("GET", API + "/status", other)["reducedLoad"]
+        resume(run_id, 409)
+        # Wake the worker itself, not just the visible pause flag. The old sleep was 10 s.
+        wait(lambda: status()["scanned"] > 0, timeout=6)
+        first = time.monotonic() - started
+        wait(lambda: not status()["running"], timeout=25)
+        elapsed = time.monotonic() - started
+        completed = status()
+        assert completed["runId"] == run_id and completed["phase"] == "completed"
+        assert not completed["canResume"] and not completed["reducedLoad"]
+        assert completed["scanned"] == len(ALL_MOVIES) and elapsed >= 0.75 * (len(ALL_MOVIES) - 1)
+        inventory = call("GET", API + "/findings?inventory=true", admin)
+        assert inventory["runId"] == run_id and {r["fileName"] for r in inventory["rows"]} == ALL_MOVIES
+        resume(run_id, 409)
+        print(f"Reduced load: first file by {first:.2f}s, {len(ALL_MOVIES)} files by {elapsed:.2f}s", flush=True)
+
+        # Playback is still active. Neither finishing nor cancelling carries the override forward.
+        call("POST", "/Sessions/Playing/Progress", viewer, playing, expected=204)
+        second = start_paused()
+        resume(run_id, 409)
+        resume(second, 204)
+        assert status()["reducedLoad"]
+        cancel(second, completed)
+        third = start_paused()
+        resume(second, 409)
+        cancel(third, completed)
+        return completed
     finally:
         call("POST", "/Sessions/Playing/Stopped", viewer, playing, expected=204)
 
@@ -329,6 +414,7 @@ def exercise(args, root):
         viewer, _ = client.login("Fixture-viewer", other)
         installed, = [p for p in call("GET", "/Plugins", admin) if UUID(p["Id"]) == UUID(GUID) and p["Status"] == "Active"]
         assert installed["Version"] == info["version"]
+        check_dashboard(client, admin, info)
         for method, route, body in [("GET", "/status", None), ("GET", "/findings", None),
                                     ("GET", "/history", None), ("GET", "/folders?libraryId=0&rootId=0", None),
                                     ("POST", "/scan", None), ("POST", "/cancel", None),
@@ -339,6 +425,7 @@ def exercise(args, root):
             register_libraries(call, root, admin)
         state = call("GET", API + "/status", admin)
         assert state["apiVersion"] == 1 and state["version"] == info["version"] and state["readOnly"]
+        assert not state["canResume"] and not state["reducedLoad"]
         assert state["probeAvailable"] and len(state["libraries"]) == 2 and str(root) not in json.dumps(state)
         assert state["folders"] == [] and state["startAt"] == 1 and state["limit"] == 0
         if args.previous:
@@ -391,7 +478,7 @@ def exercise(args, root):
         assert repeated["reused"] == len(ALL_MOVIES)
         assert call("GET", API + "/findings?dismissed=true", admin)["total"] == 1
         movie = next(r["itemId"] for r in rows if r["kind"] == "movie")
-        check_pause_and_cancel(call, admin, viewer, movie, selection, repeated)
+        repeated = check_resume(client, admin, viewer, movie, selection, repeated)
         restricted = {**selection, "folders": [group], "startAt": 2, "limit": 1}
         call("POST", API + "/libraries", admin, restricted, expected=204)
         assert snapshot(root) == before
@@ -404,6 +491,7 @@ def exercise(args, root):
         if args.mediaflow:
             assert "statistics" in call("GET", "/Mediaflow/v1/capabilities", admin)["features"]
         persisted = call("GET", API + "/status", admin)
+        assert not persisted["canResume"] and not persisted["reducedLoad"]
         assert all(persisted[k] == restricted[k] for k in ("folders", "startAt", "limit", "keepLanguages"))
         assert call("GET", API + "/findings?dismissed=true", admin)["total"] == 0
         call("POST", API + "/libraries", admin, {**selection, "folders": [], "startAt": 1, "limit": 0}, expected=204)
@@ -455,7 +543,8 @@ def exercise(args, root):
         assert call("GET", API + "/findings", admin)["total"] == 0
     assert snapshot(root) == before
     print(f"PASS {info['targetAbi']} Optimizer {info['version']}, {len(rows)} findings, "
-          f"401/403, roots, folder search, ranges, progress, pause/cancel, missing mount, scope history, "
+          f"dashboard aliases, 401/403, roots, folder search, ranges, progress, owner-only resume, throttling, pause/cancel, "
+          f"missing mount, scope history, "
           f"probe, trailer, paging, repeat scan, "
           f"restart, dismiss/restore, upgrade: {previous['version'] if args.previous else 'clean install'}, "
           f"media hashes & mtimes unchanged, catalog: {bool(args.repository)}, co-installed Mediaflow: {bool(args.mediaflow)}", flush=True)

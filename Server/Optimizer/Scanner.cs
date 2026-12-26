@@ -109,18 +109,29 @@ public sealed partial class OptimizerService
 
     private async Task WaitForIdle(Session job, Scope scope, Location[] locations, CancellationToken token)
     {
-        while (sessions.Sessions.Any(s => s.NowPlayingItem != null && s.PlayState?.IsPaused != true &&
-            s.LastPlaybackCheckIn >= DateTime.UtcNow.AddSeconds(-45)))
+        bool waited = false;
+        while (!job.ReducedLoad)
         {
-            job.Paused = true;
-            await Task.Delay(TimeSpan.FromSeconds(10), token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            var playing = sessions.Sessions.Any(s => s.NowPlayingItem != null && s.PlayState?.IsPaused != true &&
+                s.LastPlaybackCheckIn >= DateTime.UtcNow.AddSeconds(-45));
+            if (!playing && !waited) return;
+            lock (gate)
+            {
+                if (job.ReducedLoad) break;
+                job.Paused = playing;
+                if (!playing) break;
+            }
+            waited = true;
+            // Resume wakes this wait immediately. Normal playback checks retain their cadence.
+            await job.Wake.WaitAsync(TimeSpan.FromSeconds(10), token).ConfigureAwait(false);
         }
         token.ThrowIfCancellationRequested();
-        if (job.Paused)
+        if (waited)
         {
+            // Neither manual nor automatic resumption may bypass the post-pause checks.
             Validate(scope);
             if (!locations.All(l => Ready(l.Path))) throw new IOException("Library unavailable after pause");
-            job.Paused = false;
         }
     }
 
@@ -148,6 +159,7 @@ public sealed partial class OptimizerService
             for (int offset = 0; ; offset += pageSize)
             {
                 await WaitForIdle(job, scope, locations, token).ConfigureAwait(false);
+                if (job.ReducedLoad) await Task.Delay(250, token).ConfigureAwait(false);
                 var user = Validate(scope);
                 var items = library.GetItemList(new InternalItemsQuery(user)
                 {
@@ -216,10 +228,12 @@ public sealed partial class OptimizerService
                 foreach (var source in sources)
                 {
                     await WaitForIdle(job, scope, locations, token).ConfigureAwait(false);
-                    if (Admin(users, Guid.Parse(job.Owner)) == null) throw new OperationCanceledException();
                     if (source.Protocol.ToString() != "File" || string.IsNullOrEmpty(source.Path) ||
                         locations.FirstOrDefault(l => UnderRoot(source.Path, l.Path, true)) is not { } selected)
                         continue;
+                    // Yield the disk between sources, including cache hits, versions and trailers.
+                    if (job.ReducedLoad) await Task.Delay(750, token).ConfigureAwait(false);
+                    if (Admin(users, Guid.Parse(job.Owner)) == null) throw new OperationCanceledException();
                     if (!Regular(source.Path)) { job.Skipped++; continue; }
                     var path = Path.GetFullPath(source.Path);
                     var directory = Directory.Exists(path);
@@ -244,7 +258,7 @@ public sealed partial class OptimizerService
                     });
                     var result = Store.Cached(c, job.Owner, stamp);
                     if (result != null) job.Reused++;
-                    else result = await Analyzer.InspectAsync(asset, probe, scope.Selection.KeepLanguages, token).ConfigureAwait(false);
+                    else result = await Analyzer.InspectAsync(asset, probe, scope.Selection.KeepLanguages, token, job.ReducedLoad).ConfigureAwait(false);
                     token.ThrowIfCancellationRequested();
                     file.Refresh();
                     if (!file.Exists || !Regular(path) || file.LastWriteTimeUtc.Ticks != mtime ||

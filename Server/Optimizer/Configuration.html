@@ -2,10 +2,10 @@
 <html lang="ru">
 <head><title>Mediaflow Optimizer</title></head>
 <body>
-<div id="mfOptimizer" data-role="page" class="page type-interior pluginConfigurationPage">
+<div id="mfOptimizerScan" data-role="page" class="page type-interior pluginConfigurationPage">
     <style>
         /* Match Mediaflow's Jellyfin dashboard. Keep selectors local when both pages are cached. */
-        #mfOptimizer {
+        #mfOptimizerScan {
             --line: color-mix(in srgb, currentColor 14%, transparent);
             --muted: color-mix(in srgb, currentColor 71%, transparent);
             --fill: color-mix(in srgb, currentColor 5%, transparent);
@@ -13,7 +13,7 @@
             --ink: #09262b;
             --tint: #14b8a624;
         }
-        #mfOptimizer [hidden] { display: none !important }
+        #mfOptimizerScan [hidden] { display: none !important }
         .mfo { margin: auto; padding: 1.5rem 1rem 3rem; max-width: 62rem; overflow-wrap: anywhere; font-weight: 400; line-height: 1.48 }
         .mfo *, .mfo *::before, .mfo *::after { box-sizing: border-box }
         .mfo :is(h1,h2,h3,p,dd,dl) { margin: 0 }
@@ -53,6 +53,9 @@
         .mfo .mfo-mark { position:relative; flex:none; display:grid; place-items:center; width:3.25rem; height:3.25rem; border-radius:50%; background:var(--tint); color:inherit }
         .mfo .mfo-mark svg { width:1.55rem; height:1.55rem }
         .mfo .mfo-mark[data-state=warning] { background:#e5a43629 }
+        .mfo #mfoReduced { background:var(--tint); font-size:.9rem; display:flex; align-items:center;
+            gap:.65rem; border-radius:.85rem; padding:.75rem 1rem }
+        .mfo #mfoReduced svg { color:#15b9ac }
         .mfo .mfo-mark[data-state=busy]::before { content:""; position:absolute; inset:0; border-radius:50%; border:3px solid #16b9ac38; border-top-color:#15b9ac; animation:mfoSpin .85s linear infinite }
         .mfo .mfo-meter { height:.65rem; background:color-mix(in srgb,currentColor 10%,transparent); border-radius:1rem; overflow:hidden; margin-top:.55rem }
         .mfo .mfo-meter div { height:100%; background:linear-gradient(90deg,#16aa9f,#45d6cc); border-radius:inherit; transition:width .45s ease }
@@ -126,9 +129,14 @@
                         </div>
                         <div class="mfo-actions mfo-runcontrols">
                             <button id="mfoScan" class="mfo-primary" type="button" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v16l13-8Z"/></svg><span>Проверить</span></button>
+                            <button id="mfoResume" class="mfo-primary" type="button" aria-describedby="mfoInfo" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5v14l11-7zM20 5v14"/></svg><span>Продолжить сейчас</span></button>
                             <button id="mfoStop" class="mfo-danger" type="button" hidden>Остановить</button>
                             <button id="mfoReload" class="mfo-icon" type="button" title="Обновить состояние" aria-label="Обновить состояние"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6v5h-5 M20 11a8 8 0 1 0-2 7"/></svg></button>
                         </div>
+                    </div>
+                    <div id="mfoReduced" role="status" hidden>
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20 17 7M7 17C2 4 15 6 21 3c0 11-2 17-14 14Z"/></svg>
+                        <div><strong>Пониженная нагрузка</strong><p>До конца этой проверки обрабатываем по одному файлу с перерывами. Следующая проверка снова будет ждать окончания просмотра.</p></div>
                     </div>
                     <div id="mfoTrack" hidden>
                         <div class="mfo-row"><strong id="mfoProgress"></strong><span id="mfoElapsed" class="mfo-muted"></span></div>
@@ -208,7 +216,7 @@
     <script>
     (() => {
         'use strict';
-        const page = document.querySelector('#mfOptimizer');
+        const page = document.querySelector('#mfOptimizerScan');
         const el = key => page.querySelector('#mfo' + key);
         const api = window.ApiClient, base = 'MediaflowOptimizer/v1/';
         const tabs = [...page.querySelectorAll('[role=tab]')], modes = [...el('Modes').children];
@@ -307,6 +315,10 @@
                 body.folders.map(f => JSON.stringify([f.libraryId,f.rootId,f.relative])).sort(), body.startAt, body.limit]);
         }
         function savedKey(s) { return key({ ...s, ids:s.libraries.filter(l => l.enabled).map(l => l.id) }); }
+        function canResume(s) {
+            return s?.running && s.paused && s.canResume === true && !s.reducedLoad &&
+                s.phase === 'paused' && /^[a-f0-9]{32}$/i.test(s.runId);
+        }
         function mode(index) {
             rangeMode = index;
             modes.forEach((b,i) => b.setAttribute('aria-pressed',String(i === index)));
@@ -328,6 +340,9 @@
             el('Save').disabled = locked || !dirty || !!problem;
             el('Scan').disabled = el('StartBottom').disabled = locked || !n || !!problem;
             el('Scan').hidden = state.running;
+            el('Resume').hidden = !canResume(state);
+            el('Resume').disabled = disconnected || !!pending;
+            el('Resume').querySelector('span').textContent = action === 'resume' ? 'Продолжаем…' : 'Продолжить сейчас';
             el('Stop').hidden = !state.running;
             el('Stop').disabled = !!pending || state.phase === 'stopping';
             const title = action === 'start' ? 'Запускаем…' : dirty ? 'Сохранить и проверить' : 'Проверить';
@@ -513,7 +528,7 @@
             const active = s.running || starting;
             const other = !active && s.busy;
             const done = !active && !other && !s.error && !!s.updatedUtc;
-            const paused = s.paused && !stopping;
+            const paused = s.paused && !stopping && action !== 'resume';
             const available = draft.some(l => l.enabled);
             const {problem, body} = selection();
             const failed = !!s.error && !active;
@@ -534,9 +549,13 @@
             } else if (stopping) {
                 heading = 'Останавливаем проверку…';
                 info = 'Последний завершённый отчёт сохранится.';
+            } else if (action === 'resume') {
+                heading = 'Продолжаем проверку…';
+                info = 'Ждём подтверждения от сервера.';
             } else if (paused) {
                 heading = 'Пауза на время просмотра';
-                info = 'Продолжим автоматически, когда на сервере закончится воспроизведение.';
+                info = canResume(s) ? 'Можно дождаться окончания просмотра или продолжить сейчас с пониженной нагрузкой только для этой проверки.' :
+                    'Продолжим автоматически, когда на сервере закончится воспроизведение.';
             } else if (s.running) {
                 heading = s.phase === 'counting' ? 'Подсчитываем видео' :
                     s.phase === 'preparing' ? 'Готовим проверку' : 'Проверяем файлы';
@@ -558,6 +577,7 @@
             }
             text('Status',heading);
             text('Info',info);
+            el('Reduced').hidden = !s.running || !s.reducedLoad || stopping || disconnected;
             text('Alert',failed && !dirty ? s.error : '');
             const mark = el('Mark');
             const symbol = warn ? paused ? 'pause' : 'warn' : done && !dirty ? 'check' : 'scan';
@@ -717,6 +737,8 @@
         }
         async function refresh(command = 'reload') {
             if (pending && (action !== 'poll' || command === 'poll')) return;
+            const resume = command === 'resume';
+            if (resume && (disconnected || !canResume(state))) return;
             const stamp = epoch;
             const ticket = pending = {};
             const valid = () => stamp === epoch && pending === ticket;
@@ -731,6 +753,7 @@
                     el('Hero').scrollIntoView({block:'start'});
                 }
                 notify(begin ? 'Отправляем запрос на запуск…' : save ? 'Сохраняем выбор…' :
+                    resume ? 'Снимаем паузу для этой проверки…' :
                     command === 'cancel' ? 'Запрошена остановка…' : 'Обновляем состояние…');
                 hero();
                 edit();
@@ -750,7 +773,15 @@
                     if (key(body) !== savedKey(latest)) throw 409;
                     if (begin) notify('Выбор сохранён. Запускаем проверку…');
                 }
-                if (begin || command === 'cancel') {
+                let stale = false;
+                if (resume) {
+                    try { await request('resume',{runId:previous.runId},null); }
+                    catch (e) {
+                        if (e !== 409) throw e;
+                        stale = true;
+                    }
+                    if (!valid()) return;
+                } else if (begin || command === 'cancel') {
                     if (begin) await request('scan',{revision:latest.revision},null);
                     else await request('cancel',{},null);
                     if (!valid()) return;
@@ -763,7 +794,9 @@
                 render(s,stored);
                 if ((begin || previous?.running) && !s.running) toast(el('Status').textContent);
                 else if (s.paused && !previous?.paused) toast('Пауза на время просмотра');
-                if (s.error) notify('');
+                if (resume && (stale || previous.runId !== s.runId))
+                    notify('Состояние проверки изменилось. Обновили данные, повторный запрос не отправляли.');
+                else if (s.error || (s.running && s.reducedLoad && command !== 'cancel')) notify('');
                 else if (s.running && (begin || recovered || previous?.paused !== s.paused))
                     notify(s.paused ? 'Запрос принят. Просмотр на сервере имеет приоритет.' : 'Проверка идёт. Страницу можно закрыть.');
                 else if (!s.running && (begin || previous?.running) && s.updatedUtc)
@@ -804,6 +837,7 @@
         el('Start').oninput = el('Limit').oninput = el('Languages').oninput = changed;
         el('Save').onclick = () => refresh('save');
         el('Scan').onclick = el('StartBottom').onclick = () => refresh('start');
+        el('Resume').onclick = () => refresh('resume');
         el('Stop').onclick = () => refresh('cancel');
         el('Reload').onclick = () => refresh();
         el('Toast').onclick = () => { toast(''); el('Hero').scrollIntoView({block:'start'}); };
@@ -820,7 +854,7 @@
             el('Rows').replaceChildren();
             el('Libraries').replaceChildren();
             el('Languages').value = '';
-            for (const id of ['Main','Stop','Track','Metrics']) el(id).hidden = true;
+            for (const id of ['Main','Resume','Reduced','Stop','Track','Metrics']) el(id).hidden = true;
             el('Scan').disabled = true;
             el('Scan').hidden = false;
             el('Scan').querySelector('span').textContent = 'Проверить';

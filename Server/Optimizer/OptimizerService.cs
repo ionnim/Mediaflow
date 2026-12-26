@@ -144,7 +144,8 @@ public sealed partial class OptimizerService : IHostedService
                 indexedTitles = job?.IndexedTitles ?? 0,
                 processedTitles = job?.ProcessedTitles ?? last.ProcessedTitles ?? 0,
                 totalTitles = job?.TotalTitles ?? last.ProcessedTitles ?? 0,
-                paused = job?.Paused ?? false, runId = job?.RunId ?? attempt.Run ?? last.RunId,
+                paused = job?.Paused ?? false, canResume = !stopping && job?.CanResume == true,
+                reducedLoad = job?.ReducedLoad ?? false, runId = job?.RunId ?? attempt.Run ?? last.RunId,
                 scanned = job?.Scanned ?? last.Scanned, total = job == null ? last.Scanned : 0,
                 reused = job?.Reused ?? last.Reused, skipped = job?.Skipped ?? last.Skipped,
                 last.UpdatedUtc, probeAvailable = tools.Probe != null,
@@ -245,6 +246,19 @@ public sealed partial class OptimizerService : IHostedService
         }
     }
 
+    internal int Resume(JUser user, string runId)
+    {
+        lock (gate)
+        {
+            if (stopping || active is not { } job || job.Owner != Owner(user) ||
+                job.RunId != runId || !job.CanResume) return 409;
+            job.ReducedLoad = true;
+            job.Paused = false;
+            job.Wake.Release();
+            return 204;
+        }
+    }
+
     internal int Cancel(JUser user)
     {
         lock (gate)
@@ -287,6 +301,7 @@ public sealed partial class OptimizerService : IHostedService
                 lastAttempt[scope.Owner] = (job.RunId, error == null ? "completed" :
                     job.Cancellation.IsCancellationRequested ? "cancelled" : "failed", error);
                 active = null;
+                job.Wake.Dispose();
                 job.Cancellation.Dispose();
             }
         }

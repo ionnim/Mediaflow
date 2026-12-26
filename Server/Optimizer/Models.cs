@@ -26,7 +26,12 @@ internal sealed record Session(string RunId, string Owner, CancellationTokenSour
     internal volatile int Scanned;
     internal volatile int Reused;
     internal volatile int Skipped;
-    internal volatile bool Paused;
+    // The playback override belongs to this run only. Pause transitions are serialized
+    // with Resume and Cancel on OptimizerService.gate. Wake never outlives the worker.
+    internal readonly SemaphoreSlim Wake = new(0, 1);
+    internal bool Paused;
+    internal volatile bool ReducedLoad;
+    internal bool CanResume => Paused && !ReducedLoad && !Cancellation.IsCancellationRequested;
     internal volatile int IndexedTitles;
     internal volatile int ProcessedTitles;
     internal volatile int TotalTitles;

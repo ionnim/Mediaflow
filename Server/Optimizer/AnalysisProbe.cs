@@ -28,7 +28,8 @@ internal static class AnalysisProbe
         _ => null
     };
 
-    internal static async Task<JsonDocument?> ReadAsync(string? executable, string path, CancellationToken token)
+    internal static async Task<JsonDocument?> ReadAsync(string? executable, string path, CancellationToken token,
+        bool reducedLoad = false)
     {
         token.ThrowIfCancellationRequested();
         if (executable is null || !Path.IsPathFullyQualified(executable) || !Path.IsPathFullyQualified(path)
@@ -55,6 +56,13 @@ internal static class AnalysisProbe
             {
                 process.StandardInput.Close();
                 using var registration = deadline.Token.Register(Stop);
+                if (reducedLoad && (OperatingSystem.IsWindows() || OperatingSystem.IsLinux()))
+                {
+                    // Only adjust our own child. Some containers disallow changing priority.
+                    try { process.PriorityClass = ProcessPriorityClass.BelowNormal; }
+                    catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or
+                        NotSupportedException or UnauthorizedAccessException) { /* Scanner still limits I/O. */ }
+                }
                 var output = ReadBoundedAsync(process.StandardOutput.BaseStream, deadline.Token);
                 var errors = ReadBoundedAsync(process.StandardError.BaseStream, deadline.Token);
                 await Task.WhenAll(output, errors, process.WaitForExitAsync(deadline.Token)).ConfigureAwait(false);
