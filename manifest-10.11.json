@@ -6,15 +6,15 @@
     "category": "General",
     "overview": "Read-only video library analysis for Jellyfin and Mediaflow.",
     "description": "Review video codecs, audio, subtitles, disc structures, movie folders and local trailers. Only administrators can select libraries, scan and review recommendations. Media files are never changed.",
-    "imageUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-optimizer-v0.1.2.0/mediaflow.png",
+    "imageUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-optimizer-v0.1.3.0/mediaflow.png",
     "versions": [
       {
-        "version": "0.1.2.0",
+        "version": "0.1.3.0",
         "targetAbi": "10.11.11.0",
-        "timestamp": "2026-12-26T14:21:50Z",
-        "changelog": "During a playback pause, the administrator who started the scan can choose **Resume now**. Only this scan continues at reduced load. Optimizer spaces out index reads and file checks, and lowers the priority of its own ffprobe process where supported. The next scan pauses during playback as usual. Reopen the plugin settings after upgrading to load the new page.\n\nВо время паузы из-за просмотра администратор, запустивший проверку, может нажать **Продолжить сейчас**. До конца этого запуска Optimizer делает перерывы при чтении индекса и между файлами. Где позволяет система, он снижает приоритет своего процесса ffprobe. Следующая проверка снова ждёт окончания просмотра. После обновления откройте «Параметры» плагина заново.",
-        "sourceUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-optimizer-v0.1.2.0/Mediaflow-Optimizer-0.1.2.0-jellyfin-10.11.11.zip",
-        "checksum": "7af186f90bdecf634873b9332be34187"
+        "timestamp": "2026-12-26T14:37:59Z",
+        "changelog": "**Resume now** gets its own row on narrow screens so the label stays readable and the stop button is easy to distinguish. The administrator who started the scan can continue during playback at reduced load. The next scan pauses as usual. Reopen plugin settings after updating.\n\nНа узких экранах кнопка **Продолжить сейчас** занимает отдельную строку. Подпись помещается целиком, кнопку легче отличить от «Остановить». Администратор, запустивший проверку, может продолжить её во время просмотра с пониженной нагрузкой. Следующая проверка снова ждёт окончания просмотра. После обновления заново откройте параметры плагина.",
+        "sourceUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-optimizer-v0.1.3.0/Mediaflow-Optimizer-0.1.3.0-jellyfin-10.11.11.zip",
+        "checksum": "e5afdc07e5115567c313258237a55c1b"
       }
     ]
   }
