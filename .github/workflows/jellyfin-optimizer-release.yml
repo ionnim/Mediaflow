@@ -1,0 +1,117 @@
+name: Mediaflow Optimizer for Jellyfin
+
+on:
+  push:
+    branches: [jellyfin-optimizer]
+    paths:
+      - 'Server/Optimizer/**'
+      - 'Server/Mediaflow/mediaflow.png'
+      - 'LICENSE'
+      - '.github/workflows/jellyfin-optimizer-release.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jellyfin-optimizer-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.repository == 'ionnim/Mediaflow'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check Optimizer release identity and both catalog versions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B Server/Optimizer/release/publish.py --check
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: |
+            9.0.100
+            10.0.100
+      - name: Build, test and verify the two Optimizer packages
+        env:
+          DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+          DOTNET_NOLOGO: '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          work=$(mktemp -d)
+          out=build/optimizer-010/out
+          export SOURCE_DATE_EPOCH=$(git show -s --format=%ct "$GITHUB_SHA")
+          declare -A hosts
+          prepare() {
+            local target=$1 server_checksum=$2 plugin_checksum=$3
+            local host="$work/$target"
+            mkdir -p "$host"
+            curl -fsSL --retry 4 "https://repo.jellyfin.org/files/server/linux/stable/v$target/amd64/jellyfin_$target-amd64.tar.gz" -o "$host/server.tar.gz"
+            printf '%s  %s\n' "$server_checksum" "$host/server.tar.gz" | sha256sum --check
+            tar -xzf "$host/server.tar.gz" -C "$host"
+            binary=$(find "$host" -type f -name jellyfin -print -quit)
+            test -x "$binary"
+            hosts[$target]=$(dirname "$binary")
+            curl -fsSL --retry 4 "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.20.0/Mediaflow-0.6.20.0-jellyfin-$target.zip" -o "$host/mediaflow.zip"
+            printf '%s  %s\n' "$plugin_checksum" "$host/mediaflow.zip" | sha256sum --check
+          }
+          prepare 10.11.11 9f7f194a7e37777cfde0d107c088fc47e81c7904440046ac0ceb7a289546cf79 3f633247ee36f62dc6b7385736b25a93cfe07a0d65a09fba5230c03d57181701
+          prepare 12.4 e835e224571ac9186eed1d2239eeb0e972ab31eb61ade44594289afc94c15875 b1be372fdce56df09588d1f711a564fd7e57cad71479ef294d676cde0b4f9eb0
+          python3 -B Server/Optimizer/tools/build.py --jellyfin10 "${hosts[10.11.11]}" --jellyfin12 "${hosts[12.4]}" --output "$out"
+          python3 -B Server/Optimizer/release/catalog.py --output "$out"
+          ffmpeg -nostdin -loglevel error -f lavfi -i color=s=128x72:r=5 -f lavfi -i anullsrc \
+            -t 1 -c:v libx264 -threads 1 -c:a aac "$work/sample.mp4"
+          for target in 10.11.11 12.4; do
+            if [[ "$target" == "12.4" ]]; then
+              abi=12.4.0.0
+              manifest=manifest.json
+              sdk=10.0.100
+            else
+              abi=10.11.11.0
+              manifest=manifest-10.11.json
+              sdk=9.0.100
+            fi
+            (
+              cd "$work/$target"
+              printf '{"sdk":{"version":"%s","rollForward":"disable"}}\n' "$sdk" > global.json
+              dotnet build "$GITHUB_WORKSPACE/Server/Optimizer/tools/tests/AnalysisTests.csproj" \
+                -p:JellyfinAbi="$abi" -p:NuGetAudit=false --artifacts-path "$PWD/tests"
+              dotnet tests/bin/AnalysisTests/debug/AnalysisTests.dll "$(command -v ffprobe)" "$work/sample.mp4"
+            )
+            python3 -B Server/Optimizer/tools/smoke.py --jellyfin "${hosts[$target]}/jellyfin" \
+              --ffmpeg "$(command -v ffmpeg)" --package "$out"/Mediaflow-Optimizer-*-jellyfin-"$target".zip \
+              --repository "$out/$manifest" --mediaflow "$work/$target/mediaflow.zip"
+          done
+          python3 -B Server/Optimizer/release/catalog.py --verify --output "$out"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: optimizer-release
+          path: build/optimizer-010/out/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: optimizer-release
+          path: build/optimizer-010/out
+      - name: Publish verified Optimizer release and advance its separate catalogs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B Server/Optimizer/release/publish.py

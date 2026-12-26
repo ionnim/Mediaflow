@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head><title>Mediaflow Optimizer</title></head>
+<body>
+<div id="mfOptimizer" data-role="page" class="page type-interior pluginConfigurationPage"
+     data-require="emby-input,emby-button,emby-checkbox">
+    <div data-role="content">
+        <div class="content-primary">
+            <h2 class="sectionTitle">Mediaflow Optimizer</h2>
+            <p>Проверка читает файлы выбранных медиатек. Видео, дорожки, папки и метаданные остаются без изменений.</p>
+            <p id="mfoStatus" role="status" aria-live="polite">Загрузка…</p>
+            <p id="mfoFeedback" role="alert"></p>
+            <div id="mfoMain" hidden>
+                <h3>Медиатеки</h3>
+                <div id="mfoLibraries"></div>
+                <div class="inputContainer">
+                    <label class="inputLabel inputLabelUnfocused" for="mfoLanguages">Языки аудио и субтитров</label>
+                    <input id="mfoLanguages" type="text" is="emby-input" maxlength="160" autocomplete="off">
+                    <div class="fieldDescription">Коды из двух или трёх букв через запятую, например rus, eng. Выбор сохраняется для вашего аккаунта на этом сервере.</div>
+                </div>
+                <button type="button" class="raised" is="emby-button" id="mfoSave">Сохранить выбор</button>
+                <button type="button" class="raised button-submit" is="emby-button" id="mfoScan">Проверить</button>
+                <button type="button" class="raised" is="emby-button" id="mfoStop">Остановить</button>
+                <button type="button" class="raised" is="emby-button" id="mfoReload">Обновить</button>
+                <h3>Последний завершённый отчёт</h3>
+                <label for="mfoMode">Раздел</label>
+                <select id="mfoMode" class="emby-select">
+                    <option value="active">Рекомендации</option>
+                    <option value="inventory">Все проверенные файлы</option>
+                    <option value="dismissed">Скрытые рекомендации</option>
+                    <option value="history">История проверок</option>
+                </select>
+                <p id="mfoCount" aria-live="polite"></p>
+                <div id="mfoRows"></div>
+                <button type="button" class="raised" is="emby-button" id="mfoPrev">Назад</button>
+                <button type="button" class="raised" is="emby-button" id="mfoNext">Далее</button>
+            </div>
+        </div>
+    </div>
+    <script>
+    (() => {
+        const page = document.querySelector('#mfOptimizer');
+        const el = key => page.querySelector('#mfo' + key);
+        const api = window.ApiClient, base = 'MediaflowOptimizer/v1/';
+        const get = (path, params) => api.getJSON(api.getUrl(base + path, params || {}));
+        const count = 25;
+        let timer, state, offset = 0, pending = false, dirty = false, generation = 0;
+        function add(parent, tag, value) {
+            const node = document.createElement(tag);
+            node.textContent = value;
+            parent.appendChild(node);
+            return node;
+        }
+        function edit(enabled) {
+            for (const box of el('Libraries').querySelectorAll('input')) box.disabled = !enabled;
+            el('Languages').disabled = !enabled;
+            el('Save').disabled = !enabled || !dirty;
+            el('Scan').disabled = !enabled || dirty || !state?.libraries.some(l => l.enabled);
+            el('Stop').disabled = pending || !state?.running;
+            el('Stop').hidden = !state?.running;
+        }
+        function render(s) {
+            state = s;
+            el('Main').hidden = false;
+            const status = s.paused ? 'Пауза на время просмотра' : s.running ? 'Проверка выполняется' :
+                s.busy ? 'Другой администратор выполняет проверку' :
+                s.updatedUtc ? new Date(s.updatedUtc).toLocaleString() : 'Готово к первой проверке';
+            el('Status').textContent = [status, 'Проверено ' + s.scanned, 'Из кэша ' + s.reused,
+                'Пропущено ' + s.skipped, s.probeAvailable ? 'ffprobe доступен' : 'Только данные Jellyfin',
+                s.error].filter(Boolean).join(' · ');
+            if (!dirty) {
+                el('Libraries').replaceChildren();
+                for (const lib of s.libraries) {
+                    const row = add(el('Libraries'), 'div', '');
+                    row.className = 'checkboxContainer';
+                    const label = add(row, 'label', '');
+                    const box = add(label, 'input', '');
+                    box.type = 'checkbox';
+                    box.value = lib.id;
+                    box.checked = lib.enabled;
+                    add(label, 'span', ' ' + lib.name + ' · папок ' + lib.rootCount);
+                }
+                if (!s.libraries.length) add(el('Libraries'), 'p', 'Нет доступных видеотек.');
+                el('Languages').value = s.keepLanguages.join(', ');
+            }
+        }
+        async function report(epoch) {
+            const mode = el('Mode').value;
+            const result = mode === 'history' ? await get('history') :
+                await get('findings', { offset, limit: count, inventory: mode === 'inventory', dismissed: mode === 'dismissed' });
+            if (epoch !== generation) return;
+            if (offset > 0 && result.total <= offset) {
+                offset = Math.max(0, offset - count);
+                return report(epoch);
+            }
+            const list = el('Rows');
+            list.replaceChildren();
+            const total = result.total ?? result.rows.length;
+            el('Count').textContent = total ? (offset + 1) + '–' + (offset + result.rows.length) + ' / ' + total : 'Пока нет записей';
+            for (const row of result.rows) {
+                const article = add(list, 'section', '');
+                if (mode === 'history') {
+                    add(article, 'h4', new Date(row.updatedUtc).toLocaleString());
+                    add(article, 'p', 'Проверено ' + row.scanned + ' · повторно использовано ' + row.reused +
+                        ' · пропущено ' + row.skipped + ' · рекомендаций ' + row.issueCount);
+                    continue;
+                }
+                add(article, 'h4', row.title + ' · ' + row.message);
+                const confidence = {high:'высокая',medium:'средняя',low:'низкая'}[row.confidence];
+                add(article, 'div', [row.library, row.fileName, row.container, row.videoCodec,
+                    row.width && row.height ? row.width + '×' + row.height : '',
+                    row.sizeBytes != null ? (row.sizeBytes / 1048576).toFixed(1) + ' МиБ' : '',
+                    mode !== 'inventory' && confidence ? 'Уверенность ' + confidence : ''].filter(Boolean).join(' · ')).className = 'fieldDescription';
+                add(article, 'p', row.detail);
+                if (mode !== 'inventory') {
+                    const button = add(article, 'button', row.dismissed ? 'Вернуть рекомендацию' : 'Скрыть рекомендацию');
+                    button.className = 'raised emby-button';
+                    button.type = 'button';
+                    button.onclick = () => refresh('findings/' + row.id + (row.dismissed ? '/restore' : '/dismiss'));
+                }
+            }
+            el('Prev').hidden = offset === 0;
+            el('Next').hidden = offset + count >= total;
+        }
+        async function refresh(action, body, poll = false) {
+            if (pending) return;
+            pending = true;
+            const epoch = ++generation;
+            clearTimeout(timer);
+            edit(false);
+            el('Feedback').textContent = '';
+            try {
+                if (action) {
+                    const headers = { 'Content-Type': 'application/json' };
+                    api.setRequestHeaders(headers);
+                    const response = await fetch(api.getUrl(base + action), {
+                        method:'POST', headers, body: body && JSON.stringify(body), redirect:'error'
+                    });
+                    if (!response.ok) throw response.status;
+                    if (epoch !== generation) return;
+                    if (action === 'libraries') { dirty = false; offset = 0; }
+                }
+                const s = await get('status');
+                if (epoch !== generation) return;
+                render(s);
+                if (!poll || !s.busy) await report(epoch);
+            } catch (e) {
+                if (epoch !== generation) return;
+                el('Feedback').textContent = e === 400 ? 'Проверьте выбор библиотек и коды языков.' :
+                    e === 409 ? 'Состояние изменилось. Обновите отчёт.' :
+                    'Не удалось получить данные Optimizer. Проверьте права администратора и подключение к серверу.';
+            } finally {
+                if (epoch === generation) {
+                    pending = false;
+                    edit(!state?.busy);
+                    if (state?.busy) timer = setTimeout(() => refresh(null, null, true), 4000);
+                }
+            }
+        }
+        el('Libraries').onchange = el('Languages').oninput = () => { dirty = true; edit(!pending && !state?.busy); };
+        el('Save').onclick = () => refresh('libraries', {
+            ids: [...el('Libraries').querySelectorAll('input:checked')].map(box => box.value),
+            keepLanguages: el('Languages').value.split(/[,\s]+/).filter(Boolean)
+        });
+        el('Scan').onclick = () => refresh('scan');
+        el('Stop').onclick = () => refresh('cancel');
+        el('Reload').onclick = () => refresh();
+        el('Mode').onchange = () => { offset = 0; refresh(); };
+        el('Prev').onclick = () => { offset = Math.max(0, offset - count); refresh(); };
+        el('Next').onclick = () => { offset += count; refresh(); };
+        page.addEventListener('pageshow', () => { offset = 0; dirty = false; refresh(); });
+        page.addEventListener('pagehide', () => {
+            ++generation;
+            clearTimeout(timer);
+            pending = false;
+            state = null;
+            el('Rows').replaceChildren();
+            el('Libraries').replaceChildren();
+            el('Status').textContent = '';
+            el('Main').hidden = true;
+        });
+    })();
+    </script>
+</div>
+</body>
+</html>

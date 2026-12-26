@@ -1,74 +1,43 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/ionnim/Mediaflow/jellyfin-plugin/Server/Mediaflow/mediaflow.png" width="420" alt="Mediaflow">
+  <img src="https://raw.githubusercontent.com/ionnim/Mediaflow/jellyfin-optimizer/Server/Mediaflow/mediaflow.png" width="360" alt="Mediaflow">
 </p>
 
-# Mediaflow for Jellyfin
+# Mediaflow Optimizer for Jellyfin
 
-The server plugin for the Mediaflow app on iPhone, iPad, Apple TV and Mac. It collects playback statistics across Jellyfin clients and provides year recaps, ratings, reviews, invitations, Kinopoisk imports and library search. Optional integrations include Seerr, a model mirror and the Harrier worker.
+A standalone, read-only video library analyzer. Review local files, audio tracks, subtitles, HDR, movie folders, disc structures and local trailers. The dashboard and recommendations are in Russian. Mediaflow for Jellyfin is optional.
 
-[Installation](#installation) · [Инструкция на русском](#установка) · [Releases](https://github.com/ionnim/Mediaflow/releases) · [Source code](https://github.com/ionnim/Mediaflow/tree/jellyfin-plugin/Server/Mediaflow)
-
-The plugin maintains a seven-day ETV guide for all viewers on the server. Restricted titles keep their time slots and are hidden from viewers without access. Playback starts on demand in Mediaflow.
-
-Starting with 0.6.15.0, the optional Seerr queue submits confirmed movies and seasons as the viewer’s quota becomes available. With a compatible app and plugin 0.6.16.0 or later, enter the Seerr URL and API key under **Plugins → My Plugins → Mediaflow**. [Seerr setup](Server/docs/SeerrQueue.md)
-
-## Live map
-
-Under **Plugins → My Plugins → Mediaflow → GeoIP**, install your licensed GeoLite2-City.mmdb (up to 192 MiB) or enter your [MaxMind account ID and license key](https://dev.maxmind.com/geoip/geolite2-free-geolocation-data/). Use HTTPS. Save the settings and check for updates, or enable automatic checks on save and once a day. Downloads use the [MaxMind database service](https://dev.maxmind.com/geoip/updating-databases/). No database is bundled. Respect the license and keep your database current.
-
-Only administrators can see approximate areas and open the associated active sessions. Lookups run locally. Local networks and unknown locations have no pins. With a reverse proxy, check [Jellyfin’s trusted proxies](https://jellyfin.org/docs/general/post-install/networking/reverse-proxy/). An existing MEDIAFLOW_GEOIP_FILE selects external read-only SQLite mode.
-
-## Installation
-
-1. In the Jellyfin dashboard, check your server version. Open **Plugins → Repositories → +**. Enter **Mediaflow** and copy the matching URL below. Use one feed per server.
-2. Save, open **Plugins → Catalog**, select **Mediaflow** and install the latest version. Restart Jellyfin. Check the version and logo under **My Plugins**.
-3. For an existing manual installation up to 0.6.11.0, use the same steps once. Keep the existing plugin installed and back up your Jellyfin data before the transition. Future releases use Jellyfin’s **Update Plugins** scheduled task. Restart Jellyfin after an update to load it.
-
-| Jellyfin server | Repository URL |
-| --- | --- |
-| 12.4.0 | `https://raw.githubusercontent.com/ionnim/Mediaflow/jellyfin-repository/manifest.json` |
-| 10.11.11 | `https://raw.githubusercontent.com/ionnim/Mediaflow/jellyfin-repository/manifest-10.11.json` |
-
-The feeds target different .NET versions. If you move between these server versions, replace the repository URL and select the appropriate package. Each release includes the plugin, its managed dependencies, notices and artwork. Existing external workers and downloaded models live outside the plugin directory. The server stores playback activity in its data directory. Access to library items follows the viewer’s Jellyfin permissions.
-
-### Windows updates
-
-When upgrading from 0.6.19.0 or earlier, let **Update Plugins** finish, then restart the Windows service once while nobody is watching. If an earlier rollback disabled automatic updates, install the current version from **Catalog**. Check **My Plugins** after the restart.
-
-Starting with 0.6.20.0, Mediaflow checks old Mediaflow installation folders once at startup. If Windows has kept an old DLL open, the old copy stays disabled until Jellyfin can remove it on a later restart. A temporary second folder is expected. Keep the active folder, plugin configuration and server data in place.
-
-If a previous update already left a folder without `meta.json` and Jellyfin keeps loading an earlier version, stop the service and back up the plugin directories. Move only the verified obsolete Mediaflow folders outside `plugins`. Start the service and install the latest package from the catalog if needed. The protection takes effect when the new plugin first loads.
+[Установка](#установка) · [Installation](#installation) · [Releases](https://github.com/ionnim/Mediaflow/releases?q=jellyfin-optimizer-v)
 
 ## Установка
 
-Плагин хранит общую программу ETV на семь дней. Зрители без доступа к фильму видят только время передачи. Воспроизведение начинается при открытии канала в Mediaflow.
+1. Проверьте версию сервера на панели Jellyfin. Откройте **Плагины → Репозитории → +**. Добавьте **Mediaflow Optimizer** с одним адресом из таблицы. Существующий репозиторий Mediaflow можно оставить.
+2. Откройте **Плагины → Каталог → Mediaflow Optimizer**, установите плагин и перезапустите сервер в удобное время.
+3. Откройте **Плагины → Мои плагины → Mediaflow Optimizer**. Выберите видеотеки и коды предпочитаемых языков. Сохраните выбор и нажмите **Проверить**. Для начала рекомендуем одну библиотеку.
+4. Обновления скачивает штатная задача **Обновить плагины**. Новая версия загрузится после перезапуска Jellyfin.
 
-С версии 0.6.15.0 можно включить [личную очередь Seerr](Server/docs/SeerrQueue.md). Плагин отправляет подтверждённые заявки по мере освобождения лимита. Для этого нужно приложение с поддержкой очереди. Начиная с 0.6.16.0 адрес и API-ключ Seerr можно указать в **Плагины → Мои плагины → Mediaflow**.
+| Версия Jellyfin | Адрес репозитория |
+|---|---|
+| 12.4.0 | `https://raw.githubusercontent.com/ionnim/Mediaflow/jellyfin-optimizer-repository/manifest.json` |
+| 10.11.11 | `https://raw.githubusercontent.com/ionnim/Mediaflow/jellyfin-optimizer-repository/manifest-10.11.json` |
 
-1. Проверьте версию сервера на панели управления Jellyfin. Откройте **Плагины → Репозитории → +**. Укажите имя **Mediaflow** и скопируйте одну ссылку для своей версии из таблицы выше.
-2. Сохраните репозиторий. Откройте **Плагины → Каталог → Mediaflow**, установите последнюю версию и перезапустите Jellyfin. Проверьте номер версии и логотип в разделе **Мои плагины**.
-3. Если вы ставили 0.6.11.0 или более раннюю версию вручную, сделайте резервную копию данных Jellyfin и один раз установите новую версию из каталога поверх прежней. Дальше обновления скачивает штатная задача Jellyfin **Обновить плагины**. После обновления перезапустите сервер.
+### Что проверяется
 
-Для перехода между версиями Jellyfin из таблицы смените адрес репозитория и установите подходящий пакет. Плагин хранит историю воспроизведения в каталоге данных сервера и проверяет права зрителя при доступе к медиатеке. Настроенный обработчик Harrier и скачанные модели хранятся отдельно.
+Плагин работает с фильмами, эпизодами и локальными трейлерами фильмов, которые Jellyfin уже проиндексировал в выбранных библиотеках. Он читает локальные источники в подключённых папках, пропускает символические ссылки и удалённые URL. Можно подключить медиатеку только для чтения. Для потоков нужен доступный процессу Jellyfin **ffprobe**. При его отсутствии сохраняются доступные сведения Jellyfin. Файлы ISO, DVD и Blu-ray отмечаются для ручного разбора без монтирования или чтения программ диска.
 
-### Карта просмотров
+Проверка по букве и имени папки показывает возможный вариант оформления фильма. Оценка HEVC показывает разницу для заданного целевого битрейта. Реальное качество, скорость обработки и прямое воспроизведение требуют отдельных измерений. Для трейлеров учитываются профиль карусели и ограничения Top Shelf. Неизвестные языки, оригинал, доступность и особые форматы звука требуют проверки человеком.
 
-Откройте **Плагины → Мои плагины → Mediaflow → GeoIP** по HTTPS. Установите свой файл GeoLite2-City.mmdb до 192 МиБ или укажите ID аккаунта и лицензионный ключ [MaxMind](https://dev.maxmind.com/geoip/geolite2-free-geolocation-data/). Сохраните настройки и нажмите «Проверить обновления сейчас». При включённом автообновлении первая проверка начнётся автоматически, затем будет повторяться раз в сутки. Плагин сверяет SHA-256 и проверяет базу перед заменой. При ошибке загрузки предыдущая база остаётся доступна. Следите за датой выпуска и соблюдайте условия лицензии. Удаление базы отключает обновления. Сохранённый ключ удаляется отдельно.
+### Данные и права
 
-В разделе «Сейчас смотрят» администратор видит примерный район подключения и может перейти к зрителям и сеансам. Адреса обрабатываются локально. Если все зрители отображаются как локальные, проверьте настройки [доверенных прокси Jellyfin](https://jellyfin.org/docs/general/post-install/networking/reverse-proxy/). При заданной MEDIAFLOW_GEOIP_FILE используется внешняя база SQLite только для чтения.
+По умолчанию ничего не выбрано. Для проверки требуется пользовательская сессия администратора. У каждого администратора свой выбор библиотек, список скрытых рекомендаций и отчёт. Одновременно выполняется одна проверка. Между файлами она ждёт окончания активного воспроизведения. Остановка проверки оставляет предыдущий отчёт. Повторный запуск использует кэш неизменённых файлов. В истории сохраняются сводки до 20 завершённых проверок, отчёт с файлами доступен для последней проверки текущего набора библиотек и параметров.
 
-### Обновления в Windows
+В каталоге данных Jellyfin в `mediaflow-optimizer/<SystemId>/optimizer.db` хранятся настройки, технические результаты, названия, имена файлов и решения. Для резервного копирования используйте SQLite backup или остановите сервер перед копированием. В API нет операций перезаписи, удаления, переименования или перекодирования медиа. Скрытие рекомендации действует только на список. Приложение Mediaflow с поддержкой Optimizer использует те же данные в настройках администрирования выбранного сервера.
 
-При переходе с версии 0.6.19.0 или старше дождитесь завершения задачи **Обновить плагины**. Когда на сервере нет активных просмотров, один раз перезапустите службу Windows. Если после прошлого отката автоматическое обновление отключилось, установите текущую версию через **Каталог**. После перезапуска проверьте номер в разделе **Мои плагины**.
+## Installation
 
-Начиная с 0.6.20.0 Mediaflow один раз при запуске проверяет папки своих старых версий. Если Windows удерживает DLL, старая копия останется отключённой. После освобождения файлов Jellyfin удалит её при следующем запуске. Временную вторую папку можно оставить на месте. Сохраняйте папку действующей версии, конфигурацию плагинов и данные сервера.
+In Jellyfin, open **Plugins → Repositories**, add **Mediaflow Optimizer** with the matching URL above, then install it from **Catalog**. Restart Jellyfin, open the plugin page as an administrator, choose libraries, save and start a scan. The server and app use the same administrator-specific reports. No library is selected by default. Keep the existing Mediaflow repository if installed. Jellyfin's **Update Plugins** task downloads future releases. Restart Jellyfin to activate a new version.
 
-Если после прежнего сбоя уже осталась папка без `meta.json` и Jellyfin продолжает запускать старую версию, остановите службу и сделайте резервную копию папок плагина. Перенесите за пределы `plugins` только проверенные устаревшие папки Mediaflow. Запустите службу и при необходимости установите последнюю версию через каталог. Защита начнёт работать при первом запуске новой версии.
+## Build and verification
 
-## Building from source
+The [release workflow](.github/workflows/jellyfin-optimizer-release.yml) pins both self-contained Linux server distributions. Use .NET SDKs 9 and 10, Python 3.10+, FFmpeg and ffprobe. Pass the directories containing the matching Jellyfin binaries to `python3 -B Server/Optimizer/tools/build.py --jellyfin10 <dir> --jellyfin12 <dir>`, then run `python3 -B Server/Optimizer/release/catalog.py`. The workflow runs analysis tests and installs each package through a disposable catalog with synthetic media. It also checks access control, repeated scans, persistence after restart, coexistence with Mediaflow, and unchanged media hashes and modification times.
 
-On Linux x64, install .NET SDKs 9.0.100 and 10.0.100, FFmpeg, Python 3.10+, curl and unzip. Run `bash Server/release/build-linux.sh` from the plugin branch. It checks the Jellyfin distributions against pinned SHA-256 values, builds both packages and tests installation through a temporary Jellyfin catalog.
-
-Before publishing, GitHub Actions also runs a Windows Jellyfin 12.4 upgrade from 0.6.19.0 with the old DLLs held open across restarts. It checks automatic updates, configuration, the active version and cleanup after release of the file handles.
-
-GitHub Actions publishes versioned ZIPs, the logo, two manifests and SHA256SUMS at `jellyfin-vX.Y.Z.W`. Jellyfin uses the checksum in the matching manifest. The repository URLs advance together after the public downloads have been checked. The project license and third-party notices are included in the archives.
+Public packages include the plugin assembly, metadata, artwork and [license](LICENSE). FFmpeg is provided by the host. Jellyfin 10.11.11 and 12.4.0 use separate feeds and binaries. Replace the feed when switching server lines.

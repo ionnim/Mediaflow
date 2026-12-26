@@ -1,0 +1,14 @@
+{
+  "guid": "8c73466f-94f2-4c06-a9a1-eb29a96b50d0",
+  "name": "Mediaflow Optimizer",
+  "version": "0.1.0.0",
+  "targetAbi": "10.11.11.0",
+  "owner": "ionnim",
+  "overview": "Read-only video library analysis for Jellyfin and Mediaflow.",
+  "description": "Review video codecs, audio, subtitles, disc structures, movie folders and local trailers. Only administrators can select libraries, scan and review recommendations. Media files are never changed.",
+  "imagePath": "mediaflow.png",
+  "category": "General",
+  "status": "Active",
+  "autoUpdate": true,
+  "assemblies": ["Mediaflow.Optimizer.Plugin.dll"]
+}
