@@ -104,8 +104,9 @@
             .mfo .mfo-metrics, .mfo .mfo-tabs[role=tablist] { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)) }
             .mfo .mfo-tabs[role=tablist] button { flex-direction:row; gap:.4rem }
             .mfo .mfo-stage { min-width:100% }
-            .mfo .mfo-runcontrols { flex:1 }
+            .mfo .mfo-runcontrols { flex:1 0 100%; overflow-wrap:normal }
             .mfo .mfo-runcontrols button:not(.mfo-icon) { flex:1 }
+            .mfo .mfo-runcontrols #mfoResume { flex-basis:100% }
             .mfo .mfo-footer { width:100% }
             .mfo .mfo-footer button { flex:1 0 7rem; padding-inline:.5rem }
             .mfo .mfo-footer button.mfo-primary { flex:2 0 9rem }

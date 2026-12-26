@@ -50,7 +50,7 @@ jobs:
           export SOURCE_DATE_EPOCH=$(git show -s --format=%ct "$GITHUB_SHA")
           declare -A hosts
           prepare() {
-            local target=$1 server_checksum=$2 plugin_checksum=$3 previous_checksum=$4
+            local target=$1 server_checksum=$2 plugin_checksum=$3 previous_checksum=$4 recent_checksum=$5
             local host="$work/$target"
             mkdir -p "$host"
             curl -fsSL --retry 4 "https://repo.jellyfin.org/files/server/linux/stable/v$target/amd64/jellyfin_$target-amd64.tar.gz" -o "$host/server.tar.gz"
@@ -63,9 +63,11 @@ jobs:
             printf '%s  %s\n' "$plugin_checksum" "$host/mediaflow.zip" | sha256sum --check
             curl -fsSL --retry 4 "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-optimizer-v0.1.1.0/Mediaflow-Optimizer-0.1.1.0-jellyfin-$target.zip" -o "$host/previous.zip"
             printf '%s  %s\n' "$previous_checksum" "$host/previous.zip" | sha256sum --check
+            curl -fsSL --retry 4 "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-optimizer-v0.1.2.0/Mediaflow-Optimizer-0.1.2.0-jellyfin-$target.zip" -o "$host/recent.zip"
+            printf '%s  %s\n' "$recent_checksum" "$host/recent.zip" | sha256sum --check
           }
-          prepare 10.11.11 9f7f194a7e37777cfde0d107c088fc47e81c7904440046ac0ceb7a289546cf79 a650774b27d52019d90425aa91507f1791fb2d91fcf41f8a072655a785e11426 a6a9b224245a5d6913575a347a8545e9efdd0ee6b38799cc29f423b1d0ab5827
-          prepare 12.4 e835e224571ac9186eed1d2239eeb0e972ab31eb61ade44594289afc94c15875 6cc198067adb3f5c558481e9181a2fdcde4d0db273d37042e8afcacba2f03753 5ed5d5ea4a092a5277e7477fdb61be3367a323bae0d806b2425b089d6a8c1be4
+          prepare 10.11.11 9f7f194a7e37777cfde0d107c088fc47e81c7904440046ac0ceb7a289546cf79 a650774b27d52019d90425aa91507f1791fb2d91fcf41f8a072655a785e11426 a6a9b224245a5d6913575a347a8545e9efdd0ee6b38799cc29f423b1d0ab5827 d4d1bea54f282118a1cbeb75fd60ae0b541d62a7adf3a11290c17504b63f9459
+          prepare 12.4 e835e224571ac9186eed1d2239eeb0e972ab31eb61ade44594289afc94c15875 6cc198067adb3f5c558481e9181a2fdcde4d0db273d37042e8afcacba2f03753 5ed5d5ea4a092a5277e7477fdb61be3367a323bae0d806b2425b089d6a8c1be4 6adc6301889881f6f1bca3572c685a129ff82ac4021bce1be245e4bdf632b1a7
           python3 -B Server/Optimizer/tools/build.py --jellyfin10 "${hosts[10.11.11]}" --jellyfin12 "${hosts[12.4]}" --output "$out"
           python3 -B Server/Optimizer/release/catalog.py --output "$out"
           ffmpeg -nostdin -loglevel error -f lavfi -i color=s=128x72:r=5 -f lavfi -i anullsrc \
@@ -92,6 +94,7 @@ jobs:
               --repository "$out/$manifest" --mediaflow "$work/$target/mediaflow.zip")
             "${smoke[@]}"
             "${smoke[@]}" --previous "$work/$target/previous.zip"
+            "${smoke[@]}" --previous "$work/$target/recent.zip"
           done
           python3 -B Server/Optimizer/release/catalog.py --verify --output "$out"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
