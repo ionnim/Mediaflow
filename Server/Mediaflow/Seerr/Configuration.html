@@ -6,6 +6,39 @@
      data-require="emby-input,emby-button,emby-checkbox">
     <div data-role="content">
         <div class="content-primary">
+            <section id="mediaflowGeo">
+                <h2 class="sectionTitle">GeoIP · GeoLite2 City</h2>
+                <p id="geoStatus" role="status" aria-live="polite"></p>
+                <p id="geoDates" class="fieldDescription"></p>
+                <p id="geoHelp"></p>
+                <div id="geoSettings" hidden>
+                    <div class="inputContainer">
+                        <label for="geoAccount" class="inputLabel inputLabelUnfocused"></label>
+                        <input id="geoAccount" is="emby-input" type="text" inputmode="numeric" maxlength="20" autocomplete="off">
+                    </div>
+                    <div class="inputContainer">
+                        <label for="geoLicense" class="inputLabel inputLabelUnfocused"></label>
+                        <input id="geoLicense" is="emby-input" type="password" maxlength="512" autocomplete="new-password"
+                               autocapitalize="none" autocorrect="off" spellcheck="false">
+                        <div id="geoKeyInfo" class="fieldDescription"></div>
+                    </div>
+                    <div class="checkboxContainer">
+                        <label><input id="geoAutomatic" is="emby-checkbox" type="checkbox"><span id="geoAutoLabel"></span></label>
+                    </div>
+                    <div class="checkboxContainer" id="geoForgetRow" hidden>
+                        <label><input id="geoForget" is="emby-checkbox" type="checkbox"><span id="geoForgetLabel"></span></label>
+                    </div>
+                    <button id="geoSave" is="emby-button" type="button" class="raised button-submit"></button>
+                    <button id="geoUpdate" is="emby-button" type="button" class="raised"></button>
+                    <h3 id="geoManual"></h3>
+                    <input type="file" id="geoFile" accept=".mmdb">
+                    <button id="geoUpload" is="emby-button" type="button" class="raised"></button>
+                    <button id="geoRemove" is="emby-button" type="button" class="raised"></button>
+                </div>
+                <button id="geoRefresh" is="emby-button" type="button" class="raised"></button>
+                <p id="geoFeedback" role="status" aria-live="polite"></p>
+                <p class="fieldDescription">GeoLite2 data created by <a href="https://www.maxmind.com/" rel="noreferrer" target="_blank">MaxMind</a>.</p>
+            </section>
             <section>
                 <h2 class="sectionTitle">Microsoft Harrier 270M</h2>
                 <p id="mediaflowIndexStatus" role="status" aria-live="polite"></p>
@@ -57,6 +90,133 @@
         let initialUrl = '';
         let generation = 0;
         const russian = /^ru(?:-|$)/i.test(document.documentElement.lang);
+        // Independent of the Seerr form. No credentials in the URL or in the status response.
+        (() => {
+            const field = id => page.querySelector('#geo' + id);
+            const choose = (en, ru) => russian ? ru : en;
+            const base = 'Mediaflow/v1/statistics/admin/geoip';
+            const key = field('License'), account = field('Account'), auto = field('Automatic');
+            const forget = field('Forget'), file = field('File'), feedback = field('Feedback');
+            const message = {
+                current: choose('Already up to date', 'Установлена последняя версия'),
+                updated: choose('Database updated', 'База обновлена'),
+                uploaded: choose('Database installed from file', 'База установлена из файла'),
+                credentials: choose('Check your MaxMind ID and license key', 'Проверьте ID и лицензионный ключ MaxMind'),
+                storage: choose('Check server storage and permissions', 'Проверьте свободное место и права службы'),
+                network: choose('Could not download from MaxMind', 'Не удалось получить данные MaxMind'),
+                invalid: choose('Database verification failed', 'База не прошла проверку')
+            };
+            page.querySelector('label[for="geoAccount"]').textContent = choose('MaxMind account ID', 'ID аккаунта MaxMind');
+            page.querySelector('label[for="geoLicense"]').textContent = choose('License key', 'Лицензионный ключ');
+            field('AutoLabel').textContent = choose('Check daily and install new versions', 'Проверять ежедневно и устанавливать новые версии');
+            field('ForgetLabel').textContent = choose('Remove credentials on save and stop updates', 'При сохранении удалить ключ и отключить обновления');
+            field('Save').textContent = choose('Save GeoIP settings', 'Сохранить настройки GeoIP');
+            field('Update').textContent = choose('Check for updates now', 'Проверить обновления сейчас');
+            field('Refresh').textContent = choose('Refresh status', 'Обновить статус');
+            field('Manual').textContent = choose('Local file · GeoLite2-City.mmdb', 'Установка из файла GeoLite2-City.mmdb');
+            field('Upload').textContent = choose('Install file', 'Установить из файла');
+            field('Remove').textContent = choose('Delete database', 'Удалить базу');
+            let info, timer, epoch = 0, pending = false, dirty = false;
+            function enable() {
+                const locked = !info || info.busy || pending || info.external;
+                for (const el of [account, key, auto]) el.disabled = locked || forget.checked;
+                for (const el of [forget, field('Save'), file]) el.disabled = locked;
+                field('Update').disabled = locked || dirty || !info.hasKey;
+                field('Upload').disabled = locked || dirty || !file.files.length;
+                field('Remove').disabled = locked || dirty || !info.installed;
+                field('Refresh').disabled = pending;
+            }
+            function render(s) {
+                info = s;
+                const dates = [];
+                function date(label, value) {
+                    if (value) dates.push(label + ' ' + new Date(value).toLocaleString());
+                }
+                date(choose('Edition', 'Выпуск'), s.builtUtc);
+                date(choose('Last check', 'Проверка'), s.checkedUtc);
+                date(choose('Next check', 'Следующая проверка'), s.nextUtc);
+                field('Status').textContent = [
+                    s.ready ? choose('Database ready', 'База подключена') : choose('Database unavailable', 'База недоступна'),
+                    s.busy ? choose('Checking…', 'Идёт проверка…') : message[s.result]
+                ].filter(Boolean).join(' · ');
+                field('Dates').textContent = dates.join(' · ');
+                field('Help').textContent = s.external
+                    ? choose('Read-only external database set by MEDIAFLOW_GEOIP_FILE.', 'Внешняя база задана через MEDIAFLOW_GEOIP_FILE. Доступно только чтение.')
+                    : choose('Locations are approximate. IPs stay on this server. Install a file or save MaxMind credentials for downloads. Use HTTPS.',
+                        'Местоположение определяется приблизительно и локально. Для установки выберите файл или сохраните данные MaxMind для скачивания. Используйте HTTPS.');
+                field('Settings').hidden = s.external;
+                field('ForgetRow').hidden = !s.hasKey;
+                field('KeyInfo').textContent = s.hasKey ? choose('Key saved. Leave blank to keep it.', 'Ключ сохранён. Оставьте поле пустым, чтобы сохранить его.') : '';
+                account.value = s.account || '';
+                auto.checked = s.automatic;
+                forget.checked = dirty = false;
+                key.value = '';
+                if (s.busy || (s.automatic && !s.checkedUtc)) timer = setTimeout(() => refresh(), 2500);
+            }
+            async function refresh(action, body, saved) {
+                clearTimeout(timer);
+                const current = ++epoch;
+                pending = true;
+                enable();
+                const api = window.ApiClient;
+                try {
+                    if (action) {
+                        feedback.textContent = choose('Working…', 'Выполняется…');
+                        const headers = { 'Content-Type': action === 'upload' ? 'application/octet-stream' : 'application/json' };
+                        api.setRequestHeaders(headers);
+                        const url = api.getUrl(base + '/' + action, action === 'settings' ? {} : { revision: info.revision });
+                        const response = await fetch(url, { method: 'POST', headers, body, redirect: 'error' });
+                        if (current !== epoch) return;
+                        if (!response.ok) throw response.status;
+                        feedback.textContent = saved || '';
+                    }
+                    const s = await api.getJSON(api.getUrl(base));
+                    if (current === epoch) render(s);
+                } catch (error) {
+                    if (current !== epoch) return;
+                    feedback.textContent = error === 409
+                        ? choose('Settings changed or update in progress. Refresh the status.', 'Настройки изменились или идёт обновление. Обновите статус.')
+                        : error === 400 && action === 'upload' ? message.invalid : error === 400 ? message.credentials
+                        : choose('GeoIP request failed. Refresh the status and try again.', 'Запрос GeoIP не удался. Обновите статус и повторите попытку.');
+                } finally {
+                    if (current === epoch) { pending = false; enable(); }
+                }
+            }
+            for (const el of [account, key, auto, forget]) el.addEventListener('input', () => {
+                dirty = true;
+                if (forget.checked) key.value = '';
+                enable();
+            });
+            file.addEventListener('change', enable);
+            field('Save').addEventListener('click', () => {
+                const data = { account: account.value.trim(), licenseKey: key.value.trim(), removeKey: forget.checked,
+                    automatic: auto.checked, revision: info.revision };
+                key.value = '';
+                refresh('settings', JSON.stringify(data), choose('Settings saved.', 'Настройки сохранены.'));
+            });
+            field('Refresh').addEventListener('click', () => { feedback.textContent = ''; refresh(); });
+            field('Update').addEventListener('click', () => refresh('update'));
+            field('Upload').addEventListener('click', () => {
+                const upload = file.files[0];
+                if (!upload || (info.installed && !window.confirm(choose('Replace this database?', 'Заменить текущую базу?')))) return;
+                file.value = '';
+                refresh('upload', upload);
+            });
+            field('Remove').addEventListener('click', () => {
+                if (window.confirm(choose('Delete the database and turn off automatic updates? The saved key will be kept.',
+                    'Удалить базу и отключить автообновление? Ключ останется сохранённым.'))) refresh('remove');
+            });
+            function clear() {
+                ++epoch;
+                clearTimeout(timer);
+                info = null;
+                field('Settings').hidden = true;
+                key.value = account.value = file.value = feedback.textContent = '';
+                field('Status').textContent = field('Dates').textContent = '';
+            }
+            page.addEventListener('pagehide', clear);
+            page.addEventListener('pageshow', () => { clear(); refresh(); });
+        })();
         const indexStatus = page.querySelector('#mediaflowIndexStatus');
         const refresh = page.querySelector('#mediaflowRefreshIndex');
         refresh.textContent = russian ? 'Обновить статус' : 'Refresh status';

@@ -23,12 +23,15 @@ public sealed partial class StatisticsController
         if (target is null || KeyFor(target) is not { } key || !access.VisibleIds(viewer, [key.ItemId]).Any()) return NotFound();
 
         var observation = ReadLiveObservation(key, target.LastPlaybackCheckIn);
+        using var directory = new GeoDirectory(geo);
+        var area = GeoDirectory.Recent(target, DateTime.UtcNow) ? directory.Locate(target.RemoteEndPoint) : null;
         var mayControl = observation != null && target.SupportsRemoteControl && MayControl(viewer.Id, target);
         if (access.Current(User) is not { } fresh || !ViewerAccess.IsAdmin(fresh)) return Forbid();
         if (!target.IsActive || KeyFor(target) != key) return NotFound();
         return new JsonResult(new
         {
             target = key,
+            area,
             observation,
             canControlPlayback = mayControl && target.SupportsMediaControl,
             canDisplayMessage = mayControl && target.SupportedCommands.Contains(GeneralCommandType.DisplayMessage)
@@ -90,7 +93,7 @@ public sealed partial class StatisticsController
         sessionManager.GetSessions(viewer, target.DeviceId, null, viewer, false)
             .Any(session => session.Id == target.Id);
 
-    private static LivePlaybackKey? KeyFor(SessionInfo session) =>
+    internal static LivePlaybackKey? KeyFor(SessionInfo session) =>
         session.NowPlayingItem is { } item && item.Id != Guid.Empty && session.UserId != Guid.Empty
             ? new(session.Id, session.UserId, item.Id, OptionalId(session.PlaylistItemId),
                 OptionalId(session.PlayState?.MediaSourceId), OptionalId(session.PlayState?.LiveStreamId))

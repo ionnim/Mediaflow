@@ -45,9 +45,34 @@ def run(client, administrator, viewer, restart, config_path):
         html = response.read()
         assert b"Seerr" in html and b"Mediaflow/v1/index/status" in html and b"mediaflowRefreshIndex" in html
         assert b'mediaflowSeerrKey' in html and b'type="password"' in html and b'mediaflowRemoveKey' in html
+        assert b'geoUpload' in html and b'geoAutomatic' in html and b'geoLicense' in html
     finally:
         connection.close()
 
+    geo = "/Mediaflow/v1/statistics/admin/geoip"
+    for token, code in ((None, 401), (viewer, 403), (api_key, 403)):
+        call("GET", geo, token, expected=code)
+        call("GET", "/Mediaflow/v1/statistics/admin/map?includeTargets=true", token, expected=code)
+        for path in ("/update", "/remove", "/settings"):
+            call("POST", geo + path, token, {}, expected=code)
+        connection, response = client.request("POST", geo + "/upload", token, b"invalid",
+                                              {"Content-Type": "application/octet-stream"})
+        try:
+            assert response.status == code
+        finally:
+            connection.close()
+    initial = call("GET", geo, administrator)
+    assert not initial["hasKey"] and not initial["automatic"] and not initial["ready"]
+    call("POST", geo + "/update", administrator, expected=400)
+    call("POST", geo + "/settings", administrator, {"automatic": True}, expected=400)
+    geo_key = secrets.token_urlsafe(32)
+    call("POST", geo + "/settings", administrator, {"account": "42", "licenseKey": geo_key}, 204)
+    saved = call("GET", geo, administrator)
+    assert saved["hasKey"] and not saved["automatic"] and geo_key not in json.dumps(saved)
+    call("POST", geo + "/settings", administrator, {"removeKey": True}, 409)
+    call("POST", geo + "/settings", administrator, {"revision": saved["revision"], "account": "43"}, 400)
+    call("POST", geo + "/settings", administrator, {"revision": saved["revision"], "removeKey": True}, 204)
+    assert not call("GET", geo, administrator)["hasKey"]
     original_config = call("GET", CONFIGURATION, administrator)
     assert original_config["EnableModelMirror"] is True
     call("POST", CONFIGURATION, administrator, {**original_config, "SeerrUrl": f" {FIXTURE_URL}/ "}, expected=204)

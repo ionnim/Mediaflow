@@ -59,6 +59,7 @@ def package_name(version, target):
 def verify_package(path, meta, abi):
     with ZipFile(path) as package:
         expected = {"meta.json", "mediaflow.png", "Mediaflow.Plugin.dll", "HtmlAgilityPack.dll",
+                    "MaxMind.Db.dll", "licenses/MaxMind.Db.txt", "licenses/Apache-2.0.txt",
                     "licenses/HtmlAgilityPack.txt", "licenses/KinopoiskRatesExporter.txt", "licenses/LICENSE"}
         if set(package.namelist()) != expected or len(package.namelist()) != len(expected) or package.testzip():
             raise ValueError(f"Unexpected files or damaged package in {path.name}")

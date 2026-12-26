@@ -87,6 +87,8 @@ public sealed class Registration : IPluginServiceRegistrator
     {
         services.AddSingleton<PluginDatabase>();
         services.AddSingleton<ViewerAccess>();
+        services.AddSingleton<Statistics.GeoDatabase>();
+        services.AddHostedService(provider => provider.GetRequiredService<Statistics.GeoDatabase>());
         services.AddSingleton<Seerr.SeerrQueueService>();
         services.AddHostedService(provider => provider.GetRequiredService<Seerr.SeerrQueueService>());
         services.AddSingleton<Channels.EtvSchedule>();

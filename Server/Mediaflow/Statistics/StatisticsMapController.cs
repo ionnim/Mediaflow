@@ -1,19 +1,36 @@
 using System.Net;
 using System.Net.Sockets;
+using MediaBrowser.Controller;
 using MediaBrowser.Controller.Session;
+using LiveKey = Mediaflow.Plugin.Statistics.StatisticsController.LivePlaybackKey;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.Sqlite;
 
 namespace Mediaflow.Plugin.Statistics;
 
-internal sealed record GeoArea(string State, string? Region = null, double? Latitude = null,
-    double? Longitude = null, int? RadiusKm = null);
-
-public static class GeoDirectory
+internal sealed class GeoDirectory : IDisposable
 {
     private static string? FilePath => Environment.GetEnvironmentVariable("MEDIAFLOW_GEOIP_FILE");
-    public static bool Configured => FilePath is { Length: > 0 } path && Path.IsPathFullyQualified(path) && File.Exists(path);
+    internal static bool External => !string.IsNullOrWhiteSpace(FilePath);
+    private readonly GeoDatabase managed;
+    private readonly SqliteConnection? database;
+    internal bool Readable { get; private set; }
+
+    internal GeoDirectory(GeoDatabase managed)
+    {
+        this.managed = managed;
+        database = Open();
+        Readable = External ? database != null : managed.Available;
+    }
+
+    public void Dispose() => database?.Dispose();
+
+    internal static bool Recent(SessionInfo session, DateTime now)
+    {
+        var last = session.LastPlaybackCheckIn.ToUniversalTime();
+        return session.IsActive && last <= now && now - last <= TimeSpan.FromSeconds(30);
+    }
 
     internal static SqliteConnection? Open()
     {
@@ -28,14 +45,19 @@ public static class GeoDirectory
             connection.Open();
             using var cmd = connection.CreateCommand();
             cmd.CommandText = "PRAGMA user_version";
-            if (Convert.ToInt32(cmd.ExecuteScalar()) == 1) return connection;
+            if (Convert.ToInt32(cmd.ExecuteScalar()) == 1)
+            {
+                cmd.CommandText = "SELECT kind,family,base,edge,name,lat,lon,radius FROM geo LIMIT 0";
+                cmd.ExecuteNonQuery();
+                return connection;
+            }
         }
         catch (SqliteException) { }
         connection.Dispose();
         return null;
     }
 
-    internal static GeoArea Locate(string? endpoint, SqliteConnection? database)
+    internal GeoArea Locate(string? endpoint)
     {
         if (!IPAddress.TryParse(endpoint, out var address))
         {
@@ -49,12 +71,23 @@ public static class GeoDirectory
             || (ipv4 && (bytes[0] == 10 || (bytes[0] == 172 && bytes[1] is >= 16 and <= 31)
                 || (bytes[0] == 192 && bytes[1] == 168) || (bytes[0] == 169 && bytes[1] == 254))))
             return new("local");
-        if (database == null || (ipv4 && (bytes[0] is 0 or >= 224 || (bytes[0] == 100 && bytes[1] is >= 64 and <= 127)))
+        if (!Readable || (ipv4 && (bytes[0] is 0 or >= 224 || (bytes[0] == 100 && bytes[1] is >= 64 and <= 127)))
             || (!ipv4 && (bytes[0] & 0xE0) != 0x20)) return new("unknown");
+        if (database == null) return managed.Lookup(address) ?? new("unknown");
+        try { return Lookup(bytes, ipv4); }
+        catch (Exception ex) when (ex is SqliteException or InvalidCastException or OverflowException or InvalidOperationException)
+        {
+            Readable = false;
+            return new("unknown");
+        }
+    }
+
+    private GeoArea Lookup(byte[] bytes, bool ipv4)
+    {
         // The builder enforces disjoint ranges within each layer. A VPN match always takes precedence.
         foreach (var layer in new[] { "vpn", "region" })
         {
-            using var cmd = database.Command("""
+            using var cmd = database!.Command("""
                 SELECT name,lat,lon,radius FROM (
                     SELECT edge,name,lat,lon,radius FROM geo
                     WHERE kind=$layer AND family=$family AND base <= $ip ORDER BY base DESC LIMIT 1
@@ -71,34 +104,42 @@ public static class GeoDirectory
 }
 
 [ApiController, Authorize(Policy = "RequiresElevation"), Route("Mediaflow/v1/statistics/admin/map")]
-public sealed class StatisticsMapController(ViewerAccess access, ISessionManager sessions) : ControllerBase
+public sealed class StatisticsMapController(ViewerAccess access, ISessionManager sessions,
+    GeoDatabase geo, IServerApplicationHost host) : ControllerBase
 {
     [HttpGet]
-    public IActionResult Get()
+    public IActionResult Get([FromQuery] bool includeTargets = false)
     {
         var admin = access.Current(User);
         if (admin == null || !ViewerAccess.IsAdmin(admin)) return Forbid();
         var now = DateTime.UtcNow;
-        var streams = sessions.Sessions.Select(s => new { s.UserId, Item = s.NowPlayingItem?.Id,
-            s.RemoteEndPoint, Last = s.LastPlaybackCheckIn.ToUniversalTime() })
-            .Where(s => s.UserId != Guid.Empty && s.Item.HasValue && s.Last <= now && now - s.Last <= TimeSpan.FromSeconds(30))
-            .ToArray();
-        var visible = access.VisibleIds(admin, streams.Select(s => s.Item!.Value));
-        using var provider = GeoDirectory.Open();
-        var groups = new Dictionary<GeoArea, (int Streams, HashSet<Guid> Viewers)>();
-        bool readable = provider != null;
-        foreach (var stream in streams.Where(s => visible.Contains(s.Item!.Value)))
+        var streams = sessions.Sessions.Where(s => GeoDirectory.Recent(s, now))
+            .Select(s => (Session: s, Target: StatisticsController.KeyFor(s), s.RemoteEndPoint))
+            .Where(s => s.Target != null).ToArray();
+        var visible = access.VisibleIds(admin, streams.Select(s => s.Target!.ItemId));
+        using var provider = new GeoDirectory(geo);
+        var groups = new Dictionary<GeoArea, List<LiveKey>>();
+        foreach (var stream in streams)
         {
-            GeoArea area;
-            try { area = GeoDirectory.Locate(stream.RemoteEndPoint, readable ? provider : null); }
-            catch (SqliteException) { readable = false; area = new("unknown"); }
-            if (!groups.TryGetValue(area, out var group)) group = (0, []);
-            group.Viewers.Add(stream.UserId);
-            groups[area] = (group.Streams + 1, group.Viewers);
+            var key = stream.Target!;
+            if (!visible.Contains(key.ItemId) || StatisticsController.KeyFor(stream.Session) != key
+                || stream.RemoteEndPoint != stream.Session.RemoteEndPoint) continue;
+            var area = provider.Locate(stream.RemoteEndPoint);
+            if (!groups.TryGetValue(area, out var group)) groups[area] = group = [];
+            group.Add(key);
         }
-        return Ok(new { source = "jellyfinSessionRemoteEndpoint", lookup = readable ? "localDatabase" : "unavailable",
-            observedUtc = now, groups = groups.Select(g => new { g.Key.State, g.Key.Region, g.Key.Latitude,
-                g.Key.Longitude, g.Key.RadiusKm, streams = g.Value.Streams, viewers = g.Value.Viewers.Count })
-                .OrderBy(g => g.State).ThenBy(g => g.Region) });
+        if (access.Current(User) is not { } current || current.Id != admin.Id || !ViewerAccess.IsAdmin(current)) return Forbid();
+        var source = "jellyfinSessionRemoteEndpoint";
+        var lookup = provider.Readable ? "localDatabase" : "unavailable";
+        var ordered = groups.OrderBy(g => g.Key.State).ThenBy(g => g.Key.Region);
+        if (includeTargets)
+            return Ok(new { source, lookup, observedUtc = now, serverId = host.SystemId, linked = true,
+                groups = ordered.Select(g => new { g.Key.State, g.Key.Region, g.Key.Latitude, g.Key.Longitude,
+                    g.Key.RadiusKm, streams = g.Value.Count, viewers = g.Value.Select(t => t.UserId).Distinct().Count(),
+                    targets = g.Value }) });
+        // Preserve the aggregate-only contract for callers that did not opt in to playback links.
+        return Ok(new { source, lookup, observedUtc = now, groups = ordered.Select(g => new { g.Key.State,
+            g.Key.Region, g.Key.Latitude, g.Key.Longitude, g.Key.RadiusKm, streams = g.Value.Count,
+            viewers = g.Value.Select(t => t.UserId).Distinct().Count() }) });
     }
 }

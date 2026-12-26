@@ -14,7 +14,7 @@ namespace Mediaflow.Plugin.Statistics;
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 public sealed class StatisticsHistoryController(
     PluginDatabase db, ViewerAccess access, StatisticsStore store, IServerApplicationHost host,
-    IUserManager users, ILibraryManager library) : ControllerBase
+    IUserManager users, ILibraryManager library, GeoDatabase geo) : ControllerBase
 {
     private static readonly JsonSerializerOptions WireFormat = new(JsonSerializerDefaults.Web);
     private static readonly string StageHistory = StatsSql.Read("StageHistory");
@@ -37,7 +37,7 @@ public sealed class StatisticsHistoryController(
         ScopeItems(transaction, viewer, admin);
         List<string> features = ["history", "summary", "leaderboard", "activity", "patterns", "outcomes", "compatibility", "quality",
             "titles", "marathons", "libraryCoverage", "delivery", "dashboardTraffic", "yearRecap", "yearRecapHighlights", "combinedHistory"];
-        if (admin) features.AddRange(["live", "liveMap", "libraryAnalytics", "serverLibraryCoverage", "users", "downloadRequests", "dashboardHistory",
+        if (admin) features.AddRange(["live", "liveMap", "liveMapTargets", "libraryAnalytics", "serverLibraryCoverage", "users", "downloadRequests", "dashboardHistory",
             "downloadHistory", "libraryHistory"]);
         var coverage = ReadCoverage(transaction, now, admin ? null : viewer.Id.ToString("N"));
         var current = access.Current(User);
@@ -45,7 +45,7 @@ public sealed class StatisticsHistoryController(
         if (policy != JsonSerializer.Serialize(users.GetUserDto(current).Policy)) return Conflict();
         return Reply(new { apiVersion = 1, serverId = host.SystemId,
             statisticsVersion = 4, features, leaderboardPeriods = new[] { "7d", "30d", "365d", "all" },
-            deliveryMeterEnabled = DeliveryServices.Enabled, localGeoConfigured = admin && GeoDirectory.Configured,
+            deliveryMeterEnabled = DeliveryServices.Enabled, localGeoConfigured = admin && geo.Available,
             coverage });
     }
 

@@ -12,6 +12,12 @@ The plugin maintains a seven-day ETV guide for all viewers on the server. Restri
 
 Starting with 0.6.15.0, the optional Seerr queue submits confirmed movies and seasons as the viewer’s quota becomes available. With a compatible app and plugin 0.6.16.0 or later, enter the Seerr URL and API key under **Plugins → My Plugins → Mediaflow**. [Seerr setup](Server/docs/SeerrQueue.md)
 
+## Live map
+
+Under **Plugins → My Plugins → Mediaflow → GeoIP**, install your licensed GeoLite2-City.mmdb (up to 192 MiB) or enter your [MaxMind account ID and license key](https://dev.maxmind.com/geoip/geolite2-free-geolocation-data/). Use HTTPS. Save the settings and check for updates, or enable automatic checks on save and once a day. Downloads use the [MaxMind database service](https://dev.maxmind.com/geoip/updating-databases/). No database is bundled. Respect the license and keep your database current.
+
+Only administrators can see approximate areas and open the associated active sessions. Lookups run locally. Local networks and unknown locations have no pins. With a reverse proxy, check [Jellyfin’s trusted proxies](https://jellyfin.org/docs/general/post-install/networking/reverse-proxy/). An existing MEDIAFLOW_GEOIP_FILE selects external read-only SQLite mode.
+
 ## Installation
 
 1. In the Jellyfin dashboard, check your server version. Open **Plugins → Repositories → +**. Enter **Mediaflow** and copy the matching URL below. Use one feed per server.
@@ -23,7 +29,7 @@ Starting with 0.6.15.0, the optional Seerr queue submits confirmed movies and se
 | 12.4.0 | `https://raw.githubusercontent.com/ionnim/Mediaflow/jellyfin-repository/manifest.json` |
 | 10.11.11 | `https://raw.githubusercontent.com/ionnim/Mediaflow/jellyfin-repository/manifest-10.11.json` |
 
-The feeds target different .NET versions. If you move between these server versions, replace the repository URL and select the appropriate package. Each release includes the plugin, its managed dependency, notices and artwork. Existing external workers and downloaded models live outside the plugin directory. The server stores playback activity in its data directory. Access to library items follows the viewer’s Jellyfin permissions.
+The feeds target different .NET versions. If you move between these server versions, replace the repository URL and select the appropriate package. Each release includes the plugin, its managed dependencies, notices and artwork. Existing external workers and downloaded models live outside the plugin directory. The server stores playback activity in its data directory. Access to library items follows the viewer’s Jellyfin permissions.
 
 ### Windows updates
 
@@ -44,6 +50,12 @@ If a previous update already left a folder without `meta.json` and Jellyfin keep
 3. Если вы ставили 0.6.11.0 или более раннюю версию вручную, сделайте резервную копию данных Jellyfin и один раз установите новую версию из каталога поверх прежней. Дальше обновления скачивает штатная задача Jellyfin **Обновить плагины**. После обновления перезапустите сервер.
 
 Для перехода между версиями Jellyfin из таблицы смените адрес репозитория и установите подходящий пакет. Плагин хранит историю воспроизведения в каталоге данных сервера и проверяет права зрителя при доступе к медиатеке. Настроенный обработчик Harrier и скачанные модели хранятся отдельно.
+
+### Карта просмотров
+
+Откройте **Плагины → Мои плагины → Mediaflow → GeoIP** по HTTPS. Установите свой файл GeoLite2-City.mmdb до 192 МиБ или укажите ID аккаунта и лицензионный ключ [MaxMind](https://dev.maxmind.com/geoip/geolite2-free-geolocation-data/). Сохраните настройки и нажмите «Проверить обновления сейчас». При включённом автообновлении первая проверка начнётся автоматически, затем будет повторяться раз в сутки. Плагин сверяет SHA-256 и проверяет базу перед заменой. При ошибке загрузки предыдущая база остаётся доступна. Следите за датой выпуска и соблюдайте условия лицензии. Удаление базы отключает обновления. Сохранённый ключ удаляется отдельно.
+
+В разделе «Сейчас смотрят» администратор видит примерный район подключения и может перейти к зрителям и сеансам. Адреса обрабатываются локально. Если все зрители отображаются как локальные, проверьте настройки [доверенных прокси Jellyfin](https://jellyfin.org/docs/general/post-install/networking/reverse-proxy/). При заданной MEDIAFLOW_GEOIP_FILE используется внешняя база SQLite только для чтения.
 
 ### Обновления в Windows
 

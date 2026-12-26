@@ -33,6 +33,7 @@ build_target 12.4 10.0.100 e835e224571ac9186eed1d2239eeb0e972ab31eb61ade44594289
 (
     cd "$scratch/12.4"
     dotnet run --project "$repo/Server/tests/SeerrQueue/SeerrQueue.csproj" --configuration Release
+    dotnet run --project "$repo/Server/tests/GeoIP/GeoIP.csproj" --configuration Release
 )
 python3 -B Server/release/catalog.py --packages build/Mediaflow-plugin
 for target in 10.11.11 12.4; do
@@ -46,5 +47,7 @@ for target in 10.11.11 12.4; do
         --ffmpeg "$(command -v ffmpeg)" --plugin "$plugin/Mediaflow.Plugin.dll" \
         --repository "build/jellyfin-release/$manifest"
     python3 -B Server/tests/live.py --area seerr-config --jellyfin "${servers[$target]}" \
+        --ffmpeg "$(command -v ffmpeg)" --plugin "$plugin/Mediaflow.Plugin.dll"
+    python3 -B Server/tests/live.py --area statistics-map --jellyfin "${servers[$target]}" \
         --ffmpeg "$(command -v ffmpeg)" --plugin "$plugin/Mediaflow.Plugin.dll"
 done

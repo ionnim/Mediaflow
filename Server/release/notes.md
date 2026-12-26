@@ -1,5 +1,5 @@
-# 0.6.20.0
+# 0.6.21.0
 
-Fixed an update rollback when Windows keeps an older Mediaflow DLL open across repeated Jellyfin restarts. Jellyfin can finish removing the old version once the files are released. On Windows, restart the Jellyfin service after the first upgrade to this version. Check that My Plugins shows 0.6.20.0.
+Administrators can open active playback sessions from the Mediaflow map. Under My Plugins → Mediaflow, install a GeoLite2 City file or save MaxMind credentials for optional daily updates. Locations are approximate. IP lookups stay on the server. Existing external SQLite directories remain read-only.
 
-Исправлен откат обновления, когда Windows удерживает старые DLL Mediaflow при нескольких перезапусках Jellyfin. После освобождения файлов Jellyfin сам удаляет предыдущую версию. При первом переходе на этот выпуск в Windows перезапустите службу Jellyfin и проверьте версию 0.6.20.0 в разделе «Мои плагины».
+Администратор может открыть текущий сеанс с карты Mediaflow. В разделе «Мои плагины → Mediaflow» можно установить файл GeoLite2 City или сохранить данные MaxMind для ежедневных обновлений. Геолокация приблизительная. IP обрабатываются на сервере. Существующие внешние базы SQLite работают в режиме чтения.

@@ -1,5 +1,8 @@
 """Verify authenticated origin, local map and an optional real nginx downstream counter."""
 import contextlib
+import json
+import secrets
+from urllib.parse import urlencode
 from io import StringIO
 import os
 from pathlib import Path
@@ -22,11 +25,21 @@ def fixture_areas(root):
     from build_geo_directory import build
     target = root / "areas.db"
     build(StringIO("network,kind,region,latitude,longitude,radius_km\n"
-        "203.0.113.0/24,region,Fixture,48.1234,11.8789,30\n203.0.113.64/26,vpn,,,,\n"), target)
+        "203.0.113.0/24,region,Fixture,48.1234,11.8789,30\n203.0.113.64/26,vpn,,,,\n"
+        "2001:db8::/32,region,Fixture,48.1234,11.8789,30\n"), target)
     return target
 
 
 def run_map(client, admin, viewer, item):
+    linked = BASE + "/admin/map?includeTargets=true"
+    database = BASE + "/admin/geoip"
+    call = client.call
+    status = call("GET", database, admin)
+    assert status["external"] and status["ready"]
+    call("POST", database + "/remove?revision=0", admin, expected=409)
+    call("GET", linked, expected=401)
+    call("GET", linked, viewer, expected=403)
+    assert call("GET", linked, admin)["groups"] == []
     # This fixture is bound to loopback and trusts only loopback as its proxy.
     for peer, state in [("203.0.113.1", "region"), ("203.0.113.64", "vpn"), ("198.51.100.1", "unknown")]:
         origin = type(client)(client.port)
@@ -38,6 +51,15 @@ def run_map(client, admin, viewer, item):
             result = client.call("GET", BASE + "/admin/map", admin)
             assert result["lookup"] == "localDatabase"
             group, = result["groups"]
+            assert "targets" not in group
+            snapshot = call("GET", linked, admin)
+            assert snapshot["linked"] and snapshot["serverId"] and peer not in json.dumps(snapshot)
+            area, = snapshot["groups"]
+            target, = area["targets"]
+            assert set(target) == {"sessionId", "userId", "itemId", "playlistItemId", "mediaSourceId", "liveStreamId"}
+            details = call("GET", BASE + "/admin/live/session?" + urlencode({"sessionId": target["sessionId"]}), admin)
+            assert details["target"] == target and details["area"]["state"] == state
+            assert all(details["area"][k] == group[k] for k in details["area"])
             assert group["state"] == state and group["streams"] == group["viewers"] == 1
             if state == "region":
                 assert (group["region"],group["latitude"],group["longitude"],group["radiusKm"]) == ("Fixture",48.1,11.9,38)
@@ -45,6 +67,24 @@ def run_map(client, admin, viewer, item):
                 assert all(group[key] is None for key in ("region","latitude","longitude","radiusKm"))
         finally:
             play.report(1, "Stopped")
+        assert call("GET", linked, admin)["groups"] == []
+    password = secrets.token_urlsafe(24)
+    call("POST", "/Users/New", admin, {"Name": "Map-viewer", "Password": password})
+    sessions = []
+    try:
+        for token, address in [(viewer, "203.0.113.1"), (client.login("Map-viewer", password, "map-a")[0], "2001:db8::1"),
+                               (client.login("Map-viewer", password, "map-b")[0], "203.0.113.3")]:
+            origin = type(client)(client.port)
+            origin.devices, origin.forwarded_for = client.devices, address
+            stream = FixturePlayback(origin, token, item)
+            stream.report(0)
+            sessions.append(stream)
+        group, = call("GET", linked, admin)["groups"]
+        assert group["streams"] == len({t["sessionId"] for t in group["targets"]}) == 3
+        assert group["viewers"] == len({t["userId"] for t in group["targets"]}) == 2
+    finally:
+        for stream in sessions:
+            stream.report(1, "Stopped")
     print("Map: local proxy with region, overlapping VPN and unknown network; coarse coordinates and counts verified.", flush=True)
 
 

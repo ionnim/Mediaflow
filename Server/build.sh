@@ -45,6 +45,7 @@ with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         archive.write(Path(sys.argv[1]).parent / "LICENSE", "licenses/LICENSE")
     for notice in notices:
         archive.write(notice, "licenses/" + notice.name)
+    archive.write(product.parents[2] / "Models/Apache-2.0.txt", "licenses/Apache-2.0.txt")
 tmp.replace(target)
 if sys.argv[3] == "net10.0" and not catalog:
     windows = target.with_name(base + "-windows" + variant + ".zip")
@@ -55,6 +56,7 @@ if sys.argv[3] == "net10.0" and not catalog:
             archive.write(product / name, name)
         for notice in notices:
             archive.write(notice, "licenses/" + notice.name)
+        archive.write(product.parents[2] / "Models/Apache-2.0.txt", "licenses/Apache-2.0.txt")
         archive.write(tools / "Update-Mediaflow.ps1", "Update-Mediaflow.ps1")
         if runtime:
             files = sorted(Path(runtime).iterdir())
