@@ -6,15 +6,15 @@
     "category": "General",
     "overview": "Playback statistics, ratings, reviews and library search for Mediaflow.",
     "description": "Connect Mediaflow to Jellyfin for viewing history, year recaps, reviews, invitations, Kinopoisk imports, Spotlight and recommendations. Optional integrations include Seerr, Harrier and a model mirror.",
-    "imageUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.22.0/mediaflow.png",
+    "imageUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.23.0/mediaflow.png",
     "versions": [
       {
-        "version": "0.6.22.0",
-        "changelog": "New installations download DB-IP City Lite automatically, with no account or key. Lookups stay local. The redesigned settings page separates the map, Seerr and search. Existing MaxMind credentials, manual uploads and external databases are preserved. IP Geolocation by DB-IP (https://db-ip.com, CC BY 4.0).\n\nКарта автоматически загружает DB-IP City Lite без регистрации и ключа. Поиск по IP выполняется на сервере. Для карты, Seerr и поиска появились отдельные вкладки. Существующие настройки MaxMind, ручные и внешние базы сохранены.",
+        "version": "0.6.23.0",
+        "changelog": "The live map and session details keep the same approximate location until playback ends, including long pauses. Each new playback gets a fresh lookup. Locations are kept in memory only. IP Geolocation by DB-IP (https://db-ip.com, CC BY 4.0).\n\nКарта и детали сеанса сохраняют примерное местоположение до конца просмотра, в том числе на длительной паузе. При новом запуске плагин определяет место заново. Координаты остаются только в памяти сервера.",
         "targetAbi": "10.11.11.0",
-        "sourceUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.22.0/Mediaflow-0.6.22.0-jellyfin-10.11.11.zip",
-        "checksum": "e0a1d53f1ef351f54acfa757040426ab",
-        "timestamp": "2026-12-26T13:29:43Z"
+        "sourceUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.23.0/Mediaflow-0.6.23.0-jellyfin-10.11.11.zip",
+        "checksum": "c14efdfbd29ef2949903e899ac20e88d",
+        "timestamp": "2026-12-26T17:22:29Z"
       }
     ]
   }
