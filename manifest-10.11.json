@@ -6,15 +6,15 @@
     "category": "General",
     "overview": "Playback statistics, ratings, reviews and library search for Mediaflow.",
     "description": "Connect Mediaflow to Jellyfin for viewing history, year recaps, reviews, invitations, Kinopoisk imports, Spotlight and recommendations. Optional integrations include Seerr, Harrier and a model mirror.",
-    "imageUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.21.0/mediaflow.png",
+    "imageUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.22.0/mediaflow.png",
     "versions": [
       {
-        "version": "0.6.21.0",
-        "changelog": "Administrators can open active playback sessions from the Mediaflow map. Under My Plugins → Mediaflow, install a GeoLite2 City file or save MaxMind credentials for optional daily updates. Locations are approximate. IP lookups stay on the server. Existing external SQLite directories remain read-only.\n\nАдминистратор может открыть текущий сеанс с карты Mediaflow. В разделе «Мои плагины → Mediaflow» можно установить файл GeoLite2 City или сохранить данные MaxMind для ежедневных обновлений. Геолокация приблизительная. IP обрабатываются на сервере. Существующие внешние базы SQLite работают в режиме чтения.",
+        "version": "0.6.22.0",
+        "changelog": "New installations download DB-IP City Lite automatically, with no account or key. Lookups stay local. The redesigned settings page separates the map, Seerr and search. Existing MaxMind credentials, manual uploads and external databases are preserved. IP Geolocation by DB-IP (https://db-ip.com, CC BY 4.0).\n\nКарта автоматически загружает DB-IP City Lite без регистрации и ключа. Поиск по IP выполняется на сервере. Для карты, Seerr и поиска появились отдельные вкладки. Существующие настройки MaxMind, ручные и внешние базы сохранены.",
         "targetAbi": "10.11.11.0",
-        "sourceUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.21.0/Mediaflow-0.6.21.0-jellyfin-10.11.11.zip",
-        "checksum": "c00ab3694e1902fe331ff4bc295c2b7f",
-        "timestamp": "2026-12-26T12:06:33Z"
+        "sourceUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.22.0/Mediaflow-0.6.22.0-jellyfin-10.11.11.zip",
+        "checksum": "e0a1d53f1ef351f54acfa757040426ab",
+        "timestamp": "2026-12-26T13:29:43Z"
       }
     ]
   }
