@@ -10,6 +10,6 @@
     <NoWarn>$(NoWarn);CS0649</NoWarn>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../Analysis*.cs;../../Models.cs;../../TrailerEncoding.cs;../../TrailerQuality.cs;../../TrailerSmart.cs;../../TrailerRules.cs" />
+    <Compile Include="../../Analysis*.cs;../../Models.cs;../../TrailerEncoding.cs;../../TrailerQuality.cs;../../TrailerSmart.cs;../../TrailerRules.cs;../../OptimizerShutdown.cs" />
   </ItemGroup>
 </Project>

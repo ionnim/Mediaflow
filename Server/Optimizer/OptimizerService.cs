@@ -19,6 +19,8 @@ public sealed partial class OptimizerService : IHostedService
     private readonly IMediaEncoder encoder;
     private readonly ISessionManager sessions;
     private readonly ILogger<OptimizerService> log;
+    private readonly IHostApplicationLifetime lifetime;
+    private readonly OptimizerShutdown shutdown;
     private readonly object gate = new();
     private readonly Dictionary<string, (string Run, string Phase, string? Error)> lastAttempt = new();
     private Session? active;
@@ -26,7 +28,7 @@ public sealed partial class OptimizerService : IHostedService
     private bool stopping;
 
     public OptimizerService(Store store, ILibraryManager library, IUserManager users, IMediaEncoder encoder,
-        ISessionManager sessions, ILogger<OptimizerService> log)
+        ISessionManager sessions, ILogger<OptimizerService> log, IHostApplicationLifetime lifetime)
     {
         this.store = store;
         this.library = library;
@@ -34,17 +36,33 @@ public sealed partial class OptimizerService : IHostedService
         this.encoder = encoder;
         this.sessions = sessions;
         this.log = log;
+        this.lifetime = lifetime;
+        shutdown = new(CancelWork, ex => log.LogError("Optimizer cleanup failed after shutdown deadline ({Type})", ex.GetType().Name));
     }
 
     public Task StartAsync(CancellationToken token)
     {
-        queueWorker = Task.Run(ProcessQueue);
+        shutdown.Register(lifetime.ApplicationStopping);
+        lock (gate)
+        {
+            if (!stopping) queueWorker = Task.Run(ProcessQueue);
+        }
         return Task.CompletedTask;
     }
-    public async Task StopAsync(CancellationToken token)
+
+    public Task StopAsync(CancellationToken token) => shutdown.WaitAsync(token);
+
+    private Task CancelWork()
     {
-        lock (gate) { stopping = true; active?.Cancellation.Cancel(); operation?.Cancel(); queueStop.Cancel(); }
-        await Task.WhenAll(worker, queueWorker).WaitAsync(token).ConfigureAwait(false);
+        lock (gate)
+        {
+            stopping = true;
+            // Mark a server stop before interrupting an active clip so it goes back to waiting.
+            queueStop.Cancel();
+            active?.Cancellation.Cancel();
+            operation?.Cancel();
+            return Task.WhenAll(worker, queueWorker);
+        }
     }
 
     internal static JUser? Admin(IUserManager users, Guid id) =>

@@ -11,6 +11,47 @@ void Require(bool condition, string name)
     passed++;
 }
 
+// An open HTTP stream can consume the host's deadline before it reaches StopAsync.
+using (var stopping = new CancellationTokenSource())
+using (var deadline = new CancellationTokenSource())
+{
+    var pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var late = new TaskCompletionSource<Exception>(TaskCreationOptions.RunContinuationsAsynchronously);
+    int calls = 0;
+    var shutdown = new OptimizerShutdown(() => { calls++; return pending.Task; }, error => late.TrySetResult(error));
+    shutdown.Register(stopping.Token);
+    Require(calls == 0, "no work before shutdown");
+    stopping.Cancel();
+    Require(calls == 1, "stop starts before StopAsync");
+    var wait = shutdown.WaitAsync(deadline.Token);
+    Require(!wait.IsCompleted, "allow pending work to finish");
+    deadline.Cancel();
+    await wait.WaitAsync(TimeSpan.FromSeconds(2));
+    Require(!pending.Task.IsCompleted, "deadline ends only the host wait");
+    var failure = new IOException("fixture");
+    pending.SetException(failure);
+    Require(await late.Task.WaitAsync(TimeSpan.FromSeconds(2)) == failure, "late failure remains visible");
+    try { await shutdown.WaitAsync(deadline.Token); throw new Exception("worker failure was hidden"); }
+    catch (IOException ex) when (ex == failure) { passed++; }
+    Require(calls == 1, "repeated stop signals only once");
+}
+{
+    var expired = new CancellationToken(true);
+    var finishing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    int calls = 0;
+    var direct = new OptimizerShutdown(() => { calls++; return finishing.Task; }, _ => throw new Exception("unexpected failure"));
+    await direct.WaitAsync(expired).WaitAsync(TimeSpan.FromSeconds(2));
+    Require(calls == 1, "already expired direct StopAsync still signals work");
+    finishing.SetResult();
+    await direct.WaitAsync(default);
+    Require(calls == 1, "normal cleanup can be awaited again");
+    using var other = new CancellationTokenSource();
+    other.Cancel();
+    var unexpected = new OptimizerShutdown(() => Task.FromCanceled(other.Token), _ => { });
+    try { await unexpected.WaitAsync(expired); throw new Exception("unrelated cancellation was hidden"); }
+    catch (OperationCanceledException ex) when (ex.CancellationToken == other.Token) { passed++; }
+}
+
 var mix = TrailerSelection.Choose(rules, [TaggedTrack(null), TaggedTrack("rus"), TaggedTrack("eng"), TaggedTrack("rus","дубляж")],
     [TaggedTrack("eng"), TaggedTrack("rus"), TaggedTrack("eng","forced"), TaggedTrack(null)], "hevc");
 Require(mix.Audio.SequenceEqual([2,3]) && mix.Subtitles.SequenceEqual([1,2,3]) && mix.CopyVideo, "dub and protected captions");

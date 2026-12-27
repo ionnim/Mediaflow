@@ -933,7 +933,7 @@ def exercise(args, root):
                 old_inventory = call("GET", API + "/findings?inventory=true", admin)
                 assert old_inventory["total"] == len(ALL_MOVIES)
                 assert any(row["dubbing"]["state"] == "later" for row in old_inventory["rows"])
-            if previous["version"] in ("0.3.0.0", "0.4.0.0", "0.4.1.0", "0.4.2.0"):
+            if tuple(map(int, previous["version"].split("."))) >= (0, 3, 0, 0):
                 movie = call("GET", "/Items?Recursive=true&IncludeItemTypes=Movie", admin)["Items"][0]["Id"]
                 playing = {"ItemId": movie, "MediaSourceId": movie, "PlaySessionId": secrets.token_hex(16),
                            "PlayMethod": "DirectPlay", "CanSeek": True, "PositionTicks": 0}
@@ -967,7 +967,7 @@ def exercise(args, root):
         installed, = [p for p in call("GET", "/Plugins", admin) if UUID(p["Id"]) == UUID(GUID) and p["Status"] == "Active"]
         assert installed["Version"] == info["version"]
         check_dashboard(client, admin, info)
-        if args.previous and previous["version"] in ("0.3.0.0", "0.4.0.0", "0.4.1.0", "0.4.2.0"):
+        if args.previous and tuple(map(int, previous["version"].split("."))) >= (0, 3, 0, 0):
             controls = call("GET", prefix, admin)
             batch, = controls["batches"]
             assert batch["id"] == prior and batch["waiting"] == 1 and batch["paused"]
