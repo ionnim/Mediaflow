@@ -6,15 +6,15 @@
     "category": "General",
     "overview": "Video library analysis and administrator-approved local trailer optimization.",
     "description": "Review video, audio, subtitles, disc structures and movie folders. Scans are read-only. Administrators can queue selected local trailers, set track rules, compare video quality and approve each replacement. Originals can be restored.",
-    "imageUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-optimizer-v0.3.0.0/mediaflow.png",
+    "imageUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-optimizer-v0.4.0.0/mediaflow.png",
     "versions": [
       {
-        "version": "0.3.0.0",
+        "version": "0.4.0.0",
         "targetAbi": "12.4.0.0",
-        "timestamp": "2026-12-27T10:53:05Z",
-        "changelog": "В **Файлах** отметьте несколько трейлеров или выберите **Все трейлеры по фильтру** на всех страницах. В **Настроить очередь** задайте языки, правила для озвучек и субтитров, кодек и устройство. **Проверить правила** покажет выбранные дорожки и причины пропусков. Подтвердите отправку в очередь.\n\nЕсли кодек подходит, можно сохранить видео без перекодирования. Новый профиль **Близко к оригиналу** сохраняет разрешение и при перекодировании сравнивает кадры по SSIM. Если двух попыток недостаточно, копия не допускается к замене. Проверка занимает время и не гарантирует визуальной идентичности.\n\nВ **Оптимизации** видны прогресс и результат каждого задания. Доступны пауза, продолжение, пропуск и отмена. Очередь ждёт окончания просмотра и сохраняется при перезапуске. Для замены каждого оригинала нужно отдельное подтверждение. После обновления перезапустите Jellyfin и заново откройте страницу плагина.\n\nSelect multiple trailers or all matching trailers across pages, preview audio and subtitle rules and queue verified copies. The new quality profile preserves resolution, compares all frames with SSIM and retries once when needed. Matching video can be copied without re-encoding. Each replacement still requires separate approval.",
-        "sourceUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-optimizer-v0.3.0.0/Mediaflow-Optimizer-0.3.0.0-jellyfin-12.4.zip",
-        "checksum": "4cd7eea74c77da35e96a66ee77463d55"
+        "timestamp": "2026-12-27T11:50:29Z",
+        "changelog": "**Умная оптимизация только для трейлеров.** В «Файлах» откройте один ролик или отметьте несколько и нажмите «Настроить очередь». Выберите пресет, кодек и дорожки. «Бережный» ориентируется на экономию 15%, «Оптимальный» — 25%, «Экономичный» — 40%.\n\nOptimizer рассчитывает битрейт отдельно для каждого ролика с учётом выбранного звука и субтитров. Для допуска к замене копия должна оказаться минимум на 10% меньше исходника и пройти проверку. При перекодировании сравниваются все кадры по SSIM и дополнительно по VMAF, если в FFmpeg доступен libvmaf. Допускается до трёх попыток с исходника. Если достаточно изменить дорожки, исходное видео можно сохранить без потерь.\n\nПредпросмотр показывает цель, очередь — результаты и экономию. Неудачные по размеру или качеству варианты повторно не обрабатываются при тех же настройках. Замена каждого трейлера требует подтверждения. Сохранённые задания выполняются в прежних режимах. Настройки фильмов не изменились.\n\nПосле обновления перезапустите Jellyfin и заново откройте параметры Optimizer.\n\nSmart presets apply only to trailers. Single and batch jobs budget video after track selection, verify actual size and quality, and require at least 10% savings. Original files stay in place until an administrator explicitly approves each replacement. Existing queued jobs keep their settings.",
+        "sourceUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-optimizer-v0.4.0.0/Mediaflow-Optimizer-0.4.0.0-jellyfin-12.4.zip",
+        "checksum": "fc2a80cae751b9aef64890ee18e85583"
       }
     ]
   }
