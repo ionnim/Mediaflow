@@ -10,7 +10,7 @@ using JUser = Jellyfin.Database.Implementations.Entities.User;
 
 namespace Mediaflow.Optimizer;
 
-// Only a manually started scan can launch probes. One scan across all administrators.
+// One scan or trailer operation across all administrators.
 public sealed partial class OptimizerService : IHostedService
 {
     private readonly Store store;
@@ -39,7 +39,7 @@ public sealed partial class OptimizerService : IHostedService
     public Task StartAsync(CancellationToken token) => Task.CompletedTask;
     public async Task StopAsync(CancellationToken token)
     {
-        lock (gate) { stopping = true; active?.Cancellation.Cancel(); }
+        lock (gate) { stopping = true; active?.Cancellation.Cancel(); operation?.Cancel(); }
         await worker.WaitAsync(token).ConfigureAwait(false);
     }
 
@@ -140,7 +140,9 @@ public sealed partial class OptimizerService : IHostedService
             return new
             {
                 version = typeof(OptimizerPlugin).Assembly.GetName().Version!.ToString(),
-                apiVersion = 1, readOnly = true, revision = scope.Revision, running = job != null, busy = active != null,
+                // The v1 scan contract used by older apps remains read-only.
+                apiVersion = 1, readOnly = true, trailerOptimization = true, revision = scope.Revision,
+                running = job != null, busy = active != null || operation != null, trailerBusy = operation != null,
                 phase = job == null ? attempt.Phase ?? (last.UpdatedUtc == null ? "idle" : "completed")
                     : job.Cancellation.IsCancellationRequested ? "stopping" : job.Paused ? "paused" : job.Phase,
                 currentLibrary = job?.CurrentLibrary, currentTitle = job?.CurrentTitle,
@@ -199,7 +201,7 @@ public sealed partial class OptimizerService : IHostedService
         catch (Exception ex) when (PathError(ex)) { return 400; }
         lock (gate)
         {
-            if (active != null || stopping) return 409;
+            if (active != null || operation != null || stopping) return 409;
             if (Admin(users, user.Id) is not { } current || scope.Revision != Current(current).Revision) return 409;
             store.Configure(scope.Owner, next);
             lastAttempt.Remove(scope.Owner);
@@ -215,11 +217,11 @@ public sealed partial class OptimizerService : IHostedService
     }
 
     internal object Page(JUser user, string? id, bool inventory, bool dismissed, int offset, int limit,
-        string? category, string? dubbing)
+        string? category, string? dubbing, bool trailersOnly)
     {
         var scope = Current(user);
         var snapshot = store.Last(scope.Owner, scope.Revision);
-        var page = store.Page(scope.Owner, snapshot.RunId, id, inventory, dismissed, offset, limit, category, dubbing);
+        var page = store.Page(scope.Owner, snapshot.RunId, id, inventory, dismissed, offset, limit, category, dubbing, trailersOnly);
         var locations = page.Rows.Count == 0 ? [] : scope.Enabled.SelectMany(l => Locations(l, scope.Selection)).ToArray();
         var allowed = page.Rows.Select(p => p.Subject).Distinct().Where(s => Visible(s, user, locations)).ToHashSet();
         var rows = page.Rows.Where(p => allowed.Contains(p.Subject)).Select(p => p.Row).ToArray();
@@ -243,7 +245,7 @@ public sealed partial class OptimizerService : IHostedService
     {
         lock (gate)
         {
-            if (active != null || stopping) return 409;
+            if (active != null || operation != null || stopping) return 409;
             var scope = Current(user);
             if (!string.IsNullOrEmpty(revision) && revision != scope.Revision) return 409;
             if (scope.Enabled.Length == 0 || scope.Enabled.Length != scope.Selection.Ids.Length) return 400;

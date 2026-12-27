@@ -90,7 +90,7 @@ try
     Require(!version.Findings.Any(f => f.Category is "path" or "trailer"), "version with movie.nfo");
 
     // Optional real ffprobe and a synthetic H.264 + AAC MP4, supplied by the test harness.
-    if (args.Length == 2)
+    if (args.Length >= 2)
     {
         var executable = Path.GetFullPath(args[0]);
         var tiny = new FileInfo(Path.GetFullPath(args[1]));
@@ -100,6 +100,47 @@ try
         Require(await AnalysisProbe.ReadAsync(executable, "https://example.invalid/video.mp4", default) == null, "reject URL");
         Require(await AnalysisProbe.ReadAsync(executable, file + ".m3u8", default) == null, "reject playlist");
         Require(await AnalysisProbe.ReadAsync(executable, file, default) == null, "reject invalid media");
+        if (args.Length >= 3)
+        {
+            var ffmpeg = Path.GetFullPath(args[2]);
+            using var input = await AnalysisProbe.ReadAsync(executable, tiny.FullName, default, true, "mov");
+            var streams = Analyzer.TrailerStreams(input, null);
+            var otherTrack = streams.Audio[0] with { Index = 2, Disposition = "0" };
+            var multiple = streams with { Audio = [streams.Audio[0], otherTrack] };
+            var onlySecond = new TrailerChoice(new("h264", "compact", "cpu"), [2], [], "copy");
+            Require(TrailerEncoding.OutputFlags(multiple, onlySecond, "mov").Audio[1].Disposition == "default", "MP4 default");
+            Require(TrailerEncoding.OutputFlags(multiple, onlySecond, "matroska").Audio[1].Disposition == "0", "MKV flag preserved");
+            Require(TrailerEncoding.Dimensions(streams with { Width = 3840, Height = 2160 }) == (1920,1080), "1080p ceiling");
+            foreach (var range in new[] { "HDR10", "Dolby Vision", "HLG" })
+            {
+                try { Analyzer.TrailerStreams(input, range); throw new InvalidOperationException("accepted HDR"); }
+                catch (TrailerError) { passed++; }
+            }
+            foreach (var target in args.Length == 3 ? new[] { "h264", "hevc" } : args[3..])
+            {
+                var parts = target.Split(':');
+                var settings = new TrailerProfile(parts[0], "balanced", parts.Length == 1 ? "cpu" : parts[1]);
+                var choice = new TrailerChoice(settings, [streams.Audio[^1].Index],
+                    streams.Subtitles.Length == 0 ? [] : [streams.Subtitles[^1].Index], "aac");
+                TrailerEncoding.Validate(choice, streams);
+                var planned = TrailerEncoding.OutputFlags(streams, choice, "mov");
+                var destination = Path.Combine(scratch.FullName, "Копия-" + target.Replace(':', '-') + ".part");
+                await TrailerEncoding.TestAsync(ffmpeg, settings, default);
+                await TrailerEncoding.EncodeAsync(ffmpeg, tiny.FullName, destination, "mov", planned, choice,
+                    512000000, _ => { }, default);
+                using var output = await AnalysisProbe.ReadAsync(executable, destination, default, true, "mov");
+                var encoded = Analyzer.TrailerStreams(output, null);
+                TrailerEncoding.Verify(planned, encoded, choice);
+                await TrailerEncoding.DecodeAsync(ffmpeg, destination, "mov", default);
+                var bytes = File.ReadAllBytes(destination);
+                Require(bytes.AsSpan().IndexOf("moov"u8) is var pos && pos > 0 && pos < bytes.AsSpan().IndexOf("mdat"u8),
+                    "MP4 faststart");
+                Require(settings.Codec != "hevc" || bytes.AsSpan().IndexOf("hvc1"u8) > 0, "Apple HEVC tag");
+                try { TrailerEncoding.Verify(planned, encoded with { Frames = 1 }, choice); throw new InvalidOperationException("short output"); }
+                catch (TrailerError) { passed++; }
+                Console.WriteLine($"PASS {target}: MP4, AAC stereo, faststart, ffprobe and full decode.");
+            }
+        }
     }
     Require(File.ReadAllText(file) == "fixture" && File.ReadAllText(canonical) == "fixture", "unchanged media");
     Console.WriteLine($"Passed {passed} analysis checks.");

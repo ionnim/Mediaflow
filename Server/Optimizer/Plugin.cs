@@ -44,7 +44,7 @@ public sealed class Registration : IPluginServiceRegistrator
 
 [ApiController, Authorize(Policy = "RequiresElevation"), Route("MediaflowOptimizer/v1")]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
-public sealed class OptimizerController(OptimizerService optimizer, IUserManager users) : ControllerBase
+public sealed partial class OptimizerController(OptimizerService optimizer, IUserManager users) : ControllerBase
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private JUser? Administrator()
@@ -119,7 +119,7 @@ public sealed class OptimizerController(OptimizerService optimizer, IUserManager
     [HttpGet("findings")]
     public IActionResult Findings([FromQuery] int offset = 0, [FromQuery] int limit = 50,
         [FromQuery] bool dismissed = false, [FromQuery] string? id = null, [FromQuery] bool inventory = false,
-        [FromQuery] string? category = null, [FromQuery] string? dubbing = null)
+        [FromQuery] string? category = null, [FromQuery] string? dubbing = null, [FromQuery] bool trailersOnly = false)
     {
         if (Administrator() is not { } admin) return Forbid();
         if (offset < 0 || limit is < 1 or > 100 || (id != null && !ValidId(id))) return BadRequest();
@@ -127,7 +127,8 @@ public sealed class OptimizerController(OptimizerService optimizer, IUserManager
             return BadRequest();
         if (dubbing != null && (!inventory || id != null || dubbing is not ("present" or "later" or "absent" or "unknown" or "original")))
             return BadRequest();
-        return Reply(admin, optimizer.Page(admin, id, inventory, dismissed, offset, limit, category, dubbing));
+        if (trailersOnly && (!inventory || id != null)) return BadRequest();
+        return Reply(admin, optimizer.Page(admin, id, inventory, dismissed, offset, limit, category, dubbing, trailersOnly));
     }
 
     [HttpPost("findings/{id}/dismiss")]

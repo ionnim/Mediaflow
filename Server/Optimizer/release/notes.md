@@ -1,7 +1,9 @@
-# 0.1.4.0
+# 0.2.0.0
 
-В веб-панели появились цветные метки и фильтры рекомендаций. «Файлы» показывают характеристики видео, аудио и субтитров раздельно. Выберите язык дубляжа, чтобы увидеть пометки о наличии, порядке и дорожке по умолчанию. Для неопределённых случаев есть отдельный фильтр.
+Во вкладке **Оптимизация** задайте общий профиль сервера для будущих заданий. Выберите H.264, HEVC или AV1, качество и устройство. FFmpeg проверит его на тестовых кадрах. Для одного трейлера профиль можно изменить.
 
-«Только трейлеры» проверяет локальные ролики без анализа основных видео. После обновления заново откройте настройки и один раз повторите проверку для подробных данных о дорожках.
+В **Файлах** включите **Только трейлеры**, выберите ролик и отметьте аудио и субтитры. После предпросмотра Optimizer создаст и проверит отдельную копию. Сравните размеры и подтвердите замену. Оригинал можно вернуть. Удаление резервной копии требует отдельного подтверждения.
 
-The web dashboard now offers color-coded recommendation filters, structured file details, dub language and track order indicators, and a trailers-only scan. Reopen settings and rescan once to populate the new track fields.
+Поддерживаются связанные локальные MP4, M4V и MKV до 10 минут и 512 МБ, с одним 8-битным SDR-видеопотоком. Нужны FFmpeg, ffprobe и права на запись в папке трейлера. Обычная проверка остаётся доступной без записи. Обновите плагин, перезапустите Jellyfin и заново откройте параметры.
+
+Web administrators can now choose server defaults, keep individual audio and subtitle tracks, encode and verify a local SDR trailer, compare sizes and explicitly approve replacement. Restore the original or confirm removal of its backup separately. Scans remain read-only.

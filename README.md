@@ -4,7 +4,7 @@
 
 # Mediaflow Optimizer for Jellyfin
 
-A standalone, read-only video library analyzer. Review local files, audio tracks, subtitles, HDR, movie folders, disc structures and local trailers. The dashboard and recommendations are in Russian. Mediaflow for Jellyfin is optional.
+A standalone video library analyzer with optional local trailer optimization. Scans are read-only. Web administrators can separately encode, verify, replace and restore a linked local trailer. The dashboard and recommendations are in Russian. Mediaflow for Jellyfin is optional.
 
 [Установка](#установка) · [Installation](#installation) · [Releases](https://github.com/ionnim/Mediaflow/releases?q=jellyfin-optimizer-v)
 
@@ -41,6 +41,32 @@ A standalone, read-only video library analyzer. Review local files, audio tracks
 
 Старые отчёты доступны для просмотра. Один раз повторите проверку, чтобы заполнить подробные характеристики и метки дубляжа. После обновления заново откройте параметры плагина.
 
+### Оптимизация одного трейлера
+
+1. Откройте **Оптимизация → Профиль сервера**. Выберите кодек, качество и устройство. **Проверить и сохранить** сначала кодирует три тестовых кадра и только при успехе сохраняет настройки для новых заданий всех администраторов. Исходный профиль использует H.264, «Баланс» и CPU. Настройка сама по себе ничего не запускает.
+2. Откройте **Файлы → Только трейлеры → Оптимизировать трейлер**. Каждый ролик можно настроить отдельно. По умолчанию выбраны все встроенные дорожки. Если есть звук, оставьте хотя бы одну дорожку. Звук копируется без перекодирования или преобразуется в AAC-стерео 160 кбит/с. Второй вариант теряет многоканальный звук. Субтитры копируются, внешние файлы остаются на месте.
+3. Нажмите **Предпросмотр**. Проверьте кодек, размер кадра, список дорожек и свободное место. При исключении дорожки по умолчанию MP4 может назначить этот флаг первой оставшейся. **Создать копию** запускает одно задание. Во вкладке **Оптимизация** отображаются этапы, процент обработки, ошибка или результат. Страницу можно закрыть.
+4. Сравните размеры. Временный файл `.mfo-<id>.part` лежит рядом с трейлером. Плагин сверяет кодек, размеры кадра, длительность, число видеопакетов, состав и порядок выбранных дорожек, языки и флаги, полностью декодирует видео и звук. Эти проверки не оценивают субъективное качество. Можно удалить копию и выбрать другие настройки.
+5. Только **Заменить трейлер → Подтвердить** сохраняет оригинал в `.mfo-<id>.original`, проверяет SHA-256 и выполняет замену в той же папке с сохранением имени и расширения. Обновите медиатеку Jellyfin, повторите проверку и проверьте воспроизведение. До удаления резервной копии можно выбрать **Вернуть оригинал**. Пока обе версии сохранены, они занимают место вместе. Для безвозвратного удаления резервной копии нужно отдельно выбрать это действие и ввести **УДАЛИТЬ**. Автоматического удаления нет.
+
+#### Ограничения и восстановление
+
+Работают только проиндексированные локальные трейлеры фильмов в выбранных папках, с именем `*-trailer`, `trailer` или внутри соседней папки `trailers`. Поддерживаются MP4, M4V и MKV до 512 МБ и 10 минут с одним 8-битным SDR-видеопотоком без поворота, вложений и служебных дорожек. HDR, Dolby Vision, обложки, диски и удалённые источники исключены. Размер кадра ограничен 1920×1080 без увеличения. У MP4 индекс переносится в начало файла, HEVC получает метку hvc1. Для лучшей совместимости начните с H.264 и AAC в MP4. MKV сохраняет контейнер.
+
+| Профиль | H.264 на CPU, CRF | HEVC на CPU, CRF | AV1 на CPU, CRF | Целевой битрейт на GPU |
+|---|---|---|---|---|
+| Компактный | 26 | 29 | 37 | 2 Мбит/с |
+| Баланс | 22 | 25 | 33 | 4 Мбит/с |
+| Высокое качество | 18 | 21 | 29 | 6 Мбит/с |
+
+Для x264 и x265 дополнительно используется соответствующий предел битрейта. Качество и размер на разных устройствах различаются. Список показывает варианты для ОС сервера. Нужны доступные службе Jellyfin FFmpeg и ffprobe, драйвер и кодировщик под выбранный кодек. На Windows доступны варианты NVENC, Quick Sync и AMF, на Linux также есть VA-API по видимым renderD и варианты NVENC и Quick Sync, на macOS предусмотрен VideoToolbox для H.264 и HEVC. В Docker пробросьте нужное устройство в контейнер и предоставьте права пользователю Jellyfin. Номера GPU относятся к устройствам, видимым внутри контейнера. Выбор касается кодирования видео. Декодирование и часть фильтров используют CPU. Если тест ускорителя не проходит, выберите другое устройство вручную.
+
+Понадобятся права на чтение, создание, удаление и замену файлов в доверенной папке трейлера. Подключение только для чтения подходит для анализа. Перед созданием копии проверяется, что на диске свободно не меньше размера исходника плюс 768 МБ. Фактическое выделение места зависит от файловой системы и квоты. Не редактируйте папку другими инструментами во время операции. На Windows закройте приложения, удерживающие файлы. На сетевых дисках проверьте поддержку замены на тестовом файле.
+
+Проверка и обработка выполняются по очереди. Активный просмотр блокирует запуск, замену и восстановление. Если просмотр начнётся во время кодирования, незавершённое задание остановится. Запустите его заново после просмотра. Кнопка «Продолжить сейчас» относится только к анализу.
+
+После перезапуска откройте ту же папку под тем же администратором. Прерванную копию можно удалить, проверенную можно заменить или отклонить. При прерывании замены нажмите **Сверить файлы**. Плагин сверит контрольные суммы и состояние операции. Если файл изменён извне, проверьте исходник и резервную копию вручную. Не переименовывайте файлы и не удаляйте журнал SQLite до завершения работы. Сохраните независимую резервную копию важных материалов.
+
 ### Продолжение во время просмотра
 
 Во время автоматической паузы администратор, запустивший проверку, может нажать **Продолжить сейчас** в настройках плагина или в приложении Mediaflow. Если вы обновили плагин в открытой вкладке, заново откройте его параметры через «Мои плагины».
@@ -57,14 +83,16 @@ A standalone, read-only video library analyzer. Review local files, audio tracks
 
 По умолчанию ничего не выбрано. Для проверки требуется пользовательская сессия администратора. У каждого администратора свой выбор библиотек, список скрытых рекомендаций и отчёт. Одновременно выполняется одна проверка. По умолчанию между файлами она ждёт окончания активного воспроизведения. Остановка проверки оставляет предыдущий отчёт. Повторный запуск использует кэш неизменённых файлов. В истории каждого администратора хранится до 20 завершённых проверок. В пределах этой истории для каждого набора медиатек, папок, диапазона и языков доступен последний подробный отчёт.
 
-В каталоге данных Jellyfin в `mediaflow-optimizer/<SystemId>/optimizer.db` хранятся настройки, технические результаты, названия, относительные имена папок, имена файлов и решения. Для резервного копирования используйте SQLite backup или остановите сервер перед копированием. В API нет операций перезаписи, удаления, переименования или перекодирования медиа. Скрытие рекомендации действует только на список. Приложение Mediaflow с поддержкой Optimizer использует те же данные в настройках администрирования выбранного сервера.
+В каталоге данных Jellyfin в `mediaflow-optimizer/<SystemId>/optimizer.db` хранятся настройки, технические результаты, названия, относительные имена папок, имена файлов, решения и журнал заданий с контрольными суммами. Для резервного копирования используйте SQLite backup или остановите сервер перед копированием. Скрытие рекомендации действует только на список. Приложение Mediaflow использует прежний API анализа. Флаг `readOnly` относится к проверке. Для операций с трейлерами веб-панель использует отдельные запросы `MediaflowOptimizer/v1/trailers` с подтверждением администратора. Сервер сам находит файл по отчёту и индексу Jellyfin.
 
 ## Installation
 
 In Jellyfin, open **Plugins → Repositories**, add **Mediaflow Optimizer** with the matching URL above, then install it from **Catalog**. Restart Jellyfin, open the plugin page as an administrator, select libraries or subfolders, then save and scan in one step. Try the first ten titles or a custom range before a full scan. The server and app use the same administrator-specific reports. No library is selected by default. Keep the existing Mediaflow repository if installed. Jellyfin's **Update Plugins** task downloads future releases. Restart Jellyfin to activate a new version.
 
+For trailer optimization, choose a server profile under **Оптимизация**, then select a local trailer under **Файлы**. The first step creates and validates a separate copy. Replacement requires approval and preserves a sibling backup. After watching the result you can restore the original or explicitly confirm irreversible backup removal. Write access to the trailer directory is required. Only linked local SDR MP4, M4V and MKV files up to 10 minutes and 512 MB are eligible.
+
 ## Build and verification
 
-The [release workflow](.github/workflows/jellyfin-optimizer-release.yml) pins both self-contained Linux server distributions. Use .NET SDKs 9 and 10, Python 3.10+, FFmpeg and ffprobe. Pass the directories containing the matching Jellyfin binaries to `python3 -B Server/Optimizer/tools/build.py --jellyfin10 <dir> --jellyfin12 <dir>`, then run `python3 -B Server/Optimizer/release/catalog.py`. The workflow runs analysis tests and installs each package through a disposable catalog with synthetic media. It also checks access control, repeated scans, persistence after restart, coexistence with Mediaflow, and unchanged media hashes and modification times.
+The [release workflow](.github/workflows/jellyfin-optimizer-release.yml) pins both self-contained Linux server distributions. Use .NET SDKs 9 and 10, Python 3.10+, FFmpeg and ffprobe. Pass the directories containing the matching Jellyfin binaries to `python3 -B Server/Optimizer/tools/build.py --jellyfin10 <dir> --jellyfin12 <dir>`, then run `python3 -B Server/Optimizer/release/catalog.py`. The workflow runs analysis tests and installs each package through a disposable catalog with synthetic media. It also checks access control, repeated scans, persistence after restart, coexistence with Mediaflow, unchanged media hashes and modification times during scans, trailer track selection, verified replacement, exact rollback and confirmed backup cleanup.
 
 Public packages include the plugin assembly, metadata, artwork and [license](LICENSE). FFmpeg is provided by the host. Jellyfin 10.11.11 and 12.4.0 use separate feeds and binaries. Replace the feed when switching server lines.

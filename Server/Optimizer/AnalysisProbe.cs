@@ -10,9 +10,9 @@ internal static class AnalysisProbe
 {
     private const int OutputLimit = 256 * 1024;
     private const string Entries =
-        "format=duration,bit_rate,format_name:stream=index,codec_type,codec_name,profile,width,height,channels,bit_rate,color_transfer,color_primaries" +
+        "format=duration,bit_rate,format_name:stream=index,codec_type,codec_name,profile,width,height,channels,bit_rate,color_transfer,color_primaries,pix_fmt,nb_read_packets,duration" +
         ":stream_disposition=default,forced,original,comment,visual_impaired,hearing_impaired,attached_pic,dub" +
-        ":stream_tags=language,title:stream_side_data=side_data_type,dv_profile,rpu_present_flag,el_present_flag";
+        ":stream_tags=language,title:stream_side_data=side_data_type,dv_profile,rpu_present_flag,el_present_flag,rotation";
 
     // Force the demuxer rather than letting a disguised playlist open more files.
     private static string? Demuxer(string path) => Path.GetExtension(path).ToLowerInvariant() switch
@@ -29,11 +29,12 @@ internal static class AnalysisProbe
     };
 
     internal static async Task<JsonDocument?> ReadAsync(string? executable, string path, CancellationToken token,
-        bool reducedLoad = false)
+        bool reducedLoad = false, string? trailerFormat = null)
     {
         token.ThrowIfCancellationRequested();
         if (executable is null || !Path.IsPathFullyQualified(executable) || !Path.IsPathFullyQualified(path)
-            || Demuxer(path) is not { } format) return null;
+            || (trailerFormat ?? Demuxer(path)) is not { } format
+            || trailerFormat is not (null or "mov" or "matroska")) return null;
 
         var start = new ProcessStartInfo(executable)
         {
@@ -42,6 +43,7 @@ internal static class AnalysisProbe
         };
         // FFREPORT can silently enable file output, including full input paths.
         start.Environment.Remove("FFREPORT");
+        if (trailerFormat != null) start.ArgumentList.Add("-count_packets");
         string[] args = ["-v", "quiet", "-protocol_whitelist", "file", "-max_alloc", "67108864",
             "-probesize", "8388608", "-analyzeduration", "5000000", "-max_streams", "128",
             "-threads", "1", "-f", format, "-show_entries", Entries, "-of", "json", "-i", path];

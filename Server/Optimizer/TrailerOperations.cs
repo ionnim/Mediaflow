@@ -1,0 +1,415 @@
+using System.Security.Cryptography;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Entities.Movies;
+using Microsoft.Extensions.Logging;
+using JUser = Jellyfin.Database.Implementations.Entities.User;
+
+namespace Mediaflow.Optimizer;
+
+public sealed partial class OptimizerService
+{
+    private CancellationTokenSource? operation;
+    private (string Owner, string Id)? runningTrailer;
+    private volatile int percent;
+    private volatile string phase = "";
+    private const long MB = 1000000;
+    private const long MaxTrailer = 512 * MB;
+    private const long Reserve = 256 * MB;
+    private const string Changed = "Файл, список трейлеров или область проверки изменились. Повторите проверку.";
+    private const string DuringPlayback = "На сервере идёт просмотр. Запустите оптимизацию после его завершения.";
+    internal const string FileProblem = "Не удалось выполнить операцию. Проверьте доступ службы к папке, свободное место и блокировку файла.";
+
+    private sealed record LocalTrailer(string Path, string Format, string? Range, long Size, string Target, string InventoryId)
+    {
+        public string Side(string id, string kind) => System.IO.Path.Combine(System.IO.Path.GetDirectoryName(Path)!,
+            ".mfo-" + Guid.ParseExact(id, "N").ToString("N") + "." + kind);
+    }
+
+    private (string Encoder, string Probe) RequiredTools()
+    {
+        var tools = Tools();
+        if (tools.Encoder == null || tools.Probe == null)
+            throw new TrailerError("Нужны FFmpeg и ffprobe из конфигурации Jellyfin.");
+        return (tools.Encoder, tools.Probe);
+    }
+
+    // Only the latest inventory can authorize a new operation. Later actions use the
+    // stored Jellyfin IDs and path hash, so a rescan cannot strand a verified backup.
+    private LocalTrailer ResolveTrailer(Scope scope, string subject, string item, string? expectedTarget = null)
+    {
+        var user = Validate(scope);
+        if (!Guid.TryParse(subject, out var guid) || library.GetItemById(guid) is not Movie movie ||
+            movie.Id.ToString("N") == item || string.IsNullOrEmpty(movie.Path))
+            throw new TrailerError(Changed);
+        var trailer = Trailers(movie, user).SingleOrDefault(t => t.Id.ToString("N") == item);
+        if (trailer is not IHasMediaSources media || string.IsNullOrEmpty(trailer.Path) ||
+            media.GetMediaSources(false) is not [var source] || source.Protocol.ToString() != "File" ||
+            source.Path != trailer.Path || !Path.IsPathFullyQualified(source.Path))
+            throw new TrailerError(Changed);
+        var path = Path.GetFullPath(source.Path);
+        var parent = Path.GetFullPath(movie.Path);
+        var name = Path.GetFileNameWithoutExtension(path);
+        var directory = Path.GetDirectoryName(parent)!;
+        var direct = UnderRoot(path, directory) && Path.GetDirectoryName(path) == directory;
+        var nested = UnderRoot(path, directory) && Path.GetDirectoryName(Path.GetDirectoryName(path)) == directory &&
+            string.Equals(Path.GetFileName(Path.GetDirectoryName(path)), "trailers", StringComparison.OrdinalIgnoreCase);
+        if (path.Equals(parent, StringComparison.OrdinalIgnoreCase) || !(nested || (direct &&
+            (name.EndsWith("-trailer", StringComparison.OrdinalIgnoreCase) || name.Equals("trailer", StringComparison.OrdinalIgnoreCase)))))
+            throw new TrailerError("Для замены нужен связанный ролик с суффиксом -trailer или файл из папки trailers рядом с фильмом.");
+        var format = Path.GetExtension(path).ToLowerInvariant() switch
+        {
+            ".mp4" or ".m4v" => "mov", ".mkv" => "matroska",
+            _ => throw new TrailerError("Сейчас можно оптимизировать MP4, M4V и MKV с сохранением расширения.")
+        };
+        var target = Store.Hash(OperatingSystem.IsWindows() ? path.ToUpperInvariant() : path);
+        if (expectedTarget != null && target != expectedTarget) throw new TrailerError(Changed);
+        foreach (var root in scope.Enabled)
+        {
+            var locations = Locations(root, scope.Selection);
+            if (!InScope(movie, locations, user) ||
+                locations.FirstOrDefault(l => UnderRoot(path, l.Path) && UnderRoot(parent, l.Path)) is not { } location)
+                continue;
+            if (!Regular(path) || !Regular(parent) || !File.Exists(path) || !File.Exists(parent))
+                throw new TrailerError(Changed);
+            var file = new FileInfo(path);
+            if (file.Length is <= 0 or > MaxTrailer) throw new TrailerError("Размер трейлера должен быть до 512 МБ.");
+            var asset = Describe(trailer, movie, root, source, "trailer", path, location.Root, file.Length, null);
+            var probe = Tools().Probe;
+            var stamp = SourceStamp(asset, file.LastWriteTimeUtc.Ticks, source,
+                probe == null ? 0 : File.GetLastWriteTimeUtc(probe).Ticks, scope.Selection, null);
+            return new(path, format, asset.Hdr, file.Length, target,
+                Store.Hash(new { stamp, Category = "inventory", Message = "Локальный трейлер" }));
+        }
+        throw new TrailerError("Выберите медиатеку и папку этого трейлера, затем повторите действие.");
+    }
+
+    private static async Task<string> Digest(string path, CancellationToken token)
+    {
+        if (!Regular(path)) throw new TrailerError(Changed);
+        await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 131072,
+            FileOptions.SequentialScan | FileOptions.Asynchronous);
+        if (file.Length is <= 0 or > MaxTrailer) throw new TrailerError(Changed);
+        return Convert.ToHexString(await SHA256.HashDataAsync(file, token).ConfigureAwait(false));
+    }
+
+    private static void Space(LocalTrailer file, long needed)
+    {
+        // On Linux the filesystem can be a bind mount below the data directory.
+        var drive = DriveInfo.GetDrives().Where(d => UnderRoot(file.Path, d.Name))
+            .OrderByDescending(d => d.Name.Length).FirstOrDefault();
+        if (drive == null || !drive.IsReady || drive.AvailableFreeSpace < needed)
+            throw new TrailerError($"На диске с трейлером нужно не менее {(needed + MB - 1) / MB} МБ свободного места.");
+    }
+
+    internal object TrailerStatus(JUser user)
+    {
+        var scope = Current(user);
+        var locations = scope.Enabled.SelectMany(l => Locations(l, scope.Selection)).ToArray();
+        var rows = store.TrailerJobs(scope.Owner);
+        var allowed = rows.Select(j => j.Subject).Distinct().Where(id => Visible(id, user, locations)).ToHashSet();
+        lock (gate)
+        {
+            var jobs = rows.Where(j => allowed.Contains(j.Subject)).Select(j => new
+            {
+                j.Id, j.State, j.FileName, j.Title, j.Choice, j.Created, j.Size, j.ResultSize, j.Error,
+                percent = runningTrailer?.Id == j.Id ? percent : 0,
+                phase = runningTrailer?.Id == j.Id ? phase : "",
+                backup = j.State is "applied" or "applying" or "restoring" or "finishing" ? ".mfo-" + j.Id + ".original" : null
+            }).ToArray();
+            return new { jobs, profile = store.Defaults(), devices = TrailerEncoding.Devices(), playing = Playing(),
+                busy = operation != null || active != null };
+        }
+    }
+
+    internal void CancelTrailer(JUser admin, string id)
+    {
+        lock (gate)
+        {
+            if (runningTrailer != (Owner(admin), id) || operation == null)
+                throw new TrailerError("Задание уже завершено.");
+            operation.Cancel();
+        }
+    }
+
+    // A single lease covers preparation, execution and synchronous file actions.
+    // Hosted-service shutdown also waits for a swap already past its commit point.
+    internal async Task<object> TrailerOperation(JUser admin, TrailerProfile? profile, bool save,
+        TrailerRequest? request, bool start, TrailerAction? action, CancellationToken abort)
+    {
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        CancellationTokenSource cancel;
+        lock (gate)
+        {
+            if (active != null || stopping || operation != null) throw new TrailerError("Дождитесь окончания текущей операции.");
+            operation = cancel = new CancellationTokenSource();
+            worker = done.Task;
+        }
+        bool background = false;
+        try
+        {
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancel.Token, abort);
+            var token = linked.Token;
+            var scope = Current(admin);
+            if (action != null) return await ApplyAsync(scope, action, token).ConfigureAwait(false);
+            if (Playing() && (start || profile != null)) throw new TrailerError(DuringPlayback);
+            var tools = RequiredTools();
+            if (profile != null)
+            {
+                await TrailerEncoding.TestAsync(tools.Encoder, profile, token).ConfigureAwait(false);
+                Validate(scope);
+                if (save) store.Defaults(profile);
+                return new { profile, encoder = TrailerEncoding.Encoder(profile) };
+            }
+            if (request == null || string.IsNullOrEmpty(request.Id)) throw new TrailerError(Changed);
+            var report = store.Last(scope.Owner, scope.Revision);
+            var page = store.Page(scope.Owner, report.RunId, request.Id, true, false, 0, 1);
+            if (page.Rows is not [var entry] || entry.Row.Kind != "trailer") throw new TrailerError(Changed);
+            var file = ResolveTrailer(scope, entry.Subject, entry.Row.ItemId);
+            if (file.InventoryId != request.Id) throw new TrailerError(Changed);
+            if (store.Reserved(file.Target)) throw new TrailerError("Для этого трейлера уже есть задание или резервная копия.");
+            using var probe = await AnalysisProbe.ReadAsync(tools.Probe, file.Path, token, true, file.Format).ConfigureAwait(false);
+            var media = Analyzer.TrailerStreams(probe, file.Range);
+            var choice = request.Choice ?? new TrailerChoice(store.Defaults(), media.Audio.Select(t => t.Index).ToArray(),
+                media.Subtitles.Select(t => t.Index).ToArray(), "copy");
+            // If a server changed hardware, still allow the editor to open and choose another device.
+            if (request.Choice != null || start) TrailerEncoding.Validate(choice, media);
+            var expected = TrailerEncoding.OutputFlags(media, choice, file.Format);
+            var original = await Digest(file.Path, token).ConfigureAwait(false);
+            var plan = Store.Hash(new { scope.Owner, scope.Revision, report.RunId, file.InventoryId, original, choice, media });
+            var (width, height) = TrailerEncoding.Dimensions(media);
+            var needed = MaxTrailer + file.Size + Reserve;
+            if (!start)
+            {
+                Validate(scope);
+                if (request.Choice != null) Space(file, needed);
+                return new { media, choice, file.Size, width, height, needed, plan,
+                    audioDefault = expected.Audio != media.Audio, subtitleDefault = expected.Subtitles != media.Subtitles,
+                    encoder = TrailerEncoding.Encoder(choice.Profile), fileName = entry.Row.FileName };
+            }
+            if (request.Choice == null || request.Plan != plan) throw new TrailerError("Обновите предпросмотр перед запуском.");
+            Space(file, needed);
+            if (Playing()) throw new TrailerError(DuringPlayback);
+            Validate(scope);
+            token.ThrowIfCancellationRequested();
+            var job = new TrailerJob(Guid.NewGuid().ToString("N"), scope.Owner, entry.Subject, entry.Row.ItemId,
+                file.Target, entry.Row.FileName, entry.Row.Title, choice, DateTimeOffset.UtcNow, original, file.Size);
+            store.SaveTrailer(job);
+            lock (gate)
+            {
+                runningTrailer = (job.Owner, job.Id);
+                percent = 0;
+                phase = "testing";
+            }
+            background = true;
+            _ = Task.Run(async () =>
+            {
+                try { await EncodeAsync(scope, job, file, expected, cancel.Token).ConfigureAwait(false); }
+                catch (Exception ex) { log.LogError("Trailer journal unavailable ({Type})", ex.GetType().Name); }
+                finally { Release(); }
+            });
+            return new { job.Id };
+        }
+        finally { if (!background) Release(); }
+
+        void Release()
+        {
+            lock (gate)
+            {
+                operation = null;
+                runningTrailer = null;
+                cancel.Dispose();
+                done.TrySetResult();
+            }
+        }
+    }
+
+    private static bool Exists(string path)
+    {
+        try
+        {
+            if (!Regular(path) || !File.Exists(path)) throw new TrailerError(Changed);
+            return true;
+        }
+        catch (FileNotFoundException) { return false; }
+    }
+
+    private async Task EncodeAsync(Scope scope, TrailerJob job, LocalTrailer file, TrailerMedia media, CancellationToken token)
+    {
+        var part = file.Side(job.Id, "part");
+        bool started = false, playback = false;
+        using var run = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var ct = run.Token;
+        try
+        {
+            var tools = RequiredTools();
+            await TrailerEncoding.TestAsync(tools.Encoder, job.Choice.Profile, ct).ConfigureAwait(false);
+            if (Playing()) throw new TrailerError(DuringPlayback);
+            if (ResolveTrailer(scope, job.Subject, job.Item, job.Target).InventoryId != file.InventoryId ||
+                Exists(part) || Exists(file.Side(job.Id, "original"))) throw new TrailerError(Changed);
+            phase = "encoding";
+            started = true;
+            var work = EncodeAndCheck();
+            try
+            {
+                while (!work.IsCompleted)
+                {
+                    if (await Task.WhenAny(work, Task.Delay(1500)).ConfigureAwait(false) == work) break;
+                    if (Playing()) { playback = true; run.Cancel(); break; }
+                    Validate(scope);
+                    Space(file, Reserve);
+                }
+            }
+            finally
+            {
+                if (!work.IsCompleted) run.Cancel();
+                try { await work.ConfigureAwait(false); }
+                catch (OperationCanceledException) when (!token.IsCancellationRequested && !playback) { }
+            }
+            ct.ThrowIfCancellationRequested();
+            var current = ResolveTrailer(scope, job.Subject, job.Item, job.Target);
+            if (current.InventoryId != file.InventoryId || await Digest(file.Path, ct).ConfigureAwait(false) != job.Original)
+                throw new TrailerError(Changed);
+            var result = await work.ConfigureAwait(false);
+            if (await Digest(part, ct).ConfigureAwait(false) != result) throw new TrailerError(Changed);
+            var size = new FileInfo(part).Length;
+            lock (gate)
+            {
+                ct.ThrowIfCancellationRequested();
+                store.SaveTrailer(job with { State = "ready", Result = result, ResultSize = size });
+            }
+
+            async Task<string> EncodeAndCheck()
+            {
+                await TrailerEncoding.EncodeAsync(tools.Encoder, file.Path, part, file.Format, media, job.Choice, MaxTrailer,
+                    seconds => percent = Math.Clamp((int)(seconds * 100 / media.Seconds), 0, 99), ct).ConfigureAwait(false);
+                phase = "verifying";
+                if (!Regular(part) || new FileInfo(part).Length is <= 0 or >= MaxTrailer)
+                    throw new TrailerError("Размер результата вне допустимых пределов.");
+                var fingerprint = await Digest(part, ct).ConfigureAwait(false);
+                using var output = await AnalysisProbe.ReadAsync(tools.Probe, part, ct, true, file.Format).ConfigureAwait(false);
+                TrailerEncoding.Verify(media, Analyzer.TrailerStreams(output, null), job.Choice);
+                await TrailerEncoding.DecodeAsync(tools.Encoder, part, file.Format, ct).ConfigureAwait(false);
+                return fingerprint;
+            }
+        }
+        catch (Exception ex)
+        {
+            var message = playback ? DuringPlayback : token.IsCancellationRequested ? "Создание копии отменено."
+                : ex is TrailerError known ? known.Message : FileProblem;
+            log.LogInformation("Trailer preparation stopped ({Type})", ex.GetType().Name);
+            var state = token.IsCancellationRequested ? "cancelled" : "failed";
+            try
+            {
+                if (started && Exists(part))
+                {
+                    ResolveTrailer(scope, job.Subject, job.Item, job.Target);
+                    File.Delete(part);
+                }
+            }
+            catch (Exception) { state = "interrupted"; }
+            store.SaveTrailer(job with { State = state, Error = message });
+        }
+    }
+
+    private async Task<object> ApplyAsync(Scope scope, TrailerAction action, CancellationToken token)
+    {
+        var job = store.TrailerJobs(scope.Owner, action.Id).SingleOrDefault()
+            ?? throw new TrailerError("Задание недоступно.");
+        var file = ResolveTrailer(scope, job.Subject, job.Item, job.Target);
+        var part = file.Side(job.Id, "part");
+        var backup = file.Side(job.Id, "original");
+        object Finish(string state)
+        {
+            store.SaveTrailer(job with { State = state });
+            return new { state };
+        }
+        async Task Require(string path, string? hash)
+        {
+            if (hash == null || !Exists(path) || await Digest(path, token).ConfigureAwait(false) != hash)
+                throw new TrailerError("Содержимое файла изменилось. Операция остановлена, проверьте файлы в папке трейлера.");
+        }
+
+        if (action.Action == "discard" && job.State is "ready" or "interrupted")
+        {
+            if (Exists(backup)) throw new TrailerError(Changed);
+            if (Exists(part))
+            {
+                if (job.State == "ready") await Require(part, job.Result).ConfigureAwait(false);
+                Validate(scope);
+                File.Delete(part);
+            }
+            return Finish("discarded");
+        }
+        if (action.Action == "finish" && job.State == "applied")
+        {
+            if (action.Confirmation != "УДАЛИТЬ") throw new TrailerError("Подтвердите удаление резервной копии.");
+            await Require(backup, job.Original).ConfigureAwait(false);
+            await Require(file.Path, job.Result).ConfigureAwait(false);
+            ResolveTrailer(scope, job.Subject, job.Item, job.Target);
+            if (Playing()) throw new TrailerError(DuringPlayback);
+            token.ThrowIfCancellationRequested();
+            store.SaveTrailer(job with { State = "finishing" });
+            File.Delete(backup);
+            return Finish("finished");
+        }
+        if (action.Action == "recover" && job.State is "applying" or "restoring" or "finishing")
+        {
+            // Recover only known hash pairs. A restart can never implicitly approve a replacement.
+            var hash = await Digest(file.Path, token).ConfigureAwait(false);
+            if (hash == job.Result && !Exists(part))
+            {
+                if (job.State == "finishing" && !Exists(backup)) return Finish("finished");
+                await Require(backup, job.Original).ConfigureAwait(false);
+                return Finish("applied");
+            }
+            if (hash != job.Original) throw new TrailerError(Changed);
+            if (job.State == "restoring" && !Exists(backup)) return Finish("restored");
+            await Require(part, job.Result).ConfigureAwait(false);
+            if (Exists(backup))
+            {
+                await Require(backup, job.Original).ConfigureAwait(false);
+                // Only an identical, redundant copy made before the swap may be removed.
+                await Require(file.Path, job.Original).ConfigureAwait(false);
+                File.Delete(backup);
+            }
+            return Finish("ready");
+        }
+
+        bool restoring = action.Action == "restore" && job.State == "applied";
+        if (!restoring && !(action.Action == "replace" && job.State == "ready"))
+            throw new TrailerError("Состояние задания изменилось. Обновите список.");
+        if (Playing()) throw new TrailerError(DuringPlayback);
+        var incoming = restoring ? backup : part;
+        var currentHash = restoring ? job.Result : job.Original;
+        var incomingHash = restoring ? job.Original : job.Result;
+        await Require(file.Path, currentHash).ConfigureAwait(false);
+        await Require(incoming, incomingHash).ConfigureAwait(false);
+        if (!restoring)
+        {
+            if (Exists(backup)) throw new TrailerError("Файл резервной копии уже существует.");
+            Space(file, job.Size + Reserve);
+        }
+        if (new FileInfo(file.Path).IsReadOnly) throw new TrailerError("Трейлер доступен только для чтения.");
+        ResolveTrailer(scope, job.Subject, job.Item, job.Target);
+        token.ThrowIfCancellationRequested();
+        store.SaveTrailer(job with { State = restoring ? "restoring" : "applying" });
+        if (!restoring)
+        {
+            // Same directory, exclusive creation, no replacement of a pre-existing backup.
+            File.Copy(file.Path, backup, false);
+            await Require(backup, job.Original).ConfigureAwait(false);
+            if (!OperatingSystem.IsWindows())
+                File.SetUnixFileMode(part, File.GetUnixFileMode(file.Path) & (UnixFileMode)0x1ff);
+        }
+        await Require(incoming, incomingHash).ConfigureAwait(false);
+        await Require(file.Path, currentHash).ConfigureAwait(false);
+        ResolveTrailer(scope, job.Subject, job.Item, job.Target);
+        if (Playing()) throw new TrailerError(DuringPlayback);
+        token.ThrowIfCancellationRequested();
+        // No delete-then-move fallback. After the atomic swap, finish the journal even if the client disconnected.
+        File.Replace(incoming, file.Path, null);
+        if (await Digest(file.Path, CancellationToken.None).ConfigureAwait(false) != incomingHash)
+            throw new TrailerError("Проверьте файл трейлера и резервную копию перед продолжением.");
+        return Finish(restoring ? "restored" : "applied");
+    }
+}

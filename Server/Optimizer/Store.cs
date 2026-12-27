@@ -8,7 +8,7 @@ namespace Mediaflow.Optimizer;
 
 // Administrators have independent selections, dismissals and reports. Readers only see
 // the last committed scan. A cancelled (or interrupted) generation is never published.
-public sealed class Store
+public sealed partial class Store
 {
     private readonly string connection;
     public Store(IApplicationPaths paths, IServerApplicationHost host)
@@ -36,6 +36,12 @@ public sealed class Store
             CREATE TABLE IF NOT EXISTS decisions(owner TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(owner,id));
             CREATE TABLE IF NOT EXISTS probes(owner TEXT NOT NULL, stamp TEXT NOT NULL, run TEXT NOT NULL,
                 result TEXT NOT NULL, PRIMARY KEY(owner,stamp));
+            CREATE TABLE IF NOT EXISTS trailer_defaults(id INTEGER PRIMARY KEY CHECK(id=1), profile TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS trailer_jobs(id TEXT PRIMARY KEY, owner TEXT NOT NULL, target TEXT NOT NULL,
+                state TEXT NOT NULL, data TEXT NOT NULL);
+            CREATE UNIQUE INDEX IF NOT EXISTS trailer_target ON trailer_jobs(target)
+                WHERE state NOT IN ('failed','cancelled','restored','discarded','finished');
+            UPDATE trailer_jobs SET state='interrupted' WHERE state='encoding';
             DELETE FROM scans WHERE finished IS NULL;
             """);
         setup.ExecuteNonQuery();
@@ -183,7 +189,8 @@ public sealed class Store
     }
 
     internal (int Total, List<(string Subject, Finding Row)> Rows, Dictionary<string, int>? Counts) Page(string owner, string run,
-        string? id, bool inventory, bool dismissed, int offset, int limit, string? category = null, string? dubbing = null)
+        string? id, bool inventory, bool dismissed, int offset, int limit, string? category = null, string? dubbing = null,
+        bool trailersOnly = false)
     {
         using var c = Open();
         using var tx = c.BeginTransaction(deferred: true);
@@ -212,6 +219,7 @@ public sealed class Store
         }
         else
         {
+            if (trailersOnly) query += " AND json_extract(r.payload,'$.Kind')='trailer'";
             if (dubbing != null)
             {
                 query += " AND COALESCE(json_extract(r.payload,'$.Dubbing.State'),'unknown') IN ($dub,$also)";

@@ -136,6 +136,21 @@
         .mfo fieldset { border:0; padding:0; margin:0; min-width:0 }
         @keyframes mfoSpin { to { transform:rotate(360deg) } }
         @keyframes mfoSlide { from { transform:translateX(-20%) } to { transform:translateX(215%) } }
+        .mfo .mfo-profile { display:grid; gap:.85rem; grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr)) }
+        .mfo .mfo-profile label { display:grid; gap:.42rem; min-width:0; font-size:.91rem; font-weight:580 }
+        .mfo .mfo-profile select { width:100%; min-width:0; font-weight:430 }
+        .mfo .mfo-picker { display:flex; gap:.7rem; align-items:center; padding:.75rem; cursor:pointer; border-radius:.9rem; border:1px solid var(--line) }
+        .mfo .mfo-picker:has(:checked) { background:var(--tint); border-color:#14b8a650 }
+        .mfo .mfo-picker + .mfo-picker { margin-top:.42rem }
+        .mfo .mfo-picker input { flex:none }
+        .mfo .mfo-picker :is(strong,small) { display:block; font-size:.9rem }
+        .mfo .mfo-review { padding:1rem; border:1px solid #14b8a659; border-radius:1rem; background:var(--tint) }
+        .mfo .mfo-review[data-warn=true] { border-color:#e5a43688; background:#e5a43612 }
+        .mfo #mfoOptimize, .mfo .mfo-review, .mfo #mfoJobs { scroll-margin-top:6rem }
+        .mfo .mfo-copy { gap:.7rem }
+        .mfo .mfo-copy .mfo-badge { background:var(--tint) }
+        .mfo .mfo-copy .mfo-badge[data-warn=true] { background:#e5a43622 }
+        .mfo #mfoTabOptimize svg { flex:none }
         @media (prefers-reduced-motion: reduce) {
             .mfo .mfo-mark[data-state=busy]::before, .mfo .mfo-meter[data-moving=true] div { animation:none }
             .mfo .mfo-meter div { transition:none }
@@ -149,6 +164,7 @@
             .mfo h1 { font-size:1.45rem }
             .mfo .mfo-metrics, .mfo .mfo-tabs[role=tablist] { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)) }
             .mfo .mfo-tabs[role=tablist] button { flex-direction:row; gap:.4rem }
+            .mfo #mfoTabOptimize { grid-column:1/-1 }
             .mfo .mfo-stage { min-width:100% }
             .mfo .mfo-runcontrols { flex:1 0 100%; overflow-wrap:normal }
             .mfo .mfo-runcontrols button:not(.mfo-icon) { flex:1 }
@@ -166,7 +182,7 @@
             <div class="mfo mfo-stack">
                 <div class="mfo-row">
                     <h1>Mediaflow Optimizer</h1>
-                    <span class="mfo-badge"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 3.5 5.5V12q0 6 8.5 10 8.5-4 8.5-10V5.5Z M8 12l3 3 5-6"/></svg> Только анализ</span>
+                    <span class="mfo-badge"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 3.5 5.5V12q0 6 8.5 10 8.5-4 8.5-10V5.5Z M8 12l3 3 5-6"/></svg> Замена с подтверждением</span>
                 </div>
                 <section id="mfoHero" class="mfo-panel mfo-hero mfo-stack" aria-label="Состояние проверки">
                     <div class="mfo-row">
@@ -205,6 +221,7 @@
                         <button id="mfoTabReport" type="button" role="tab" aria-selected="false" aria-controls="mfoResults" tabindex="-1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 16c0-3-3-4-3-7a7 7 0 1 1 14 0c0 3-3 4-3 7ZM9 19h6M10 22h4"/></svg>Рекомендации</button>
                         <button id="mfoTabFiles" type="button" role="tab" aria-selected="false" aria-controls="mfoResults" tabindex="-1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h7l2 3h9v12H3Z"/></svg>Файлы</button>
                         <button id="mfoTabHistory" type="button" role="tab" aria-selected="false" aria-controls="mfoResults" tabindex="-1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5v5h5M4 10a8.5 8.5 0 1 1 1.5 7M12 7v5l3 2"/></svg>История</button>
+                        <button id="mfoTabOptimize" type="button" role="tab" aria-selected="false" aria-controls="mfoOptimize" tabindex="-1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10h18v10H3z M3 10l-1-4 18-4 1 4z M7 5l4 3m2-4 4 3"/></svg>Оптимизация</button>
                     </div>
                     <section role="tabpanel" id="mfoSettings" aria-labelledby="mfoTabScan" class="mfo-stack">
                         <fieldset id="mfoFields" class="mfo-stack" disabled>
@@ -253,6 +270,17 @@
                             </div>
                         </fieldset>
                     </section>
+                    <section role="tabpanel" class="mfo-stack" id="mfoOptimize" aria-labelledby="mfoTabOptimize" hidden>
+                        <div class="mfo-row"><h2>Оптимизация трейлеров</h2>
+                            <div class="mfo-actions"><button type="button" id="mfoUpdateJobs">Обновить</button>
+                                <button type="button" id="mfoProfileLink">Профиль сервера</button>
+                                <button type="button" id="mfoChoose" class="mfo-primary">Выбрать трейлер</button></div>
+                        </div>
+                        <div id="mfoOpNote" class="mfo-message" role="status" aria-live="polite"></div>
+                        <section id="mfoEditor" class="mfo-panel mfo-stack" hidden></section>
+                        <section id="mfoJobs" class="mfo-stack" aria-label="Задания"></section>
+                        <section id="mfoDefaults" class="mfo-panel mfo-stack"></section>
+                    </section>
                     <section role="tabpanel" class="mfo-stack" id="mfoResults" hidden>
                         <div class="mfo-row"><h2 id="mfoHeading"></h2>
                             <div id="mfoFilter" role="group" class="mfo-tabs" aria-label="Рекомендации">
@@ -261,6 +289,7 @@
                             </div>
                         </div>
                         <div id="mfoCategories" class="mfo-choices" role="group" aria-label="Тип рекомендации" hidden></div>
+                        <label class="mfo-label" id="mfoFileFilter" hidden><input type="checkbox" id="mfoJustTrailers"> Только трейлеры</label>
                         <label class="mfo-label" id="mfoDubFilter" hidden><span id="mfoDubLabel">Дубляж</span>
                             <select id="mfoDubState">
                                 <option value="">Все файлы</option>
@@ -276,7 +305,7 @@
                         <div id="mfoRows" class="mfo-stack"></div>
                         <div class="mfo-row"><button id="mfoPrev" type="button" hidden>Назад</button><button id="mfoNext" type="button" hidden>Далее</button></div>
                     </section>
-                    <p class="mfo-row"><span id="mfoVersion"></span><span>Видео, дорожки и метаданные остаются без изменений.</span></p>
+                    <p class="mfo-row"><span id="mfoVersion"></span><span>Проверка не меняет файлы. Оптимизация доступна только для локальных трейлеров.</span></p>
                 </div>
             </div>
         </div>
@@ -349,7 +378,7 @@
         async function request(path, params = {}, body, stamp = epoch) {
             const controller = new AbortController();
             requests.add(controller);
-            const timeout = setTimeout(() => controller.abort(), 20000);
+            const timeout = setTimeout(() => controller.abort(), path.startsWith('trailers') ? 120000 : 20000);
             try {
                 const headers = { Accept:'application/json' };
                 const post = body !== undefined;
@@ -359,13 +388,18 @@
                     method: post ? 'POST' : 'GET', headers, redirect:'error', cache:'no-store',
                     body: body == null ? undefined : JSON.stringify(body), signal:controller.signal
                 });
+                if (!res.ok && res.status === 409 && path.startsWith('trailers')) {
+                    const issue = await res.json();
+                    throw {trailer:issue.message || issue.Message};
+                }
                 if (!res.ok) throw res.status;
-                const data = post ? null : await res.json();
+                const data = res.status === 204 || (post && !path.startsWith('trailers')) ? null : await res.json();
                 if (stamp !== epoch) throw 'stale';
                 return data;
             } finally { clearTimeout(timeout); requests.delete(controller); }
         }
         function errorText(error) {
+            if (error?.trailer) return error.trailer;
             if (error === 400 || error === 413) return 'Проверьте доступность папок, диапазон и коды языков.';
             if (error === 401 || error === 403) return 'Нужна действующая сессия администратора Jellyfin.';
             if (error === 409) return 'Выбор или состояние проверки изменились. Обновите страницу перед запуском.';
@@ -662,6 +696,9 @@
                 heading = s.phase === 'counting' ? (s.trailersOnly ? 'Ищем локальные трейлеры' : 'Подсчитываем видео') :
                     s.phase === 'preparing' ? 'Готовим проверку' : s.trailersOnly ? 'Проверяем трейлеры' : 'Проверяем файлы';
                 info = current || 'Читаем индекс Jellyfin…';
+            } else if (s.trailerBusy) {
+                heading = 'Идёт работа с трейлером';
+                info = 'Ход обработки и готовые копии доступны во вкладке «Оптимизация».';
             } else if (other) {
                 heading = 'Идёт другая проверка';
                 info = 'Другой администратор уже запустил проверку. Дождитесь её завершения.';
@@ -842,6 +879,336 @@
                 }
             }
         }
+        // Trailer operations have their own lifecycle. A scan, page refresh or tab
+        // change can never start a transcode or authorize a file replacement.
+        let opEpoch = 0, jobTimer, opData, jobRequest, opBusy = false;
+        const qualities = {compact:'Компактный',balanced:'Баланс',quality:'Высокое качество'};
+        const codecs = {h264:'H.264',hevc:'HEVC / H.265',av1:'AV1'};
+        const deviceName = id => opData?.devices.find(d => d.id === id)?.name || id;
+        function opNote(message,error = false) {
+            text('OpNote',message);
+            el('OpNote').dataset.error = String(error);
+        }
+        function leaveOptimization() {
+            ++opEpoch;
+            clearTimeout(jobTimer);
+            opBusy = false;
+            jobRequest = opData = null;
+            for (const id of ['Editor','Defaults','Jobs']) el(id).replaceChildren();
+            el('Editor').hidden = true;
+            el('ProfileLink').hidden = false;
+            el('Defaults').hidden = false;
+            opNote('');
+        }
+        function notice(box,message,error = false) {
+            box.textContent = message;
+            box.dataset.error = String(error);
+        }
+        function note(box) {
+            const out = make(box,'div',null,'message');
+            out.setAttribute('role','status');
+            return out;
+        }
+        function menu(box,title,items,initial) {
+            const label = make(box,'label');
+            make(label,'span',title);
+            const select = make(label,'select');
+            for (const [value,name] of Object.entries(items)) make(select,'option',name).value = value;
+            select.value = initial;
+            return select;
+        }
+        function profileControls(box,initial) {
+            const fields = make(box,'div',null,'profile');
+            const codec = menu(fields,'Кодек видео',codecs,initial.codec);
+            const quality = menu(fields,'Качество',qualities,initial.quality);
+            const device = menu(fields,'Устройство сервера',Object.fromEntries(opData.devices.map(d => [d.id,d.name])),initial.device);
+            const hint = make(box,'p');
+            const details = make(box,'p');
+            const value = () => ({codec:codec.value,quality:quality.value,device:device.value});
+            function explain() {
+                const p = value();
+                hint.textContent = {
+                    h264:'H.264 подходит большинству устройств. Для быстрого запуска на Apple предпочтительны MP4 и AAC.',
+                    hevc:'HEVC часто даёт меньший файл. Для воспроизведения без перекодирования устройство должно поддерживать HEVC.',
+                    av1:'AV1 требует больше времени на CPU. Старые устройства могут запросить перекодирование при просмотре.'
+                }[p.codec];
+                const current = opData.devices.find(d => d.id === p.device);
+                const tier = Object.keys(qualities).indexOf(p.quality);
+                details.textContent = !current?.codecs.includes(p.codec) ? 'Выберите устройство, которое поддерживает этот кодек.' :
+                    (p.device === 'cpu' ? 'CRF ' + ({h264:26,hevc:29,av1:37}[p.codec] - 4*tier) +
+                        (p.codec === 'av1' ? '' : ' · до ' + (tier+1)*2 + ' Мбит/с') :
+                        'Целевой битрейт ' + (tier+1)*2 + ' Мбит/с') +
+                    ' · До 1920×1080 без увеличения. Итоговый размер зависит от ролика.';
+            }
+            fields.addEventListener('change',explain);
+            explain();
+            return value;
+        }
+        async function operation(field,status,message,work) {
+            if (opBusy) return;
+            opBusy = field.disabled = true;
+            const key = opEpoch;
+            clearTimeout(jobTimer);
+            notice(status,message);
+            const valid = () => key === opEpoch && tab === 4;
+            try { await work(valid); }
+            catch (e) {
+                if (valid()) {
+                    notice(status,errorText(e),true);
+                    if (status === el('OpNote')) status.scrollIntoView({block:'nearest'});
+                }
+            } finally {
+                if (valid()) {
+                    opBusy = field.disabled = false;
+                    loadJobs();
+                }
+            }
+        }
+        function defaults(profile) {
+            const box = el('Defaults');
+            box.replaceChildren();
+            make(box,'h3','По умолчанию для сервера');
+            make(box,'p','Профиль подставится во все новые задания у всех администраторов. Для отдельного ролика его можно изменить. Автоматического запуска нет.');
+            const field = make(box,'fieldset',null,'stack');
+            const read = profileControls(field,profile);
+            make(field,'p','Список показывает варианты для этой ОС. Тест кодирует три синтетических кадра на выбранном устройстве. Переход на CPU при ошибке отключён.');
+            const buttons = make(field,'div',null,'actions');
+            const status = note(box);
+            function check(save) {
+                operation(field,status,'Проверяем устройство через FFmpeg…',async valid => {
+                    const data = await request('trailers/profile',{save},read());
+                    if (!valid()) return;
+                    notice(status,(save ? 'Профиль сохранён для новых заданий' : 'Проверка пройдена') + ' · ' + data.encoder);
+                });
+            }
+            field.onchange = () => notice(status,'Есть несохранённые изменения.');
+            button(buttons,'Проверить устройство',() => check(false));
+            button(buttons,'Проверить и сохранить',() => check(true),'primary');
+        }
+        function loadJobs(reset = false) {
+            if (tab !== 4 || opBusy) return;
+            if (jobRequest) return jobRequest;
+            clearTimeout(jobTimer);
+            const key = opEpoch;
+            if (!opData) opNote('Получаем профиль и задания…');
+            jobRequest = request('trailers').then(data => {
+                if (key !== opEpoch) return;
+                const first = !opData;
+                opData = data;
+                if (first || reset) defaults(data.profile);
+                if (first || reset) opNote('');
+                if (!opBusy) jobs(data);
+            }).catch(error => {
+                if (key === opEpoch) opNote(errorText(error),true);
+            }).finally(() => {
+                if (key !== opEpoch) return;
+                jobRequest = null;
+                if (!opBusy && (opData?.busy || opData?.jobs.some(j => j.state === 'encoding')))
+                    jobTimer = setTimeout(() => loadJobs(),1600);
+            });
+            return jobRequest;
+        }
+        function tracks(field,name,streams) {
+            const box = make(field,'div');
+            make(box,'h3',name + ' · ' + streams.length);
+            if (!streams.length) make(box,'p','Встроенных дорожек нет.');
+            const checks = streams.map((t,i) => {
+                const row = make(box,'label',null,'picker');
+                const input = make(row,'input');
+                input.type = 'checkbox';
+                input.checked = true;
+                const lines = make(row,'span'), info = t.info;
+                make(lines,'strong',['№' + (i+1),language(info.language),codecName(info.codec),
+                    info.channels ? (info.channels === 2 ? 'Стерео' : info.channels + ' кан.') : ''].filter(Boolean).join(' · '));
+                const extra = [t.title,...(info.flags || [])].filter(Boolean).join(' · ');
+                if (extra) make(lines,'small',extra);
+                return {input,index:t.index};
+            });
+            return () => checks.filter(c => c.input.checked).map(c => c.index);
+        }
+        async function editTrailer(row) {
+            const key = opEpoch;
+            await loadJobs();
+            if (key !== opEpoch || !opData || opBusy) return;
+            const box = el('Editor');
+            const field = make(box,'fieldset',null,'stack');
+            el('Defaults').hidden = true;
+            el('ProfileLink').hidden = true;
+            box.hidden = false;
+            const heading = make(box,'div',null,'row');
+            make(heading,'h3',[row.title,row.fileName].filter(Boolean).join(' · '));
+            button(heading,'Закрыть',() => { leaveOptimization(); loadJobs(); });
+            box.prepend(heading);
+            const status = note(box);
+            const review = make(box,'div',null,'review stack');
+            review.hidden = true;
+            await operation(field,status,'Сверяем файл с отчётом и читаем дорожки…',async valid => {
+                const draft = await request('trailers/preview',{}, {id:row.id});
+                if (!valid()) return;
+                notice(status,'');
+                const media = draft.media;
+                make(field,'p',[codecName(media.codec),media.width+'×'+media.height,size(draft.size)].join(' · ') +
+                    ' · Меняем только этот трейлер. Имя и контейнер сохранятся.');
+                make(field,'h3','1. Настройте видео');
+                const profile = profileControls(field,draft.choice.profile);
+                make(field,'h3','2. Отметьте дорожки, которые оставить');
+                const audio = tracks(field,'Аудио',media.audio);
+                const sound = menu(make(field,'div',null,'profile'),'Звук в копии',
+                    {copy:'Без перекодирования',aac:'AAC · Стерео · 160 кбит/с'},'copy');
+                if (!media.audio.length) sound.parentElement.hidden = true;
+                const subtitles = tracks(field,'Субтитры',media.subtitles);
+                make(field,'p','Внешние субтитры останутся на месте. AAC сводит многоканальный звук в стерео. Для сохранения исходного качества звука оставьте «Без перекодирования».');
+                const changes = () => ({profile:profile(),audio:audio(),subtitles:subtitles(),audioMode:sound.value});
+                field.onchange = () => { review.hidden = true; review.replaceChildren(); notice(status,''); };
+                button(make(field,'div',null,'actions'),'Предпросмотр',() => {
+                    review.hidden = true;
+                    const choice = changes();
+                    if (media.audio.length && !choice.audio.length) {
+                        notice(status,'Оставьте хотя бы одну аудиодорожку.',true);
+                        return;
+                    }
+                    operation(field,status,'Проверяем выбор и место на диске…',async online => {
+                        const plan = await request('trailers/preview',{}, {id:row.id,choice});
+                        if (!online()) return;
+                        notice(status,'');
+                        review.replaceChildren();
+                        review.hidden = false;
+                        make(review,'h3','3. Проверьте будущую копию');
+                        make(review,'strong',[codecs[choice.profile.codec],plan.width+'×'+plan.height,
+                            qualities[choice.profile.quality],deviceName(choice.profile.device),plan.encoder].join(' · '));
+                        const kept = (list,ids) => list.map((t,i) => ids.includes(t.index) ?
+                            '№' + (i+1) + ' ' + language(t.info.language) : '').filter(Boolean).join(', ') || 'нет';
+                        make(review,'p','Аудио · ' + kept(media.audio,choice.audio) +
+                            (choice.audio.length ? choice.audioMode === 'aac' ? ' · AAC стерео' : ' · без изменений' : ''));
+                        make(review,'p','Субтитры · ' + kept(media.subtitles,choice.subtitles));
+                        if (plan.audioDefault || plan.subtitleDefault) make(review,'p','MP4 назначит дорожку по умолчанию · ' +
+                            [plan.audioDefault && 'первое выбранное аудио',plan.subtitleDefault && 'первые выбранные субтитры'].filter(Boolean).join(', '));
+                        make(review,'p','Временный файл появится рядом с трейлером. Требуется ' + size(plan.needed) +
+                            ' свободного места с учётом резерва. После проверки копии вы отдельно решите, заменить ли оригинал.');
+                        const next = make(review,'div',null,'actions');
+                        const feedback = note(review);
+                        const run = button(next,'Создать копию',() => {
+                            run.disabled = true;
+                            operation(field,feedback,'Запускаем обработку…',async live => {
+                                await request('trailers/start',{}, {id:row.id,choice,plan:plan.plan});
+                                if (!live()) return;
+                                box.hidden = true;
+                                box.replaceChildren();
+                                el('Defaults').hidden = false;
+                                el('ProfileLink').hidden = false;
+                                opNote('Задание принято. Исходный трейлер остаётся на месте до подтверждения замены.');
+                                el('Optimize').scrollIntoView({block:'start'});
+                            }).finally(() => { run.disabled = false; });
+                        },'primary');
+                        review.scrollIntoView({block:'nearest'});
+                    });
+                },'primary');
+                el('Optimize').scrollIntoView({block:'start'});
+            });
+        }
+        function jobs(data) {
+            const box = el('Jobs');
+            box.replaceChildren();
+            if (!data.busy && el('OpNote').textContent.startsWith('Задание принято.')) opNote('');
+            const top = make(box,'div',null,'row');
+            make(top,'h3','Задания и резервные копии');
+            if (data.jobs.length) make(top,'span',number(data.jobs.length),'badge');
+            if (data.playing) make(box,'p','Сейчас идёт просмотр. Создание копии и замена доступны после его окончания. При новом просмотре кодирование прервётся.');
+            if (!data.jobs.length) make(box,'p','Здесь появятся задания для выбранных папок. Откройте «Файлы» после проверки и выберите локальный трейлер.');
+            const states = {ready:'Копия проверена',applied:'Трейлер заменён',restored:'Оригинал восстановлен',
+                failed:'Ошибка',cancelled:'Отменено',discarded:'Копия удалена',interrupted:'Обработка прервана',
+                applying:'Проверьте замену',restoring:'Проверьте восстановление',finishing:'Проверьте копию',finished:'Копия удалена · Оптимизация завершена'};
+            const phases = {testing:'Проверяем устройство',encoding:'Кодируем',verifying:'Проверяем все потоки'};
+            const actions = {cancel:'Остановить',discard:'Удалить копию',replace:'Заменить трейлер',
+                restore:'Вернуть оригинал',recover:'Сверить файлы',finish:'Удалить резервную копию'};
+            for (const j of data.jobs) {
+                const article = make(box,'article',null,'panel stack copy');
+                const heading = make(article,'div',null,'row');
+                const title = [j.title,j.fileName].filter(Boolean).join(' · ');
+                make(heading,'h3',title);
+                const badge = make(heading,'span',states[j.state] || (phases[j.phase] || 'Подготовка') +
+                    (j.phase === 'encoding' ? ' · ' + j.percent + '%' : ''),'badge');
+                badge.dataset.warn = String(['failed','interrupted','applying','restoring'].includes(j.state));
+                const p = j.choice.profile;
+                make(article,'p',[date(j.created),codecs[p.codec],qualities[p.quality],deviceName(p.device),
+                    'Аудио ' + j.choice.audio.length,'Субтитры ' + j.choice.subtitles.length].join(' · '));
+                if (j.state === 'encoding') {
+                    const bar = make(article,'div',null,'meter');
+                    bar.setAttribute('role','progressbar');
+                    bar.setAttribute('aria-label','Создание копии трейлера');
+                    bar.dataset.moving = String(j.phase !== 'encoding');
+                    if (j.phase === 'encoding') bar.setAttribute('aria-valuenow',j.percent);
+                    make(bar,'div').style.width = (j.phase === 'encoding' ? j.percent : 35) + '%';
+                }
+                if (j.resultSize && ['ready','applied','applying','restoring','finished'].includes(j.state)) {
+                    const diff = (j.resultSize/j.size - 1)*100;
+                    const stats = make(article,'div',null,'row');
+                    make(stats,'strong',size(j.size) + ' → ' + size(j.resultSize));
+                    const delta = make(stats,'span',(diff > 0 ? '+' : '') + diff.toLocaleString('ru-RU',{maximumFractionDigits:1}) + ' %','badge');
+                    delta.dataset.warn = String(diff > 0);
+                    if (j.state === 'ready') make(article,'p',diff >= 0 ?
+                        'Копия не меньше оригинала. Замена имеет смысл, только если нужен другой кодек или состав дорожек.' :
+                        'Файл прошёл проверку длительности, видео, звука и состава дорожек. Исходник пока на месте.');
+                }
+                if (j.error) notice(note(article),j.error,true);
+                if (j.state === 'interrupted') make(article,'p','После прерывания можно удалить незавершённую копию. Исходный трейлер сохранён.');
+                if (j.backup) make(article,'p','Резервная копия рядом с трейлером · ' + j.backup);
+                if (j.state === 'applied' || j.state === 'restored') make(article,'p','Обновите медиатеку Jellyfin и повторите проверку, чтобы увидеть свежие характеристики.');
+                const available = {ready:['replace','discard'],applied:['restore','finish'],interrupted:['discard'],
+                    applying:['recover'],restoring:['recover'],finishing:['recover'],encoding:['cancel']}[j.state];
+                if (!available) continue;
+                const controls = make(article,'fieldset',null,'stack');
+                const buttons = make(controls,'div',null,'actions');
+                const confirm = make(controls,'div',null,'review stack');
+                confirm.hidden = true;
+                const messages = {
+                    replace:'Заменить «' + title + '» проверенной копией? Оригинал останется в этой же папке для восстановления. Пока он хранится, место не освободится.',
+                    restore:'Вернуть исходный «' + title + '»? Оптимизированная версия будет удалена.',
+                    finish:'Проверьте воспроизведение «' + title + '» в Jellyfin. После удаления резервной копии (' + size(j.size) + ') вернуть оригинал через Optimizer будет невозможно.',
+                    discard:'Удалить временную копию «' + title + '»? Исходный трейлер останется на месте.'
+                };
+                function execute(action,confirmation) {
+                    const busy = {cancel:'Останавливаем…',replace:'Проверяем файлы и сохраняем оригинал…',
+                        discard:'Удаляем копию…',restore:'Возвращаем оригинал…',recover:'Сверяем контрольные суммы…',finish:'Проверяем файлы…'};
+                    operation(controls,el('OpNote'),busy[action],async valid => {
+                        const reply = await request('trailers/action',{}, {id:j.id,action,confirmation});
+                        if (valid()) opNote(states[reply.state] || 'Запрос на остановку отправлен.');
+                    });
+                }
+                for (const act of available) {
+                    const btn = button(buttons,actions[act],() => {
+                        if (!messages[act]) return execute(act);
+                        confirm.replaceChildren();
+                        confirm.hidden = false;
+                        confirm.dataset.warn = 'true';
+                        make(confirm,'strong',messages[act]);
+                        let typed;
+                        if (act === 'finish') {
+                            typed = make(make(confirm,'label','Введите УДАЛИТЬ для подтверждения'),'input');
+                            typed.autocomplete = 'off';
+                        }
+                        const group = make(confirm,'div',null,'actions');
+                        button(group,'Назад',() => { confirm.hidden = true; btn.focus(); });
+                        const submit = button(group,typed ? 'Удалить безвозвратно' : 'Подтвердить',() => execute(act,typed?.value),'danger');
+                        if (typed) {
+                            submit.disabled = true;
+                            typed.oninput = () => { submit.disabled = typed.value !== 'УДАЛИТЬ'; };
+                        }
+                        confirm.scrollIntoView({block:'nearest'});
+                    },act === 'replace' ? 'primary' : act === 'cancel' || act === 'finish' ? 'danger' : '');
+                    btn.disabled = (data.busy && act !== 'cancel');
+                }
+            }
+        }
+        el('Choose').onclick = () => {
+            el('DubState').value = '';
+            el('JustTrailers').checked = true;
+            activate(2);
+            el('Results').scrollIntoView({block:'start'});
+        };
+        el('UpdateJobs').onclick = () => loadJobs(true);
+        el('ProfileLink').onclick = () => el('Defaults').scrollIntoView({block:'start'});
+
         function result(row) {
             const article = make(el('Rows'),'article',null,'panel stack result');
             const top = make(article,'div',null,'row');
@@ -861,6 +1228,13 @@
             if (tab === 2) {
                 make(article,'p',[row.library,row.fileName].filter(Boolean).join(' · '));
                 fileDetails(article,row,resolution);
+                if (row.kind === 'trailer') {
+                    const tools = make(article,'div',null,'actions');
+                    button(tools,'Оптимизировать трейлер',() => {
+                        activate(4);
+                        editTrailer(row);
+                    },'primary');
+                }
                 return;
             }
             if (tab === 1) {
@@ -893,6 +1267,7 @@
             rows.replaceChildren();
             el('Prev').hidden = el('Next').hidden = true;
             if (!state || !tab) return;
+            if (tab === 4) { loadJobs(); return; }
             const history = tab === 3;
             if (tab === 1) {
                 if (!el('Categories').childElementCount) categoryChips();
@@ -911,6 +1286,7 @@
             try {
                 const data = history ? await request('history') : await request('findings',{
                     offset,limit:pageSize,inventory:tab === 2,dismissed:tab === 1 && dismissed,
+                    ...(tab === 2 && el('JustTrailers').checked ? {trailersOnly:true} : {}),
                     ...(tab === 1 && category ? {category} : {}),
                     ...(tab === 2 && el('DubState').value ? {dubbing:el('DubState').value} : {})
                 });
@@ -920,7 +1296,7 @@
                 if (offset > 0 && offset >= total) { offset = Math.max(0, offset - pageSize); return report(); }
                 const blank = !state.updatedUtc ? state.running ? 'Дождитесь окончания первой проверки.' :
                     'Для этого выбора пока нет отчётов.' :
-                    (tab === 1 && category || tab === 2 && el('DubState').value) ? 'По этому фильтру ничего не найдено.' :
+                    (tab === 1 && category || tab === 2 && (el('JustTrailers').checked || el('DubState').value)) ? 'По этому фильтру ничего не найдено.' :
                     tab === 1 ? dismissed ? 'Скрытых рекомендаций нет.' :
                     'Открытых рекомендаций нет.' : 'Нет записей.';
                 text('Count',total ? (offset + 1) + '–' + Math.min(total,offset + (history ? total : pageSize)) + ' из ' + number(total) : blank);
@@ -942,11 +1318,16 @@
                 b.setAttribute('aria-selected',String(i === j));
             });
             el('Settings').hidden = !!tab;
-            el('Results').hidden = !tab;
+            el('Optimize').hidden = tab !== 4;
+            el('Hero').hidden = tab === 4;
+            el('Results').hidden = !tab || tab === 4;
+            if (tab !== 4) leaveOptimization();
+            else el('Optimize').scrollIntoView({block:'nearest'});
             el('Results').setAttribute('aria-labelledby',tabs[i].id);
             el('Filter').hidden = i !== 1;
             el('Categories').hidden = i !== 1;
             el('DubFilter').hidden = i !== 2;
+            el('FileFilter').hidden = i !== 2;
             text('Heading',tabs[i].textContent);
             report();
         }
@@ -973,7 +1354,7 @@
         }
         el('Active').onclick = () => filter(false);
         el('Hidden').onclick = () => filter(true);
-        el('DubState').onchange = () => { offset = 0; report(); };
+        el('JustTrailers').onchange = el('DubState').onchange = () => { offset = 0; report(); };
         el('Prev').onclick = () => { offset = Math.max(0,offset-pageSize); report(); };
         el('Next').onclick = () => { offset += pageSize; report(); };
         function schedule() {
@@ -1096,6 +1477,8 @@
         el('Toast').onclick = () => { toast(''); el('Hero').scrollIntoView({block:'start'}); };
         function clear() {
             ++epoch;
+            leaveOptimization();
+            el('JustTrailers').checked = false;
             ++reportEpoch;
             clearTimeout(timer);
             clearInterval(tick);

@@ -113,8 +113,7 @@ public sealed partial class OptimizerService
         while (!job.ReducedLoad)
         {
             token.ThrowIfCancellationRequested();
-            var playing = sessions.Sessions.Any(s => s.NowPlayingItem != null && s.PlayState?.IsPaused != true &&
-                s.LastPlaybackCheckIn >= DateTime.UtcNow.AddSeconds(-45));
+            var playing = Playing();
             if (!playing && !waited) return;
             lock (gate)
             {
@@ -257,12 +256,9 @@ public sealed partial class OptimizerService
                     var asset = Describe(item, parent, root, source, disc ? "disc" : kind, path, selected.Root,
                         file is FileInfo info ? info.Length : null, hasTrailer);
                     string? folder = Path.GetDirectoryName(path);
-                    var stamp = Store.Hash(new
-                    {
-                        schema = 1, asset, mtime, source.Id, probeVersion, scope.Selection.KeepLanguages,
-                        nfo = kind == "movie" && !disc && folder != null
-                            ? new[] { File.Exists(Path.ChangeExtension(path, ".nfo")), File.Exists(Path.Combine(folder, "movie.nfo")) } : null
-                    });
+                    var stamp = SourceStamp(asset, mtime, source, probeVersion, scope.Selection,
+                        kind == "movie" && !disc && folder != null
+                            ? [File.Exists(Path.ChangeExtension(path, ".nfo")), File.Exists(Path.Combine(folder, "movie.nfo"))] : null);
                     // Keep the file identity used for dismissals. A legacy summary cannot
                     // answer structured track queries, so refresh its probe once.
                     var cacheKey = Store.Hash(new { schema = 2, stamp, scope.Selection.TargetLanguage });
@@ -282,6 +278,13 @@ public sealed partial class OptimizerService
         foreach (var root in scope.Enabled)
             if (!Locations(root, scope.Selection).All(l => Ready(l.Path))) throw new IOException("Library disconnected");
     }
+
+    private bool Playing() => sessions.Sessions.Any(s => s.NowPlayingItem != null && s.PlayState?.IsPaused != true &&
+        s.LastPlaybackCheckIn >= DateTime.UtcNow.AddSeconds(-45));
+
+    private static string SourceStamp(Asset asset, long mtime, MediaSourceInfo source, long probeVersion,
+        LibrarySelection selection, bool[]? nfo) =>
+        Store.Hash(new { schema = 1, asset, mtime, source.Id, probeVersion, selection.KeepLanguages, nfo });
 
     private static bool InLocation(BaseItem item, Location[] locations) =>
         item.Path != null && locations.Any(l => UnderRoot(item.Path, l.Path));

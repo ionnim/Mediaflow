@@ -50,3 +50,9 @@ internal sealed record Session(string RunId, string Owner, CancellationTokenSour
     internal volatile string? CurrentLibrary;
     internal volatile string? CurrentTitle;
 }
+
+public sealed record TrailerProfile(string Codec, string Quality, string Device);
+public sealed record TrailerChoice(TrailerProfile Profile, int[] Audio, int[] Subtitles, string AudioMode);
+public sealed record TrailerRequest(string Id, TrailerChoice? Choice = null, string? Plan = null);
+public sealed record TrailerAction(string Id, string Action, string? Confirmation = null);
+internal sealed class TrailerError(string message) : Exception(message);

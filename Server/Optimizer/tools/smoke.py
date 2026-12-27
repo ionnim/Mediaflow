@@ -143,7 +143,14 @@ def fixtures(root, ffmpeg):
         (directory / (title + ".mkv")).write_bytes(sample.read_bytes())
         (directory / (title + ".nfo")).write_text(f"<movie><title>{title}</title><year>2025</year></movie>")
         if title == "Alpha":
-            (directory / "Alpha-trailer.mkv").write_bytes(sample.read_bytes())
+            subtitle = root / "demo.srt"
+            subtitle.write_text("1\n00:00:00,000 --> 00:00:01,000\nTest\n")
+            subprocess.run([ffmpeg, "-nostdin", "-loglevel", "error", "-i", sample, "-i", subtitle,
+                            "-map", "0:v", "-map", "0:a", "-map", "0:a", "-map", "1:s", "-map", "1:s",
+                            "-c", "copy", "-metadata:s:a:1", "language=fra", "-metadata:s:s:0", "language=eng",
+                            "-metadata:s:s:1", "language=fra", "-disposition:a:0", "default",
+                            "-disposition:a:1", "0", "-disposition:s:0", "0", "-disposition:s:1", "forced",
+                            directory / "Alpha-trailer.mkv"], check=True)
             (directory / "Alpha.ru.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nTest\n")
         if title == "Beta":
             subprocess.run([ffmpeg, "-nostdin", "-loglevel", "error", "-y", "-i", sample,
@@ -225,7 +232,8 @@ def check_dashboard(client, admin, info):
         try:
             assert response.status == 200 and "text/html" in response.getheader("Content-Type", "")
             html = response.read()
-            assert all(key in html for key in (b"mfoResume", b"mfoDubState", b"mfoCategories", b"mfoScope"))
+            assert all(key in html for key in (b"mfoResume", b"mfoDubState", b"mfoCategories", b"mfoScope",
+                                               b"mfoTabOptimize", b"mfoJustTrailers", b"trailers/preview", b"trailers/start"))
             contents.append(html)
         finally:
             connection.close()
@@ -331,6 +339,9 @@ def check_resume(client, admin, viewer, item, selection, prior):
                "PlayMethod": "DirectPlay", "CanSeek": True, "PositionTicks": 0}
     call("POST", "/Sessions/Playing", viewer, playing, expected=204)
     try:
+        controls = call("GET", API + "/trailers", admin)
+        assert controls["playing"]
+        call("POST", API + "/trailers/profile", admin, controls["profile"], expected=409)
         run_id = start_paused()
         call("POST", API + "/scan", admin, expected=409)
         call("POST", API + "/libraries", admin, selection, expected=409)
@@ -423,6 +434,67 @@ def server(args, root, client, info):
                 process.wait()
 
 
+def check_encoding(call, admin, root, selection):
+    base = API + "/trailers"
+    def post(path, body, expected=200):
+        return call("POST", base + "/" + path, admin, body, expected=expected)
+
+    def status():
+        return call("GET", base, admin)
+
+    state = status()
+    assert state["profile"]["codec"] == "h264" and state["profile"]["device"] == "cpu"
+    profile = {**state["profile"], "quality": "compact"}
+    post("profile", {**profile, "device": "/tmp/not-allowed"}, 409)
+    post("profile?save=true", profile)
+    rows = call("GET", API + "/findings?inventory=true", admin)["rows"]
+    movie = next(r for r in rows if r["kind"] == "movie")
+    post("preview", {"id": movie["id"]}, 409)
+    item = next(r for r in rows if r["kind"] == "trailer")
+    assert call("GET", API + "/findings?inventory=true&trailersOnly=true", admin)["rows"] == [item]
+    request = {"id": item["id"]}
+    draft = post("preview", request)
+    assert draft["choice"]["profile"] == profile and str(root) not in json.dumps(draft)
+    assert len(draft["media"]["subtitles"]) == len(draft["media"]["audio"]) == 2
+    choice = {**draft["choice"], "audio": [2], "subtitles": [4]}
+    for bad in [[], [0], [1, 1], [4]]:
+        post("preview", {**request, "choice": {**choice, "audio": bad}}, 409)
+    request["choice"] = choice
+    plan = post("preview", request)
+    post("start", {**request, "plan": draft["plan"]}, 409)
+    path = root / "Archive/Группа 1/Alpha/Alpha-trailer.mkv"
+    original = path.read_bytes()
+    def prepare():
+        job = post("start", {**request, "plan": plan["plan"]})
+        wait(lambda: not status()["busy"])
+        row = status()["jobs"][0]
+        assert row["id"] == job["id"] and row["state"] == "ready", (row["state"], row["error"])
+        assert original == path.read_bytes() and str(root) not in json.dumps(row)
+        return job
+
+    job = prepare()
+    part = next(path.parent.glob(".mfo-*.part"))
+    valid = part.read_bytes()
+    part.write_bytes(valid[:-1])
+    post("action", {**job, "action": "replace"}, 409)
+    assert original == path.read_bytes()
+    part.write_bytes(valid)
+    post("action", {**job, "action": "discard"})
+    assert not list(path.parent.glob(".mfo-*"))
+    job = prepare()
+    call("POST", API + "/libraries", admin, {**selection, "ids": []}, expected=204)
+    post("action", {**job, "action": "replace"}, 409)
+    call("POST", API + "/libraries", admin, selection, expected=204)
+    path.write_bytes(original + b"x")
+    post("action", {**job, "action": "replace"}, 409)
+    path.write_bytes(original)
+    assert post("action", {**job, "action": "replace"})["state"] == "applied"
+    assert original != path.read_bytes() and (path.parent / status()["jobs"][0]["backup"]).read_bytes() == original
+    post("action", {**job, "action": "replace"}, 409)
+    post("action", {**job, "action": "finish"}, 409)
+    return job
+
+
 def exercise(args, root):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -511,6 +583,8 @@ def exercise(args, root):
         group = check_folders(call, root, admin, state, selection)
         call("POST", API + "/libraries", admin, selection, expected=204)
         before = snapshot(root)
+        call("GET", API + "/trailers", viewer, expected=403)
+        call("POST", API + "/trailers/start", viewer, {"id": "0"*64}, expected=403)
 
         def scan(files=ALL_MOVIES):
             revision = call("GET", API + "/status", admin)["revision"]
@@ -613,15 +687,51 @@ def exercise(args, root):
         assert call("GET", API + "/findings?inventory=true", admin)["total"] == len(GROUP)
         assert restrict([])["runId"] == repeated["runId"]
         assert call("GET", API + "/findings", admin)["total"] == len(rows)
+        assert snapshot(root) == before
+        job = check_encoding(call, admin, root, selection)
+    with server(args, root, client, info):
+        admin, _ = client.login("Fixture-admin", password)
+        assert call("GET", API + "/trailers", admin)["profile"]["quality"] == "compact"
+        assert call("POST", API + "/trailers/action", admin, {**job, "action": "restore"})["state"] == "restored"
+        path = root / "Archive/Группа 1/Alpha/Alpha-trailer.mkv"
+        assert snapshot(root)[path.relative_to(root)][1] == before[path.relative_to(root)][1]
+        assert not list(path.parent.glob(".mfo-*"))
+        scan()
+        item, = call("GET", API + "/findings?inventory=true&trailersOnly=true", admin)["rows"]
+        draft = call("POST", API + "/trailers/preview", admin, {"id": item["id"]})
+        fresh = call("POST", API + "/trailers/start", admin,
+                     {"id": item["id"], "choice": draft["choice"], "plan": draft["plan"]})
+        wait(lambda: not call("GET", API + "/trailers", admin)["busy"])
+        def act(verb, expected=200, **extra):
+            return call("POST", API + "/trailers/action", admin, {**fresh, "action": verb, **extra}, expected=expected)
+        assert act("replace")["state"] == "applied"
+        act("finish", 409, confirmation="no")
+        backup, = path.parent.glob(".mfo-*.original")
+        assert hashlib.sha256(backup.read_bytes()).digest() == before[path.relative_to(root)][1]
+        current = path.read_bytes()
+        path.write_bytes(current + b"changed")
+        act("finish", 409, confirmation="УДАЛИТЬ")
+        assert backup.exists()
+        path.write_bytes(current)
+        assert act("finish", confirmation="УДАЛИТЬ")["state"] == "finished"
+        assert path.read_bytes() == current and not list(path.parent.glob(".mfo-*"))
+        act("restore", 409)
         call("POST", API + "/libraries", admin, {**selection, "ids": []}, expected=204)
         assert call("GET", API + "/findings", admin)["total"] == 0
-    assert snapshot(root) == before
+    after = snapshot(root)
+    assert after.keys() == before.keys()
+    for path, (mtime, digest) in before.items():
+        if path.name != "Alpha-trailer.mkv":
+            assert after[path][1] == digest
+        if digest and path.name != "Alpha-trailer.mkv":
+            assert after[path][0] == mtime
     print(f"PASS {info['targetAbi']} Optimizer {info['version']}, {len(rows)} findings, "
           f"dashboard aliases, 401/403, roots, folder search, ranges, progress, owner-only resume, throttling, pause/cancel, "
           f"missing mount, scope history, "
           f"probe, categories, dubbing order/default, structured media, trailer-only scope, paging, repeat scan, "
           f"restart, dismiss/restore, upgrade: {previous['version'] if args.previous else 'clean install'}, "
-          f"media hashes & mtimes unchanged, catalog: {bool(args.repository)}, co-installed Mediaflow: {bool(args.mediaflow)}", flush=True)
+          f"read-only scan, trailer profile, stream selection, preview, discard, hash/scope guards, swap, restart, exact restore and confirmed cleanup, "
+          f"catalog: {bool(args.repository)}, co-installed Mediaflow: {bool(args.mediaflow)}", flush=True)
 
 
 if __name__ == "__main__":
