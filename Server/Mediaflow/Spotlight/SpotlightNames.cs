@@ -19,6 +19,7 @@ public sealed class SpotlightNames(PluginDatabase database, ILibraryManager libr
 {
     sealed record Batch(Guid Viewer, Dictionary<NameKey, SpotlightPeople.Fact> Requested);
     readonly SpotlightNameStore store = new(database.Open);
+    readonly SpotlightWikidata wiki = new(database.Open);
     readonly ConcurrentDictionary<NameKey, NameResult> cache = new();
     readonly ConcurrentDictionary<Guid, byte> busy = new();
     readonly Channel<Batch> queue = Channel.CreateBounded<Batch>(4);
@@ -26,14 +27,15 @@ public sealed class SpotlightNames(PluginDatabase database, ILibraryManager libr
     readonly HttpClient http = new(new SocketsHttpHandler
     {
         AllowAutoRedirect = false, UseCookies = false, PooledConnectionLifetime = TimeSpan.FromMinutes(5)
-    }) { Timeout = TimeSpan.FromSeconds(12), MaxResponseContentBufferSize = 512 * 1024 };
+    }) { Timeout = TimeSpan.FromSeconds(12), MaxResponseContentBufferSize = 4 * 1024 * 1024 };
 
     static bool Enabled => MediaflowPlugin.Instance.Configuration.EnableSpotlightNames;
 
     // The request only sees committed rows. Do not invalidate an in-flight revision
     // when a download finishes: the next normal snapshot publishes the changed titles.
     internal Dictionary<Guid, SpotlightPeople.Identity> Apply(Guid viewer,
-        Dictionary<Guid, SpotlightPeople.Fact> people, Dictionary<Guid, SpotlightPeople.Identity> groups)
+        Dictionary<Guid, SpotlightPeople.Fact> people, Dictionary<Guid, SpotlightPeople.Identity> groups,
+        IEnumerable<SpotlightIndex.Document> titles)
     {
         if (!Enabled || people.Count == 0 || !SeerrQueueService.Configured) return groups;
         var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
@@ -41,16 +43,22 @@ public sealed class SpotlightNames(PluginDatabase database, ILibraryManager libr
         localNames.TryGetValue(viewer, out HashSet<NameKey>? known);
         Dictionary<Guid, SpotlightPeople.Identity>? projected = null;
         var requested = new Dictionary<NameKey, SpotlightPeople.Fact>();
+        var alternatives = new Dictionary<Guid, HashSet<long>>();
+        foreach (var (key, actor) in needs)
+            if (wiki.Alternative(key, actor) != null) alternatives.TryAdd(actor.Id, []);
+        if (alternatives.Count > 0)
+            foreach (var title in titles)
+                if (title.TmdbTitle != 0)
+                    foreach (var id in title.Credits.Keys)
+                        if (alternatives.TryGetValue(id, out var works)) works.Add(title.TmdbTitle);
         foreach (var (key, actor) in needs)
         {
             if (known?.Contains(key) == true) continue;
-            if (cache.TryGetValue(key, out var item))
-            {
-                if (item.Usable(now))
-                    SpotlightPeople.AddTranslation(projected ??= new(groups), actor, item);
-                if (item.Fresh(now)) continue;
-            }
-            requested.Add(key, actor);
+            var name = wiki.Resolve(key, actor, cache, now, alternatives.GetValueOrDefault(actor.Id));
+            if (name != null) SpotlightPeople.AddTranslation(projected ??= new(groups), actor, name);
+            if (wiki.Pending(key, actor) || !cache.TryGetValue(key, out var item) || item.NeedsRefresh(now, actor.Name)
+                || (wiki.Alternative(key, actor) is { } alt && NeedsEvidence(alt, now)))
+                requested.Add(key, actor);
         }
         if (requested.Count > 0 && busy.TryAdd(viewer, 0) && !queue.Writer.TryWrite(new(viewer, requested)))
             busy.TryRemove(viewer, out _);
@@ -68,6 +76,7 @@ public sealed class SpotlightNames(PluginDatabase database, ILibraryManager libr
                 if (!loaded)
                 {
                     foreach (var row in store.Load(DateTimeOffset.UtcNow.ToUnixTimeSeconds())) cache[row.Key] = row;
+                    wiki.Restore();
                     loaded = true;
                 }
                 var batch = await queue.Reader.ReadAsync(stoppingToken);
@@ -113,17 +122,32 @@ public sealed class SpotlightNames(PluginDatabase database, ILibraryManager libr
         }
     }
 
+    bool NeedsEvidence(NameKey key, long now) =>
+        !cache.TryGetValue(key, out var details) || details.NeedsRefresh(now, requireCredits: true);
+
     async Task Fill(Batch batch, CancellationToken ct)
     {
         if (!Enabled || !SeerrQueueService.Configured) return;
         var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        var keys = batch.Requested.Keys.Where(k => !cache.TryGetValue(k, out var row) || !row.Fresh(now)).ToArray();
-        if (keys.Length == 0) return;
         var known = AlreadyAvailable(batch, ct);
         if (localNames.TryGetValue(batch.Viewer, out HashSet<NameKey>? previous)) known.UnionWith(previous!);
         localNames.Set(batch.Viewer, known, new MemoryCacheEntryOptions().SetSize(1 + known.Count)
             .SetAbsoluteExpiration(TimeSpan.FromHours(6)));
-        var pending = new Queue<NameKey>(keys.Where(k => !known.Contains(k)));
+        var missing = batch.Requested.Where(pair => !known.Contains(pair.Key)).ToArray();
+        wiki.Warm(missing.Where(p => p.Key.Language == "ru" && p.Value.Imdb != null)
+            .Select(p => p.Value.Imdb!), ct);
+        var evidence = new HashSet<NameKey>();
+        var keys = new HashSet<NameKey>();
+        foreach (var (key, actor) in missing)
+        {
+            if (!cache.TryGetValue(key, out var row) || row.NeedsRefresh(now, actor.Name)) keys.Add(key);
+            if (wiki.Alternative(key, actor) is { } alt && NeedsEvidence(alt, now))
+            {
+                evidence.Add(alt);
+                keys.Add(alt);
+            }
+        }
+        var pending = new Queue<NameKey>(keys);
         var failed = new HashSet<NameKey>();
         int empty = 0;
         while (pending.Count > 0 && Enabled && SeerrQueueService.Settings() is { } target)
@@ -135,7 +159,8 @@ public sealed class SpotlightNames(PluginDatabase database, ILibraryManager libr
                 if (!Enabled) break;
                 var page = new List<NameKey>(3);
                 while (page.Count < 3 && pending.TryDequeue(out var key)) page.Add(key);
-                var replies = await Task.WhenAll(page.Select(k => SpotlightTranslation.Fetch(http, target, k, ct)));
+                var replies = await Task.WhenAll(page.Select(k =>
+                    SpotlightTranslation.Fetch(http, target, k, ct, withCredits: evidence.Contains(k))));
                 var pause = replies.Max(r => r.Pause);
                 for (var j = 0; j < replies.Length; j++)
                 {

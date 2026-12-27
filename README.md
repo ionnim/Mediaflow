@@ -14,9 +14,11 @@ Starting with 0.6.15.0, the optional Seerr queue submits confirmed movies and se
 
 ## Actor names in Spotlight
 
-With a Seerr URL and API key configured, Mediaflow uses Seerr’s TMDB person details to fill in missing Russian or Latin spellings for actors in the viewer’s Spotlight index. Disable this in **Mediaflow → Seerr**. Only the public TMDB person ID and requested language are sent with the service credentials. The plugin never searches by name or modifies Jellyfin metadata.
+With Seerr configured, Mediaflow fills in missing Russian or Latin spellings for actors in the viewer’s Spotlight index. Disable this in **Mediaflow → Seerr**. Only a public person ID and language are sent to Seerr with the service credentials. Jellyfin metadata, profile details and library titles stay local.
 
-The first index request starts background work. Later refreshes include newly translated credits. The server shares a SQLite cache between devices, rechecking names after 30 days and missing translations after 7 days. Temporary failures do not replace a cached name. Old entries expire after 90 days. No separate TMDB key is required.
+The plugin prefers TMDB names and aliases. For missing Russian names it checks an offline [Wikidata](https://www.wikidata.org/wiki/Wikidata:Licensing) directory (CC0) against both TMDB and IMDb IDs and available birth dates. A different TMDB ID requires a unique IMDb match, matching dates and an acting credit in the current library. Only the spelling can change. The bundled directory ships with the plugin and can be refreshed in later releases with `Server/tools/build_spotlight_wikidata.py`.
+
+The first index request starts background work. Later refreshes include newly translated credits. The server shares a SQLite cache between devices, rechecking names after 30 days and missing translations after 7 days. Temporary failures do not replace a cached name. Old TMDB entries expire after 90 days. The local Wikidata cache is rebuilt when the plugin changes. No separate TMDB or Wikidata key is required.
 
 ## Semantic search on Windows x64
 
@@ -59,9 +61,11 @@ If a previous update already left a folder without `meta.json` and Jellyfin keep
 
 ## Имена актёров в Spotlight
 
-Если заданы адрес и API-ключ Seerr, плагин запрашивает в TMDB через Seerr недостающие русские и латинские написания имён актёров из доступных зрителю фильмов и сериалов. Функцию можно выключить в разделе **Mediaflow → Seerr**. Для запроса нужны только публичный номер актёра в TMDB, язык и служебный ключ Seerr. Плагин не ищет совпадения по имени и не меняет метаданные Jellyfin.
+При настроенном Seerr плагин дополняет недостающие русские и латинские написания имён актёров из доступных зрителю фильмов и сериалов. Функцию можно выключить в разделе **Mediaflow → Seerr**. В Seerr передаются публичный номер персоны в TMDB и язык со служебным ключом. Список фильмов, профиль и данные просмотра остаются на сервере.
 
-Первый запрос индекса запускает фоновую проверку. Новые имена поступают на устройства при последующих обновлениях Spotlight. Кэш SQLite общий для устройств. Плагин проверяет найденные имена через 30 дней, отсутствующие переводы через 7 дней. При временной ошибке ранее полученное имя сохраняется до 90 дней. Отдельный ключ TMDB не нужен.
+В приоритете имена и варианты из TMDB. Если русского имени нет, плагин сверяет локальный справочник [Wikidata](https://www.wikidata.org/wiki/Wikidata:Licensing) (CC0) по номерам TMDB, IMDb и доступным датам рождения. Для другого номера TMDB нужны однозначное совпадение IMDb, совпадение дат и подтверждённая роль в доступном фильме или сериале. Меняется только поисковое написание. Исходные данные Jellyfin сохраняются. Справочник входит в плагин и обновляется при подготовке новых версий с помощью `Server/tools/build_spotlight_wikidata.py`.
+
+Первый запрос индекса запускает фоновую проверку. Новые имена поступают на устройства при последующих обновлениях Spotlight. Кэш SQLite общий для устройств. Плагин проверяет найденные имена через 30 дней, отсутствующие переводы через 7 дней. При временной ошибке предыдущая запись TMDB доступна до 90 дней. При обновлении плагина локальный кэш Wikidata создаётся заново. Отдельные ключи TMDB и Wikidata не нужны.
 
 ## Установка
 

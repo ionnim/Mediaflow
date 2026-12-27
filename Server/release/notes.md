@@ -1,5 +1,5 @@
-# 0.6.32.0
+# 0.6.33.0
 
-On Windows x64, open Mediaflow → Search to install or upgrade Microsoft Harrier to 0.6B F16. The plugin includes the worker. Jellyfin shows download progress and speed, checks the file and tests search before switching models. The index rebuilds automatically. You can close the page during the download.
+Spotlight can find more actors by their Russian and Latin names. With Seerr enabled, Mediaflow checks missing names against an offline Wikidata directory, keeps stage names and suffixes from TMDB and checks identity and acting credits before using a name from a different TMDB record. The server caches results for all devices. Existing Jellyfin metadata and Harrier settings stay in place.
 
-На Windows x64 откройте Mediaflow → Поиск, чтобы установить или обновить Microsoft Harrier до 0.6B F16. Обработчик входит в плагин. Jellyfin показывает ход и скорость загрузки, проверяет файл и тестирует поиск перед переключением. Индекс обновляется автоматически. Во время загрузки можно закрыть страницу.
+Spotlight находит больше актёров по русскому имени и латинице. При настроенном Seerr плагин дополняет пропуски из локального справочника Wikidata и сохраняет сценические имена и суффиксы из TMDB. Перед использованием имени из другой карточки TMDB сервер сверяет личность и роли. Кэш общий для всех устройств. Метаданные Jellyfin и настройки Harrier сохраняются.

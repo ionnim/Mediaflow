@@ -20,7 +20,8 @@ namespace Mediaflow.Plugin.Spotlight;
 // occupy memory. Eviction or a server restart is recoverable with a full first page.
 public sealed class SpotlightIndex : IDisposable
 {
-    internal sealed record Document(long Stamp, string Hash, JsonElement Data, Dictionary<Guid, string?> Credits, string? Poster);
+    internal sealed record Document(long Stamp, string Hash, JsonElement Data, Dictionary<Guid, string?> Credits,
+        string? Poster, long TmdbTitle);
     internal sealed record Picture(Guid Title, string Tag);
     internal sealed record Version(string Revision, Dictionary<Guid, string> Hashes);
     internal sealed record Snapshot(string Scope, long Generation, DateTime Checked, DateTime Rebuilt,
@@ -162,7 +163,9 @@ public sealed class SpotlightIndex : IDisposable
                         });
                         titles.Add(item.Id, new(item.DateLastSaved.Ticks, Hash(data), data,
                             cast.ToDictionary(p => p.Id, p => (string?)p.PrimaryImageTag),
-                            d.ImageTags?.GetValueOrDefault(ImageType.Primary)));
+                            d.ImageTags?.GetValueOrDefault(ImageType.Primary),
+                            long.TryParse(d.ProviderIds?.GetValueOrDefault("Tmdb"), out var tmdb) && tmdb > 0
+                                ? SpotlightWikidata.Title(tmdb, item is Series) : 0));
                     }
                 }
                 start += batch.Count;
@@ -175,7 +178,7 @@ public sealed class SpotlightIndex : IDisposable
             var baseGroups = !rebuild && prior!.People.Count == people.Count
                 && people.All(p => ReferenceEquals(prior.People.GetValueOrDefault(p.Key), p.Value))
                 ? prior.BaseGroups : SpotlightPeople.Group(people.Values, token);
-            var groups = _names.Apply(user.Id, people, baseGroups);
+            var groups = _names.Apply(user.Id, people, baseGroups, titles.Values);
             // A change to a different title can join or split this actor. Include
             // the projection in each credit's hash, even for an unchanged raw DTO.
             string Fingerprint(Document row) => groups.Count == 0 || !row.Credits.Keys.Any(groups.ContainsKey)

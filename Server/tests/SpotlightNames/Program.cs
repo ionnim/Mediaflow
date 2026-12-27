@@ -36,6 +36,14 @@ var absent = SpotlightTranslation.Parse(ru, JsonSerializer.SerializeToElement(ne
 }), time)!;
 Require(localized.Name == peer.Name && localized.Imdb == "nm129" && alias.Name == actor.Name
     && absent.Name == null, "localized name, fallback and negative answer");
+string? Primary(string name) => SpotlightTranslation.Parse(ru,
+    JsonSerializer.SerializeToElement(new { id = 500, name }), time)?.Name;
+Require(Primary("Марвин Джонс III") == "Марвин Джонс III" && Primary("DJ Халед") == "DJ Халед" &&
+    Primary("DJ Tom Круз") == null && Primary("ИмяIII") == null && Primary("DJ Smith") == null &&
+    Primary("Актёр Xx") == null && Primary("Имя III\nДругое") == null, "narrow primary language exceptions");
+Require(SpotlightTranslation.Parse(ru, JsonSerializer.SerializeToElement(new {
+    id = 500, name = "Actor", alsoKnownAs = new[] { "DJ Халед", "Крістін", "Имя IV" }
+}),time)?.Name == null, "do not weaken alias validation");
 Require(SpotlightTranslation.Parse(ru, JsonSerializer.SerializeToElement(new { id = 499, name = "Круз" }), time) == null,
     "wrong person returned");
 Require(SpotlightTranslation.Language("Cillian Murphy") == "en" && SpotlightTranslation.Language("Zoë Saldaña") == "en"
@@ -66,12 +74,56 @@ SqliteConnection Open()
 try
 {
     var store = new SpotlightNameStore(Open);
-    Require(store.Load(time).Count == 0, "empty cache");
+    using (var db = Open())
+    using (var cmd = db.CreateCommand())
+    {
+        cmd.CommandText = """
+            CREATE TABLE spotlight_person_names(tmdb INTEGER, lang TEXT, name TEXT, imdb TEXT, birth TEXT,
+                checked_at INTEGER, PRIMARY KEY(tmdb,lang)) WITHOUT ROWID;
+            INSERT INTO spotlight_person_names VALUES(500,'ru',NULL,'nm129','1962-07-03',2000000000);
+            """;
+        cmd.ExecuteNonQuery();
+    }
+    var old = store.Load(time).Single();
+    Require(old.LegacyParser && old.NeedsRefresh(time, "Actor III") &&
+        !old.NeedsRefresh(time, "Tom Cruise"), "upgrade only rechecks old mixed-name misses");
     store.Save([absent, alias]);
     Require(new SpotlightNameStore(Open).Load(time).Contains(absent), "remember no matching language");
     store.Save([localized]);
     var restored = new SpotlightNameStore(Open).Load(time);
     Require(restored.Count == 2 && restored.Contains(localized) && restored.Contains(alias), "restart and replace");
+    var wiki = new SpotlightWikidata(Open);
+    wiki.Restore();
+    wiki.Warm(["nm129", "nm262635", "nm0"], default);
+    wiki = new SpotlightWikidata(Open);
+    wiki.Restore();
+    Require(wiki.Find("nm129") is { Tmdb: 500, Birth: "1962-07-03", Name: "Том Круз" } &&
+        !wiki.Pending(ru, actor with { Imdb = "nm0" }) && wiki.Find("nm0") == null, "Wikidata positive/negative restart");
+    var answers = new Dictionary<NameKey, NameResult> { [ru] = localized with { Name = null } };
+    Require(wiki.Resolve(ru, actor, answers, time)?.Name == peer.Name, "Wikidata fallback");
+    Require(wiki.Resolve(ru, actor, answers, time + 90 * 86400) == null &&
+        wiki.Resolve(ru, actor with { Birth = "1963-07-03" }, answers, time) == null &&
+        wiki.Resolve(ru, actor with { Imdb = null }, answers, time) == null, "expired or conflicting fallback");
+    answers[ru] = absent;
+    Require(wiki.Resolve(ru, actor, answers, time) == null, "Seerr IMDb confirmation required");
+    answers[ru] = localized with { Name = "Другое имя" };
+    Require(wiki.Resolve(ru, actor, answers, time)?.Name == "Другое имя", "prefer TMDB");
+    var original = new NameKey(1212362, "ru");
+    var wrong = new Fact(Guid.NewGuid(), "Chris Evans", null, "1212362", "nm262635", "1981-06-12", true);
+    var candidate = new NameKey(16828, "ru");
+    Require(wiki.Alternative(original, wrong) == candidate &&
+        wiki.Alternative(original, wrong with { Birth = null }) == null, "require dated, unique mapping");
+    var proof = new NameResult(candidate, "Крис Эванс", "nm262635", "1981-06-13", time) { Credits = [44] };
+    store.Save([proof]);
+    answers[candidate] = store.Load(time).Single(v => v.Key == candidate);
+    answers[original] = new(original, "Крис Эванс", "nm262632", "1966-04-01", time);
+    var fixedName = wiki.Resolve(original, wrong, answers, time, new HashSet<long> { 44 });
+    Require(fixedName != null && fixedName.Name == proof.Name && fixedName.Key == original && answers[original].Imdb == "nm262632",
+        "borrow spelling only, no pollution of the primary key");
+    Require(wiki.Resolve(original, wrong, answers, time, new HashSet<long> { -44 }) == null &&
+        wiki.Resolve(original, wrong, answers, time, new HashSet<long>()) == null, "verify profile and media kind");
+    answers[candidate] = proof with { Birth = "1966-04-01" };
+    Require(wiki.Resolve(original, wrong, answers, time, new HashSet<long> { 44 }) == null, "alternate birth conflict");
     Require(store.Load(time + 91 * 86400).Count == 0, "eviction");
 }
 finally { File.Delete(file); }
@@ -84,6 +136,12 @@ var limited = await SpotlightTranslation.Fetch(http, target, ru, default);
 Require(limited.Result == null && limited.Pause.TotalSeconds == 180, "respect Retry-After");
 var offline = await SpotlightTranslation.Fetch(http, target, ru, default);
 Require(offline.Result == null, "transient failures must not become negative records");
+using var filmography = new HttpClient(new CreditsProvider());
+var verified = await SpotlightTranslation.Fetch(filmography, target, ru, default, withCredits: true);
+Require(verified.Result?.Credits?.SequenceEqual(new long[] { -5, 6 }) == true, "cast only, not crew");
+Require(SpotlightWikidata.Cast(JsonSerializer.SerializeToElement(new { id = 501, cast = new int[] { } }), 500) == null,
+    "wrong person filmography");
+Console.WriteLine("Spotlight: offline Wikidata, RU markers, identity, credit proof, cold/warm caches and migration passed.");
 Console.WriteLine("Spotlight names: providers, grouping, RU/EN, aliases, conflict checks, cache restart/TTL and backoff passed.");
 
 sealed class Provider : HttpMessageHandler
@@ -103,5 +161,21 @@ sealed class Provider : HttpMessageHandler
             return Task.FromResult(response);
         }
         throw new HttpRequestException();
+    }
+}
+
+sealed class CreditsProvider : HttpMessageHandler
+{
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken ct)
+    {
+        if (!req.Headers.Contains("X-API-Key")) throw new Exception("missing Seerr access");
+        var json = req.RequestUri!.PathAndQuery switch
+        {
+            "/api/v1/person/500?language=ru" => """{"id":500,"name":"Том Круз","imdbId":"nm0000129","birthday":"1962-07-03"}""",
+            "/api/v1/person/500/combined_credits?language=ru" =>
+                """{"id":500,"cast":[{"mediaType":"tv","id":5},{"mediaType":"movie","id":6}],"crew":[{"id":7}]}""",
+            _ => throw new Exception("unexpected request")
+        };
+        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json) });
     }
 }

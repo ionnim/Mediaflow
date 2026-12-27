@@ -9,5 +9,7 @@
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.0" />
     <Compile Include="../../Mediaflow/Spotlight/SpotlightPeople.cs" />
     <Compile Include="../../Mediaflow/Spotlight/SpotlightTranslation.cs" />
+    <Compile Include="../../Mediaflow/Spotlight/SpotlightWikidata.cs" />
+    <EmbeddedResource Include="../../Mediaflow/Spotlight/Wikidata.ru.tsv.gz" LogicalName="Mediaflow.Spotlight.Wikidata.ru.gz" />
   </ItemGroup>
 </Project>

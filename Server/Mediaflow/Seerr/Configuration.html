@@ -324,10 +324,10 @@
         });
         label('mfMapLabel', 'Map · GeoIP', 'Карта · GeoIP');
         label('mfSearchLabel', 'Search', 'Поиск');
-        label('mediaflowSpotlightNamesText', 'Fill in missing Spotlight actor names from TMDB',
-            'Дополнять имена актёров для Spotlight из TMDB');
-        label('mediaflowSpotlightNamesHelp', 'Requires the Seerr API key. Only the TMDB person ID and language are sent. The server caches results.',
-            'Нужен API-ключ Seerr. Сервер запрашивает имена по номеру актёра в TMDB и языку, затем сохраняет их в кэше.');
+        label('mediaflowSpotlightNamesText', 'Fill in missing Spotlight actor names from TMDB and Wikidata',
+            'Дополнять имена актёров для Spotlight из TMDB и Wikidata');
+        label('mediaflowSpotlightNamesHelp', 'Requires a Seerr API key. Seerr receives a public actor ID and language. The server checks Wikidata locally and caches the results.',
+            'Нужен API-ключ Seerr. Сервер передаёт в Seerr публичный номер актёра и язык, сверяет имена с локальным справочником Wikidata и сохраняет результаты в кэше.');
         button.textContent = choose('Save Seerr settings', 'Сохранить настройки Seerr');
 
         // GeoIP has its own revision, credentials and lifecycle, independent of Seerr.
