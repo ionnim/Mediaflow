@@ -1,15 +1,17 @@
 """Exercise the Mediaflow administrator controls with a disposable Jellyfin and receiver."""
 
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import json
 import secrets
 import socket
+from threading import Barrier
 import time
 from urllib.parse import urlencode
 from uuid import uuid4
 
-from statistics_v1_live import FixturePlayback, poll
+from statistics_v1_live import FixturePlayback, TICKS, poll
 
 
 ROOT = "/Mediaflow/v1/statistics/admin/live"
@@ -220,6 +222,57 @@ def run(client, administrator, viewer, admin_id, movies):
 
     print("Active session: original start and active time, rights, stale and restarted playback guards, capability checks, and all four WebSocket commands passed.", flush=True)
     verify_tabs(client, administrator, viewer, movies[1:4])
+    verify_concurrent_tabs(client, administrator, viewer, movies[4:6])
+
+
+def verify_concurrent_tabs(client, administrator, viewer, items):
+    """Two paused movies share a Jellyfin session, but have distinct play keys and positions."""
+    personal = "/Mediaflow/v1/statistics/self/history/page"
+    administrative = "/Mediaflow/v1/statistics/admin/history/page"
+    tabs = [FixturePlayback(client, viewer, item) for item in items]
+    positions = [5, 16]
+    expected = {}
+
+    def rows(path, token):
+        return [r for r in client.call("GET", path, token)["rows"] if r["itemId"] in items]
+
+    for tab, position in zip(tabs, positions):
+        tab.report(position, paused=True)
+        expected[tab.item] = tab.report(position, "Progress", paused=True)
+    initial = poll(lambda: (r if len(r := rows(personal, viewer)) == 2 else None), "both paused movies")
+    original = {r["itemId"]: r["id"] for r in initial}
+    assert original.keys() == expected.keys()
+
+    # Jellyfin can update its shared PlayState between reading a progress
+    # request and delivering the event for the other tab.
+    barrier = Barrier(2, timeout=10)
+
+    def heartbeat(tab, position):
+        for _ in range(10):
+            time.sleep(0.12)
+            barrier.wait()
+            tab.report(position, "Progress", paused=True)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(heartbeat, tabs, positions, timeout=30))
+
+    # Check before a sequential Progress or Stop can overwrite a crossed report.
+    poll(lambda: any(r.get("observedSeconds", 0) >= 1 for r in rows(personal, viewer)),
+         "concurrent paused progress")
+    for path, token in [(personal, viewer), (administrative, administrator)]:
+        result = rows(path, token)
+        assert len(result) == 2 and {r["itemId"]: r["id"] for r in result} == original
+        for row in result:
+            assert row["positionTicks"] == expected[row["itemId"]] and row["runtimeTicks"] == 60 * TICKS
+            assert row["lastReportPaused"] and row["activeSeconds"] == 0 and not row.get("estimatedSeconds")
+            if path == personal:
+                assert "userId" not in row and "userName" not in row
+            else:
+                assert row.get("userId") and row.get("userName")
+    client.call("GET", administrative, viewer, expected=403)
+    for tab, position in zip(tabs, positions):
+        tab.report(position, "Stopped")
+    print("Concurrent paused tabs retained separate positions, runtimes and one card each for both roles.", flush=True)
 
 
 def verify_tabs(client, administrator, viewer, items):

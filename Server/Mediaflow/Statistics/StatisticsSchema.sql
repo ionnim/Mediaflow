@@ -15,6 +15,8 @@ CREATE TABLE IF NOT EXISTS mf_events (
   audio_index INTEGER, transcode_reasons TEXT
 );
 CREATE INDEX IF NOT EXISTS mf_events_session ON mf_events(session,id);
+CREATE INDEX IF NOT EXISTS mf_unresolved_sources ON mf_events(session,source_id,stamp)
+  WHERE kind IN ('progress','poll') AND runtime_ms IS NULL AND source_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS mf_intervals (
   session INTEGER NOT NULL REFERENCES mf_sessions(id) ON DELETE CASCADE,
   start INTEGER NOT NULL, finish INTEGER NOT NULL, kind TEXT NOT NULL, event INTEGER NOT NULL REFERENCES mf_events(id) ON DELETE CASCADE,

@@ -81,6 +81,25 @@ public sealed class StatisticsStore
     {
         using var c = _db.Open();
         using var transaction = c.BeginTransaction();
+        // Jellyfin takes the item, play key and pause flag from the request,
+        // but the position and source from a PlayState shared by browser tabs.
+        // Concurrent reports can refer to an entirely different playing item.
+        if (e.Kind is "progress" or "poll" && e.Runtime == null && e.Video == null && e.SourceId != null &&
+            e.SourceId != e.Item.ToString("N"))
+        {
+            using var other = transaction.Command("""
+                SELECT 1 FROM mf_sessions WHERE transport=$transport AND viewer=$viewer AND item=$source
+                  AND last_seen >= $since LIMIT 1
+                """, ("transport", e.Transport), ("viewer", e.Viewer.ToString("N")),
+                ("source", e.SourceId), ("since", e.At - 315000));
+            if (other.ExecuteScalar() != null)
+                e = e with
+                {
+                    Position = null, SourceId = null, Method = null, Bitrate = null, BitrateSource = null,
+                    Video = null, Audio = null, AudioIndex = null, TranscodeReasons = null,
+                    Details = new(e.Details.ClientVersion, null, null, null, null, null, null, null, null)
+                };
+        }
         if (e.Kind == "poll")
         {
             using var last = transaction.Command("SELECT max(last_seen) FROM mf_sessions WHERE transport=$transport",

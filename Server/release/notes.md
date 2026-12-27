@@ -1,5 +1,5 @@
-# 0.6.30.0
+# 0.6.31.0
 
-Spotlight can fill in missing Russian and English actor names from TMDB using the configured Seerr connection. The server checks identities and caches names in the background. You can turn this off in Mediaflow’s Seerr settings. Jellyfin metadata and existing Harrier installations are unchanged.
+History now keeps one card per player when several Jellyfin Web tabs report progress at the same time. It uses each player's last reliable position, including in existing history. Pauses do not add watch time.
 
-Для Spotlight плагин получает недостающие русские и английские имена актёров из TMDB через настроенный Seerr. Сервер сверяет идентификаторы и сохраняет имена в фоне. Функцию можно выключить в настройках Mediaflow в разделе Seerr. Метаданные Jellyfin и установленный Harrier сохраняются.
+История сохраняет одну карточку на плеер, даже если несколько вкладок Jellyfin Web сообщают о просмотре одновременно. Для каждого видео показывается его последняя достоверная позиция. Исправление действует и на прежние записи. Паузы не увеличивают время просмотра.
