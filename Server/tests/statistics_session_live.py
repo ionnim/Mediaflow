@@ -256,3 +256,60 @@ def verify_tabs(client, administrator, viewer, items):
     assert all(r.get("userId") for r in first_three)
     tabs[2].report(2, "Stopped")
     print("Three interleaved paused tabs retained three stable cards, active time and admin/self paging.", flush=True)
+
+    # Keep one player open across several pauses, with a second tab occupying
+    # the Jellyfin session between each pause and the next resume report.
+    original = next(r for r in rows if r["itemId"] == items[0])
+
+    def observed(ticks):
+        return poll(lambda: next((r for r in read_tabs() if r["id"] == original["id"]
+                                  and r.get("positionTicks") == ticks), None), "original player position")
+
+    position = 2.2
+    seconds = original["activeSeconds"]
+    for _ in range(3):
+        tabs[1].report(1, "Progress", paused=True)
+        time.sleep(1.1)
+        # A player need not report the exact held frame on resume.
+        position += 0.4
+        ticks = tabs[0].report(position, "Progress")
+        resume_time = time.monotonic()
+        resumed = observed(ticks)
+        assert not resumed["lastReportPaused"] and resumed["activeSeconds"] == seconds
+        # As in the session test above, a single delayed request can miss
+        # the 1x tolerance. Require a real confirmed interval on every cycle.
+        for _ in range(5):
+            time.sleep(2.1)
+            playing_position = position + time.monotonic() - resume_time
+            playing = observed(tabs[0].report(playing_position, "Progress"))
+            if playing["activeSeconds"] > seconds:
+                break
+        else:
+            raise AssertionError("No confirmed movement after resuming the original player")
+        position = playing_position
+        # Wait for the pause flag as its position is the same as the last frame.
+        tabs[0].report(position, "Progress", paused=True)
+        held = poll(lambda: next((r for r in read_tabs() if r["id"] == original["id"]
+                                 and r["lastReportPaused"]), None), "paused after confirmed movement")
+        assert held["activeSeconds"] == playing["activeSeconds"]
+        seconds = held["activeSeconds"]
+        tabs[1].report(1, "Progress", paused=True)
+        # A paused seek must not become a new card or contribute watch time.
+        position += 1.5
+        sought = observed(tabs[0].report(position, "Progress", paused=True))
+        assert sought["activeSeconds"] == seconds and sought.get("estimatedSeconds") == held.get("estimatedSeconds")
+        assert len(read_tabs()) == 3
+
+    # Close in the background, then immediately reopen at the same position
+    # with a reused play key. The foreground tab retains its own history.
+    tabs[1].report(1, "Progress", paused=True)
+    position += 0.05
+    closed = observed(tabs[0].report(position, "Stopped"))
+    assert closed["endedAt"] and closed["activeSeconds"] == seconds
+    tabs[0].report(position)
+    current = poll(lambda: (result if len(result := read_tabs()) == 4 else None), "reopened player")
+    assert current[0]["id"] != original["id"] and current[0]["activeSeconds"] == 0
+    assert {r["id"] for r in current[1:]} == {r["id"] for r in initial}
+    assert call("GET", administrative, administrator)["totalSessions"] == admin_page["totalSessions"] + 1
+    tabs[0].report(position, "Stopped")
+    print("Three pause/seek/resume cycles retained one card. Background stop and immediate reopen created a new card.", flush=True)

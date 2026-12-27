@@ -116,16 +116,26 @@ public sealed class StatisticsStore
                 if (same && (e.Kind != "start" || adoptPoll || (!r.IsDBNull(1) && e.PlayKey != null))) id = r.GetInt64(0);
             }
         }
+        // A paused tab may close while a different item occupies SessionInfo.
+        // Close only its exact previous playback. Never open a row for a late
+        // Stop, displace the foreground tab or infer watch time in the gap.
+        var lateStop = id == null && e.Kind == "stop";
+        if (lateStop)
+        {
+            if (e.PlayKey == null) return;
+            using var previous = transaction.Command("""
+                SELECT id FROM mf_sessions
+                WHERE id=(SELECT max(id) FROM mf_sessions WHERE transport=$transport AND item=$item)
+                  AND state IN ('replaced','signalLost') AND last_seen<=$at
+                  AND viewer=$viewer AND play_key=$play AND client IS $client AND device_type IS $device
+                """, ("transport", e.Transport), ("item", e.Item.ToString("N")), ("at", e.At),
+                ("viewer", e.Viewer.ToString("N")), ("play", e.PlayKey), ("client", e.Client), ("device", e.DeviceType));
+            if (previous.ExecuteScalar() is not long closed) return;
+            id = closed;
+        }
         var beginsView = id == null || adoptPoll;
         if (id == null)
         {
-            // A late stop may follow a timeout or refer to the item replaced on this transport.
-            // It has no matching open interval and must not create another history row.
-            if (e.Kind == "stop")
-            {
-                transaction.Commit();
-                return;
-            }
             transaction.Execute("UPDATE mf_sessions SET state='replaced' WHERE transport=$key AND state IN ('playing','paused','observed')", ("key", e.Transport));
             using var insert = transaction.Command("""
                 INSERT INTO mf_sessions(transport,play_key,viewer,item,client,device_type,started,last_seen,state,source,source_zone)
@@ -155,7 +165,7 @@ public sealed class StatisticsStore
                 ("episode", e.Episode), ("episodeEnd", e.EpisodeEnd));
         }
         if (e.Kind == "stop") e = RestoreStopMetadata(transaction, e, id.Value);
-        if (!adoptPoll)
+        if (!adoptPoll && !lateStop)
             transaction.Execute(AppendInterval, ("id", id), ("at", e.At), ("position", e.Position), ("source", e.SourceId));
         transaction.Execute("""
             INSERT INTO mf_events(session,stamp,kind,paused,position_ms,runtime_ms,source_id,method,bitrate,bitrate_source,

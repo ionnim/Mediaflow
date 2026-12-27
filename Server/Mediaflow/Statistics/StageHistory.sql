@@ -7,6 +7,12 @@ WITH pairs AS (
          p.state previous_state,s.source,s.started-p.last_seen gap,
          a.kind previous_kind,b.kind,a.paused was_paused,b.paused,
          a.position_ms previous_position,b.position_ms position,
+         CASE WHEN a.kind='poll' AND a.paused=1 AND b.paused=0 THEN
+           (SELECT e.position_ms FROM mf_sessions x JOIN mf_events e ON e.session=x.id
+            WHERE x.transport=s.transport AND x.item=s.item AND x.viewer=s.viewer AND x.id<p.id
+              AND x.last_seen>=s.started-315000 AND e.position_ms IS NOT NULL
+            ORDER BY x.id DESC,e.id DESC LIMIT 1)
+         END held_position,
          a.source_id IS b.source_id COLLATE NOCASE same_source,a.source_id IS NOT NULL known_source,
          a.source_id IS NULL OR b.source_id IS NULL OR a.source_id=b.source_id COLLATE NOCASE compatible_source,
          a.runtime_ms IS NULL OR b.runtime_ms IS NULL OR a.runtime_ms=b.runtime_ms compatible_runtime,
@@ -18,11 +24,9 @@ WITH pairs AS (
   FROM mf_sessions s JOIN mf_history_items items ON items.item=s.item
   LEFT JOIN mf_sessions p ON p.id=(
     SELECT max(x.id) FROM mf_sessions x WHERE x.transport=s.transport AND x.item=s.item AND x.id<s.id)
-    AND p.state IN ('signalLost','replaced','stopped','restart') AND coalesce(p.reported_complete,0)=0
+    AND p.state IN ('signalLost','replaced','restart','writeGap') AND coalesce(p.reported_complete,0)=0
     AND p.last_seen >= $from AND s.started>=p.last_seen
-    AND (s.started-p.last_seen<=315000 OR s.play_key=p.play_key)
     AND p.viewer=s.viewer AND p.client IS s.client AND p.device_type IS s.device_type
-    AND (p.state!='stopped' OR s.play_key=p.play_key)
     AND NOT EXISTS (SELECT 1 FROM mf_sessions x WHERE x.transport=s.transport
                     AND x.id>p.id AND x.id<s.id AND x.viewer!=s.viewer)
   LEFT JOIN mf_events a ON a.id=(SELECT max(id) FROM mf_events WHERE session=p.id)
@@ -35,11 +39,31 @@ WITH pairs AS (
   SELECT id,transport,item,before_id,after_id,
     CASE
       WHEN before_id IS NULL OR after_id IS NULL OR NOT compatible_runtime OR NOT compatible_source THEN id
-      -- A paused tab may sleep longer than a heartbeat. Across a long gap require
-      -- the identical playback key and an unchanged position on both pause reports.
-      WHEN previous_state IN ('replaced','signalLost','restart') AND source='jellyfin.progress'
-        AND same_key AND was_paused AND paused AND position=previous_position THEN NULL
+      -- A Stop closes a player even if the next Start immediately reuses its
+      -- key and position. An explicit new Start is never a pause heartbeat.
+      WHEN previous_kind='stop' OR source='jellyfin.start' THEN id
+      -- A pause is a state of the player. A resume can arrive hours later,
+      -- after a seek or after the playhead has already advanced. A stable key
+      -- establishes identity, not watch time. Time needs independent evidence.
+      WHEN source IN ('jellyfin.progress','jellyfin.poll') AND (was_paused OR paused)
+        AND same_key THEN NULL
+      WHEN previous_state='writeGap' THEN id
+      -- Some clients omit the key. An unchanged held frame or a resume on
+      -- that frame can cross a long sleep, but not a conflicting playback.
+      WHEN previous_state IN ('replaced','signalLost') AND source='jellyfin.progress'
+        AND was_paused AND compatible_key AND known_source AND same_source
+        AND previous_position>0 AND abs(position-previous_position)<=2000 THEN NULL
       WHEN gap>315000 THEN id
+      -- A client can omit or rotate its key on Pause/Unpause. Join progress
+      -- across this edge only on the same player and edition. A poll carries
+      -- no playhead, so check the last held position for a reissued key.
+      WHEN previous_state IN ('replaced','signalLost') AND source IN ('jellyfin.progress','jellyfin.poll')
+        AND (was_paused OR paused) AND (
+          (missing_key AND compatible_key AND (same_source OR previous_kind='poll' OR kind='poll'))
+          OR (previous_state='replaced' AND kind='progress' AND was_paused!=paused
+              AND known_source AND same_source AND position>0
+              AND position-coalesce(previous_position,held_position) BETWEEN -2000 AND gap+2000)
+        ) THEN NULL
       -- Tabs can alternate A/B/C/A. Do not lose the original playback when the
       -- reports hold position, or when they advance at the rate of the clock.
       WHEN previous_state IN ('replaced','signalLost','restart')
@@ -57,15 +81,11 @@ WITH pairs AS (
         AND (same_key OR (known_source AND (kind='poll' OR previous_kind='poll' OR position>=previous_position)))
         AND (gap<=120000 OR (known_source AND position>previous_position
           AND abs(position-previous_position-gap)<=5000)) THEN NULL
-      -- Repeated starts without a key, or progress with a rotating key.
+      -- Progress with a rotating key.
       WHEN previous_state='replaced' AND known_source AND was_paused=0
-        AND (kind='progress' OR (kind='start' AND missing_key))
+        AND kind='progress'
         AND previous_position>=0 AND position>previous_position AND position>1000
         AND abs(position-previous_position-gap)<=2000 THEN NULL
-      -- Only an immediate reconnect to the same playback can cross a real stop.
-      WHEN previous_state='stopped' AND kind='start' AND previous_kind='stop' AND same_key
-        AND known_source AND gap<=15000 AND previous_position>1000 AND position>1000
-        AND abs(position-previous_position)<=1000 THEN NULL
       ELSE id END boundary
   FROM pairs
 )
