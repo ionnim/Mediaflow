@@ -32,6 +32,7 @@ public sealed partial class OptimizerService
         // In 'all' mode the client submits only the excluded IDs. Filtering runs
         // over the complete committed inventory, independent of dashboard paging.
         var report = store.Page(scope.Owner, snapshot.RunId, null, true, false, 0, int.MaxValue, null, request.Dubbing, true);
+        var copies = store.Storage().Copies;
         var clips = new List<QueuedClip>();
         var visible = new Dictionary<string, bool>();
         var preview = new List<object>();
@@ -62,7 +63,7 @@ public sealed partial class OptimizerService
             decisions.Add((row.Id,skip ?? ""));
             if (skip == null)
                 clips.Add(new(Guid.NewGuid().ToString("N"), subject, row.ItemId, row.Id, row.FileName, row.Title,
-                    Tracks(row.VideoCodec, audio, subs)));
+                    Tracks(row.VideoCodec, audio, subs), copies));
             else reasons[skip] = reasons.GetValueOrDefault(skip) + 1;
             if (total++ < offset || preview.Count >= 20) continue;
             static object[] Pick(TrackInfo[] tracks, int[] positions) => positions.Select(i => (object)new
@@ -72,16 +73,16 @@ public sealed partial class OptimizerService
                 audioCount = audio.Length, subtitleCount = subs.Length });
         }
         if (selected.Count != 0 || (!request.All && total != request.Ids.Length)) throw new TrailerError(Changed);
-        var key = Store.Hash(new { scope.Owner, scope.Revision, request.RunId, rules,
+        var key = Store.Hash(new { scope.Owner, scope.Revision, request.RunId, rules, copies,
             decisions = decisions.Select(d => new { d.Id, d.Reason }) });
-        if (!enqueue) return new { total, eligible = clips.Count, reasons, plan = key, rows = preview };
+        if (!enqueue) return new { total, eligible = clips.Count, reasons, plan = key, separateStorage = copies != null, rows = preview };
         if (clips.Count == 0 || key != request.Plan) throw new TrailerError("Обновите предпросмотр очереди.");
         lock (gate)
         {
             if (stopping || active != null || (operation != null && processing == null))
                 throw new TrailerError("Дождитесь завершения текущей операции.");
             Validate(scope);
-            if (store.Last(scope.Owner, scope.Revision).RunId != snapshot.RunId ||
+            if (store.Storage().Copies != copies || store.Last(scope.Owner, scope.Revision).RunId != snapshot.RunId ||
                 store.ReservedItems().Overlaps(clips.Select(c => c.Item))) throw new TrailerError(Changed);
             var id = store.Enqueue(scope.Owner, scope.Revision, rules, clips, token);
             if (queueWake.CurrentCount == 0) queueWake.Release();
@@ -96,7 +97,7 @@ public sealed partial class OptimizerService
         var rows = store.QueuePage(scope.Owner, batch, offset, reviewOnly)
             .Where(x => Visible(x.Clip.Subject, user, locations))
             .Select(x => new { x.Clip.Id, x.Clip.Title, x.Clip.FileName, x.State, x.Note,
-                job = x.Job is { State: "review" } job ? JobStatus(job) : null }).ToArray();
+                job = x.Job is { State: "review" or "ready" } job ? JobStatus(job) : null }).ToArray();
         return new { rows };
     }
 
@@ -194,7 +195,7 @@ public sealed partial class OptimizerService
             }
             var file = ResolveTrailer(scope, clip.Subject, clip.Item);
             if (file.InventoryId != clip.InventoryId || store.Reserved(file.Target)) throw new TrailerError(Changed);
-            Space(file, MaxTrailer + file.Size + Reserve);
+            EncodingSpace(file, clip.CopyDirectory);
             var tools = RequiredTools();
             using var probe = await AnalysisProbe.ReadAsync(tools.Probe, file.Path, token, true, file.Format).ConfigureAwait(false);
             var media = Analyzer.TrailerStreams(probe, file.Range);
@@ -212,7 +213,7 @@ public sealed partial class OptimizerService
             var key = SmartPreset.Find(choice.Profile) == null ? null :
                 SmartKey(file.InventoryId, choice.Profile, selection.Audio, selection.Subtitles, choice.AudioMode, choice.CopyVideo);
             var job = new TrailerJob(clip.Id, work.Owner, clip.Subject, clip.Item, file.Target, clip.FileName, clip.Title,
-                choice, DateTimeOffset.UtcNow, hash, file.Size, SmartKey: key, ReducedLoad: work.Rules.AllowPlayback);
+                choice, DateTimeOffset.UtcNow, hash, file.Size, SmartKey: key, ReducedLoad: work.Rules.AllowPlayback, CopyDirectory: clip.CopyDirectory);
             store.SaveTrailer(job);
             phase = "testing";
             pause = await EncodeAsync(scope, job, file, TrailerEncoding.OutputFlags(media, choice, file.Format), token).ConfigureAwait(false);

@@ -5,7 +5,8 @@ namespace Mediaflow.Optimizer;
 internal sealed record TrailerJob(string Id, string Owner, string Subject, string Item, string Target, string FileName, string Title,
     TrailerChoice Choice, DateTimeOffset Created, string Original, long Size, string State = "encoding",
     string? Result = null, long? ResultSize = null, string? Error = null, QualityScore? Score = null, string? SmartKey = null, SavingsPlan? Budget = null,
-    SmartAttempt? Attempt = null, TrailerReview? Review = null, bool ReducedLoad = false)
+    SmartAttempt? Attempt = null, TrailerReview? Review = null, bool ReducedLoad = false,
+    string? CopyDirectory = null, FrameSet? Comparison = null)
 {
     internal string? ReviewToken() => State == "review" && Review != null && Result != null
         ? Store.Hash(new { Id, Original, Result, ResultSize, Review, Score, Attempt, SmartKey })

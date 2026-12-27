@@ -11,9 +11,11 @@ namespace Mediaflow.Optimizer;
 public sealed partial class Store
 {
     private readonly string connection;
+    internal string WorkDirectory { get; }
     public Store(IApplicationPaths paths, IServerApplicationHost host)
     {
         var dir = Path.Combine(paths.DataPath, "mediaflow-optimizer", Guid.Parse(host.SystemId).ToString("N"));
+        WorkDirectory = dir;
         Directory.CreateDirectory(dir);
         connection = new SqliteConnectionStringBuilder
         {
@@ -36,6 +38,7 @@ public sealed partial class Store
             CREATE TABLE IF NOT EXISTS decisions(owner TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(owner,id));
             CREATE TABLE IF NOT EXISTS probes(owner TEXT NOT NULL, stamp TEXT NOT NULL, run TEXT NOT NULL,
                 result TEXT NOT NULL, PRIMARY KEY(owner,stamp));
+            CREATE TABLE IF NOT EXISTS trailer_storage(id INTEGER PRIMARY KEY CHECK(id=1), settings TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS trailer_defaults(id INTEGER PRIMARY KEY CHECK(id=1), profile TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS trailer_jobs(id TEXT PRIMARY KEY, owner TEXT NOT NULL, target TEXT NOT NULL,
                 state TEXT NOT NULL, data TEXT NOT NULL);

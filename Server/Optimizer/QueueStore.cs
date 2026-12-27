@@ -3,7 +3,7 @@ using System.Text.Json;
 namespace Mediaflow.Optimizer;
 
 internal sealed record QueuedClip(string Id, string Subject, string Item, string InventoryId, string FileName,
-    string Title, string TrackHash);
+    string Title, string TrackHash, string? CopyDirectory = null);
 internal sealed record QueueWork(string Owner, string Scope, string Batch, TrailerRules Rules, QueuedClip Clip);
 internal sealed record BatchStatus(string Id, string Scope, string Created, bool Paused, string? Note, TrailerRules Rules,
     int Waiting, int Running, int Done, int Failed, int Cancelled, int Skipped, int Review, long PotentialBytes, long SavedBytes);
@@ -76,7 +76,7 @@ public sealed partial class Store
         using var c = Open();
         using var cmd = Command(c, """
             SELECT q.data,q.state,q.note,j.data FROM trailer_queue q JOIN trailer_batches b ON b.id=q.batch
-            LEFT JOIN trailer_jobs j ON j.id=q.id AND j.owner=b.owner AND q.state='review' AND j.state='review'
+            LEFT JOIN trailer_jobs j ON j.id=q.id AND j.owner=b.owner AND q.state IN ('review','done') AND j.state IN ('review','ready')
             WHERE b.owner=$o AND q.batch=$b AND ($only=0 OR q.state='review') ORDER BY q.rowid LIMIT 20 OFFSET $offset
             """, null, ("o",owner), ("b",batch), ("offset",offset), ("only",reviewOnly ? 1 : 0));
         using var reader = cmd.ExecuteReader();

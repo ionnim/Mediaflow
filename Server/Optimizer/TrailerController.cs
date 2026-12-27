@@ -22,6 +22,30 @@ public sealed partial class OptimizerController
     public Task<IActionResult> Queue([FromBody] QueueAction action) =>
         TrailerReply(admin => Task.FromResult(optimizer.ControlQueue(admin, action)));
 
+    [HttpGet("trailers/storage")]
+    public IActionResult Storage() => Administrator() is { } admin ? Reply(admin, optimizer.StorageStatus()) : Forbid();
+
+    [HttpPost("trailers/storage"), RequestSizeLimit(16384)]
+    public Task<IActionResult> Storage([FromBody] TrailerStorage settings) => TrailerReply(admin =>
+        optimizer.TrailerOperation(admin, null, false, null, false, null, HttpContext.RequestAborted, settings));
+
+    [HttpGet("trailers/frame")]
+    public async Task<IActionResult> Frame([FromQuery] string id, [FromQuery] string key, [FromQuery] int index,
+        [FromQuery] bool after = false)
+    {
+        if (Administrator() is not { } admin) return Forbid();
+        if (!Guid.TryParseExact(id, "N", out _) || !Guid.TryParseExact(key, "N", out _) || index is < 0 or > 4)
+            return BadRequest();
+        try
+        {
+            var bytes = await optimizer.ComparisonFrame(admin, id, key, index, after, HttpContext.RequestAborted).ConfigureAwait(false);
+            if (Administrator()?.Id != admin.Id) return Forbid();
+            Response.Headers["X-Content-Type-Options"] = "nosniff";
+            return File(bytes, "image/png");
+        }
+        catch (Exception) { return NotFound(); }
+    }
+
     [HttpPost("trailers/profile"), RequestSizeLimit(4096)]
     public Task<IActionResult> Profile([FromBody] TrailerProfile profile, [FromQuery] bool save = false) =>
         TrailerReply(admin => optimizer.TrailerOperation(admin, profile, save, null, false, null, HttpContext.RequestAborted));

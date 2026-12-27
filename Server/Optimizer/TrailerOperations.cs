@@ -96,13 +96,13 @@ public sealed partial class OptimizerService
         return Convert.ToHexString(await SHA256.HashDataAsync(file, token).ConfigureAwait(false));
     }
 
-    private static void Space(LocalTrailer file, long needed)
+    private static void Space(string path, long needed)
     {
         // On Linux the filesystem can be a bind mount below the data directory.
-        var drive = DriveInfo.GetDrives().Where(d => UnderRoot(file.Path, d.Name))
+        var drive = DriveInfo.GetDrives().Where(d => UnderRoot(path, d.Name, true))
             .OrderByDescending(d => d.Name.Length).FirstOrDefault();
         if (drive == null || !drive.IsReady || drive.AvailableFreeSpace < needed)
-            throw new TrailerResourceError($"На диске с трейлером нужно не менее {(needed + MB - 1) / MB} МБ свободного места.");
+            throw new TrailerResourceError($"На рабочем диске нужно не менее {(needed + MB - 1) / MB} МБ свободного места.");
     }
 
     internal object TrailerStatus(JUser user, int offset)
@@ -126,7 +126,7 @@ public sealed partial class OptimizerService
     private static object JobStatus(TrailerJob j, int percent = 0, string phase = "") => new
     {
         j.Id, j.State, j.FileName, j.Title, j.Choice, j.Created, j.Size, j.ResultSize, j.Error, j.Score, j.Budget, j.Attempt,
-        j.Review, j.ReducedLoad, reviewToken = j.ReviewToken(), percent, phase,
+        j.Review, j.ReducedLoad, separateStorage = j.CopyDirectory != null, reviewToken = j.ReviewToken(), percent, phase,
         backup = j.State is "applied" or "applying" or "restoring" or "finishing" ? ".mfo-" + j.Id + ".original" : null
     };
 
@@ -143,7 +143,7 @@ public sealed partial class OptimizerService
     // A single lease covers preparation, execution and synchronous file actions.
     // Hosted-service shutdown also waits for a swap already past its commit point.
     internal async Task<object> TrailerOperation(JUser admin, TrailerProfile? profile, bool save,
-        TrailerRequest? request, bool start, TrailerAction? action, CancellationToken abort)
+        TrailerRequest? request, bool start, TrailerAction? action, CancellationToken abort, TrailerStorage? storage = null)
     {
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         CancellationTokenSource cancel;
@@ -159,6 +159,7 @@ public sealed partial class OptimizerService
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancel.Token, abort);
             var token = linked.Token;
             var scope = Current(admin);
+            if (storage != null) return SaveStorage(scope, storage);
             if (action != null) return await ApplyAsync(scope, action, token).ConfigureAwait(false);
             if (profile != null && Playing()) throw new TrailerError(PlaybackBlocked);
             if (start && request?.AllowPlayback != true && Playing()) throw new TrailerError(DuringPlayback);
@@ -205,25 +206,26 @@ public sealed partial class OptimizerService
             }
             var expected = TrailerEncoding.OutputFlags(media, choice, file.Format);
             var original = await Digest(file.Path, token).ConfigureAwait(false);
-            var plan = Store.Hash(new { scope.Owner, scope.Revision, report.RunId, file.InventoryId, original, choice, media, budget, request.AllowPlayback });
+            var copies = store.Storage().Copies;
+            var plan = Store.Hash(new { scope.Owner, scope.Revision, report.RunId, copies, file.InventoryId, original, choice, media, budget, request.AllowPlayback });
             var (width, height) = TrailerEncoding.Dimensions(media, choice);
-            var needed = MaxTrailer + file.Size + Reserve;
+            var needed = MaxTrailer + (copies == null ? file.Size : 0) + Reserve;
             if (!start)
             {
                 Validate(scope);
-                if (request.Choice != null && skip == null) Space(file, needed);
-                return new { media, choice, file.Size, width, height, needed, plan, budget, skip, playing = Playing(), request.AllowPlayback,
+                if (request.Choice != null && skip == null) EncodingSpace(file, copies);
+                return new { media, choice, file.Size, width, height, needed, separateStorage = copies != null, plan, budget, skip, playing = Playing(), request.AllowPlayback,
                     audioDefault = expected.Audio != media.Audio, subtitleDefault = expected.Subtitles != media.Subtitles,
                     encoder = choice.CopyVideo ? "Без перекодирования" : TrailerEncoding.Encoder(choice.Profile), fileName = entry.Row.FileName };
             }
             if (request.Choice == null || request.Plan != plan) throw new TrailerError("Обновите предпросмотр перед запуском.");
-            Space(file, needed);
+            EncodingSpace(file, copies);
             if (!request.AllowPlayback && Playing()) throw new TrailerError(DuringPlayback);
             Validate(scope);
             token.ThrowIfCancellationRequested();
             var job = new TrailerJob(Guid.NewGuid().ToString("N"), scope.Owner, entry.Subject, entry.Row.ItemId,
                 file.Target, entry.Row.FileName, entry.Row.Title, choice, DateTimeOffset.UtcNow, original, file.Size,
-                SmartKey: smartKey, Budget: budget, ReducedLoad: request.AllowPlayback);
+                SmartKey: smartKey, Budget: budget, ReducedLoad: request.AllowPlayback, CopyDirectory: copies);
             store.SaveTrailer(job);
             lock (gate)
             {
@@ -268,7 +270,7 @@ public sealed partial class OptimizerService
     // Report that reason to the queue only after safely cleaning up this attempt.
     private async Task<string?> EncodeAsync(Scope scope, TrailerJob job, LocalTrailer file, TrailerMedia media, CancellationToken token)
     {
-        var part = file.Side(job.Id, "part");
+        string part = "";
         bool started = false, playback = false, testing = false;
         var preset = SmartPreset.Find(job.Choice.Profile);
         QualityScore? score = null;
@@ -276,6 +278,7 @@ public sealed partial class OptimizerService
         var ct = run.Token;
         try
         {
+            part = PartPath(file, job);
             var tools = RequiredTools();
             if (!job.ReducedLoad && Playing()) throw new TrailerError(DuringPlayback);
             if (ResolveTrailer(scope, job.Subject, job.Item, job.Target).InventoryId != file.InventoryId ||
@@ -290,7 +293,7 @@ public sealed partial class OptimizerService
                     if (await Task.WhenAny(work, Task.Delay(1500)).ConfigureAwait(false) == work) break;
                     if (!job.ReducedLoad && Playing()) { playback = true; run.Cancel(); break; }
                     Validate(scope);
-                    Space(file, Reserve);
+                    Space(part, Reserve);
                 }
             }
             finally
@@ -345,7 +348,7 @@ public sealed partial class OptimizerService
                 ResolveTrailer(scope, job.Subject, job.Item, job.Target);
                 ct.ThrowIfCancellationRequested();
                 File.Delete(part);
-                Space(file, MaxTrailer + file.Size + Reserve);
+                EncodingSpace(file, job.CopyDirectory);
             }
 
             Task<QualityScore> Compare(int attempt, bool vmaf)
@@ -446,12 +449,16 @@ public sealed partial class OptimizerService
         var job = store.TrailerJobs(scope.Owner, action.Id).SingleOrDefault()
             ?? throw new TrailerError("Задание недоступно.");
         var file = ResolveTrailer(scope, job.Subject, job.Item, job.Target);
-        var part = file.Side(job.Id, "part");
+        var external = job.CopyDirectory != null;
+        var part = job.State is "applied" or "restoring" or "finishing" ? "" : PartPath(file, job);
         var backup = file.Side(job.Id, "original");
+        var stage = file.Side(job.Id, "stage");
         object Finish(string state)
         {
-            store.SaveTrailer(job with { State = state });
-            return new { state };
+            bool pending = state is "ready" or "review";
+            bool cleaned = pending || RemoveFrames(job.Comparison);
+            store.SaveTrailer(job with { State = state, Comparison = cleaned && !pending ? null : job.Comparison });
+            return new { state, cleanupWarning = !cleaned };
         }
         async Task Require(string path, string? hash)
         {
@@ -459,6 +466,12 @@ public sealed partial class OptimizerService
                 throw new TrailerError("Содержимое файла изменилось. Операция остановлена, проверьте файлы в папке трейлера.");
         }
 
+        if (action.Action == "compare" && job.State is "ready" or "review")
+        {
+            await Require(file.Path, job.Original).ConfigureAwait(false);
+            await Require(part, job.Result).ConfigureAwait(false);
+            return await PrepareComparison(scope, file, part, job, token).ConfigureAwait(false);
+        }
         if (action.Action == "discard" && job.State is "ready" or "review" or "interrupted")
         {
             if (Exists(backup)) throw new TrailerError(Changed);
@@ -486,15 +499,25 @@ public sealed partial class OptimizerService
         {
             // Recover only known hash pairs. A restart can never implicitly approve a replacement.
             var hash = await Digest(file.Path, token).ConfigureAwait(false);
-            if (hash == job.Result && !Exists(part))
+            if (hash == job.Result && (job.State != "applying" || external || !Exists(part)))
             {
                 if (job.State == "finishing" && !Exists(backup)) return Finish("finished");
                 await Require(backup, job.Original).ConfigureAwait(false);
+                if (external && job.State == "applying" && Exists(part))
+                {
+                    await Require(part, job.Result).ConfigureAwait(false);
+                    File.Delete(part);
+                }
                 return Finish("applied");
             }
             if (hash != job.Original) throw new TrailerError(Changed);
             if (job.State == "restoring" && !Exists(backup)) return Finish("restored");
             await Require(part, job.Result).ConfigureAwait(false);
+            if (external && Exists(stage))
+            {
+                await Require(stage, job.Result).ConfigureAwait(false);
+                File.Delete(stage);
+            }
             if (Exists(backup))
             {
                 await Require(backup, job.Original).ConfigureAwait(false);
@@ -524,7 +547,8 @@ public sealed partial class OptimizerService
             if (file.Size != job.Size || job.ResultSize != size || review != job.Review || manual != (review != null))
                 throw new TrailerError("Результаты проверки изменились. Замена остановлена.");
             if (Exists(backup)) throw new TrailerError("Файл резервной копии уже существует.");
-            Space(file, job.Size + Reserve);
+            if (external && Exists(stage)) throw new TrailerError(Changed);
+            Space(file.Path, job.Size + (external ? size : 0) + Reserve);
         }
         if (new FileInfo(file.Path).IsReadOnly) throw new TrailerError("Трейлер доступен только для чтения.");
         ResolveTrailer(scope, job.Subject, job.Item, job.Target);
@@ -532,11 +556,18 @@ public sealed partial class OptimizerService
         store.SaveTrailer(job with { State = restoring ? "restoring" : "applying" });
         if (!restoring)
         {
+            // A custom work directory may live on a different volume. Only stage after approval.
+            if (external)
+            {
+                await StageCopy(part, stage, token).ConfigureAwait(false);
+                incoming = stage;
+                await Require(incoming, incomingHash).ConfigureAwait(false);
+            }
             // Same directory, exclusive creation, no replacement of a pre-existing backup.
             File.Copy(file.Path, backup, false);
             await Require(backup, job.Original).ConfigureAwait(false);
             if (!OperatingSystem.IsWindows())
-                File.SetUnixFileMode(part, File.GetUnixFileMode(file.Path) & (UnixFileMode)0x1ff);
+                File.SetUnixFileMode(incoming, File.GetUnixFileMode(file.Path) & (UnixFileMode)0x1ff);
         }
         await Require(incoming, incomingHash).ConfigureAwait(false);
         await Require(file.Path, currentHash).ConfigureAwait(false);
@@ -547,6 +578,12 @@ public sealed partial class OptimizerService
         File.Replace(incoming, file.Path, null);
         if (await Digest(file.Path, CancellationToken.None).ConfigureAwait(false) != incomingHash)
             throw new TrailerError("Проверьте файл трейлера и резервную копию перед продолжением.");
+        if (external && !restoring)
+        {
+            // Keep the journal recoverable if cleanup is interrupted after the swap.
+            if (await Digest(part, CancellationToken.None).ConfigureAwait(false) != job.Result) throw new TrailerError(Changed);
+            File.Delete(part);
+        }
         return Finish(restoring ? "restored" : "applied");
     }
 }

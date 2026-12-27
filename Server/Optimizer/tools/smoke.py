@@ -236,6 +236,7 @@ def check_dashboard(client, admin, info):
                                                b"mfoTabOptimize", b"mfoJustTrailers", b"trailers/preview", b"trailers/start"))
             assert b"replaceAnyway" in html and "Всё равно заменить".encode() in html and "Оставить оригинал".encode() in html
             assert b"allowPlayback" in html and "Кодировать сейчас".encode() in html
+            assert b"trailers/frame" in html and b"trailers/storage" in html and "Сравнить кадры".encode() in html
             contents.append(html)
         finally:
             connection.close()
@@ -436,7 +437,8 @@ def server(args, root, client, info):
                 process.wait()
 
 
-def check_encoding(call, admin, root, selection):
+def check_encoding(client, admin, viewer, root, selection):
+    call = client.call
     base = API + "/trailers"
     def post(path, body, expected=200):
         return call("POST", base + "/" + path, admin, body, expected=expected)
@@ -444,6 +446,20 @@ def check_encoding(call, admin, root, selection):
     def status():
         return call("GET", base, admin)
 
+    settings = call("GET", base + "/storage", admin)
+    assert not settings.get("frames") and not settings.get("copies")
+    default_frames = Path(settings["framePath"])
+    assert "mediaflow-optimizer" in default_frames.parts and "Archive" not in default_frames.parts
+    call("GET", base + "/storage", viewer, expected=403)
+    call("POST", base + "/storage", viewer, {}, expected=403)
+    post("storage", {"frames": str(root / "Excluded")}, 409)
+    post("storage", {"frames": "../relative"}, 409)
+    post("storage", {"copies": str(root / "not-mounted")}, 409)
+    alias = root / "alias"
+    alias.symlink_to(root / "Archive", target_is_directory=True)
+    post("storage", {"copies": str(alias)}, 409)
+    alias.unlink()
+    assert settings == call("GET", base + "/storage", admin)
     state = status()
     assert state["profile"]["codec"] == "h264" and state["profile"]["device"] == "cpu"
     profile = {**state["profile"], "quality": "compact"}
@@ -477,21 +493,67 @@ def check_encoding(call, admin, root, selection):
     job = prepare()
     part = next(path.parent.glob(".mfo-*.part"))
     valid = part.read_bytes()
+    def compare(job, folder):
+        action = {"id": job["id"], "action": "compare"}
+        result = post("action", action)
+        assert result["total"] == 40 and result["positions"] == [4, 12, 20, 28, 36]
+        assert result == post("action", action) and str(root) not in json.dumps(result)
+        sub = folder / ("pair-" + result["key"])
+        assert len(list(sub.glob("*.png"))) == 10 and not list(path.parent.glob("*.png"))
+        url = base + "/frame?" + urlencode(dict(id=job["id"], key=result["key"]))
+        call("GET", url+"&index=0", viewer, expected=403)
+        call("GET", url+"&index=5", admin, expected=400)
+        for i in range(5):
+            for after in ("true", "false"):
+                conn, response = client.request("GET", url+f"&index={i}&after={after}", admin)
+                try:
+                    assert response.status == 200 and response.getheader("Content-Type") == "image/png"
+                    assert "no-store" in response.getheader("Cache-Control", "")
+                    name = ("after-" if after == "true" else "before-") + str(i+1) + ".png"
+                    raw = response.read()
+                    assert raw.startswith(b"\x89PNG") and raw == (sub / name).read_bytes()
+                finally:
+                    conn.close()
+        return url+"&index=0", sub
+
+    url, folder = compare(job, default_frames)
+    (folder / "before-1.png").write_bytes(b"not an image")
+    call("GET", url, admin, expected=404)
+    url, folder = compare(job, default_frames)
     part.write_bytes(valid[:-1])
+    post("action", {**job, "action": "compare"}, 409)
     post("action", {**job, "action": "replace"}, 409)
     assert original == path.read_bytes()
     part.write_bytes(valid)
     post("action", {**job, "action": "discard"})
-    assert not list(path.parent.glob(".mfo-*"))
+    assert not list(path.parent.glob(".mfo-*")) and not folder.exists()
+    call("GET", url, admin, expected=404)
+    frames, copies = root / "Кадры 100%", root / "Обработка"
+    frames.mkdir()
+    copies.mkdir()
+    options = post("storage", {"frames": str(frames), "copies": str(copies)})
+    assert frames in Path(options["framePath"]).parents and copies in Path(options["copyPath"]).parents
+    post("start", {**request, "plan": plan["plan"]}, 409)
+    plan = post("preview", request)
+    assert plan["separateStorage"]
     job = prepare()
+    assert status()["jobs"][0]["separateStorage"] and not list(path.parent.glob(".mfo-*"))
+    part, = Path(options["copyPath"]).glob("*.part")
+    url, folder = compare(job, Path(options["framePath"]))
+    assert post("storage", {}) == settings
     call("POST", API + "/libraries", admin, {**selection, "ids": []}, expected=204)
     post("action", {**job, "action": "replace"}, 409)
     call("POST", API + "/libraries", admin, selection, expected=204)
     path.write_bytes(original + b"x")
+    post("action", {**job, "action": "compare"}, 409)
     post("action", {**job, "action": "replace"}, 409)
     path.write_bytes(original)
     assert post("action", {**job, "action": "replace"})["state"] == "applied"
     assert original != path.read_bytes() and (path.parent / status()["jobs"][0]["backup"]).read_bytes() == original
+    assert not folder.exists() and not part.exists() and not list(path.parent.glob("*.stage"))
+    call("GET", url, admin, expected=404)
+    post("action", {**job, "action": "compare"}, 409)
+    print("PASS 5 frame pairs, authenticated PNG, cache repair, custom storage, staged replacement and cleanup.", flush=True)
     post("action", {**job, "action": "replace"}, 409)
     post("action", {**job, "action": "finish"}, 409)
     return job
@@ -676,6 +738,10 @@ def check_smart(args, root, client, admin, viewer, sample):
     def pending():
         return call("GET", base+"/queue?batch="+result["id"]+"&reviewOnly=true", admin)["rows"]
     assert [r["id"] for r in pending()] == [a["id"], b["id"]]
+    ready, = [row["job"] for row in page if row["state"] == "done"]
+    assert ready["state"] == "ready" and str(root) not in json.dumps(page)
+    for job in [a, ready]:
+        assert len(post("action", id=job["id"], action="compare")["positions"]) == 5
     first, other = decide(a), decide(b)
     deny(**{**first, "confirmation": other["confirmation"]})
     deny(id=a["id"], action="replace", confirmation=first["confirmation"])
@@ -772,7 +838,11 @@ def check_batch(args, root, client, info, password, other, selection):
             queue(batch["id"], "cancel")
             assert status()["cancelled"] == 27
             manual = {**req, "all": False, "ids": [ids[0], ids[-1]]}
+            work = root / "Queue copies"
+            work.mkdir()
+            config = call("POST", base + "/storage", admin, {"copies": str(work)})
             chosen = preview(manual)
+            assert chosen["separateStorage"] and str(root) not in json.dumps(chosen)
             assert chosen["eligible"] == chosen["total"] == 2
             pending = submit({**manual, "plan": chosen["plan"]})
             queue(pending["id"], "pause")
@@ -782,15 +852,21 @@ def check_batch(args, root, client, info, password, other, selection):
     with server(args, root, client, info):
         admin, _ = client.login("Fixture-admin", password)
         assert status()["paused"] and status()["waiting"] == 2
+        assert call("GET", base + "/storage", admin) == config
+        call("POST", base + "/storage", admin, {})
         queue(pending["id"], "resume")
         wait(lambda: status()["waiting"] + status()["running"] == 0)
         final = status()
         jobs = call("GET", base, admin)["jobs"][:2]
         assert final["done"] == 2, [(j["state"], j["error"]) for j in jobs]
+        assert len(list(work.rglob("*.part"))) == 2 and snapshot(root) == before
         for j in jobs:
+            assert j["separateStorage"]
             assert j["state"] == "ready" and j["score"]["mean"] >= 0.985 and j["score"]["frames"] > 0
             assert j["choice"]["audio"] == [1] and j["choice"]["subtitles"] == [3]
             call("POST", base + "/action", admin, dict(id=j["id"], action="discard"))
+        assert not list(work.rglob("*.part"))
+        print("PASS queued paths survived storage change and server restart.", flush=True)
         assert preview({**req, "rules": {**rules, "profile": {**rules["profile"], "codec": "h264"},
                         "audioPolicy": "any", "subtitlePolicy": "any"}})["eligible"] == 0
         repack = {**req, "all": False, "ids": [ids[2]], "rules": {**rules,
@@ -857,7 +933,7 @@ def exercise(args, root):
                 old_inventory = call("GET", API + "/findings?inventory=true", admin)
                 assert old_inventory["total"] == len(ALL_MOVIES)
                 assert any(row["dubbing"]["state"] == "later" for row in old_inventory["rows"])
-            if previous["version"] in ("0.3.0.0", "0.4.0.0", "0.4.1.0"):
+            if previous["version"] in ("0.3.0.0", "0.4.0.0", "0.4.1.0", "0.4.2.0"):
                 movie = call("GET", "/Items?Recursive=true&IncludeItemTypes=Movie", admin)["Items"][0]["Id"]
                 playing = {"ItemId": movie, "MediaSourceId": movie, "PlaySessionId": secrets.token_hex(16),
                            "PlayMethod": "DirectPlay", "CanSeek": True, "PositionTicks": 0}
@@ -891,7 +967,7 @@ def exercise(args, root):
         installed, = [p for p in call("GET", "/Plugins", admin) if UUID(p["Id"]) == UUID(GUID) and p["Status"] == "Active"]
         assert installed["Version"] == info["version"]
         check_dashboard(client, admin, info)
-        if args.previous and previous["version"] in ("0.3.0.0", "0.4.0.0", "0.4.1.0"):
+        if args.previous and previous["version"] in ("0.3.0.0", "0.4.0.0", "0.4.1.0", "0.4.2.0"):
             controls = call("GET", prefix, admin)
             batch, = controls["batches"]
             assert batch["id"] == prior and batch["waiting"] == 1 and batch["paused"]
@@ -1046,7 +1122,7 @@ def exercise(args, root):
         assert restrict([])["runId"] == repeated["runId"]
         assert call("GET", API + "/findings", admin)["total"] == len(rows)
         assert snapshot(root) == before
-        job = check_encoding(call, admin, root, selection)
+        job = check_encoding(client, admin, viewer, root, selection)
     with server(args, root, client, info):
         admin, _ = client.login("Fixture-admin", password)
         assert call("GET", API + "/trailers", admin)["profile"]["quality"] == "compact"

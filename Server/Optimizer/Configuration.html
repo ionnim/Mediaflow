@@ -137,6 +137,35 @@
         .mfo .mfo-stream .mfo-badge[data-type] { background:color-mix(in srgb,var(--tone) 16%,transparent) }
         .mfo button.mfo-link { border:0; background:transparent; font-size:.87rem; text-decoration:underline; text-underline-offset:.2rem; padding:.3rem; min-height:2rem }
         .mfo fieldset { border:0; padding:0; margin:0; min-width:0 }
+        .mfo .mfo-storage, .mfo .mfo-comparison { scroll-margin-top:6rem; border:1px solid var(--line); padding:1rem; border-radius:1rem }
+        .mfo .mfo-storage input { font: .9rem ui-monospace,monospace }
+        .mfo .mfo-storage small { margin-top:.4rem }
+        .mfo .mfo-comparison { padding:clamp(.65rem,2vw,1.1rem); gap:.8rem; background:var(--fill) }
+        .mfo .mfo-comparison .mfo-actions { gap:.45rem }
+        .mfo .mfo-comparison button { min-height:2.5rem; padding:.46rem .8rem; font-size:.86rem }
+        .mfo .mfo-comparison .mfo-timeline { display:flex; border-radius:.85rem; gap:.3rem; padding:.2rem; background:var(--fill); font-variant-numeric:tabular-nums }
+        .mfo .mfo-timeline button { border-radius:.7rem; flex:1; padding-inline:0; border:0 }
+        .mfo .mfo-timeline button:not([aria-pressed=true]) { background:transparent }
+        .mfo .mfo-viewport { background:#050505; max-height:72vh; overflow:auto; border-radius:.85rem; position:relative }
+        .mfo .mfo-split { --split:50%; position:relative; cursor:ew-resize; touch-action:pan-y; user-select:none; -webkit-user-select:none; margin:auto; overflow:hidden; width:100% }
+        .mfo .mfo-split img { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; max-width:none; display:block }
+        .mfo .mfo-split img:last-of-type { clip-path:inset(0 calc(100% - var(--split)) 0 0) }
+        .mfo .mfo-split input[type=range] { position:absolute; inset:0; opacity:0; margin:0; padding:0; width:100%; height:100%; pointer-events:none }
+        .mfo .mfo-split:focus-within { outline:3px solid var(--accent); outline-offset:-3px }
+        .mfo .mfo-divider { position:absolute; height:100%; width:2px; left:var(--split); transform:translateX(-1px); background:#fff; box-shadow:0 0 4px #000b; pointer-events:none }
+        .mfo .mfo-divider::after { content:'‹  ›'; white-space:pre; color:#111; font:bold 1.3rem/1 system-ui; display:grid; place-items:center;
+            position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); background:#fff; border-radius:50%; width:2.35rem; height:2.35rem; box-shadow:0 2px 9px #0006 }
+        .mfo .mfo-side { display:flex; align-items:center; gap:.5rem }
+        .mfo .mfo-side::before { content:''; width:.6rem; height:.6rem; border-radius:1rem; background:#9db6ff }
+        .mfo .mfo-side:last-child::before { background:var(--accent) }
+        .mfo .mfo-side small { color:inherit; font-size:.78rem; opacity:.82 }
+        .mfo .mfo-comparison [aria-busy=true] { opacity:.55 }
+        .mfo .mfo-comparison .mfo-mark { width:1.75rem; height:1.75rem }
+        @media (max-width:560px) {
+            .mfo .mfo-comparison { border:0; padding:.75rem 0; background:none }
+            .mfo .mfo-comparison .mfo-side { display:grid; gap:.12rem; flex:1 }
+            .mfo .mfo-side::before { display:none }
+        }
         @keyframes mfoSpin { to { transform:rotate(360deg) } }
         @keyframes mfoSlide { from { transform:translateX(-20%) } to { transform:translateX(215%) } }
         .mfo .mfo-presets { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:.65rem }
@@ -310,10 +339,12 @@
                     <section role="tabpanel" class="mfo-stack" id="mfoOptimize" aria-labelledby="mfoTabOptimize" hidden>
                         <div class="mfo-row"><h2>Оптимизация трейлеров</h2>
                             <div class="mfo-actions"><button type="button" id="mfoUpdateJobs">Обновить</button>
+                                <button type="button" id="mfoStorageLink" aria-expanded="false" aria-controls="mfoStorage">Папки хранения</button>
                                 <button type="button" id="mfoProfileLink">Профиль трейлеров</button>
                                 <button type="button" id="mfoChoose" class="mfo-primary">Выбрать трейлеры</button></div>
                         </div>
                         <div id="mfoOpNote" class="mfo-message" role="status" aria-live="polite"></div>
+                        <section id="mfoStorage" class="mfo-panel mfo-stack mfo-storage" hidden></section>
                         <section id="mfoEditor" class="mfo-panel mfo-stack" hidden></section>
                         <section id="mfoBatches" class="mfo-stack" aria-label="Очередь обработки"></section>
                         <section id="mfoJobs" class="mfo-stack" aria-label="Задания"></section>
@@ -419,12 +450,15 @@
             text('Toast',message + ' · К проверке ↑');
             toastTimer = setTimeout(() => { el('Toast').hidden = true; },8000);
         }
-        async function request(path, params = {}, body, stamp = epoch) {
+        async function request(path, params = {}, body, stamp = epoch, signal) {
             const controller = new AbortController();
             requests.add(controller);
-            const timeout = setTimeout(() => controller.abort(), path.startsWith('trailers') ? 120000 : 20000);
+            const cancel = () => controller.abort();
+            signal?.addEventListener('abort',cancel,{once:true});
+            const timeout = setTimeout(cancel,body?.action === 'compare' ? 510000 : path.startsWith('trailers') ? 120000 : 20000);
+            const image = path === 'trailers/frame';
             try {
-                const headers = { Accept:'application/json' };
+                const headers = { Accept:image ? 'image/png' : 'application/json' };
                 const post = body !== undefined;
                 if (post) headers['Content-Type'] = 'application/json';
                 api.setRequestHeaders(headers);
@@ -437,10 +471,10 @@
                     throw {trailer:issue.message || issue.Message};
                 }
                 if (!res.ok) throw res.status;
-                const data = res.status === 204 || (post && !path.startsWith('trailers')) ? null : await res.json();
+                const data = res.status === 204 || (post && !path.startsWith('trailers')) ? null : image ? await res.blob() : await res.json();
                 if (stamp !== epoch) throw 'stale';
                 return data;
-            } finally { clearTimeout(timeout); requests.delete(controller); }
+            } finally { signal?.removeEventListener('abort',cancel); clearTimeout(timeout); requests.delete(controller); }
         }
         function errorText(error) {
             if (error?.trailer) return error.trailer;
@@ -1098,6 +1132,7 @@
                     review.replaceChildren();
                     review.hidden = false;
                     make(review,'h3','К обработке ' + number(plan.eligible) + ' из ' + number(plan.total));
+                    make(review,'p',plan.separateStorage ? 'Копии появятся в выбранной рабочей папке сервера.' : 'Копии появятся рядом с исходными трейлерами.');
                     const target = opData.smart.find(p => p.id === rules.profile.quality).target;
                     make(review,'p','Цель −' + target + '% от каждого файла. Размер звука, субтитров и битрейт видео рассчитаем отдельно для каждого ролика.');
                     make(review,'p',[codecs[rules.profile.codec],qualities[rules.profile.quality],deviceName(rules.profile.device),
@@ -1156,6 +1191,7 @@
             const stamp = JSON.stringify([groups,data.busy,data.playing,data.revision,openBatch,queueOffset,reviewOnly]);
             if (stamp === batchStamp) return;
             batchStamp = stamp;
+            if (comparison && box.contains(comparison.panel)) closeComparison();
             box.replaceChildren();
             if (!groups.length) return;
             make(box,'h3','Очереди');
@@ -1235,7 +1271,7 @@
                     if (!items.isConnected) return;
                     items.replaceChildren();
                     for (const item of page.rows) {
-                        if (item.state === 'review' && item.job) {
+                        if (item.job && ['ready','review'].includes(item.job.state)) {
                             jobCards(items,data,[item.job]);
                             continue;
                         }
@@ -1265,6 +1301,8 @@
             el('OpNote').dataset.error = String(error);
         }
         function leaveOptimization() {
+            closeComparison();
+            closeStorage();
             ++opEpoch;
             clearTimeout(jobTimer);
             opBusy = false;
@@ -1366,6 +1404,201 @@
                     loadJobs();
                 }
             }
+        }
+        function closeStorage() {
+            el('Storage').replaceChildren();
+            el('Storage').hidden = true;
+            el('StorageLink').setAttribute('aria-expanded','false');
+        }
+        el('StorageLink').onclick = async () => {
+            const box = el('Storage');
+            if (!box.hidden) return closeStorage();
+            box.hidden = false;
+            el('StorageLink').setAttribute('aria-expanded','true');
+            const head = make(box,'div',null,'row');
+            make(head,'h3','Папки хранения на сервере');
+            button(head,'Закрыть',closeStorage);
+            const status = note(box);
+            notice(status,'Читаем настройки…');
+            try {
+                const state = await request('trailers/storage');
+                if (!head.isConnected) return;
+                make(box,'p','Общие настройки для всех администраторов. Укажите существующие папки с доступом на запись для Jellyfin. В Docker используйте путь внутри контейнера.');
+                const field = make(box,'fieldset',null,'stack');
+                function folder(title,detail,placeholder) {
+                    const label = make(field,'label',title);
+                    make(label,'small',detail);
+                    const input = make(label,'input');
+                    input.type = 'text';
+                    input.placeholder = placeholder;
+                    input.autocomplete = 'off';
+                    input.spellcheck = false;
+                    input.maxLength = 1024;
+                    const row = make(field,'div',null,'row');
+                    const actual = make(row,'p');
+                    button(row,'По умолчанию',() => { input.value = ''; input.focus(); },'link');
+                    return (value,path) => {
+                        input.value = value || '';
+                        actual.textContent = 'Сейчас · ' + (path || placeholder);
+                        return input;
+                    };
+                }
+                const setFrames = folder('Кадры сравнения','Вне медиатек. Кадры создаются при открытии и удаляются после замены или отказа.',state.defaultFrames);
+                const setCopies = folder('Копии до подтверждения','Для новых заданий и очередей. Уже принятые задания сохранят свои пути.','Рядом с исходным трейлером');
+                const frames = setFrames(state.frames,state.framePath);
+                const copies = setCopies(state.copies,state.copyPath);
+                make(field,'p','Оставьте поле пустым для стандартного пути. В выбранных папках Optimizer создаст свои подпапки. Резервный оригинал всегда остаётся рядом с трейлером.');
+                const row = make(field,'div',null,'actions');
+                const feedback = note(field);
+                button(row,'Проверить и сохранить',() => {
+                    if (opBusy || opData?.busy) return notice(feedback,'Дождитесь окончания операции или приостановите очередь.',true);
+                    operation(field,feedback,'Проверяем права на запись и удаление…',async valid => {
+                        const saved = await request('trailers/storage',{}, {frames:frames.value.trim(),copies:copies.value.trim()});
+                        if (!valid() || !head.isConnected) return;
+                        setFrames(saved.frames,saved.framePath);
+                        setCopies(saved.copies,saved.copyPath);
+                        notice(feedback,'Папки сохранены. Если предпросмотр уже открыт, обновите его перед запуском.');
+                    });
+                },'primary');
+                notice(status,'');
+                box.scrollIntoView({block:'start'});
+            } catch (e) { if (head.isConnected) notice(status,errorText(e),true); }
+        };
+        let comparison = null;
+        function closeComparison(focus = false) {
+            if (!comparison) return;
+            const old = comparison;
+            comparison = null;
+            old.cancel.abort();
+            old.pending?.abort();
+            old.urls.forEach(url => URL.revokeObjectURL(url));
+            old.panel.remove();
+            old.open.textContent = 'Сравнить кадры';
+            old.open.setAttribute('aria-expanded','false');
+            if (focus) old.open.focus();
+        }
+        function showComparison(job,open,controls) {
+            closeComparison();
+            const panel = make(controls.parentElement,'section',null,'comparison stack');
+            controls.before(panel);
+            const view = comparison = {id:job.id,panel,open,cancel:new AbortController(),urls:[]};
+            open.setAttribute('aria-expanded','true');
+            open.textContent = 'Скрыть сравнение';
+            const head = make(panel,'div',null,'row');
+            const title = make(head,'div',null,'stage');
+            const spinner = make(title,'span',null,'mark');
+            spinner.dataset.state = 'busy';
+            const heading = make(title,'h3','Сравнение кадров');
+            const actions = make(head,'div',null,'actions');
+            const close = button(actions,'Закрыть',() => closeComparison(true));
+            const status = note(panel);
+            panel.scrollIntoView({block:'nearest'});
+            operation(controls,status,'Сверяем файлы и готовим пары кадров. Оригинал останется на месте.',async valid => {
+                let set;
+                try {
+                    set = await request('trailers/action',{}, {id:job.id,action:'compare'},epoch,view.cancel.signal);
+                } finally { spinner.hidden = true; }
+                if (!valid() || comparison !== view) return;
+                const current = () => valid() && comparison === view && panel.isConnected;
+                const timeline = make(panel,'div',null,'timeline');
+                timeline.setAttribute('role','group');
+                timeline.setAttribute('aria-label','Позиция в трейлере');
+                const list = set.positions.map((n,i) => {
+                    const percent = Math.round(n / set.total * 100);
+                    const item = button(timeline,percent + '%',() => pair(i));
+                    item.title = 'Кадр ' + number(n+1) + ' из ' + number(set.total);
+                    item.setAttribute('aria-label','Пара ' + (i+1) + ' · ' + percent + '%');
+                    return item;
+                });
+                const sides = make(panel,'div',null,'row');
+                const original = button(sides,'Оригинал',() => move(100),'side');
+                const result = button(sides,'Копия',() => move(0),'side');
+                make(original,'small',set.width+' × '+set.height);
+                make(result,'small',set.outputWidth+' × '+set.outputHeight);
+                const viewport = make(panel,'div',null,'viewport');
+                const split = make(viewport,'div',null,'split');
+                split.style.aspectRatio = set.width + ' / ' + set.height;
+                const marker = make(split,'div',null,'divider');
+                const slider = make(split,'input');
+                slider.type = 'range';
+                slider.min = '0'; slider.max = '100'; slider.value = '50';
+                slider.setAttribute('aria-label','Доля оригинала слева');
+                slider.oninput = () => move(+slider.value);
+                function move(value) {
+                    const left = Math.round(Math.max(0,Math.min(100,value)));
+                    slider.value = left;
+                    slider.setAttribute('aria-valuetext','Оригинал ' + left + '%, копия ' + (100-left) + '%');
+                    split.style.setProperty('--split',left + '%');
+                    marker.hidden = left === 0 || left === 100;
+                    original.setAttribute('aria-pressed',String(left === 100));
+                    result.setAttribute('aria-pressed',String(left === 0));
+                }
+                move(50);
+                const drag = event => {
+                    const r = split.getBoundingClientRect();
+                    move(100 * (event.clientX - r.left) / r.width);
+                };
+                split.onpointerdown = event => {
+                    if (event.button !== 0 || !event.isPrimary) return;
+                    slider.focus({preventScroll:true});
+                    split.setPointerCapture(event.pointerId);
+                    drag(event);
+                };
+                split.onpointermove = event => { if (split.hasPointerCapture(event.pointerId)) drag(event); };
+                const fit = button(actions,'1:1',() => {
+                    const zoom = !split.style.width;
+                    split.style.width = zoom ? set.width + 'px' : '';
+                    fit.textContent = zoom ? 'Вписать' : '1:1';
+                    viewport.scrollLeft = (viewport.scrollWidth - viewport.clientWidth) / 2;
+                    viewport.scrollTop = (viewport.scrollHeight - viewport.clientHeight) / 2;
+                });
+                actions.insertBefore(fit,close);
+                const bottom = make(panel,'div',null,'row');
+                make(bottom,'p','Потяните разделитель или используйте стрелки. Нажмите на название, чтобы увидеть версию целиком.');
+                button(bottom,'Поровну',() => move(50),'link');
+                async function pair(index) {
+                    view.pending?.abort();
+                    const next = view.pending = new AbortController();
+                    const active = () => current() && next === view.pending;
+                    const urls = [];
+                    spinner.hidden = false;
+                    viewport.setAttribute('aria-busy','true');
+                    notice(status,'Загружаем пару ' + (index+1) + '…');
+                    try {
+                        const images = await Promise.all([true,false].map(async after => {
+                            const blob = await request('trailers/frame',{id:job.id,key:set.key,index,after},undefined,epoch,next.signal);
+                            if (!active() || next.signal.aborted) throw 'stale';
+                            const img = new Image();
+                            img.alt = after ? 'Перекодированный кадр' : 'Исходный кадр';
+                            img.draggable = false;
+                            img.src = URL.createObjectURL(blob);
+                            urls.push(img.src);
+                            await img.decode();
+                            return img;
+                        }));
+                        if (!active()) return;
+                        split.querySelectorAll('img').forEach(image => image.remove());
+                        marker.before(...images);
+                        view.urls.forEach(url => URL.revokeObjectURL(url));
+                        view.urls = urls.splice(0);
+                        list.forEach((item,i) => item.setAttribute('aria-pressed',String(index === i)));
+                        heading.textContent = 'Пара ' + (index+1) + ' из ' + list.length + ' · кадр ' + number(set.positions[index]+1);
+                        notice(status,'');
+                    } catch (e) {
+                        next.abort();
+                        if (active()) notice(status,e === 401 || e === 403 ? errorText(e) :
+                            'Не удалось получить пару. Повторите выбор или откройте сравнение заново.',true);
+                    } finally {
+                        urls.forEach(url => URL.revokeObjectURL(url));
+                        if (active()) {
+                            spinner.hidden = true;
+                            viewport.setAttribute('aria-busy','false');
+                        }
+                    }
+                }
+                panel.scrollIntoView({block:'start'});
+                await pair(0);
+            });
         }
         function defaults(profile) {
             const box = el('Defaults');
@@ -1511,7 +1744,7 @@
                         make(review,'p','Субтитры · ' + kept(media.subtitles,choice.subtitles));
                         if (plan.audioDefault || plan.subtitleDefault) make(review,'p','MP4 назначит дорожку по умолчанию · ' +
                             [plan.audioDefault && 'первое выбранное аудио',plan.subtitleDefault && 'первые выбранные субтитры'].filter(Boolean).join(', '));
-                        make(review,'p','Временный файл появится рядом с трейлером. Требуется ' + size(plan.needed) +
+                        make(review,'p',(plan.separateStorage ? 'Копия появится в рабочей папке сервера. Там потребуется ' : 'Копия появится рядом с трейлером. Потребуется ') + size(plan.needed) +
                             ' свободного места с учётом резерва. После проверки копии вы отдельно решите, заменить ли оригинал.');
                         const next = make(review,'div',null,'actions');
                         const feedback = note(review);
@@ -1549,6 +1782,7 @@
         }
         function jobs(data) {
             const box = el('Jobs');
+            if (comparison && box.contains(comparison.panel)) closeComparison();
             box.replaceChildren();
             if (!data.busy && el('OpNote').textContent.startsWith('Задание принято.')) opNote('');
             const top = make(box,'div',null,'row');
@@ -1624,7 +1858,7 @@
                     const warning = make(article,'div',null,'review stack compact');
                     warning.dataset.warn = 'true';
                     make(warning,'strong',warnings.join(' '));
-                    make(warning,'p','Технические проверки пройдены. Оригинал на месте, временная копия хранится рядом до вашего решения.');
+                    make(warning,'p','Технические проверки пройдены. Оригинал остаётся на месте до вашего решения.');
                     if (data.busy) make(warning,'p','Дождитесь окончания обработки. Можно приостановить очередь после текущего трейлера.');
                     else if (data.playing) make(warning,'p','Замена станет доступна после окончания просмотра.');
                 }
@@ -1637,6 +1871,8 @@
                 const available = {review:['replaceAnyway','discard'],ready:['replace','discard'],applied:['restore','finish'],interrupted:['discard'],
                     applying:['recover'],restoring:['recover'],finishing:['recover'],encoding:['cancel']}[j.state];
                 if (!available) continue;
+                const pending = review || j.state === 'ready';
+                if (pending) make(article,'p',j.separateStorage ? 'Копия в рабочей папке сервера' : 'Копия рядом с трейлером');
                 const controls = make(article,'fieldset',null,'stack');
                 const buttons = make(controls,'div',null,'actions');
                 const confirm = make(controls,'div',null,'review stack');
@@ -1656,9 +1892,22 @@
                         const reply = await request('trailers/action',{}, {id:j.id,action,confirmation});
                         if (valid()) {
                             jobStamp = batchStamp = '';
-                            opNote(states[reply.state] || 'Запрос на остановку отправлен.');
+                            if (comparison?.id === j.id) closeComparison();
+                            opNote((states[reply.state] || 'Запрос на остановку отправлен.') +
+                                (reply.cleanupWarning ? ' Не удалось удалить кадры. Проверьте прежнюю папку хранения.' : ''),!!reply.cleanupWarning);
                         }
                     });
+                }
+                if (pending) {
+                    const open = button(buttons,'Сравнить кадры',() => {
+                        if (comparison?.open === open) return closeComparison(true);
+                        if (opBusy) return;
+                        confirm.hidden = true;
+                        showComparison(j,open,controls);
+                    });
+                    open.setAttribute('aria-expanded','false');
+                    open.disabled = data.busy;
+                    if (data.busy && !review) make(article,'p','Сравнение станет доступно после обработки. Очередь можно приостановить.');
                 }
                 for (const act of available) {
                     const manual = act === 'replaceAnyway';
