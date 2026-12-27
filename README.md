@@ -1,3 +1,3 @@
-# Mediaflow for Jellyfin 0.6.27.0
+# Mediaflow for Jellyfin 0.6.28.0
 
-[Installation · Установка](https://github.com/ionnim/Mediaflow/tree/jellyfin-plugin#installation) · [GitHub Release](https://github.com/ionnim/Mediaflow/releases/tag/jellyfin-v0.6.27.0)
+[Installation · Установка](https://github.com/ionnim/Mediaflow/tree/jellyfin-plugin#installation) · [GitHub Release](https://github.com/ionnim/Mediaflow/releases/tag/jellyfin-v0.6.28.0)

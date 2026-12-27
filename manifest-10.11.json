@@ -6,15 +6,15 @@
     "category": "General",
     "overview": "Playback statistics, ratings, reviews and library search for Mediaflow.",
     "description": "Connect Mediaflow to Jellyfin for viewing history, year recaps, reviews, invitations, Kinopoisk imports, Spotlight and recommendations. Optional integrations include Seerr, Harrier and a model mirror.",
-    "imageUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.27.0/mediaflow.png",
+    "imageUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.28.0/mediaflow.png",
     "versions": [
       {
-        "version": "0.6.27.0",
-        "changelog": "History now groups repeated playback reports from interleaved browser tabs, including previously recorded fragments. Cards retain the playback position and confirmed viewing time. Time spent paused stays out of viewing totals.\n\nИстория объединяет повторы из нескольких вкладок браузера, в том числе в старых записях. В карточке сохраняются позиция и подтверждённое время просмотра. Время на паузе не увеличивает часы просмотра.",
+        "version": "0.6.28.0",
+        "changelog": "History keeps pauses and resumes on one card, including older playback reports. Pauses do not add watch time. Closing and reopening the player starts a separate session even at the same position.\n\nПаузы и возобновления остаются в одной карточке истории, в том числе для старых записей. Время на паузе не увеличивает часы просмотра. Закрытие и повторное открытие плеера создают новый сеанс даже на той же позиции.",
         "targetAbi": "10.11.11.0",
-        "sourceUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.27.0/Mediaflow-0.6.27.0-jellyfin-10.11.11.zip",
-        "checksum": "18b402a72c6b6dfcf75945bb2ca8a97f",
-        "timestamp": "2026-12-27T11:24:57Z"
+        "sourceUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.28.0/Mediaflow-0.6.28.0-jellyfin-10.11.11.zip",
+        "checksum": "69f5b144017871c9bebc42748560032e",
+        "timestamp": "2026-12-27T12:08:10Z"
       }
     ]
   }
