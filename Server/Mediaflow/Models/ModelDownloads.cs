@@ -10,6 +10,14 @@ public sealed class ModelDownloads(ModelMirror mirror) : BackgroundService
     private static readonly Dictionary<string, ModelAsset> Choices =
         ModelMirror.Catalog.Values.Where(m => m.Id is "qwen" or "bonsai" or "gemmaLite" or "ministral")
             .ToDictionary(m => m.Id);
+    // A previous mirror file still occupies the administrator's quota. Expose it
+    // for explicit removal only. It must never be leased as the current Gemma.
+    private static readonly ModelAsset PreviousGemma = Choices["gemmaLite"] with
+    {
+        Id = "gemmaLiteLegacy", Name = "Gemma 4 E2B-it · 2.59 GB",
+        Version = "2e12bfd869b2962984f97a1f2a26807316d534cc", Bytes = 2588147712,
+        Sha256 = "181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c"
+    };
     private sealed class Job(ModelAsset model)
     {
         public readonly ModelAsset Model = model;
@@ -28,14 +36,16 @@ public sealed class ModelDownloads(ModelMirror mirror) : BackgroundService
     {
         lock (gate)
         {
-            var models = Choices.Values.Select(m =>
+            var entries = Choices.Values.AsEnumerable();
+            if (mirror.Available(PreviousGemma)) entries = entries.Append(PreviousGemma);
+            var models = entries.Select(m =>
             {
                 var job = active?.Model == m ? active : null;
                 var state = job != null ? (job.Cancel.IsCancellationRequested ? "stopping" : "downloading")
                     : waiting.Any(q => q.Model == m) ? "queued"
                     : mirror.Available(m) ? "installed"
                     : errors.GetValueOrDefault(m.Id, "available");
-                return new { m.Id, m.Name, m.Format, m.Bytes, state,
+                return new { m.Id, m.Name, m.Format, m.Bytes, state, retired = m == PreviousGemma,
                     received = job == null ? 0 : Interlocked.Read(ref job.Received) };
             }).ToArray();
             return new { enabled = Settings.EnableModelMirror, quotaBytes = Settings.ModelQuotaBytes,
@@ -66,6 +76,7 @@ public sealed class ModelDownloads(ModelMirror mirror) : BackgroundService
     {
         lock (gate)
         {
+            if (id == PreviousGemma.Id && action == "remove") return mirror.Remove(PreviousGemma);
             if (!Choices.TryGetValue(id, out var model)) return 404;
             var queued = waiting.Find(job => job.Model == model);
             if (action == "cancel")

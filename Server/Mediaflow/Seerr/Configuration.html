@@ -216,7 +216,7 @@
                     <p role="status" aria-live="polite"></p>
                 </form>
                 <section id="mfSearch" class="mf-stack mf-card" role="tabpanel" aria-labelledby="mfSearchTab" hidden>
-                    <div class="mf-row"><h2>Microsoft Harrier 270M</h2><span class="mf-banner" id="mediaflowIndexStatus" aria-live="polite"></span></div>
+                    <div class="mf-row"><h2 id="mfEncoder">Microsoft Harrier</h2><span class="mf-banner" id="mediaflowIndexStatus" aria-live="polite"></span></div>
                     <p id="mfSearchHelp"></p>
                     <progress id="mfProgress" max="1" value="0" aria-labelledby="mfCountLabel"></progress>
                     <dl>
@@ -548,7 +548,7 @@
                 const node = document.createElement('article');
                 node.className = 'mf-card mf-stack mf-model';
                 const title = document.createElement('h3');
-                title.textContent = m.name;
+                title.textContent = m.name + (m.retired ? choose(' (previous version)', ' (прежняя версия)') : '');
                 const details = document.createElement('p');
                 details.textContent = m.format + ' · ' + size(m.bytes) +
                     (m.id === 'gemmaLite' ? ' · iPhone / iPad' : '');
@@ -570,7 +570,7 @@
                 row.append(badge, action);
                 node.append(title, details, progress, row);
                 list.append(node);
-                cards.set(m.id, { progress, badge, action });
+                cards.set(m.id, { node, progress, badge, action });
             }
             function sync() {
                 refresh.disabled = pending;
@@ -592,7 +592,12 @@
                     quota.value = s.quotaBytes / unit;
                 }
                 id('mfModelsUsage').textContent = size(s.usedBytes) + ' / ' + size(s.quotaBytes);
-                const total = size(s.models.reduce((n, m) => n + m.bytes, 0));
+                for (const [key, card] of cards) {
+                    if (s.models.some(m => m.id === key)) continue;
+                    card.node.remove();
+                    cards.delete(key);
+                }
+                const total = size(s.models.filter(m => !m.retired).reduce((n, m) => n + m.bytes, 0));
                 label('mfModelsHint', 'All four files need ' + total + '. Save your settings first, then download individual models. You can close this page.',
                     'Четыре файла занимают ' + total + '. Сохраните настройки и нажмите «Скачать» у нужных моделей. Страницу можно закрыть.');
                 for (const m of s.models) {
@@ -696,6 +701,7 @@
                 const api = window.ApiClient;
                 const info = await api.getJSON(api.getUrl('Mediaflow/v1/index/status'));
                 if (current !== indexGeneration) return;
+                if (info.model) id('mfEncoder').textContent = info.model + ' · ' + info.format;
                 indexStatus.textContent = states[info.worker][russian ? 1 : 0];
                 indexStatus.dataset.state = info.worker === 'ready' ? 'ok' : info.worker === 'encoding' ? 'busy' : 'warning';
                 id('mfCount').textContent = info.encoded + ' / ' + info.movies;

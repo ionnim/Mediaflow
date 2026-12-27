@@ -1,3 +1,3 @@
 Gemma 4 E2B-it by Google. LiteRT-LM distribution by the LiteRT community.
 https://huggingface.co/google/gemma-4-E2B-it
-https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/tree/2e12bfd869b2962984f97a1f2a26807316d534cc
+https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/tree/c6a1202a829ddd234650c1adaebfa7215c935c8b

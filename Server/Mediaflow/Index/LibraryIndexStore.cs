@@ -62,12 +62,37 @@ public sealed class LibraryIndexStore
         using var init = Query(connection, """
             CREATE TABLE IF NOT EXISTS idx_state (id INTEGER PRIMARY KEY CHECK(id=1), version TEXT NOT NULL);
             INSERT OR IGNORE INTO idx_state VALUES(1,'');
+            CREATE TABLE IF NOT EXISTS idx_encoder (id INTEGER PRIMARY KEY CHECK(id=1), sha256 TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS idx_movie (
                 id TEXT PRIMARY KEY, stamp INTEGER NOT NULL, format INTEGER NOT NULL, item TEXT NOT NULL,
                 document TEXT NOT NULL, moods TEXT NOT NULL, manual TEXT, vector BLOB);
             CREATE INDEX IF NOT EXISTS idx_movie_pending_vector ON idx_movie(id) WHERE vector IS NULL;
             """);
         init.ExecuteNonQuery();
+        // Pre-migration databases contain only 270M vectors. The document, mood
+        // overrides and pending queue survive a change of encoder.
+        using var tx = connection.BeginTransaction();
+        using var read = Query(connection, "SELECT sha256 FROM idx_encoder WHERE id=1", tx);
+        var previous = read.ExecuteScalar() as string;
+        if (previous != MovieDocument.Harrier)
+        {
+            using var reset = Query(connection, """
+                UPDATE idx_movie SET vector=NULL WHERE vector IS NOT NULL AND ($changed OR length(vector) NOT IN (0,$bytes))
+                """, tx, ("$changed", previous != null || MovieDocument.Dimensions != 640),
+                ("$bytes", MovieDocument.Dimensions * sizeof(float)));
+            var changed = reset.ExecuteNonQuery();
+            using var remember = Query(connection, "INSERT OR REPLACE INTO idx_encoder VALUES(1,$sha)", tx,
+                ("$sha", MovieDocument.Harrier));
+            remember.ExecuteNonQuery();
+            // The empty version marks a library that has not been scanned yet.
+            if (changed > 0 || previous != null)
+            {
+                using var bump = Query(connection,
+                    "UPDATE idx_state SET version=lower(hex(randomblob(16))) WHERE version<>''", tx);
+                bump.ExecuteNonQuery();
+            }
+        }
+        tx.Commit();
     }
 
     internal SqliteConnection Open() => _database.Open();

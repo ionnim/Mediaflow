@@ -160,7 +160,7 @@ def run(client, administrator, viewer, restart, config_path):
     state = call("GET", mirror, administrator)
     assert state["enabled"] and state["quotaBytes"] == config["quotaBytes"]
     assert [m["id"] for m in state["models"]] == ["qwen", "bonsai", "gemmaLite", "ministral"]
-    assert state["models"][2]["bytes"] == 2_588_147_712
+    assert state["models"][2]["bytes"] == 2_481_831_936
     assert all(m["state"] == "available" for m in state["models"])
     for model in ("harrier", "other"):
         for action in ("download", "cancel", "remove"):

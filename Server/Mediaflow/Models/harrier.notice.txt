@@ -1,4 +1,4 @@
-Harrier weights are published by Microsoft under MIT.
-The GGUF maintainer identifies the tokenizer as Gemma 3 and points to Google's Gemma Terms.
-https://huggingface.co/sonalect/harrier-oss-v1-270m-GGUF/tree/61ef596dcd326bf442e6838fb958d9a9112f29ed
-https://gemma.ai/resources/terms/
+Harrier OSS v1 0.6B by Microsoft, MIT license. Qwen3 architecture.
+GGUF F16 conversion by mradermacher.
+https://huggingface.co/microsoft/harrier-oss-v1-0.6b
+https://huggingface.co/mradermacher/harrier-oss-v1-0.6b-GGUF/tree/d79decec1ab9442e969e79804515b9c31683d30e

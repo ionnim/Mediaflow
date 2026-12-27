@@ -14,7 +14,7 @@ Starting with 0.6.15.0, the optional Seerr queue submits confirmed movies and se
 
 ## Models for devices
 
-Open **Plugins → My Plugins → Mediaflow → Models**. Enable sharing, save the storage limit and choose which files to download. All four models take 7.38 GB. New installations default to an 8 GB limit. Upgrades keep your previous limit. Jellyfin verifies each file from Hugging Face before serving it to Mediaflow. Recommendations run on the device. Harrier runs separately on your server for semantic search.
+Open **Plugins → My Plugins → Mediaflow → Models**. Enable sharing, save the storage limit and choose which files to download. All four models take 7.28 GB. New installations default to an 8 GB limit. Upgrades keep your previous limit. Jellyfin verifies each file from Hugging Face before serving it to Mediaflow. Recommendations run on the device. Harrier runs separately on your server for semantic search.
 
 ## Live map
 
@@ -59,7 +59,7 @@ If a previous update already left a folder without `meta.json` and Jellyfin keep
 
 ### Модели для устройств
 
-Откройте **Плагины → Мои плагины → Mediaflow → Модели**. Включите раздачу, сохраните лимит места и выберите, какие файлы скачать. Все четыре модели занимают 7,38 ГБ. У новых установок лимит 8 ГБ, при обновлении сохраняется прежний лимит. Jellyfin проверяет каждый файл с Hugging Face перед раздачей. Подбор работает на устройстве. Серверный поиск по смыслу использует отдельную модель Harrier.
+Откройте **Плагины → Мои плагины → Mediaflow → Модели**. Включите раздачу, сохраните лимит места и выберите, какие файлы скачать. Все четыре модели занимают 7,28 ГБ. У новых установок лимит 8 ГБ, при обновлении сохраняется прежний лимит. Jellyfin проверяет каждый файл с Hugging Face перед раздачей. Подбор работает на устройстве. Серверный поиск по смыслу использует отдельную модель Harrier.
 
 ### Карта просмотров
 

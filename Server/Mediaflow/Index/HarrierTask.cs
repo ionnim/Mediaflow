@@ -41,9 +41,8 @@ public sealed class HarrierTask(LibraryIndexStore store, Models.ModelMirror mirr
         var weights = Environment.GetEnvironmentVariable("MEDIAFLOW_HARRIER_MODEL");
         if (OperatingSystem.IsWindows())
         {
-            var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Mediaflow", "Harrier");
-            exe ??= Path.Combine(root, "b12939-v1", "mediaflow-harrier.exe");
-            var installed = Path.Combine(root, MovieDocument.Harrier + ".gguf");
+            exe ??= MovieDocument.WorkerPath;
+            var installed = Path.Combine(MovieDocument.RuntimeRoot, MovieDocument.Harrier + ".gguf");
             if (File.Exists(installed)) weights ??= installed;
         }
         weights ??= mirror.PathFor(MovieDocument.HarrierAsset);

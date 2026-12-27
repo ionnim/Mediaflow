@@ -10,9 +10,34 @@ internal sealed record MovieDocument(string Item, string Text, string Labels)
 {
     internal const int Version = 1;
     internal const string Normalization = "movie-text-v1/eos-last-causal/l2-f32le";
-    internal static Models.ModelAsset HarrierAsset => Models.ModelMirror.Catalog["harrier"];
+    // Resolve once per plugin load. A catalog update can precede the separate Windows
+    // worker upgrade. Never label the previous worker's output with the new encoder.
+    internal static readonly string RuntimeRoot = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Mediaflow", "Harrier");
+    internal static readonly Models.ModelAsset HarrierAsset = SelectEncoder();
     internal static string Harrier => HarrierAsset.Sha256;
-    internal const int Dimensions = 640;
+    internal static int Dimensions => Harrier == Models.ModelMirror.Catalog["harrier"].Sha256 ? 1024 : 640;
+    internal static string WorkerPath => Worker(Dimensions == 1024 ? "b12939-v2" : "b12939-v1");
+    private static string Worker(string runtime) => Path.Combine(RuntimeRoot, runtime, "mediaflow-harrier.exe");
+
+    private static Models.ModelAsset SelectEncoder()
+    {
+        var current = Models.ModelMirror.Catalog["harrier"];
+        var configured = Environment.GetEnvironmentVariable("MEDIAFLOW_HARRIER_MODEL");
+        var old = new Models.ModelAsset("harrier", "Microsoft Harrier 270M", "GGUF · Q8_0",
+            "sonalect/harrier-oss-v1-270m-GGUF", "61ef596dcd326bf442e6838fb958d9a9112f29ed",
+            "harrier-oss-v1-270m-q8_0.gguf", 299746688,
+            "8f568596ed2ca5a089fad916fc6c331c81df6b1a685319d2fb46dd693249fb8a", "MIT");
+        // File length selects the expected SHA only. HarrierTask verifies the digest before execution.
+        if (!string.IsNullOrEmpty(configured))
+        {
+            try { return File.Exists(configured) && new FileInfo(configured).Length == old.Bytes ? old : current; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return current; }
+        }
+        if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("MEDIAFLOW_HARRIER_WORKER") == null
+            && !File.Exists(Worker("b12939-v2")) && File.Exists(Worker("b12939-v1"))) return old;
+        return current;
+    }
 
     internal static MovieDocument Create(BaseItem movie, IReadOnlyList<PersonInfo> people)
     {

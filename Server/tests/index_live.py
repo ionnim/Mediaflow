@@ -38,13 +38,17 @@ def run(call, admin, viewer, movies):
     call("GET", prefix + "/status", viewer, expected=403)
     status = call("GET", prefix + "/status", admin)
     assert status["movies"] >= len(known) and status["movies"] == status["encoded"] + status["pending"] + status["overContext"]
-    assert page["schema"] == 1 and page["dimensions"] == 640
+    assert page["schema"] == 1 and page["dimensions"] == 1024
+    expected = next(m for m in json.loads((Path(__file__).parents[1] / "Mediaflow/Models/catalog.json").read_text()) if m["id"] == "harrier")
+    assert page["sha256"] == expected["sha256"]
+    assert status["model"] == expected["name"] and status["format"] == expected["format"]
+    assert status["dimensions"] == page["dimensions"]
     assert page["moodSchema"] == 2 and page["model"] == "harrier"
     for row in rows.values():
         assert row["item"]["Type"] == "Movie" and "UserData" in row["item"]
         assert len(row["moods"]) <= 2 and row["moodSource"] == "metadata-en-ru-es-v1"
         if row.get("vector"):
-            values = struct.unpack("<640f", base64.b64decode(row["vector"], validate=True))
+            values = struct.unpack("<1024f", base64.b64decode(row["vector"], validate=True))
             assert math.isclose(sum(v*v for v in values), 1.0, abs_tol=.005)
 
     hits = total = tp = fp = fn = 0
@@ -94,7 +98,7 @@ def incremental(root, call, admin, viewer):
     before = call("GET", route, viewer)
     if enabled:
         assert reply["sha256"] == before["sha256"]
-        values = struct.unpack("<640f", base64.b64decode(reply["vector"], validate=True))
+        values = struct.unpack("<1024f", base64.b64decode(reply["vector"], validate=True))
         assert math.isclose(sum(v*v for v in values), 1.0, abs_tol=.005)
     old = {row["item"]["Id"]: row.get("vector") for row in before["rows"]}
     folder = root / "movies" / "New Fixture (2026)"

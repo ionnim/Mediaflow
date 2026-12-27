@@ -152,7 +152,8 @@ public sealed class LibraryIndexController(LibraryIndexStore store, ViewerAccess
             """);
         using var reader = cmd.ExecuteReader();
         reader.Read();
-        return Ok(new { scan = store.Scan, worker = harrier.State, movies = reader.GetInt64(0), encoded = reader.GetInt64(1),
+        return Ok(new { scan = store.Scan, worker = harrier.State, model = MovieDocument.HarrierAsset.Name,
+            format = MovieDocument.HarrierAsset.Format, dimensions = MovieDocument.Dimensions, movies = reader.GetInt64(0), encoded = reader.GetInt64(1),
             pending = reader.GetInt64(2), overContext = reader.GetInt64(3), revision = reader.GetString(4) });
     }
 

@@ -1,6 +1,6 @@
-Harrier OSS v1 270M — Microsoft. GGUF conversion by sonalect.
-Original revision: 31de22b673913c7d658c0f03f792d77c2dcf8ebd.
-GGUF revision: 61ef596dcd326bf442e6838fb958d9a9112f29ed.
+Harrier OSS v1 0.6B — Microsoft. GGUF conversion by mradermacher.
+Original repository: https://huggingface.co/microsoft/harrier-oss-v1-0.6b
+GGUF revision: d79decec1ab9442e969e79804515b9c31683d30e.
 
 MIT License
 
