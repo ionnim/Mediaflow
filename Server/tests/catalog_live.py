@@ -200,7 +200,13 @@ def run(client, admin, viewer, source, meta, plugin_path, previous, restart, wai
             assert status["worker"] == "missingModel" and status["update"]["supported"], status
             assert not status["update"]["busy"] and not status["update"]["current"]
             [worker] = plugin_path.parents[1].joinpath("data", "mediaflow").glob("*/harrier/win-x64-*/mediaflow-harrier.exe")
+            assert (worker.parent / "mediaflow-vulkan.dll").is_file()
+            assert not (worker.parent / "ggml-cuda.dll").exists()
+            assert status["cuda"]["supported"] and status["hardware"]["mode"] == "auto"
             subprocess.run([worker, "--check"], cwd=worker.parent, check=True, timeout=30)
+            missing = subprocess.run([worker, "missing.gguf", "--index", "cuda", "2"],
+                                     cwd=worker.parent, timeout=30, capture_output=True)
+            assert missing.returncode == 10 and not missing.stdout
             # live.py blocks external traffic. Exercise the real administrator action
             # and the plugin's own CPU check without fetching weights in release CI.
             call("POST", "/Mediaflow/v1/index/harrier/update", admin, expected=202)

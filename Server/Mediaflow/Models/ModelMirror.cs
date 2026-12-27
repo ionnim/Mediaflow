@@ -130,7 +130,11 @@ public sealed class ModelMirror : IDisposable
         finally { File.Delete(path + ".partial"); }
     }
 
-    private static async Task<int> Store(ModelAsset model, Stream source, string path,
+    private static Task<int> Store(ModelAsset model, Stream source, string path,
+        Action<long>? progress, CancellationToken token) =>
+        StoreVerified(model.Bytes, model.Sha256, source, path, progress, token);
+
+    internal static async Task<int> StoreVerified(long bytes, string sha256, Stream source, string path,
         Action<long>? progress, CancellationToken token)
     {
         var partial = path + ".partial";
@@ -148,13 +152,13 @@ public sealed class ModelMirror : IDisposable
                 catch (IOException) when (progress != null) { return StatusCodes.Status502BadGateway; }
                 if (read == 0) break;
                 total += read;
-                if (total > model.Bytes) return StatusCodes.Status413PayloadTooLarge;
+                if (total > bytes) return StatusCodes.Status413PayloadTooLarge;
                 hash.AppendData(buffer, 0, read);
                 await output.WriteAsync(buffer.AsMemory(0, read), token);
                 progress?.Invoke(total);
             }
-            if (total != model.Bytes ||
-                !Convert.ToHexStringLower(hash.GetHashAndReset()).Equals(model.Sha256, StringComparison.Ordinal))
+            if (total != bytes ||
+                !Convert.ToHexStringLower(hash.GetHashAndReset()).Equals(sha256, StringComparison.Ordinal))
                 return StatusCodes.Status422UnprocessableEntity;
             output.Flush(true);
         }

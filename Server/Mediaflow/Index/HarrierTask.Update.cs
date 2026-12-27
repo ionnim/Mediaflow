@@ -37,7 +37,8 @@ public sealed partial class HarrierTask
     {
         lock (_gate)
         {
-            if (!Supported || State == "checking" || _request != null || _runtime?.Model == HarrierRuntime.Current)
+            if (!Supported || State == "checking" || _request != null || _runtime?.Model == HarrierRuntime.Current ||
+                Volatile.Read(ref _probeRequested) != 0)
                 return false;
             _request = new();
             _phase = "queued";
@@ -156,6 +157,9 @@ public sealed partial class HarrierTask
             }
             using (var c = store.Open())
                 if (LibraryIndexStore.Encoder(c) != target) store.SwitchEncoder(target);
+            _tested = true;
+            _lastDevice = null;
+            _probe = "idle";
             _runtime = next;
             State = "encoding";
             result = "installed";

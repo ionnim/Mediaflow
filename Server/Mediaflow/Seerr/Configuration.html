@@ -247,7 +247,50 @@
                             <div><dt id="mfQueueLabel"></dt><dd id="mfQueue"></dd></div>
                             <div><dt id="mfLongLabel"></dt><dd id="mfLong"></dd></div>
                         </dl>
+                        <dl id="mfComputeStats" hidden>
+                            <div><dt id="mfEngineLabel"></dt><dd id="mfEngine"></dd></div>
+                            <div><dt id="mfLoadLabel"></dt><dd id="mfLoad"></dd></div>
+                            <div><dt id="mfSpeedLabel"></dt><dd id="mfSpeed"></dd></div>
+                            <div><dt id="mfTimeLabel"></dt><dd id="mfTime"></dd></div>
+                        </dl>
+                        <p id="mfRetired" hidden></p>
                         <div class="mf-actions"><button id="mediaflowRefreshIndex" type="button"></button></div>
+                    </div>
+                    <div class="mf-card mf-stack" id="mfHardware" hidden>
+                        <h2 id="mfHardwareTitle"></h2>
+                        <div class="mf-grid">
+                            <div>
+                                <label for="mfDevice" id="mfDeviceLabel"></label>
+                                <div class="mf-select"><select id="mfDevice">
+                                    <option id="mfAuto" value="auto"></option>
+                                    <option id="mfGPU" value="gpu"></option>
+                                    <option id="mfCPU" value="cpu"></option>
+                                </select></div>
+                            </div>
+                            <div>
+                                <label for="mfThreads" id="mfThreadsLabel"></label>
+                                <div class="mf-select"><select id="mfThreads"></select></div>
+                            </div>
+                        </div>
+                        <p id="mfDeviceHelp"></p>
+                        <div class="mf-actions">
+                            <button type="button" class="mf-primary" id="mfApplyDevice" disabled></button>
+                            <button type="button" id="mfProbe"></button>
+                        </div>
+                        <p id="mfComputeMessage" role="status" aria-live="polite"></p>
+                    </div>
+                    <div class="mf-card mf-stack" id="mfCuda" hidden>
+                        <div class="mf-row">
+                            <h2>NVIDIA CUDA 13.5</h2>
+                            <span id="mfCudaSize" class="mf-note"></span>
+                        </div>
+                        <p id="mfCudaHelp"></p>
+                        <progress id="mfCudaProgress" max="1" value="0" aria-label="CUDA" hidden></progress>
+                        <p id="mfCudaMessage" role="status" aria-live="polite"></p>
+                        <div class="mf-actions" id="mfCudaActions">
+                            <button type="button" id="mfCudaInstall" hidden></button>
+                            <button type="button" id="mfCudaCancel" hidden></button>
+                        </div>
                     </div>
                 </section>
                 <section id="mfModels" class="mf-stack" role="tabpanel" aria-labelledby="mfModelsTab" hidden>
@@ -768,22 +811,110 @@
                     choose(' MB · ', ' МБ · ') + fmt(u.bytesPerSecond / 1e6) + choose(' MB/s', ' МБ/с')
                 : message ? choose(...message) : '';
         }
-        let indexGeneration = 0, indexTimer;
-        async function refreshStatus(action) {
+        const device = id('mfDevice'), threads = id('mfThreads'), probe = id('mfProbe'), applyDevice = id('mfApplyDevice');
+        const cudaInstall = id('mfCudaInstall'), cudaCancel = id('mfCudaCancel');
+        label('mfHardwareTitle', 'Index acceleration', 'Ускорение индексации');
+        label('mfDeviceLabel', 'Process films on', 'Где обрабатывать фильмы');
+        label('mfThreadsLabel', 'CPU threads in CPU mode', 'Потоки в режиме CPU');
+        label('mfAuto', 'Automatic', 'Автоматически');
+        label('mfGPU', 'Prefer GPU', 'Предпочитать видеокарту');
+        label('mfCPU', 'CPU only', 'Только процессор');
+        label('mfDeviceHelp', 'Automatic uses a discrete GPU when available. If GPU processing fails, the CPU continues from the same batch. Changes apply to the next batch without rebuilding the index.',
+            'В автоматическом режиме используется дискретная видеокарта. При сбое процессор продолжит с той же группы фильмов. Настройки применятся со следующей группы без пересчёта готового индекса.');
+        label('mfApplyDevice', 'Apply', 'Применить');
+        label('mfProbe', 'Test acceleration', 'Проверить ускорение');
+        label('mfLoadLabel', 'Worker load', 'Нагрузка при индексации');
+        label('mfTimeLabel', 'Estimated time left', 'Примерно осталось');
+        label('mfCudaInstall', 'Install CUDA', 'Установить CUDA');
+        label('mfCudaCancel', 'Cancel download', 'Отменить загрузку');
+        let dirty = false, indexGeneration = 0, indexTimer;
+        function renderHardware(info) {
+            const h = info.hardware, c = info.cuda;
+            id('mfHardware').hidden = id('mfComputeStats').hidden = !h;
+            id('mfCuda').hidden = !c || !c.supported;
+            if (!h) return;
+            if (!threads.options.length) {
+                threads.add(new Option(choose('Automatic', 'Автоматически') + ' (' + h.automaticThreads + ')', '0'));
+                for (let n = 1; n <= h.maximumThreads; n++) threads.add(new Option(String(n), String(n)));
+            }
+            if (!dirty) {
+                device.value = h.mode;
+                threads.value = String(h.threads);
+            }
+            applyDevice.disabled = !dirty;
+            probe.disabled = dirty || info.worker !== 'ready' || info.update.busy || h.probe === 'testing';
+            const d = h.device, active = h.running;
+            id('mfEngineLabel').textContent = active ? choose('Running on', 'Сейчас работает') : choose('Last run', 'Последний запуск');
+            id('mfEngine').textContent = !d ? '—' : d.layers > 0
+                ? d.name + ' · ' + d.backend + ' · ' + choose('GPU layers ', 'Слоёв на GPU ') + d.layers
+                : 'CPU · ' + choose('threads: ', 'потоков: ') + d.threads;
+            const pct = n => Number.isFinite(n) ? Math.round(n) + '%' : '—';
+            id('mfLoad').textContent = !active ? '—' : 'CPU ' + pct(h.load?.cpu) + (d?.layers ? ' · GPU ' + pct(h.load?.gpu) : '');
+            id('mfSpeedLabel').textContent = active ? choose('Speed', 'Скорость') : choose('Last indexing speed', 'Скорость последней индексации');
+            id('mfSpeed').textContent = h.filmsPerMinute > 0
+                ? h.filmsPerMinute.toLocaleString(russian ? 'ru' : 'en', { maximumFractionDigits: 1 }) + choose(' films/min', ' фильмов/мин') : '—';
+            const eta = h.remainingSeconds;
+            id('mfTime').textContent = !eta ? '—' : eta < 60 ? eta + choose(' s', ' с') : Math.ceil(eta / 60) + choose(' min', ' мин');
+            const removed = {
+                removed: ['Old Harrier 270M weights removed.', 'Прежние веса Harrier 270M удалены.'],
+                retained: ['An unverified old file was kept.', 'Старый файл оставлен. Его не удалось проверить.'],
+                permissions: ['Old weights retained. Check service permissions.', 'Старые веса остались на диске. Проверьте права службы Jellyfin.']
+            }[h.cleanup];
+            id('mfRetired').hidden = !removed;
+            id('mfRetired').textContent = removed ? choose(...removed) : '';
+            const advice = [];
+            if (h.probe === 'testing') advice.push(choose('Processing one sample…', 'Проверяем на одном примере…'));
+            if (h.probe === 'failed') advice.push(choose('Test failed.', 'Не удалось обработать пример.'));
+            if (h.probe === 'passed' && !active) advice.push(choose('Sample processed.', 'Пример успешно обработан.'));
+            if (h.fallback === 'legacy') advice.push(choose('Using a legacy helper with fixed threads.', 'Старый обработчик использует фиксированное число потоков.'));
+            else if (h.fallback && d) advice.push(d.layers
+                ? choose('CUDA unavailable. Using Vulkan.', 'CUDA недоступна. Работает Vulkan.')
+                : choose('GPU unavailable. Using CPU.', 'Видеокарта недоступна. Работает процессор.'));
+            if (active && d?.layers) advice.push(choose('GPU shows the busiest engine for this task. A dash means no sample.', 'GPU показывает самый загруженный блок видеокарты для этой задачи. Прочерк означает, что замера нет.'));
+            id('mfComputeMessage').textContent = advice.join(' ');
+            id('mfComputeMessage').hidden = !advice.length;
+            if (!c?.supported) return;
+            const ready = c.phase === 'ready';
+            id('mfCudaSize').textContent = Math.round((ready ? c.installedBytes : c.bytes) / 1e6) + choose(' MB', ' МБ');
+            id('mfCudaHelp').textContent = ready
+                ? choose('Harrier will try CUDA first in Automatic and GPU modes. Test acceleration to confirm driver support.', 'В режимах «Автоматически» и «Предпочитать видеокарту» Harrier сначала попробует CUDA. Проверьте ускорение, чтобы убедиться в совместимости драйвера.')
+                : choose('Optional for NVIDIA. Vulkan is included. CUDA downloads from the llama.cpp release on GitHub and needs 1.4 GB of free space and a compatible driver.',
+                    'Дополнительно для NVIDIA. Vulkan уже входит в плагин. Для загрузки CUDA из выпуска llama.cpp на GitHub нужны 1,4 ГБ свободного места и совместимый драйвер.');
+            cudaInstall.hidden = ready || c.busy;
+            cudaCancel.hidden = !c.busy || c.phase === 'checking';
+            cudaCancel.disabled = cudaInstall.disabled = false;
+            id('mfCudaActions').hidden = cudaInstall.hidden && cudaCancel.hidden;
+            const bar = id('mfCudaProgress');
+            bar.hidden = !c.busy || c.phase === 'checking';
+            bar.max = c.bytes;
+            bar.value = c.received;
+            const result = {
+                ...phases, ready: ['Installed', 'Установлено'], checking: ['Checking CUDA…', 'Проверяем CUDA…'],
+                verifying: ['Verifying files…', 'Проверяем файлы…'], cancelled: ['Download cancelled', 'Загрузка отменена'],
+                network: ['Check access to GitHub and try again.', 'Проверьте доступ к GitHub и повторите загрузку.']
+            }[c.phase];
+            id('mfCudaMessage').textContent = c.phase === 'downloading' ? Math.floor(100 * c.received / c.bytes) + '%' : result ? choose(...result) : '';
+        }
+        async function refreshStatus(action, settings) {
             if (id('mfSearch').hidden) return;
             clearTimeout(indexTimer);
             const current = ++indexGeneration;
             refresh.disabled = true;
-            if (action) updateButton.disabled = cancelButton.disabled = true;
+            if (action) {
+                updateButton.disabled = cancelButton.disabled = probe.disabled = applyDevice.disabled = true;
+                device.disabled = threads.disabled = cudaInstall.disabled = cudaCancel.disabled = true;
+            }
             try {
                 const api = window.ApiClient;
                 if (action) {
                     const headers = {};
                     api.setRequestHeaders(headers);
+                    if (settings) headers['Content-Type'] = 'application/json';
                     const reply = await fetch(api.getUrl('Mediaflow/v1/index/harrier/' + action),
-                        { method: 'POST', headers, redirect: 'error' });
+                        { method: 'POST', headers, redirect: 'error', body: settings && JSON.stringify(settings) });
                     if (current !== indexGeneration) return;
                     if (!reply.ok && reply.status !== 409) throw reply.status;
+                    if (reply.ok && settings) dirty = false;
                 }
                 const info = await api.getJSON(api.getUrl('Mediaflow/v1/index/status'));
                 if (current !== indexGeneration) return;
@@ -791,8 +922,10 @@
                     ? choose('The index helps Mediaflow find films by description.', 'Индекс помогает Mediaflow находить фильмы по описанию.')
                     : info.model + ' · ' + info.format;
                 renderUpdate(info);
-                const busy = info.update && info.update.busy;
-                if (busy || ['checking', 'encoding', 'retrying'].includes(info.worker) || info.pending && info.update && info.update.active)
+                renderHardware(info);
+                const busy = info.update?.busy || info.cuda?.busy || info.hardware?.probe === 'testing';
+                if (busy || ['checking', 'encoding', 'retrying'].includes(info.worker) || info.pending && info.update && info.update.active ||
+                    (info.scan && info.scan.phase !== 'idle') || (info.hardware?.cleanup === 'waiting' && info.update?.current && !info.overContext && info.movies))
                     indexTimer = setTimeout(() => refreshStatus(), busy ? 1000 : 3000);
                 indexStatus.textContent = states[info.worker][russian ? 1 : 0];
                 indexStatus.dataset.state = info.worker === 'ready' ? 'ok' : info.worker === 'encoding' ? 'busy' : 'warning';
@@ -804,6 +937,7 @@
                 id('mfProgress').hidden = !info.movies || !info.pending || info.update && !info.update.active;
             } catch {
                 if (current !== indexGeneration) return;
+                id('mfHardware').hidden = id('mfComputeStats').hidden = id('mfCuda').hidden = id('mfRetired').hidden = true;
                 id('mfHarrier').hidden = true;
                 id('mfEncoder').textContent = '';
                 indexStatus.textContent = choose('Index unavailable', 'Индекс недоступен');
@@ -811,10 +945,12 @@
                 id('mfProgress').hidden = true;
                 for (const name of ['mfCount', 'mfQueue', 'mfLong']) id(name).textContent = '—';
             } finally {
-                if (current === indexGeneration) refresh.disabled = updateButton.disabled = cancelButton.disabled = false;
+                if (current === indexGeneration) device.disabled = threads.disabled = refresh.disabled = updateButton.disabled = cancelButton.disabled = false;
             }
         }
         function stopIndex() {
+            dirty = false;
+            id('mfHardware').hidden = id('mfComputeStats').hidden = id('mfCuda').hidden = id('mfRetired').hidden = true;
             clearTimeout(indexTimer);
             ++indexGeneration;
             id('mfHarrier').hidden = true;
@@ -827,6 +963,15 @@
         refresh.addEventListener('click', () => refreshStatus());
         updateButton.addEventListener('click', () => refreshStatus('update'));
         cancelButton.addEventListener('click', () => refreshStatus('cancel'));
+        for (const control of [device, threads]) control.addEventListener('change', () => {
+            dirty = true;
+            applyDevice.disabled = false;
+            probe.disabled = true;
+        });
+        applyDevice.addEventListener('click', () => refreshStatus('hardware', { mode: device.value, threads: Number(threads.value) }));
+        probe.addEventListener('click', () => refreshStatus('probe'));
+        cudaInstall.addEventListener('click', () => refreshStatus('cuda'));
+        cudaCancel.addEventListener('click', () => refreshStatus('cuda/cancel'));
         page.addEventListener('pagehide', stopIndex);
         page.addEventListener('pageshow', indexTabChanged);
         const text = russian ? {

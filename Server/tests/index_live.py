@@ -29,7 +29,8 @@ def run(call, admin, viewer, movies):
             rows = {r["item"]["Id"]: r for r in page["rows"]}
             if known == rows.keys() and all(rows[k]["item"].get("ProviderIds", {}).get("Tmdb")
                                              for k in known) and (not os.getenv("MEDIAFLOW_HARRIER_WORKER")
-                                         or all(rows[k].get("vector") for k in known)):
+                                         or all(rows[k].get("vector") for k in known)
+                                         and not call("GET", prefix + "/status", admin)["pending"]):
                 return page, rows
             time.sleep(0.25)
         raise AssertionError("Synthetic library failed to converge")

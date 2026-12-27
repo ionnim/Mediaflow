@@ -46,6 +46,7 @@ def run(client, administrator, viewer, restart, config_path):
         html = response.read()
         assert b"mfModelsTab" in html and b"Mediaflow/v1/models/admin" in html and b"mfModelsQuota" in html
         assert b"Seerr" in html and b"Mediaflow/v1/index/status" in html and b"mediaflowRefreshIndex" in html
+        assert all(key in html for key in (b"mfDevice", b"mfThreads", b"mfProbe", b"mfEngine", b"mfCudaInstall", b"mfCudaCancel"))
         assert b"mfHarrierUpdate" in html and b"mfHarrierCancel" in html and b"mfHarrierProgress" in html
         assert b'mediaflowSeerrKey' in html and b'type="password"' in html and b'mediaflowRemoveKey' in html
         assert b'geoUpload' in html and b'geoAutomatic' in html and b'geoLicense' in html
@@ -56,9 +57,25 @@ def run(client, administrator, viewer, restart, config_path):
     index = "/Mediaflow/v1/index"
     for token, code in ((None, 401), (viewer, 403), (api_key, 403)):
         call("GET", index + "/status", token, expected=code)
-        for action in ("update", "cancel"):
+        call("POST", index + "/harrier/hardware", token, {"mode": "cpu", "threads": 1}, expected=code)
+        for action in ("update", "cancel", "probe", "cuda", "cuda/cancel"):
             call("POST", index + "/harrier/" + action, token, expected=code)
-    update = call("GET", index + "/status", administrator)["update"]
+    status = call("GET", index + "/status", administrator)
+    update = status["update"]
+    hardware = status["hardware"]
+    assert hardware["mode"] == "auto" and hardware["threads"] == 0
+    assert 1 <= hardware["automaticThreads"] <= min(8, hardware["maximumThreads"])
+    assert status["cuda"]["bytes"] == 660918521 and status["cuda"]["installedBytes"] == 780272464
+    if not status["cuda"]["supported"]:
+        call("POST", index + "/harrier/cuda", administrator, expected=409)
+    call("POST", index + "/harrier/cuda/cancel", administrator, expected=409)
+    if not update["active"]:
+        call("POST", index + "/harrier/probe", administrator, expected=409)
+    setting = index + "/harrier/hardware"
+    for mode, threads in (("cuda", 1), ("auto", -1), ("gpu", hardware["maximumThreads"] + 1)):
+        call("POST", setting, administrator, {"mode": mode, "threads": threads}, expected=400)
+    call("POST", setting, administrator, {"mode": "cpu", "threads": 1}, expected=204)
+    assert call("GET", index + "/status", administrator)["hardware"]["mode"] == "cpu"
     assert update["model"] == "Microsoft Harrier 0.6B" and update["bytes"] == 1198183680
     assert not update["busy"]
     call("POST", index + "/harrier/cancel", administrator, expected=409)
@@ -190,6 +207,10 @@ def run(client, administrator, viewer, restart, config_path):
     assert check_key(True) == original
     print("Model dashboard: admin access, four files, quota, opt-in and Seerr isolation verified.", flush=True)
     restart()
+    restored = call("GET", index + "/status", administrator)["hardware"]
+    assert restored["mode"] == "cpu" and restored["threads"] == 1
+    call("POST", setting, administrator, {"mode": "auto", "threads": 0}, expected=204)
+    print("Index dashboard: accelerator permissions, settings validation and persistence verified.", flush=True)
     assert check_key(True) == original
     call("POST", CONFIGURATION, administrator, {**stored, "SeerrApiKey": "", "ProtectedSeerrApiKey": "ignored"}, expected=204)
     assert check_key(True) == original

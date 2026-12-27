@@ -15,7 +15,7 @@ using static Mediaflow.Plugin.Index.LibraryIndexStore;
 namespace Mediaflow.Plugin.Index;
 
 [Authorize, ApiController, Route("Mediaflow/v1/index")]
-public sealed class LibraryIndexController(LibraryIndexStore store, ViewerAccess access, HarrierTask harrier,
+public sealed class LibraryIndexController(LibraryIndexStore store, ViewerAccess access, HarrierTask harrier, HarrierCuda cuda,
     IUserDataManager userData, IUserManager users, IServerApplicationHost host) : ControllerBase
 {
     [HttpGet]
@@ -158,7 +158,40 @@ public sealed class LibraryIndexController(LibraryIndexStore store, ViewerAccess
         reader.Read();
         return Ok(new { scan = store.Scan, worker = harrier.State, model = asset.Name, update = harrier.UpdateStatus(),
             format = asset.Format, dimensions = HarrierRuntime.Dimensions(asset), movies = reader.GetInt64(0), encoded = reader.GetInt64(1),
+            hardware = harrier.HardwareStatus(reader.GetInt64(2)), cuda = cuda.Status(),
             pending = reader.GetInt64(2), overContext = reader.GetInt64(3), revision = reader.GetString(4) });
+    }
+
+    public sealed record HardwareSettings(string? Mode, int Threads);
+
+    private bool Administrator() => access.Current(User) is { } user && ViewerAccess.IsAdmin(user);
+
+    [HttpPost("harrier/hardware"), Authorize(Policy = "RequiresElevation"), RequestSizeLimit(1024)]
+    public IActionResult Hardware([FromBody] HardwareSettings settings)
+    {
+        if (!Administrator()) return Forbid();
+        return store.SetHardware(settings.Mode, settings.Threads) ? NoContent() : BadRequest();
+    }
+
+    [HttpPost("harrier/probe"), Authorize(Policy = "RequiresElevation")]
+    public IActionResult Probe()
+    {
+        if (!Administrator()) return Forbid();
+        return harrier.RequestProbe() ? Accepted() : Conflict();
+    }
+
+    [HttpPost("harrier/cuda"), Authorize(Policy = "RequiresElevation")]
+    public IActionResult InstallCuda()
+    {
+        if (!Administrator()) return Forbid();
+        return cuda.Request() ? Accepted() : Conflict();
+    }
+
+    [HttpPost("harrier/cuda/cancel"), Authorize(Policy = "RequiresElevation")]
+    public IActionResult CancelCuda()
+    {
+        if (!Administrator()) return Forbid();
+        return cuda.Cancel() ? NoContent() : Conflict();
     }
 
     [HttpPost("harrier/update"), Authorize(Policy = "RequiresElevation")]

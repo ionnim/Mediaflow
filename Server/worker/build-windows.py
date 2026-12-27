@@ -1,11 +1,11 @@
-"""Build the x64 CPU worker using LLVM-MinGW and the official llama-b12939-bin-win-cpu-x64.zip."""
+"""Build the x64 CPU/Vulkan worker using LLVM-MinGW and the official llama-b12939-bin-win-vulkan-x64.zip."""
 import argparse
 import hashlib
 from pathlib import Path
 import subprocess
 import zipfile
 
-ARCHIVE = '68a6b1fa1c3ed2ee6e0944fb2b377b6f751c6f6942d45d12ba186773332978be'
+ARCHIVE = 'c12b1deb323c3ec7158d6c16184fcd701b7da2ec5ad1c7d929c50931d3c14edf'
 here = Path(__file__).resolve().parent
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("archive", type=Path)
@@ -24,6 +24,7 @@ if args.bundle and any(out.iterdir()):
     parser.error("Use a new empty directory for the bundled runtime")
 direct = ["llama.dll", "ggml.dll", "ggml-base.dll"]
 with zipfile.ZipFile(args.archive) as archive:
+    (out / "mediaflow-vulkan.dll").write_bytes(archive.read("ggml-vulkan.dll"))
     for member in archive.namelist():
         name = Path(member).name
         if name in direct + ["libomp.dll", "LICENSE-LLVM-OpenMP"] or (name.startswith("ggml-cpu-") and name.endswith(".dll")):

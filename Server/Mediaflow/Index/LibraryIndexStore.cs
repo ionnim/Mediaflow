@@ -63,16 +63,43 @@ public sealed class LibraryIndexStore
             CREATE TABLE IF NOT EXISTS idx_state (id INTEGER PRIMARY KEY CHECK(id=1), version TEXT NOT NULL);
             INSERT OR IGNORE INTO idx_state VALUES(1,'');
             CREATE TABLE IF NOT EXISTS idx_encoder (id INTEGER PRIMARY KEY CHECK(id=1), sha256 TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS idx_hardware (id INTEGER PRIMARY KEY CHECK(id=1), mode TEXT NOT NULL, threads INTEGER NOT NULL);
+            INSERT OR IGNORE INTO idx_hardware VALUES(1,'auto',0);
             CREATE TABLE IF NOT EXISTS idx_movie (
                 id TEXT PRIMARY KEY, stamp INTEGER NOT NULL, format INTEGER NOT NULL, item TEXT NOT NULL,
                 document TEXT NOT NULL, moods TEXT NOT NULL, manual TEXT, vector BLOB);
             CREATE INDEX IF NOT EXISTS idx_movie_pending_vector ON idx_movie(id) WHERE vector IS NULL;
             """);
         init.ExecuteNonQuery();
+        using (var settings = Query(connection, "SELECT mode,threads FROM idx_hardware WHERE id=1"))
+        using (var reader = settings.ExecuteReader())
+        {
+            reader.Read();
+            _hardware = new(reader.GetString(0), Math.Clamp(reader.GetInt32(1), 0, HarrierPlan.MaximumThreads), null);
+        }
         using var read = Query(connection, "SELECT sha256 FROM idx_encoder WHERE id=1");
         var previous = read.ExecuteScalar() as string;
         var model = HarrierRuntime.StartupModel(database.DirectoryPath, previous);
         if (previous != model.Sha256) SwitchEncoder(model, previous == null && model == HarrierRuntime.Legacy);
+    }
+
+    private readonly object _hardwareGate = new();
+    private volatile HarrierPlan _hardware;
+    internal HarrierPlan Hardware => _hardware;
+
+    internal bool SetHardware(string? mode, int threads)
+    {
+        if (mode is not ("auto" or "gpu" or "cpu") || threads < 0 || threads > HarrierPlan.MaximumThreads) return false;
+        lock (_hardwareGate)
+        {
+            using var db = Open();
+            using var cmd = Query(db, "UPDATE idx_hardware SET mode=$mode,threads=$threads WHERE id=1", null,
+                ("$mode", mode), ("$threads", threads));
+            cmd.ExecuteNonQuery();
+            _hardware = new(mode, threads, null);
+        }
+        NotifyPending();
+        return true;
     }
 
     internal string DirectoryPath => _database.DirectoryPath;

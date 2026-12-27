@@ -18,6 +18,8 @@ public static class IndexServices
     {
         services.AddSingleton<LibraryIndexStore>();
         services.AddHostedService<LibraryIndexTask>();
+        services.AddSingleton<HarrierCuda>();
+        services.AddHostedService(provider => provider.GetRequiredService<HarrierCuda>());
         services.AddSingleton<HarrierTask>();
         services.AddHostedService(provider => provider.GetRequiredService<HarrierTask>());
     }
@@ -168,7 +170,7 @@ internal sealed class LibraryIndexTask(ILibraryManager library, IUserDataManager
         using var current = Query(c, "SELECT version FROM idx_state", tx);
         if (count != 0 || current.ExecuteScalar() as string == "") Bump(c, tx);
         tx.Commit();
-        if (count > 0) store.NotifyPending();
         store.Report("idle", offset);
+        store.NotifyPending();
     }
 }

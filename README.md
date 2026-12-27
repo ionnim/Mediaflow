@@ -22,9 +22,15 @@ The first index request starts background work. Later refreshes include newly tr
 
 ## Semantic search on Windows x64
 
-After updating the plugin and restarting Jellyfin, open **Plugins → My Plugins → Mediaflow → Search** as an administrator. Select **Update Harrier** or **Install Harrier**. Jellyfin downloads Microsoft Harrier 0.6B F16 (1.2 GB) from [Hugging Face](https://huggingface.co/mradermacher/harrier-oss-v1-0.6b-GGUF/tree/d79decec1ab9442e969e79804515b9c31683d30e) if needed. Allow at least 1.5 GB free on the Jellyfin data drive. The CPU worker is included and requires Visual C++ x64. No PowerShell or Python is required.
+After updating the plugin and restarting Jellyfin, open **Plugins → My Plugins → Mediaflow → Search** as an administrator. Select **Update Harrier** or **Install Harrier**. Jellyfin downloads Microsoft Harrier 0.6B F16 (1.2 GB) from [Hugging Face](https://huggingface.co/mradermacher/harrier-oss-v1-0.6b-GGUF/tree/d79decec1ab9442e969e79804515b9c31683d30e) if needed. Allow at least 1.5 GB free on the Jellyfin data drive. The CPU and Vulkan worker is included and requires Visual C++ x64. No PowerShell or Python is required.
 
 You can close the page. A failed or cancelled download leaves 270M in use. After verifying the file and testing the worker, Jellyfin switches to 0.6B and rebuilds the index in the background. Search is ready when the page shows **Ready**. Model files live in the server data directory outside the device quota. An explicit service model path takes precedence and disables the download button.
+
+**Index acceleration.** Leave **Automatic** enabled to prefer a discrete GPU. Vulkan ships with the plugin. For NVIDIA, **Install CUDA** downloads 661 MB from [llama.cpp b12939](https://github.com/ggml-org/llama.cpp/releases/tag/b12939). Allow 1.4 GB free during installation, 780 MB afterwards. Check your [NVIDIA driver](https://docs.nvidia.com/deploy/cuda-compatibility/) and [CUDA terms](https://docs.nvidia.com/cuda/eula/index.html). Harrier tries installed CUDA first, then Vulkan, then CPU. **Prefer GPU** also permits integrated graphics. **CPU only** skips GPU setup. CPU threads default to half the logical processors, capped at eight.
+
+The worker stays loaded until its queue empties. Changes apply at batch boundaries. **Test acceleration** processes a single sample without changing the index. Check the last device and API shown there. During indexing the dashboard shows films per minute, an estimate of time left, worker CPU usage and the busiest Windows GPU engine for that process when available.
+
+After a complete, nonempty 0.6B index, Mediaflow removes only checksum-verified Harrier 270M weights in its standard locations. The service may lack permission for Program Files. Explicit model paths and backups are preserved.
 
 ## Models for devices
 
@@ -84,6 +90,12 @@ If a previous update already left a folder without `meta.json` and Jellyfin keep
 После обновления плагина и перезапуска Jellyfin откройте от имени администратора **Плагины → Мои плагины → Mediaflow → Поиск**. Нажмите **Обновить Harrier** или **Установить Harrier**. Если модели ещё нет, Jellyfin скачает Microsoft Harrier 0.6B F16 (1,2 ГБ) с [Hugging Face](https://huggingface.co/mradermacher/harrier-oss-v1-0.6b-GGUF/tree/d79decec1ab9442e969e79804515b9c31683d30e). Оставьте на диске с данными Jellyfin хотя бы 1,5 ГБ. Обработчик входит в плагин и использует библиотеки Visual C++ x64. PowerShell и Python не требуются.
 
 Страницу можно закрыть. При отмене или сбое загрузки продолжит работать 270M. После проверки файла и пробного поиска сервер переключится на 0.6B и пересчитает индекс в фоне. Дождитесь статуса **Готово**. Файлы модели хранятся в данных сервера отдельно от лимита моделей для устройств. Если у службы явно задан путь к модели, он имеет приоритет и кнопка загрузки скрыта.
+
+**Ускорение индексации.** Оставьте «Автоматически», чтобы использовать дискретную видеокарту. Vulkan входит в плагин. Для NVIDIA кнопка «Установить CUDA» загружает 661 МБ из [выпуска llama.cpp b12939](https://github.com/ggml-org/llama.cpp/releases/tag/b12939). На время установки нужно 1,4 ГБ свободного места, затем библиотеки занимают 780 МБ. Проверьте [драйвер NVIDIA](https://docs.nvidia.com/deploy/cuda-compatibility/) и [условия CUDA](https://docs.nvidia.com/cuda/eula/index.html). Harrier сначала пробует установленную CUDA, затем Vulkan и при сбое переходит на процессор. Режим «Предпочитать видеокарту» разрешает также встроенную графику. «Только процессор» отключает ускорение на видеокарте. По умолчанию для CPU используется половина доступных логических процессоров, максимум восемь потоков.
+
+Harrier держит модель в памяти до конца очереди. Изменения применяются со следующей группы фильмов. Когда очередь пуста, нажмите «Проверить ускорение». Плагин обработает один пример без изменения индекса и покажет, на каком устройстве он выполнился. Во время работы доступны скорость, оценка оставшегося времени, доля CPU и загрузка наиболее занятого блока GPU для процесса Harrier, если Windows отдаёт счётчики.
+
+Когда у всех фильмов непустой библиотеки появятся векторы 0.6B, плагин удалит из штатных папок только файлы весов Harrier 270M с подтверждённой контрольной суммой. В Program Files у службы может не хватить прав. Явно заданные пути к модели и резервные копии сохраняются.
 
 ### Модели для устройств
 
