@@ -88,14 +88,15 @@ public sealed partial class Store
     }
 
     // Only the hosted queue worker can claim a row. Its caller holds the service gate.
-    internal QueueWork? Claim()
+    internal QueueWork? Claim(bool playing)
     {
         using var c = Open();
         using var tx = c.BeginTransaction();
         using var cmd = Command(c, """
             SELECT b.owner,b.scope,b.id,b.rules,q.data FROM trailer_queue q JOIN trailer_batches b ON b.id=q.batch
-            WHERE q.state='waiting' AND b.paused=0 ORDER BY q.rowid LIMIT 1
-            """, tx);
+            WHERE q.state='waiting' AND b.paused=0 AND ($playing=0 OR json_extract(b.rules,'$.AllowPlayback')=1)
+            ORDER BY q.rowid LIMIT 1
+            """, tx, ("playing",playing ? 1 : 0));
         QueueWork work;
         using (var row = cmd.ExecuteReader())
         {
@@ -123,7 +124,7 @@ public sealed partial class Store
         }
         if (pause != null)
         {
-            using var block = Command(c, "UPDATE trailer_batches SET paused=1,note=$n WHERE id=$b", tx,
+            using var block = Command(c, "UPDATE trailer_batches SET paused=1,note=$n,rules=json_remove(rules,'$.AllowPlayback') WHERE id=$b", tx,
                 ("n",pause), ("b",work.Batch));
             block.ExecuteNonQuery();
         }
@@ -134,8 +135,13 @@ public sealed partial class Store
     {
         string sql = action.Action switch
         {
-            "pause" => "UPDATE trailer_batches SET paused=1 WHERE id=$i AND owner=$o",
+            "pause" => "UPDATE trailer_batches SET paused=1,rules=json_remove(rules,'$.AllowPlayback') WHERE id=$i AND owner=$o",
             "resume" => "UPDATE trailer_batches SET paused=0,note=NULL WHERE id=$i AND owner=$o AND scope=$s",
+            "allowPlayback" or "waitForIdle" => """
+                UPDATE trailer_batches SET rules=json_set(rules,'$.AllowPlayback',json($allow))
+                WHERE id=$i AND owner=$o AND scope=$s AND paused=0
+                  AND EXISTS(SELECT 1 FROM trailer_queue WHERE batch=$i AND state='waiting')
+                """,
             "cancel" => """
                 UPDATE trailer_queue SET state='cancelled' WHERE batch=$i AND state='waiting'
                 AND batch IN (SELECT id FROM trailer_batches WHERE owner=$o)
@@ -148,7 +154,9 @@ public sealed partial class Store
         };
         using var c = Open();
         using var cmd = Command(c, sql, null, ("i",action.Id), ("o",owner));
-        if (action.Action == "resume") cmd.Parameters.AddWithValue("$s",scope);
+        if (action.Action is "resume" or "allowPlayback" or "waitForIdle") cmd.Parameters.AddWithValue("$s",scope);
+        if (action.Action is "allowPlayback" or "waitForIdle")
+            cmd.Parameters.AddWithValue("$allow",action.Action == "allowPlayback" ? "true" : "false");
         return cmd.ExecuteNonQuery() > 0;
     }
 }

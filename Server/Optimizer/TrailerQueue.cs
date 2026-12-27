@@ -134,15 +134,19 @@ public sealed partial class OptimizerService
                     lock (gate)
                     {
                         if (stopping) return;
-                        if (active == null && operation == null && !Playing())
+                        if (active == null && operation == null)
                         {
-                            work = store.Claim();
-                            if (work == null) break;
-                            operation = cancel = new CancellationTokenSource();
-                            processing = work;
-                            runningTrailer = (work.Owner,work.Clip.Id);
-                            phase = "preparing";
-                            percent = 0;
+                            bool playing = Playing();
+                            work = store.Claim(playing);
+                            if (work == null && !playing) break;
+                            if (work != null)
+                            {
+                                operation = cancel = new CancellationTokenSource();
+                                processing = work;
+                                runningTrailer = (work.Owner,work.Clip.Id);
+                                phase = "preparing";
+                                percent = 0;
+                            }
                         }
                     }
                     if (work != null)
@@ -159,7 +163,7 @@ public sealed partial class OptimizerService
                             }
                         }
                     }
-                    await Task.Delay(work == null ? 2500 : 800, token).ConfigureAwait(false);
+                    await Task.Delay(work == null || work.Rules.AllowPlayback ? 2500 : 800, token).ConfigureAwait(false);
                 }
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { break; }
@@ -203,12 +207,12 @@ public sealed partial class OptimizerService
                 selection.Subtitles.Select(i => media.Subtitles[i].Index).ToArray(), work.Rules.AudioMode, selection.CopyVideo);
             TrailerEncoding.Validate(choice, media);
             var hash = await Digest(file.Path, token).ConfigureAwait(false);
-            if (Playing()) { state = "waiting"; return; }
+            if (!work.Rules.AllowPlayback && Playing()) { state = "waiting"; return; }
             token.ThrowIfCancellationRequested();
             var key = SmartPreset.Find(choice.Profile) == null ? null :
                 SmartKey(file.InventoryId, choice.Profile, selection.Audio, selection.Subtitles, choice.AudioMode, choice.CopyVideo);
             var job = new TrailerJob(clip.Id, work.Owner, clip.Subject, clip.Item, file.Target, clip.FileName, clip.Title,
-                choice, DateTimeOffset.UtcNow, hash, file.Size, SmartKey: key);
+                choice, DateTimeOffset.UtcNow, hash, file.Size, SmartKey: key, ReducedLoad: work.Rules.AllowPlayback);
             store.SaveTrailer(job);
             phase = "testing";
             pause = await EncodeAsync(scope, job, file, TrailerEncoding.OutputFlags(media, choice, file.Format), token).ConfigureAwait(false);

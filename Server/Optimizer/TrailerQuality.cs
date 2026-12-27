@@ -11,7 +11,7 @@ internal sealed record QualityScore(int Frames, double Mean, double P05, double 
 
 internal static partial class TrailerEncoding
 {
-    internal static void Visual(List<string> args, TrailerProfile p, int shortSide, int attempt)
+    internal static void Visual(List<string> args, TrailerProfile p, int shortSide, int attempt, bool reducedLoad = false)
     {
         // Start near the per-resolution CQ settings used in the trailer workflow.
         // Spend extra bits only on a second pass after the comparison has failed.
@@ -23,8 +23,8 @@ internal static partial class TrailerEncoding
             case "cpu":
                 int crf = (p.Codec == "av1" ? 26 : p.Codec == "hevc" ? 19 : 18) - boost;
                 args.AddRange(["-crf", N(crf), "-preset", p.Codec == "av1" ? "6" : "slow"]);
-                if (p.Codec == "hevc") args.AddRange(["-x265-params", "pools=2:frame-threads=1:log-level=error"]);
-                if (p.Codec == "av1") args.AddRange(["-svtav1-params", "lp=2"]);
+                if (p.Codec == "hevc") args.AddRange(["-x265-params", $"pools={Threads(reducedLoad)}:frame-threads=1:log-level=error"]);
+                if (p.Codec == "av1") args.AddRange(["-svtav1-params", "lp=" + Threads(reducedLoad)]);
                 break;
             case "nv0" or "nv1":
                 args.AddRange(["-gpu", p.Device[2..], "-preset", "p7", "-tune", "hq", "-rc", "vbr",
@@ -47,7 +47,7 @@ internal static partial class TrailerEncoding
     }
 
     internal static async Task<QualityScore> CompareAsync(string exe, string original, string part, string format,
-        int frames, int attempt, Action<int> progress, CancellationToken token, bool vmaf = false)
+        int frames, int attempt, Action<int> progress, CancellationToken token, bool vmaf = false, bool reducedLoad = false)
     {
         if (!vmaf) return await CompareCore(null).ConfigureAwait(false);
         var directory = Directory.CreateTempSubdirectory("mfo-metrics-");
@@ -60,20 +60,21 @@ internal static partial class TrailerEncoding
 
         async Task<QualityScore> CompareCore(string? outputDirectory)
         {
-            return await MeasureAsync(exe, original, part, format, frames, attempt, progress, token, outputDirectory).ConfigureAwait(false);
+            return await MeasureAsync(exe, original, part, format, frames, attempt, progress, token, outputDirectory, reducedLoad).ConfigureAwait(false);
         }
     }
 
     private static async Task<QualityScore> MeasureAsync(string exe, string original, string part, string format,
-        int frames, int attempt, Action<int> progress, CancellationToken token, string? outputDirectory)
+        int frames, int attempt, Action<int> progress, CancellationToken token, string? outputDirectory, bool reducedLoad)
     {
         string failure = outputDirectory == null
             ? "Не удалось сравнить все кадры. Проверьте поддержку фильтра SSIM в FFmpeg."
             : "Не удалось сравнить все кадры по SSIM и VMAF. Проверьте фильтры, модель VMAF и доступ к временной папке.";
         // Reserve stdout for the filter's per-frame records.
-        var args = Base(null, progress: false);
+        var args = Base(null, progress: false, reducedLoad: reducedLoad);
+        if (reducedLoad) args.AddRange(["-readrate", "2"]);
         Input(args, original, format);
-        args.AddRange(["-threads", "2"]);
+        args.AddRange(["-threads", Threads(reducedLoad)]);
         Input(args, part, format);
         // Sequence numbers avoid rounding differences between MKV and MP4 timestamps.
         // No scaling, frame interpolation or repeating the last frame to pad a short output.
@@ -82,7 +83,7 @@ internal static partial class TrailerEncoding
             (outputDirectory == null
                 ? "[out][ref]ssim=stats_file=-:shortest=1:repeatlast=0[scored]"
                 : "[ref]split=2[a][b];[out][a]ssim=stats_file=-:shortest=1:repeatlast=0[paired];" +
-                  "[paired][b]libvmaf=n_threads=2:log_fmt=json:log_path=scores.json:shortest=1:repeatlast=0[scored]"),
+                  $"[paired][b]libvmaf=n_threads={Threads(reducedLoad)}:log_fmt=json:log_path=scores.json:shortest=1:repeatlast=0[scored]"),
             "-map", "[scored]", "-an", "-sn", "-fps_mode", "passthrough", "-f", "null", "-"]);
         var values = new List<double>(Math.Min(frames, 65536));
         await RunAsync(exe, args, 1800, null, token, failure, line =>

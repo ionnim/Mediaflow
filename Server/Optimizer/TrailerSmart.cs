@@ -113,7 +113,7 @@ internal static partial class TrailerEncoding
         return SavingsPlan.Create(preset, choice, media, size, bytes[videoIds[0]], kept, overhead);
     }
 
-    internal static void Adaptive(List<string> args, TrailerProfile p, int rate)
+    internal static void Adaptive(List<string> args, TrailerProfile p, int rate, bool reducedLoad = false)
     {
         if (rate < 16000) throw new TrailerSkipped("После выбора звука и субтитров для видео остаётся слишком мало места.");
         string average = rate.ToString(CultureInfo.InvariantCulture);
@@ -123,8 +123,8 @@ internal static partial class TrailerEncoding
         {
             case "cpu":
                 args.AddRange(["-preset", p.Codec == "av1" ? "6" : "slow"]);
-                if (p.Codec == "hevc") args.AddRange(["-x265-params", "pools=2:frame-threads=1:log-level=error"]);
-                if (p.Codec == "av1") { args.AddRange(["-svtav1-params", "lp=2"]); return; }
+                if (p.Codec == "hevc") args.AddRange(["-x265-params", $"pools={Threads(reducedLoad)}:frame-threads=1:log-level=error"]);
+                if (p.Codec == "av1") { args.AddRange(["-svtav1-params", "lp=" + Threads(reducedLoad)]); return; }
                 break;
             case "nv0" or "nv1":
                 args.AddRange(["-gpu", p.Device[2..], "-preset", "p7", "-tune", "hq", "-rc", "vbr",

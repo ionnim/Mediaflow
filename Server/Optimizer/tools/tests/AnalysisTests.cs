@@ -37,6 +37,14 @@ foreach (var (side, expected) in new[] { (480, "18"), (720, "19"), (1080, "20"),
 }
 var preferred = new TrailerProfile("hevc", "optimal", "cpu");
 var normal = SmartPreset.Find(preferred)!;
+Require(!rules.AllowPlayback && !new TrailerRequest("trailer").AllowPlayback, "playback override defaults off");
+Require(TrailerSelection.Normalize(rules with { AllowPlayback = true }).AllowPlayback, "explicit queue permission");
+var quiet = new List<string>();
+TrailerEncoding.Adaptive(quiet,preferred,1000000,true);
+Require(quiet.Contains("pools=1:frame-threads=1:log-level=error"), "reduced HEVC workers");
+quiet.Clear();
+TrailerEncoding.Visual(quiet,preferred with { Codec="av1" },720,1,true);
+Require(quiet.Contains("lp=1"), "reduced AV1 workers");
 Require(SmartPreset.Find(new("hevc", "visual", "cpu")) == null, "previous jobs keep original policy");
 Require(SmartPreset.Presets.Select(x => x.Target).SequenceEqual([15,25,40]), "only three smart presets");
 Require(normal.Accept(new(60,.991,.985,.965,1,95)) && !normal.Accept(new(60,.991,.985,.965,1,94)), "VMAF threshold");

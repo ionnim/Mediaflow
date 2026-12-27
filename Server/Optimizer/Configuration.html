@@ -994,6 +994,21 @@
             make(line,'span',label);
             return control;
         }
+        function playbackOption(field,batch) {
+            const box = make(field,'div',null,'stack compact rule');
+            const option = toggle(box,'Кодировать при просмотре',false);
+            const hint = make(box,'p');
+            function explain() {
+                hint.textContent = option.checked ?
+                    (batch ? 'Только для этой очереди. ' : 'Только для этого трейлера. ') +
+                    'Снизим нагрузку и ограничим скорость чтения при кодировании. Если просмотр начнёт прерываться, остановите обработку. Замена станет доступна после просмотра.' :
+                    (batch ? 'Во время просмотра очередь будет ждать. Позже можно нажать «Кодировать сейчас» в её карточке.' :
+                        'При активном просмотре обработка не начнётся. Включите, чтобы создать копию с пониженной нагрузкой.');
+            }
+            option.onchange = explain;
+            explain();
+            return option;
+        }
         function langInput(box,label,initial) {
             const group = make(box,'label',label);
             const input = make(group,'input');
@@ -1047,6 +1062,7 @@
             const safety = make(field,'div',null,'stack rule');
             const protect = toggle(safety,'Защитить оригинальную озвучку, тифлокомментарии, lossless и Atmos',settings.protectSpecial ?? true);
             const protectHint = make(safety,'p');
+            const allow = playbackOption(field,true);
             function adapt() {
                 audioLang.parentElement.hidden = unknown.parentElement.hidden = audioPolicy.value === 'any';
                 dub.parentElement.hidden = !['first','preferred'].includes(audioPolicy.value);
@@ -1072,7 +1088,7 @@
                     audioPolicy:audioPolicy.value,audioLanguages:audioPolicy.value === 'any' ? [] : codesFrom(audioLang),
                     preferDub:dub.checked,unknownAudio:unknown.value,protectSpecial:protect.checked,
                     subtitlePolicy:subtitlePolicy.value,subtitleLanguages:subtitlePolicy.value === 'languages' ? codesFrom(subLang) : [],
-                    keepForced:forced.checked,keepUnknownSubs:und.checked};
+                    keepForced:forced.checked,keepUnknownSubs:und.checked,allowPlayback:allow.checked};
                 const body = {...selection,rules};
                 review.hidden = true;
                 operation(field,status,'Сверяем правила с отчётом…',async valid => {
@@ -1088,7 +1104,8 @@
                         rules.audioMode === 'copy' ? 'Исходный звук' : 'AAC стерео'].join(' · '));
                     for (const [why,n] of Object.entries(plan.reasons)) make(review,'p',number(n) + ' · ' + why);
                     make(review,'p','Перед каждым заданием проверим доступ, файл, потоки и место на диске. Временные копии сохранятся до вашего решения. Каждый трейлер заменяется отдельно с подтверждением.');
-                    const submit = button(make(review,'div',null,'actions'),'В очередь · ' + number(plan.eligible),() => {
+                    if (rules.allowPlayback) make(review,'strong','При просмотре продолжим с пониженной нагрузкой только для этой очереди. Пауза или перезапуск Jellyfin сбросят разрешение.');
+                    const submit = button(make(review,'div',null,'actions'),(rules.allowPlayback ? 'В очередь при просмотре · ' : 'В очередь · ') + number(plan.eligible),() => {
                         if (opBusy) return;
                         submit.disabled = true;
                         operation(field,feedback,'Сохраняем очередь…', async current => {
@@ -1147,6 +1164,8 @@
                 operation(controls,el('OpNote'),'Обновляем очередь…',async valid => {
                     await request('trailers/queue',{}, {id,action});
                     if (valid()) opNote(({pause:'Пауза после текущего ролика.',resume:'Очередь продолжена.',
+                        allowPlayback:'Разрешено кодирование при просмотре только для этой очереди. Нагрузка снижена.',
+                        waitForIdle:'Следующие задания дождутся окончания просмотра.',
                         cancel:'Очередь остановлена. Готовые копии сохранены.',skip:'Задание снято с очереди.'})[action]);
                 });
             }
@@ -1156,7 +1175,7 @@
                 const card = make(box,'article',null,'panel stack compact');
                 const head = make(card,'div',null,'row');
                 const state = !remaining ? (b.review ? 'Нужно решение' : b.cancelled === total ? 'Отменено' : 'Завершено') :
-                    b.paused ? 'На паузе' : data.playing ? 'Ждём окончания просмотра' : b.running ? 'Обработка' : 'В очереди';
+                    b.paused ? 'На паузе' : b.running ? 'Обработка' : data.playing && !b.rules.allowPlayback ? 'Ждём окончания просмотра' : 'В очереди';
                 make(head,'strong',state + ' · ' + number(total-remaining) + ' из ' + number(total));
                 make(head,'span',date(b.created),'muted');
                 const meter = make(card,'div',null,'meter');
@@ -1185,6 +1204,16 @@
                     .setAttribute('aria-pressed',String(openBatch === b.id && reviewOnly));
                 button(buttons,openBatch === b.id && !reviewOnly ? 'Свернуть' : 'Список заданий',() => show(false));
                 if (remaining) {
+                    if (!b.paused && b.rules.allowPlayback) make(controls,'strong','Пониженная нагрузка · разрешено кодирование при просмотре');
+                    if (!b.paused && b.waiting && b.scope === data.revision) {
+                        if (b.rules.allowPlayback) {
+                            button(buttons,'Ждать окончания просмотра',() => change(b.id,'waitForIdle',controls));
+                            if (b.running) make(controls,'p','Изменение режима подействует со следующего ролика.');
+                        } else if (data.playing) {
+                            make(controls,'p','Можно запустить только эту очередь с пониженной нагрузкой. При помехах просмотру остановите обработку. Замена файлов останется заблокированной.');
+                            button(buttons,'Кодировать сейчас',() => change(b.id,'allowPlayback',controls),'primary');
+                        }
+                    }
                     const pause = button(buttons,b.paused ? 'Продолжить очередь' : 'Приостановить',() =>
                         change(b.id,b.paused ? 'resume' : 'pause',controls));
                     pause.disabled = b.paused && b.scope !== data.revision;
@@ -1381,7 +1410,7 @@
             }).finally(() => {
                 if (key !== opEpoch) return;
                 jobRequest = null;
-                const waitingForPlayback = opData?.playing && (opData.jobs.some(j => j.state === 'review') ||
+                const waitingForPlayback = opData?.playing && (opData.jobs.some(j => ['review','ready','applied'].includes(j.state)) ||
                     opData.batches?.some(b => b.review));
                 if (!opBusy && (opData?.busy || waitingForPlayback || opData?.jobs.some(j => j.state === 'encoding') ||
                     opData?.batches?.some(b => b.running || b.waiting && !b.paused)))
@@ -1438,18 +1467,20 @@
                 if (!media.audio.length) sound.parentElement.hidden = true;
                 const subtitles = tracks(field,'Субтитры',media.subtitles);
                 make(field,'p','Внешние субтитры останутся на месте. AAC сводит многоканальный звук в стерео. Для сохранения исходного качества звука оставьте «Без перекодирования».');
+                const allow = playbackOption(field,false);
                 const changes = () => ({profile:profile(),audio:audio(),subtitles:subtitles(),audioMode:sound.value,
                     copyVideo:profile().preferCopy && profile().codec === media.codec});
                 field.onchange = () => { review.hidden = true; review.replaceChildren(); notice(status,''); };
-                button(make(field,'div',null,'actions'),'Предпросмотр',() => {
+                const preview = button(make(field,'div',null,'actions'),'Предпросмотр',() => {
                     review.hidden = true;
                     const choice = changes();
+                    const allowPlayback = allow.checked;
                     if (media.audio.length && !choice.audio.length) {
                         notice(status,'Оставьте хотя бы одну аудиодорожку.',true);
                         return;
                     }
                     operation(field,status,'Проверяем выбор и место на диске…',async online => {
-                        const plan = await request('trailers/preview',{}, {id:row.id,choice});
+                        const plan = await request('trailers/preview',{}, {id:row.id,choice,allowPlayback});
                         if (!online()) return;
                         notice(status,'');
                         review.replaceChildren();
@@ -1484,10 +1515,22 @@
                             ' свободного места с учётом резерва. После проверки копии вы отдельно решите, заменить ли оригинал.');
                         const next = make(review,'div',null,'actions');
                         const feedback = note(review);
-                        const run = button(next,'Создать копию',() => {
+                        if (plan.playing && !allowPlayback) {
+                            notice(feedback,'На сервере идёт просмотр. Можно снизить нагрузку и пересмотреть параметры только для этого ролика.');
+                            button(next,'Разрешить при просмотре',() => {
+                                allow.checked = true;
+                                allow.dispatchEvent(new Event('change',{bubbles:true}));
+                                preview.click();
+                            },'primary');
+                            button(next,'Обновить предпросмотр',() => preview.click());
+                            review.scrollIntoView({block:'nearest'});
+                            return;
+                        }
+                        if (allowPlayback) notice(feedback,'Только эта копия будет создана с пониженной нагрузкой даже при активном просмотре. Замену подтвердите после просмотра.');
+                        const run = button(next,allowPlayback ? 'Кодировать сейчас' : 'Создать копию',() => {
                             run.disabled = true;
                             operation(field,feedback,'Запускаем обработку…',async live => {
-                                await request('trailers/start',{}, {id:row.id,choice,plan:plan.plan});
+                                await request('trailers/start',{}, {id:row.id,choice,allowPlayback,plan:plan.plan});
                                 if (!live()) return;
                                 jobOffset = 0;
                                 box.hidden = true;
@@ -1511,7 +1554,7 @@
             const top = make(box,'div',null,'row');
             make(top,'h3','Задания и резервные копии');
             if (data.jobs.length) make(top,'span',number(jobOffset+1) + '–' + number(jobOffset+data.jobs.length),'badge');
-            if (data.playing) make(box,'p','Сейчас идёт просмотр. Создание копии и замена доступны после его окончания. При новом просмотре кодирование прервётся.');
+            if (data.playing) make(box,'p','Идёт просмотр. Для создания копии включите «Кодировать при просмотре» у трейлера или разрешите обработку в карточке очереди. Замена, восстановление и удаление резерва доступны после просмотра.');
             if (!data.jobs.length) make(box,'p','Здесь появятся задания для выбранных папок. Откройте «Файлы» после проверки и выберите локальный трейлер.');
             jobCards(box,data,data.jobs);
             if (jobOffset || data.more) pager(box,jobOffset,12,data.more,at => { jobOffset = at; loadJobs(); });
@@ -1535,6 +1578,7 @@
                     (['encoding','copying','retry','comparing'].includes(j.phase) ? ' · ' + j.percent + '%' : ''),'badge');
                 badge.dataset.warn = String(['review','failed','interrupted','applying','restoring'].includes(j.state));
                 const p = j.choice.profile;
+                if (j.reducedLoad) make(article,'strong','Пониженная нагрузка · кодирование при просмотре разрешено для этого задания');
                 const a = j.attempt, copied = a?.copy ?? j.choice.copyVideo;
                 make(article,'p',[date(j.created),codecs[a?.codec || p.codec],qualities[p.quality],
                     copied ? 'Видео без перекодирования' : deviceName(a?.device || p.device),
@@ -1639,7 +1683,8 @@
                         }
                         confirm.scrollIntoView({block:'nearest'});
                     },manual ? 'override' : act === 'replace' ? 'primary' : act === 'cancel' || act === 'finish' ? 'danger' : '');
-                    btn.disabled = (data.busy && act !== 'cancel') || (manual && (data.playing || !j.reviewToken));
+                    btn.disabled = (data.busy && act !== 'cancel') || (manual && !j.reviewToken) ||
+                        (data.playing && ['replace','replaceAnyway','restore','finish'].includes(act));
                 }
             }
         }

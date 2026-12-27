@@ -50,6 +50,8 @@ public sealed partial class Store
                 item TEXT NOT NULL, state TEXT NOT NULL, data TEXT NOT NULL, note TEXT);
             CREATE UNIQUE INDEX IF NOT EXISTS trailer_pending ON trailer_queue(item) WHERE state IN ('waiting','running');
             CREATE INDEX IF NOT EXISTS trailer_progress ON trailer_queue(batch,state);
+            UPDATE trailer_batches SET rules=json_remove(rules,'$.AllowPlayback')
+                WHERE json_extract(rules,'$.AllowPlayback')=1;
             UPDATE trailer_queue SET state=CASE
                 WHEN EXISTS(SELECT 1 FROM trailer_jobs j WHERE j.id=trailer_queue.id AND j.state='review') THEN 'review'
                 WHEN EXISTS(SELECT 1 FROM trailer_jobs j WHERE j.id=trailer_queue.id AND j.state='skipped') THEN 'skipped'

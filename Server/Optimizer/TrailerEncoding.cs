@@ -120,20 +120,23 @@ internal static partial class TrailerEncoding
         _ => p.Codec + "_vaapi"
     };
 
-    private static void Video(List<string> args, TrailerProfile p, int width, int height, int attempt = 1, int rate = 0)
+    private static string Threads(bool reducedLoad) => reducedLoad ? "1" : "2";
+
+    private static void Video(List<string> args, TrailerProfile p, int width, int height, int attempt = 1, int rate = 0,
+        bool reducedLoad = false)
     {
         var va = p.Device.StartsWith("va", StringComparison.Ordinal);
         var filter = $"scale={width}:{height}:flags=lanczos," + (va ? "format=nv12,hwupload" :
             p.Device == "qsv" ? "format=nv12" : "format=yuv420p");
-        args.AddRange(["-vf", filter, "-c:v", Encoder(p), "-threads:v", "2"]);
+        args.AddRange(["-vf", filter, "-c:v", Encoder(p), "-threads:v", Threads(reducedLoad)]);
         if (SmartPreset.Find(p) != null && rate != 0)
         {
-            Adaptive(args, p, rate);
+            Adaptive(args, p, rate, reducedLoad);
             return;
         }
         if (p.Quality == "visual" || SmartPreset.Find(p) != null)
         {
-            Visual(args, p, Math.Min(width, height), attempt);
+            Visual(args, p, Math.Min(width, height), attempt, reducedLoad);
             return;
         }
         var tier = p.Quality switch { "compact" => 0, "balanced" => 1, _ => 2 };
@@ -142,10 +145,10 @@ internal static partial class TrailerEncoding
         {
             int crf = (p.Codec == "av1" ? 37 : p.Codec == "hevc" ? 29 : 26) - 4 * tier;
             args.AddRange(["-crf", crf.ToString(CultureInfo.InvariantCulture), "-preset", p.Codec == "av1" ? "8" : "fast"]);
-            if (p.Codec == "av1") args.AddRange(["-svtav1-params", "lp=2"]);
+            if (p.Codec == "av1") args.AddRange(["-svtav1-params", "lp=" + Threads(reducedLoad)]);
             else
             {
-                if (p.Codec == "hevc") args.AddRange(["-x265-params", "pools=2:frame-threads=1:log-level=error"]);
+                if (p.Codec == "hevc") args.AddRange(["-x265-params", $"pools={Threads(reducedLoad)}:frame-threads=1:log-level=error"]);
                 args.AddRange(["-maxrate", bitrate, "-bufsize", "12000k"]);
             }
         }
@@ -157,22 +160,22 @@ internal static partial class TrailerEncoding
         }
     }
 
-    private static List<string> Base(TrailerProfile? profile, bool progress = true)
+    private static List<string> Base(TrailerProfile? profile, bool progress = true, bool reducedLoad = false)
     {
         var args = new List<string> { "-nostdin", "-hide_banner", "-loglevel", "error", "-xerror", "-n",
-            "-filter_threads", "1", "-threads", "2", "-nostats" };
+            "-filter_threads", "1", "-threads", Threads(reducedLoad), "-nostats" };
         if (progress) args.AddRange(["-progress", "pipe:1"]);
         if (profile?.Device.StartsWith("va", StringComparison.Ordinal) == true)
             args.AddRange(["-vaapi_device", "/dev/dri/renderD" + profile.Device[2..]]);
         return args;
     }
 
-    internal static Task TestAsync(string exe, TrailerProfile profile, CancellationToken token)
+    internal static Task TestAsync(string exe, TrailerProfile profile, CancellationToken token, bool reducedLoad = false)
     {
         Validate(profile);
-        var args = Base(profile);
+        var args = Base(profile, reducedLoad: reducedLoad);
         args.AddRange(["-f", "lavfi", "-i", "color=size=640x360:rate=25", "-frames:v", "3"]);
-        Video(args, profile, 640, 360, rate: 800000);
+        Video(args, profile, 640, 360, rate: 800000, reducedLoad: reducedLoad);
         args.AddRange(["-f", "null", "-"]);
         return RunAsync(exe, args, 30, null, token,
             "FFmpeg не смог запустить " + Encoder(profile) + ". Проверьте драйвер, доступ службы к устройству и поддержку кодека.");
@@ -182,9 +185,12 @@ internal static partial class TrailerEncoding
         args.AddRange(["-protocol_whitelist", "file", "-max_streams", "128", "-f", format, "-i", path]);
 
     internal static Task EncodeAsync(string exe, string path, string output, string format, TrailerMedia media,
-        TrailerChoice choice, long maxBytes, Action<double> progress, CancellationToken token, int attempt = 1, int rate = 0)
+        TrailerChoice choice, long maxBytes, Action<double> progress, CancellationToken token, int attempt = 1, int rate = 0,
+        bool reducedLoad = false)
     {
-        var args = Base(choice.CopyVideo ? null : choice.Profile);
+        var args = Base(choice.CopyVideo ? null : choice.Profile, reducedLoad: reducedLoad);
+        // Pace input on hardware encoders too. Limit only the worker, never Jellyfin playback.
+        if (reducedLoad) args.AddRange(["-readrate", "1"]);
         Input(args, path, format);
         args.AddRange(["-map", "0:v:0"]);
         void Map(int[] ids, TrailerTrack[] tracks, string type)
@@ -199,7 +205,7 @@ internal static partial class TrailerEncoding
         Map(choice.Subtitles, media.Subtitles, "s");
         var (w, h) = Dimensions(media, choice);
         if (choice.CopyVideo) args.AddRange(["-c:v", "copy"]);
-        else Video(args, choice.Profile, w, h, attempt, rate);
+        else Video(args, choice.Profile, w, h, attempt, rate, reducedLoad);
         args.AddRange(["-fps_mode", "passthrough", "-map_chapters", "0", "-c:s", "copy", "-c:a", choice.AudioMode]);
         if (choice.AudioMode == "aac" && choice.Audio.Length > 0)
             args.AddRange(["-ac", "2", "-b:a", "160k", "-threads:a", "1"]);
@@ -214,9 +220,10 @@ internal static partial class TrailerEncoding
             "Ошибка FFmpeg. Проверьте доступ на запись, совместимость дорожек с контейнером и выбранное устройство.");
     }
 
-    internal static Task DecodeAsync(string exe, string path, string format, CancellationToken token)
+    internal static Task DecodeAsync(string exe, string path, string format, CancellationToken token, bool reducedLoad = false)
     {
-        var args = Base(null);
+        var args = Base(null, reducedLoad: reducedLoad);
+        if (reducedLoad) args.AddRange(["-readrate", "2"]);
         Input(args, path, format);
         args.AddRange(["-map", "0:v:0", "-map", "0:a?", "-f", "null", "-"]);
         return RunAsync(exe, args, 900, null, token, "Проверка декодирования видео и звука завершилась ошибкой.");

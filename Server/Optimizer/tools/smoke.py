@@ -235,6 +235,7 @@ def check_dashboard(client, admin, info):
             assert all(key in html for key in (b"mfoResume", b"mfoDubState", b"mfoCategories", b"mfoScope",
                                                b"mfoTabOptimize", b"mfoJustTrailers", b"trailers/preview", b"trailers/start"))
             assert b"replaceAnyway" in html and "Всё равно заменить".encode() in html and "Оставить оригинал".encode() in html
+            assert b"allowPlayback" in html and "Кодировать сейчас".encode() in html
             contents.append(html)
         finally:
             connection.close()
@@ -558,6 +559,74 @@ def check_smart(args, root, client, admin, viewer, sample):
     def deny(**body):
         call("POST", base+"/action", admin, body, expected=409)
 
+    # Permission belongs to this preview or this batch only. The main video
+    # remains in playback while actual HEVC encoding and verification run.
+    film = call("GET", "/Items?Recursive=true&IncludeItemTypes=Movie", admin)["Items"][0]["Id"]
+    playing = dict(ItemId=film, MediaSourceId=film, PlaySessionId=secrets.token_hex(16),
+                   PlayMethod="DirectPlay", CanSeek=True, PositionTicks=0)
+    call("POST", "/Sessions/Playing", viewer, playing, expected=204)
+    try:
+        assert get()["playing"]
+        start = dict(id=item, choice=choice, plan=plan["plan"])
+        call("POST", base+"/start", admin, start, expected=409)
+        call("POST", base+"/start", admin, {**start, "allowPlayback": True}, expected=409)
+        reduced = post("preview", id=item, choice=choice, allowPlayback=True)
+        assert reduced["playing"] and reduced["allowPlayback"] and reduced["plan"] != plan["plan"]
+        body = {**start, "allowPlayback": True, "plan": reduced["plan"]}
+        call("POST", base+"/start", viewer, body, expected=403)
+        begin = time.monotonic()
+        key = post("start", **body)["id"]
+        wait(lambda: not get()["busy"])
+        job = get()["jobs"][0]
+        assert time.monotonic() - begin > 1.5 and job["id"] == key and job["reducedLoad"]
+        assert get()["playing"] and job["state"] == "ready" and job["score"]["frames"] == 48, job["error"]
+        deny(id=key, action="replace")
+        post("action", id=key, action="discard")
+        call("POST", base+"/start", admin, start, expected=409)
+        playback_rules = dict(profile=profile, audioPolicy="any", audioLanguages=[], subtitleLanguages=[],
+                              subtitlePolicy="any", unknownAudio="fallback", audioMode="copy")
+
+        def enqueue(video, allow=False):
+            batch = dict(all=False, ids=[video], runId=inventory["runId"],
+                         rules={**playback_rules, "allowPlayback": allow})
+            sign = post("batch", **batch)
+            assert sign["eligible"] == 1
+            call("POST", base+"/batch?enqueue=true", admin,
+                 {**batch, "plan": sign["plan"], "rules": {**playback_rules, "allowPlayback": not allow}}, expected=409)
+            return post("batch?enqueue=true", **batch, plan=sign["plan"])["id"]
+
+        first = enqueue(tiny)
+        second_batch = enqueue(item)
+        assert all(b["waiting"] == 1 and not b["rules"]["allowPlayback"] for b in get()["batches"][:2])
+        grant = dict(id=second_batch, action="allowPlayback")
+        call("POST", base+"/queue", viewer, grant, expected=403)
+        post("queue", id=second_batch, action="pause")
+        call("POST", base+"/queue", admin, grant, expected=409)
+        post("queue", id=second_batch, action="resume")
+        post("queue", **grant)
+        wait(lambda: not (get()["batches"][0]["waiting"] or get()["batches"][0]["running"]))
+        last, blocked = get()["batches"][:2]
+        assert last["id"] == second_batch and last["done"] == 1 and last["rules"]["allowPlayback"]
+        assert blocked["id"] == first and blocked["waiting"] == 1 and get()["playing"]
+        assert get()["jobs"][0]["reducedLoad"]
+        post("action", id=get()["jobs"][0]["id"], action="discard")
+        third = enqueue(item, True)
+        wait(lambda: get()["batches"][0]["running"] == 1)
+        post("queue", id=first, action="allowPlayback")
+        post("queue", id=first, action="waitForIdle")
+        assert not get()["batches"][2]["rules"]["allowPlayback"]
+        post("queue", id=first, action="allowPlayback")
+        post("queue", id=first, action="pause")
+        assert not get()["batches"][2]["rules"]["allowPlayback"]
+        post("queue", id=first, action="cancel")
+        post("queue", id=third, action="cancel")
+        wait(lambda: not get()["busy"])
+        assert get()["batches"][0]["cancelled"] == 1 and get()["playing"]
+        assert path.read_bytes() == original and not list(folder.glob(".mfo-*"))
+        print("PASS scoped playback override, paced single and queued HEVC, playback swap guard, pause and cancel.", flush=True)
+    finally:
+        call("POST", "/Sessions/Playing/Stopped", viewer, playing, expected=204)
+
     # Even when the audio alone takes up the target size the administrator can
     # evaluate a complete copy. The two files stay bound to the exact decision.
     keep = {**choice, "audio": [1, 2], "subtitles": [3, 4]}
@@ -568,6 +637,11 @@ def check_smart(args, root, client, admin, viewer, sample):
     approve = decide(one)
     source = root / "Extra/DemoClip02/DemoClip02-trailer.mkv"
     before = source.read_bytes()
+    call("POST", "/Sessions/Playing", viewer, playing, expected=204)
+    try:
+        deny(**approve)
+    finally:
+        call("POST", "/Sessions/Playing/Stopped", viewer, playing, expected=204)
     part = source.with_name(".mfo-" + one["id"] + ".part")
     candidate = part.read_bytes()
     deny(id=one["id"], action="replace")
@@ -783,7 +857,7 @@ def exercise(args, root):
                 old_inventory = call("GET", API + "/findings?inventory=true", admin)
                 assert old_inventory["total"] == len(ALL_MOVIES)
                 assert any(row["dubbing"]["state"] == "later" for row in old_inventory["rows"])
-            if previous["version"] in ("0.3.0.0", "0.4.0.0"):
+            if previous["version"] in ("0.3.0.0", "0.4.0.0", "0.4.1.0"):
                 movie = call("GET", "/Items?Recursive=true&IncludeItemTypes=Movie", admin)["Items"][0]["Id"]
                 playing = {"ItemId": movie, "MediaSourceId": movie, "PlaySessionId": secrets.token_hex(16),
                            "PlayMethod": "DirectPlay", "CanSeek": True, "PositionTicks": 0}
@@ -817,7 +891,7 @@ def exercise(args, root):
         installed, = [p for p in call("GET", "/Plugins", admin) if UUID(p["Id"]) == UUID(GUID) and p["Status"] == "Active"]
         assert installed["Version"] == info["version"]
         check_dashboard(client, admin, info)
-        if args.previous and previous["version"] in ("0.3.0.0", "0.4.0.0"):
+        if args.previous and previous["version"] in ("0.3.0.0", "0.4.0.0", "0.4.1.0"):
             controls = call("GET", prefix, admin)
             batch, = controls["batches"]
             assert batch["id"] == prior and batch["waiting"] == 1 and batch["paused"]
