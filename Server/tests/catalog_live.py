@@ -191,6 +191,26 @@ def run(client, admin, viewer, source, meta, plugin_path, previous, restart, wai
         installed = json.loads((plugin_path / "meta.json").read_text())
         assert installed["autoUpdate"] and installed["targetAbi"] == meta["targetAbi"]
         assert call("GET", "/Mediaflow/v1/capabilities", viewer)["apiVersion"] == 1
+        if locked_upgrade:
+            import subprocess
+            def ready_for_install():
+                status = call("GET", "/Mediaflow/v1/index/status", admin)
+                return status if status["worker"] != "checking" else None
+            status = wait(ready_for_install)
+            assert status["worker"] == "missingModel" and status["update"]["supported"], status
+            assert not status["update"]["busy"] and not status["update"]["current"]
+            [worker] = plugin_path.parents[1].joinpath("data", "mediaflow").glob("*/harrier/win-x64-*/mediaflow-harrier.exe")
+            subprocess.run([worker, "--check"], cwd=worker.parent, check=True, timeout=30)
+            # live.py blocks external traffic. Exercise the real administrator action
+            # and the plugin's own CPU check without fetching weights in release CI.
+            call("POST", "/Mediaflow/v1/index/harrier/update", admin, expected=202)
+            def finished():
+                state = call("GET", "/Mediaflow/v1/index/status", admin)
+                return state if not state["update"]["busy"] else None
+            failed = wait(finished)
+            assert failed["update"]["phase"] == "network" and not failed["update"]["current"], failed
+            assert not list(worker.parent.parent.glob("*.partial"))
+            print("Verified bundled Harrier CPU backend and offline recovery on Windows.", flush=True)
         connection, image = client.request("GET", f"/Plugins/{guid}/{version}/Image", admin)
         try:
             assert image.status == 200 and image.getheader("Content-Type").startswith("image/png")

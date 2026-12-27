@@ -18,6 +18,12 @@ With a Seerr URL and API key configured, Mediaflow uses Seerr’s TMDB person de
 
 The first index request starts background work. Later refreshes include newly translated credits. The server shares a SQLite cache between devices, rechecking names after 30 days and missing translations after 7 days. Temporary failures do not replace a cached name. Old entries expire after 90 days. No separate TMDB key is required.
 
+## Semantic search on Windows x64
+
+After updating the plugin and restarting Jellyfin, open **Plugins → My Plugins → Mediaflow → Search** as an administrator. Select **Update Harrier** or **Install Harrier**. Jellyfin downloads Microsoft Harrier 0.6B F16 (1.2 GB) from [Hugging Face](https://huggingface.co/mradermacher/harrier-oss-v1-0.6b-GGUF/tree/d79decec1ab9442e969e79804515b9c31683d30e) if needed. Allow at least 1.5 GB free on the Jellyfin data drive. The CPU worker is included and requires Visual C++ x64. No PowerShell or Python is required.
+
+You can close the page. A failed or cancelled download leaves 270M in use. After verifying the file and testing the worker, Jellyfin switches to 0.6B and rebuilds the index in the background. Search is ready when the page shows **Ready**. Model files live in the server data directory outside the device quota. An explicit service model path takes precedence and disables the download button.
+
 ## Models for devices
 
 Open **Plugins → My Plugins → Mediaflow → Models**. Enable sharing, save the storage limit and choose which files to download. All four models take 7.28 GB. New installations default to an 8 GB limit. Upgrades keep your previous limit. Jellyfin verifies each file from Hugging Face before serving it to Mediaflow. Recommendations run on the device. Harrier runs separately on your server for semantic search.
@@ -69,6 +75,12 @@ If a previous update already left a folder without `meta.json` and Jellyfin keep
 
 Для перехода между версиями Jellyfin из таблицы смените адрес репозитория и установите подходящий пакет. Плагин хранит историю воспроизведения в каталоге данных сервера и проверяет права зрителя при доступе к медиатеке. Настроенный обработчик Harrier и скачанные модели хранятся отдельно.
 
+### Поиск по смыслу на Windows x64
+
+После обновления плагина и перезапуска Jellyfin откройте от имени администратора **Плагины → Мои плагины → Mediaflow → Поиск**. Нажмите **Обновить Harrier** или **Установить Harrier**. Если модели ещё нет, Jellyfin скачает Microsoft Harrier 0.6B F16 (1,2 ГБ) с [Hugging Face](https://huggingface.co/mradermacher/harrier-oss-v1-0.6b-GGUF/tree/d79decec1ab9442e969e79804515b9c31683d30e). Оставьте на диске с данными Jellyfin хотя бы 1,5 ГБ. Обработчик входит в плагин и использует библиотеки Visual C++ x64. PowerShell и Python не требуются.
+
+Страницу можно закрыть. При отмене или сбое загрузки продолжит работать 270M. После проверки файла и пробного поиска сервер переключится на 0.6B и пересчитает индекс в фоне. Дождитесь статуса **Готово**. Файлы модели хранятся в данных сервера отдельно от лимита моделей для устройств. Если у службы явно задан путь к модели, он имеет приоритет и кнопка загрузки скрыта.
+
 ### Модели для устройств
 
 Откройте **Плагины → Мои плагины → Mediaflow → Модели**. Включите раздачу, сохраните лимит места и выберите, какие файлы скачать. Все четыре модели занимают 7,28 ГБ. У новых установок лимит 8 ГБ, при обновлении сохраняется прежний лимит. Jellyfin проверяет каждый файл с Hugging Face перед раздачей. Подбор работает на устройстве. Серверный поиск по смыслу использует отдельную модель Harrier.
@@ -91,7 +103,7 @@ If a previous update already left a folder without `meta.json` and Jellyfin keep
 
 ## Building from source
 
-On Linux x64, install .NET SDKs 9.0.100 and 10.0.100, FFmpeg, Python 3.10+, curl and unzip. Run `bash Server/release/build-linux.sh` from the plugin branch. It checks the Jellyfin distributions against pinned SHA-256 values, builds both packages and tests installation through a temporary Jellyfin catalog.
+On Linux x64, install .NET SDKs 9.0.100 and 10.0.100, FFmpeg, Python 3.10+, curl, xz-utils and unzip. The script downloads the pinned LLVM-MinGW toolchain, llama.cpp headers and CPU libraries, checks their SHA-256 digests and embeds the Windows helper with its licenses in each assembly. Run `bash Server/release/build-linux.sh` from the plugin branch. It checks the Jellyfin distributions against pinned SHA-256 values, builds both packages and tests installation through a temporary Jellyfin catalog.
 
 Before publishing, GitHub Actions also runs a Windows Jellyfin 12.4 upgrade from 0.6.19.0 with the old DLLs held open across restarts. It checks automatic updates, configuration, the active version and cleanup after release of the file handles.
 

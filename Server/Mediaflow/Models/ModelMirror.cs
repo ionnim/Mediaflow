@@ -104,27 +104,39 @@ public sealed class ModelMirror : IDisposable
                 new DriveInfo(_directory).AvailableFreeSpace < model.Bytes + reserve)
                 return StatusCodes.Status507InsufficientStorage;
 
-            if (source != null) return await Store(model, source, partial, null, token);
+            if (source != null) return await Store(model, source, path, null, token);
 
-            // The URL comes exclusively from the embedded catalog. No Jellyfin credentials or cookies.
-            var url = $"https://huggingface.co/{model.Repository}/resolve/{model.Version}/{model.Filename}?download=true";
-            using var response = await client!.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, token);
-            if (response.StatusCode != System.Net.HttpStatusCode.OK) return StatusCodes.Status502BadGateway;
-            if (response.Content.Headers.ContentLength is long length && length != model.Bytes)
-                return StatusCodes.Status422UnprocessableEntity;
-            await using var stream = await response.Content.ReadAsStreamAsync(token);
-            return await Store(model, stream, partial, progress, token);
+            return await DownloadVerified(model, client!, path, progress!, token);
         }
         catch (IOException) { return StatusCodes.Status507InsufficientStorage; }
         finally { try { File.Delete(partial); } finally { _writer.Release(); } }
     }
 
-    private async Task<int> Store(ModelAsset model, Stream source, string partial,
+    // Harrier uses a private server directory and never consumes the device mirror quota.
+    internal static async Task<int> DownloadVerified(ModelAsset model, HttpClient client, string path,
+        Action<long> progress, CancellationToken token)
+    {
+        try
+        {
+            // The URL comes exclusively from the embedded catalog. No Jellyfin credentials or cookies.
+            var url = $"https://huggingface.co/{model.Repository}/resolve/{model.Version}/{model.Filename}?download=true";
+            using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, token);
+            if (response.StatusCode != System.Net.HttpStatusCode.OK) return StatusCodes.Status502BadGateway;
+            if (response.Content.Headers.ContentLength is long length && length != model.Bytes)
+                return StatusCodes.Status422UnprocessableEntity;
+            await using var stream = await response.Content.ReadAsStreamAsync(token);
+            return await Store(model, stream, path, progress, token);
+        }
+        finally { File.Delete(path + ".partial"); }
+    }
+
+    private static async Task<int> Store(ModelAsset model, Stream source, string path,
         Action<long>? progress, CancellationToken token)
     {
+        var partial = path + ".partial";
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-        await using (var output = new FileStream(partial, FileMode.Create, FileAccess.Write, FileShare.None, 65536, true))
+        await using (var output = new FileStream(partial, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, true))
         {
             var buffer = new byte[128 * 1024];
             long total = 0;
@@ -147,7 +159,7 @@ public sealed class ModelMirror : IDisposable
             output.Flush(true);
         }
         token.ThrowIfCancellationRequested();
-        File.Move(partial, PathFor(model), true);
+        File.Move(partial, path, true);
         return StatusCodes.Status204NoContent;
     }
 

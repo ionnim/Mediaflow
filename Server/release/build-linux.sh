@@ -7,6 +7,8 @@ scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 version=$(python3 -B Server/release/catalog.py)
 declare -A servers
+bash Server/release/build-harrier.sh "$scratch/harrier"
+export MEDIAFLOW_HARRIER_BUNDLE="$scratch/harrier/runtime.zip"
 
 build_target() {
     local target=$1 sdk=$2 checksum=$3

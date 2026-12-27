@@ -77,7 +77,7 @@
         .mf-shell progress::-moz-progress-bar { background: #15b9ac }
         .mf-shell #geoFeedback:not(:empty) { margin-top: .9rem }
         .mf-shell #mfModels .mf-switch { flex-wrap: nowrap }
-        .mf-shell #mfModelsFeedback:empty { display: none }
+        .mf-shell #mfModelsFeedback:empty, .mf-shell #mfHarrierMessage:empty { display: none }
         .mf-shell #mfModels .mf-grid { align-items: stretch; grid-template-columns: repeat(auto-fit,minmax(min(100%,21rem),1fr)) }
         .mf-shell .mf-model { gap: .75rem; align-content: space-between }
         .mf-shell .mf-model .mf-row { gap: .55rem }
@@ -220,16 +220,35 @@
                     <div class="mf-actions"><button type="submit" class="mf-primary" disabled></button></div>
                     <p role="status" aria-live="polite"></p>
                 </form>
-                <section id="mfSearch" class="mf-stack mf-card" role="tabpanel" aria-labelledby="mfSearchTab" hidden>
-                    <div class="mf-row"><h2 id="mfEncoder">Microsoft Harrier</h2><span class="mf-banner" id="mediaflowIndexStatus" aria-live="polite"></span></div>
-                    <p id="mfSearchHelp"></p>
-                    <progress id="mfProgress" max="1" value="0" aria-labelledby="mfCountLabel"></progress>
-                    <dl>
-                        <div><dt id="mfCountLabel"></dt><dd id="mfCount"></dd></div>
-                        <div><dt id="mfQueueLabel"></dt><dd id="mfQueue"></dd></div>
-                        <div><dt id="mfLongLabel"></dt><dd id="mfLong"></dd></div>
-                    </dl>
-                    <div class="mf-actions"><button id="mediaflowRefreshIndex" type="button"></button></div>
+                <section id="mfSearch" class="mf-stack" role="tabpanel" aria-labelledby="mfSearchTab" hidden>
+                    <div class="mf-card mf-summary mf-stack" id="mfHarrier" hidden>
+                        <div class="mf-row">
+                            <h2 id="mfHarrierLabel"></h2>
+                            <span id="mfHarrierSize" class="mf-note"></span>
+                        </div>
+                        <strong id="mfHarrierTarget"></strong>
+                        <p id="mfHarrierHelp"></p>
+                        <progress id="mfHarrierProgress" max="1" value="0" aria-labelledby="mfHarrierTarget" hidden></progress>
+                        <p id="mfHarrierMessage" role="status" aria-live="polite"></p>
+                        <div class="mf-actions" id="mfHarrierActions">
+                            <button type="button" class="mf-primary" id="mfHarrierUpdate" hidden></button>
+                            <button type="button" id="mfHarrierCancel" hidden></button>
+                        </div>
+                    </div>
+                    <div class="mf-card mf-stack">
+                        <div class="mf-row">
+                            <h2 id="mfIndexTitle"></h2>
+                            <span class="mf-banner" id="mediaflowIndexStatus" aria-live="polite"></span>
+                        </div>
+                        <p id="mfEncoder"></p>
+                        <progress id="mfProgress" max="1" value="0" aria-labelledby="mfCountLabel" hidden></progress>
+                        <dl>
+                            <div><dt id="mfCountLabel"></dt><dd id="mfCount"></dd></div>
+                            <div><dt id="mfQueueLabel"></dt><dd id="mfQueue"></dd></div>
+                            <div><dt id="mfLongLabel"></dt><dd id="mfLong"></dd></div>
+                        </dl>
+                        <div class="mf-actions"><button id="mediaflowRefreshIndex" type="button"></button></div>
+                    </div>
                 </section>
                 <section id="mfModels" class="mf-stack" role="tabpanel" aria-labelledby="mfModelsTab" hidden>
                     <div class="mf-card mf-stack">
@@ -281,6 +300,7 @@
         const label = (name, en, ru) => { id(name).textContent = choose(en, ru); };
         const tabs = Array.from(page.querySelectorAll('[role="tab"]'));
         let modelTabChanged = () => {};
+        let indexTabChanged = () => {};
         function activate(tab) {
             tabs.forEach(item => {
                 const shown = tab === item;
@@ -289,6 +309,7 @@
                 id(item.getAttribute('aria-controls')).hidden = !shown;
             });
             modelTabChanged();
+            indexTabChanged();
         }
         tabs.forEach((tab, i) => {
             tab.addEventListener('click', () => activate(tab));
@@ -690,7 +711,7 @@
         const indexStatus = page.querySelector('#mediaflowIndexStatus');
         const refresh = page.querySelector('#mediaflowRefreshIndex');
         refresh.textContent = russian ? 'Обновить статус' : 'Refresh status';
-        label('mfSearchHelp', 'The index helps Mediaflow find films by description.', 'Индекс помогает Mediaflow находить фильмы по описанию.');
+        label('mfIndexTitle', 'Movie index', 'Индекс фильмов');
         label('mfCountLabel', 'Indexed films', 'Проиндексировано фильмов');
         label('mfQueueLabel', 'Waiting', 'В очереди');
         label('mfLongLabel', 'Descriptions too long', 'Слишком длинные описания');
@@ -703,15 +724,76 @@
             ready: ['Ready', 'Готово'],
             retrying: ['Retrying after an error', 'Повтор после ошибки']
         };
-        let indexGeneration = 0;
-        async function refreshStatus() {
+        const updateButton = id('mfHarrierUpdate'), cancelButton = id('mfHarrierCancel');
+        const updateMessage = id('mfHarrierMessage'), downloadProgress = id('mfHarrierProgress');
+        const phases = {
+            queued: ['Waiting for the current batch', 'Ждём завершения текущей группы фильмов'],
+            checking: ['Checking local files', 'Проверяем файлы на сервере'],
+            testing: ['Testing the model and search', 'Проверяем модель и поиск'],
+            activating: ['Switching models', 'Переключаем модель'],
+            cancelled: ['Update cancelled', 'Обновление отменено'],
+            network: ['Download failed. Check the server’s connection to Hugging Face and retry.', 'Загрузка прервалась. Проверьте доступ сервера к Hugging Face и повторите попытку.'],
+            storage: ['Check free space and write permissions in the Jellyfin data directory.', 'Проверьте свободное место и права на запись в каталог данных Jellyfin.'],
+            integrity: ['File verification failed. Try downloading again.', 'Файл не прошёл проверку. Повторите загрузку.'],
+            runtime: ['Test failed. Check Harrier execution permissions and Visual C++ x64 on Windows.', 'Проверка не пройдена. Проверьте права на запуск обработчика Harrier и наличие Visual C++ x64 в Windows.']
+        };
+        function renderUpdate(info) {
+            const u = info.update;
+            id('mfHarrier').hidden = !u || u.current;
+            if (!u || u.current) return;
+            const fmt = n => n.toLocaleString(russian ? 'ru' : 'en', { maximumFractionDigits: 2 });
+            id('mfHarrierLabel').textContent = u.phase === 'downloading' ? choose('Downloading model', 'Загрузка модели') :
+                u.busy ? choose('Preparing model', 'Подготовка модели') :
+                u.active && u.supported ? choose('Update available', 'Доступно обновление') : choose('Semantic search', 'Поиск по смыслу');
+            id('mfHarrierTarget').textContent = u.model + ' · ' + u.format;
+            id('mfHarrierSize').textContent = fmt(u.bytes / 1e9) + choose(' GB', ' ГБ');
+            id('mfHarrierHelp').textContent = u.custom ?
+                choose('The model path is set by the server administrator.', 'Путь к модели задан в настройках службы Jellyfin.') :
+                !u.supported ? choose('Built-in installation is available on Windows x64.', 'Встроенная установка доступна на Windows x64.') :
+                u.busy && u.active ? choose('The current model stays active until verification is complete. You can close this page.',
+                                           'До завершения проверки поиск работает на прежней модели. Страницу можно закрыть.') :
+                choose('Jellyfin downloads the model from Hugging Face, verifies it and builds the movie index. You can close this page.',
+                       'Jellyfin скачает модель с Hugging Face, проверит её и построит индекс фильмов. Страницу можно закрыть.');
+            updateButton.hidden = !u.supported || u.busy || info.worker === 'checking';
+            updateButton.textContent = u.active ? choose('Update Harrier', 'Обновить Harrier') : choose('Install Harrier', 'Установить Harrier');
+            cancelButton.hidden = !u.busy || u.phase === 'activating';
+            cancelButton.textContent = u.phase === 'downloading' ? choose('Cancel download', 'Отменить загрузку') : choose('Cancel', 'Отменить');
+            id('mfHarrierActions').hidden = updateButton.hidden && cancelButton.hidden;
+            downloadProgress.hidden = u.phase !== 'downloading';
+            downloadProgress.max = u.bytes;
+            downloadProgress.value = u.received;
+            const message = phases[u.phase];
+            updateMessage.textContent = u.phase === 'downloading'
+                ? Math.floor(100 * u.received / u.bytes) + '% · ' + fmt(u.received / 1e6) + ' / ' + fmt(u.bytes / 1e6) +
+                    choose(' MB · ', ' МБ · ') + fmt(u.bytesPerSecond / 1e6) + choose(' MB/s', ' МБ/с')
+                : message ? choose(...message) : '';
+        }
+        let indexGeneration = 0, indexTimer;
+        async function refreshStatus(action) {
+            if (id('mfSearch').hidden) return;
+            clearTimeout(indexTimer);
             const current = ++indexGeneration;
             refresh.disabled = true;
+            if (action) updateButton.disabled = cancelButton.disabled = true;
             try {
                 const api = window.ApiClient;
+                if (action) {
+                    const headers = {};
+                    api.setRequestHeaders(headers);
+                    const reply = await fetch(api.getUrl('Mediaflow/v1/index/harrier/' + action),
+                        { method: 'POST', headers, redirect: 'error' });
+                    if (current !== indexGeneration) return;
+                    if (!reply.ok && reply.status !== 409) throw reply.status;
+                }
                 const info = await api.getJSON(api.getUrl('Mediaflow/v1/index/status'));
                 if (current !== indexGeneration) return;
-                if (info.model) id('mfEncoder').textContent = info.model + ' · ' + info.format;
+                id('mfEncoder').textContent = info.update && !info.update.active
+                    ? choose('The index helps Mediaflow find films by description.', 'Индекс помогает Mediaflow находить фильмы по описанию.')
+                    : info.model + ' · ' + info.format;
+                renderUpdate(info);
+                const busy = info.update && info.update.busy;
+                if (busy || ['checking', 'encoding', 'retrying'].includes(info.worker) || info.pending && info.update && info.update.active)
+                    indexTimer = setTimeout(() => refreshStatus(), busy ? 1000 : 3000);
                 indexStatus.textContent = states[info.worker][russian ? 1 : 0];
                 indexStatus.dataset.state = info.worker === 'ready' ? 'ok' : info.worker === 'encoding' ? 'busy' : 'warning';
                 id('mfCount').textContent = info.encoded + ' / ' + info.movies;
@@ -719,25 +801,34 @@
                 id('mfLong').textContent = info.overContext;
                 id('mfProgress').max = Math.max(1, info.movies);
                 id('mfProgress').value = info.encoded;
-                id('mfProgress').hidden = !info.movies;
+                id('mfProgress').hidden = !info.movies || !info.pending || info.update && !info.update.active;
             } catch {
                 if (current !== indexGeneration) return;
+                id('mfHarrier').hidden = true;
+                id('mfEncoder').textContent = '';
                 indexStatus.textContent = choose('Index unavailable', 'Индекс недоступен');
                 indexStatus.dataset.state = 'warning';
                 id('mfProgress').hidden = true;
                 for (const name of ['mfCount', 'mfQueue', 'mfLong']) id(name).textContent = '—';
             } finally {
-                if (current === indexGeneration) refresh.disabled = false;
+                if (current === indexGeneration) refresh.disabled = updateButton.disabled = cancelButton.disabled = false;
             }
         }
-        page.addEventListener('pagehide', () => {
+        function stopIndex() {
+            clearTimeout(indexTimer);
             ++indexGeneration;
+            id('mfHarrier').hidden = true;
             indexStatus.textContent = '';
+            id('mfEncoder').textContent = '';
             id('mfProgress').hidden = true;
             for (const name of ['mfCount', 'mfQueue', 'mfLong']) id(name).textContent = '';
-        });
-        refresh.addEventListener('click', refreshStatus);
-        page.addEventListener('pageshow', refreshStatus);
+        }
+        indexTabChanged = () => { if (id('mfSearch').hidden) stopIndex(); else refreshStatus(); };
+        refresh.addEventListener('click', () => refreshStatus());
+        updateButton.addEventListener('click', () => refreshStatus('update'));
+        cancelButton.addEventListener('click', () => refreshStatus('cancel'));
+        page.addEventListener('pagehide', stopIndex);
+        page.addEventListener('pageshow', indexTabChanged);
         const text = russian ? {
             address: 'Адрес Seerr',
             help: 'Укажите HTTPS-адрес Seerr, доступный с устройств пользователей. Чтобы отключить автоподключение, оставьте поле пустым.',

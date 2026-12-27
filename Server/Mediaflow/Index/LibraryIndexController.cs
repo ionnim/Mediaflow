@@ -30,6 +30,7 @@ public sealed class LibraryIndexController(LibraryIndexStore store, ViewerAccess
         using var tx = c.BeginTransaction(deferred: true);
         using var state = Query(c, "SELECT version FROM idx_state", tx);
         var generation = (string)state.ExecuteScalar()!;
+        var asset = Encoder(c, tx);
         if (generation.Length == 0) return StatusCode(503);
         var version = ViewerRevision(generation, user);
         if (revision != null && version != revision) return Conflict();
@@ -39,7 +40,7 @@ public sealed class LibraryIndexController(LibraryIndexStore store, ViewerAccess
         var validationAtStart = Validation(version, user, roots);
         IActionResult Page(string? validated, bool unchanged = false) => Ok(new {
             schema = 1, revision = version, serverId = host.SystemId, userId = user.Id.ToString("N"),
-            model = "harrier", sha256 = MovieDocument.Harrier, dimensions = MovieDocument.Dimensions,
+            model = "harrier", sha256 = asset.Sha256, dimensions = HarrierRuntime.Dimensions(asset),
             normalization = MovieDocument.Normalization, moodSchema = 2, rows, next, validation = validated, unchanged
         });
         if (validation != null && validation == validationAtStart)
@@ -136,7 +137,7 @@ public sealed class LibraryIndexController(LibraryIndexStore store, ViewerAccess
         var vector = await harrier.QueryVector(search.Text, token);
         if (vector == null) return StatusCode(503);
         Response.Headers.CacheControl = "no-store";
-        return Ok(new { vector, sha256 = MovieDocument.Harrier });
+        return Ok(new { vector = vector.Value.Vector, sha256 = vector.Value.Sha256 });
     }
 
     [HttpGet("status"), Authorize(Policy = "RequiresElevation")]
@@ -145,16 +146,35 @@ public sealed class LibraryIndexController(LibraryIndexStore store, ViewerAccess
         var user = access.Current(User);
         if (user == null || !ViewerAccess.IsAdmin(user)) return Forbid();
         using var c = store.Open();
+        Response.Headers.CacheControl = "no-store";
+        using var tx = c.BeginTransaction(deferred: true);
+        var asset = Encoder(c, tx);
         using var cmd = Query(c, """
             SELECT count(*), count(*) FILTER(WHERE length(vector)>0), count(*) FILTER(WHERE vector IS NULL),
                 count(*) FILTER(WHERE length(vector)=0), (SELECT version FROM idx_state)
             FROM idx_movie
-            """);
+            """, tx);
         using var reader = cmd.ExecuteReader();
         reader.Read();
-        return Ok(new { scan = store.Scan, worker = harrier.State, model = MovieDocument.HarrierAsset.Name,
-            format = MovieDocument.HarrierAsset.Format, dimensions = MovieDocument.Dimensions, movies = reader.GetInt64(0), encoded = reader.GetInt64(1),
+        return Ok(new { scan = store.Scan, worker = harrier.State, model = asset.Name, update = harrier.UpdateStatus(),
+            format = asset.Format, dimensions = HarrierRuntime.Dimensions(asset), movies = reader.GetInt64(0), encoded = reader.GetInt64(1),
             pending = reader.GetInt64(2), overContext = reader.GetInt64(3), revision = reader.GetString(4) });
+    }
+
+    [HttpPost("harrier/update"), Authorize(Policy = "RequiresElevation")]
+    public IActionResult UpdateHarrier()
+    {
+        var user = access.Current(User);
+        if (user == null || !ViewerAccess.IsAdmin(user)) return Forbid();
+        return harrier.RequestUpdate() ? Accepted() : Conflict();
+    }
+
+    [HttpPost("harrier/cancel"), Authorize(Policy = "RequiresElevation")]
+    public IActionResult CancelHarrier()
+    {
+        var user = access.Current(User);
+        if (user == null || !ViewerAccess.IsAdmin(user)) return Forbid();
+        return harrier.CancelUpdate() ? NoContent() : Conflict();
     }
 
     [HttpPut("{id:guid}/moods"), Authorize(Policy = "RequiresElevation")]

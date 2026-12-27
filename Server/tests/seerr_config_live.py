@@ -46,11 +46,24 @@ def run(client, administrator, viewer, restart, config_path):
         html = response.read()
         assert b"mfModelsTab" in html and b"Mediaflow/v1/models/admin" in html and b"mfModelsQuota" in html
         assert b"Seerr" in html and b"Mediaflow/v1/index/status" in html and b"mediaflowRefreshIndex" in html
+        assert b"mfHarrierUpdate" in html and b"mfHarrierCancel" in html and b"mfHarrierProgress" in html
         assert b'mediaflowSeerrKey' in html and b'type="password"' in html and b'mediaflowRemoveKey' in html
         assert b'geoUpload' in html and b'geoAutomatic' in html and b'geoLicense' in html
         assert b'geoSource' in html and b'db-ip.com' in html and b'maxmind' in html
     finally:
         connection.close()
+
+    index = "/Mediaflow/v1/index"
+    for token, code in ((None, 401), (viewer, 403), (api_key, 403)):
+        call("GET", index + "/status", token, expected=code)
+        for action in ("update", "cancel"):
+            call("POST", index + "/harrier/" + action, token, expected=code)
+    update = call("GET", index + "/status", administrator)["update"]
+    assert update["model"] == "Microsoft Harrier 0.6B" and update["bytes"] == 1198183680
+    assert not update["busy"]
+    call("POST", index + "/harrier/cancel", administrator, expected=409)
+    if not update["supported"]:
+        call("POST", index + "/harrier/update", administrator, expected=409)
 
     geo = "/Mediaflow/v1/statistics/admin/geoip"
     for token, code in ((None, 401), (viewer, 403), (api_key, 403)):

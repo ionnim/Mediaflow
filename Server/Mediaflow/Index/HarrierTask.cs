@@ -1,6 +1,6 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
-using System.Security.Cryptography;
+using Mediaflow.Plugin.Models;
 using System.Text;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -8,14 +8,13 @@ using static Mediaflow.Plugin.Index.LibraryIndexStore;
 
 namespace Mediaflow.Plugin.Index;
 
-public sealed class HarrierTask(LibraryIndexStore store, Models.ModelMirror mirror, ILogger<HarrierTask> log) : BackgroundService
+public sealed partial class HarrierTask(LibraryIndexStore store, Models.ModelMirror mirror, ILogger<HarrierTask> log) : BackgroundService
 {
-    private sealed record Runtime(string Worker, string Model);
-    private volatile Runtime? _runtime;
+    private volatile HarrierRuntime? _runtime;
     internal volatile string State = "checking";
     private int _queryBusy;
 
-    internal async Task<byte[]?> QueryVector(string text, CancellationToken token)
+    internal async Task<(byte[] Vector, string Sha256)?> QueryVector(string text, CancellationToken token)
     {
         var runtime = _runtime;
         if (runtime == null || Interlocked.Exchange(ref _queryBusy, 1) != 0) return null;
@@ -23,8 +22,8 @@ public sealed class HarrierTask(LibraryIndexStore store, Models.ModelMirror mirr
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
             timeout.CancelAfter(TimeSpan.FromSeconds(4));
-            var result = await Encode(runtime.Worker, runtime.Model, [text], timeout.Token, query: true);
-            return result[0].Length > 0 ? result[0] : null;
+            var result = await Encode(runtime, [text], timeout.Token, query: true);
+            return result[0].Length > 0 ? (result[0], runtime.Model.Sha256) : null;
         }
         catch (Exception ex) when (!token.IsCancellationRequested)
         {
@@ -34,46 +33,60 @@ public sealed class HarrierTask(LibraryIndexStore store, Models.ModelMirror mirr
         finally { Volatile.Write(ref _queryBusy, 0); }
     }
 
-    protected override async Task ExecuteAsync(CancellationToken token)
+    private async Task Initialize(CancellationToken token)
     {
-        await Task.Yield();
-        var exe = Environment.GetEnvironmentVariable("MEDIAFLOW_HARRIER_WORKER");
-        var weights = Environment.GetEnvironmentVariable("MEDIAFLOW_HARRIER_MODEL");
-        if (OperatingSystem.IsWindows())
-        {
-            exe ??= MovieDocument.WorkerPath;
-            var installed = Path.Combine(MovieDocument.RuntimeRoot, MovieDocument.Harrier + ".gguf");
-            if (File.Exists(installed)) weights ??= installed;
-        }
-        weights ??= mirror.PathFor(MovieDocument.HarrierAsset);
-        if (string.IsNullOrEmpty(exe) || !Path.IsPathFullyQualified(exe) || !File.Exists(exe))
+        ModelAsset model;
+        using (var c = store.Open()) model = Encoder(c);
+        var exe = model == HarrierRuntime.Current && HarrierRuntime.Bundled
+            ? HarrierRuntime.PrepareWorker(store.DirectoryPath) : HarrierRuntime.ExistingWorker(model);
+        if (exe == null || !Path.IsPathFullyQualified(exe) || !File.Exists(exe))
         {
             State = "missingWorker";
             return;
         }
         State = "missingModel";
-        try
+        foreach (var path in HarrierRuntime.Locations(store.DirectoryPath, mirror, model))
         {
-            if (!Path.IsPathFullyQualified(weights)) return;
-            await using var model = File.OpenRead(weights);
-            if (model.Length != MovieDocument.HarrierAsset.Bytes || Convert.ToHexStringLower(await SHA256.HashDataAsync(model, token)) != MovieDocument.Harrier)
+            if (!File.Exists(path)) continue;
+            State = "checking";
+            if (await HarrierRuntime.Verified(path, model, token))
             {
-                State = "invalidModel";
-                log.LogWarning("Harrier weights did not match the catalog");
+                _runtime = new(exe, path, model);
                 return;
             }
+            State = "invalidModel";
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            log.LogWarning("Harrier weights unavailable");
-            return;
-        }
+    }
 
-        _runtime = new(exe, weights);
+    protected override async Task ExecuteAsync(CancellationToken token)
+    {
+        await Task.Yield();
+        try
+        {
+            TryRemovePartial();
+            await Initialize(token);
+        }
+        catch (Exception ex) when (!token.IsCancellationRequested)
+        {
+            State = "missingWorker";
+            log.LogWarning("Harrier initialization failed ({Type})", ex.GetType().Name);
+        }
         while (!token.IsCancellationRequested)
         {
             try
             {
+                // Only this loop writes embeddings or changes the active encoder.
+                // Queries continue to use their immutable runtime during a download.
+                if (PendingUpdate() is { } request)
+                {
+                    await Install(request, token);
+                    continue;
+                }
+                if (_runtime is not { } runtime)
+                {
+                    await store.WaitPending(token);
+                    continue;
+                }
                 var documents = new List<(string Id, string Text)>();
                 using (var c = store.Open())
                 using (var cmd = Query(c, "SELECT id,document FROM idx_movie WHERE vector IS NULL ORDER BY stamp DESC,id LIMIT 32"))
@@ -87,7 +100,7 @@ public sealed class HarrierTask(LibraryIndexStore store, Models.ModelMirror mirr
                 }
 
                 State = "encoding";
-                var vectors = await Encode(exe, weights, documents.Select(row => row.Text).ToArray(), token);
+                var vectors = await Encode(runtime, documents.Select(row => row.Text).ToArray(), token);
                 using var db = store.Open();
                 using var tx = db.BeginTransaction();
                 int wrote = 0;
@@ -110,17 +123,18 @@ public sealed class HarrierTask(LibraryIndexStore store, Models.ModelMirror mirr
         }
     }
 
-    private static async Task<byte[][]> Encode(string exe, string weights, string[] texts, CancellationToken token, bool query = false)
+    private static async Task<byte[][]> Encode(HarrierRuntime runtime, string[] texts, CancellationToken token, bool query = false)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(TimeSpan.FromMinutes(3));
         var ct = deadline.Token;
+        var exe = runtime.Worker;
         var start = new ProcessStartInfo(exe) {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true,
             StandardInputEncoding = new UTF8Encoding(false), RedirectStandardOutput = true,
             WorkingDirectory = Path.GetDirectoryName(exe)!
         };
-        start.ArgumentList.Add(weights);
+        start.ArgumentList.Add(runtime.Weights);
         if (query) start.ArgumentList.Add("--query");
         using var worker = Process.Start(start) ?? throw new IOException("Worker startup failed");
         worker.StandardInput.NewLine = "\n";
@@ -137,7 +151,7 @@ public sealed class HarrierTask(LibraryIndexStore store, Models.ModelMirror mirr
                 var vectors = new byte[texts.Length][];
                 for (var i = 0; i < vectors.Length; i++)
                 {
-                    var bytes = new byte[4 * MovieDocument.Dimensions];
+                    var bytes = new byte[4 * HarrierRuntime.Dimensions(runtime.Model)];
                     await worker.StandardOutput.BaseStream.ReadExactlyAsync(bytes, ct);
                     double sum = 0;
                     for (int j = 0; j < bytes.Length; j += 4)
@@ -149,6 +163,8 @@ public sealed class HarrierTask(LibraryIndexStore store, Models.ModelMirror mirr
                     if (sum != 0 && !(sum is >= 0.995 and <= 1.005)) throw new InvalidDataException("Invalid embedding");
                     vectors[i] = sum == 0 ? [] : bytes;
                 }
+                if (await worker.StandardOutput.BaseStream.ReadAsync(new byte[1], ct) != 0)
+                    throw new InvalidDataException("Unexpected embedding length");
                 return vectors;
             }
             var output = Read();

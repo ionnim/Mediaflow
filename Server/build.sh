@@ -15,6 +15,7 @@ esac
 out="$server_dir/../build/Mediaflow-plugin"
 mkdir -p "$out"
 "${DOTNET:-dotnet}" build "$server_dir/Mediaflow/Mediaflow.csproj" -c Release \
+    -p:HarrierBundle="${MEDIAFLOW_HARRIER_BUNDLE:-}" \
     -p:JellyfinDir="$host_dir" -p:JellyfinAbi="$abi" -p:NuGetAudit=false -p:UseSharedCompilation=false \
     -p:MSBuildProjectExtensionsPath="$server_dir/Mediaflow/obj/restore-$framework" --nologo
 python3 - "$server_dir" "$out" "$framework" "$suffix" "${2:-}" <<'PY'

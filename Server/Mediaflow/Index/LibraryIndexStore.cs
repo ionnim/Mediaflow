@@ -69,30 +69,37 @@ public sealed class LibraryIndexStore
             CREATE INDEX IF NOT EXISTS idx_movie_pending_vector ON idx_movie(id) WHERE vector IS NULL;
             """);
         init.ExecuteNonQuery();
-        // Pre-migration databases contain only 270M vectors. The document, mood
-        // overrides and pending queue survive a change of encoder.
-        using var tx = connection.BeginTransaction();
-        using var read = Query(connection, "SELECT sha256 FROM idx_encoder WHERE id=1", tx);
+        using var read = Query(connection, "SELECT sha256 FROM idx_encoder WHERE id=1");
         var previous = read.ExecuteScalar() as string;
-        if (previous != MovieDocument.Harrier)
-        {
-            using var reset = Query(connection, """
-                UPDATE idx_movie SET vector=NULL WHERE vector IS NOT NULL AND ($changed OR length(vector) NOT IN (0,$bytes))
-                """, tx, ("$changed", previous != null || MovieDocument.Dimensions != 640),
-                ("$bytes", MovieDocument.Dimensions * sizeof(float)));
-            var changed = reset.ExecuteNonQuery();
-            using var remember = Query(connection, "INSERT OR REPLACE INTO idx_encoder VALUES(1,$sha)", tx,
-                ("$sha", MovieDocument.Harrier));
-            remember.ExecuteNonQuery();
-            // The empty version marks a library that has not been scanned yet.
-            if (changed > 0 || previous != null)
-            {
-                using var bump = Query(connection,
-                    "UPDATE idx_state SET version=lower(hex(randomblob(16))) WHERE version<>''", tx);
-                bump.ExecuteNonQuery();
-            }
-        }
+        var model = HarrierRuntime.StartupModel(database.DirectoryPath, previous);
+        if (previous != model.Sha256) SwitchEncoder(model, previous == null && model == HarrierRuntime.Legacy);
+    }
+
+    internal string DirectoryPath => _database.DirectoryPath;
+
+    // Model identity, vectors and the page revision are committed together.
+    internal void SwitchEncoder(Models.ModelAsset model, bool keepLegacy = false)
+    {
+        using var connection = Open();
+        using var tx = connection.BeginTransaction();
+        using var reset = Query(connection, """
+            UPDATE idx_movie SET vector=NULL WHERE vector IS NOT NULL AND ($reset OR length(vector) NOT IN (0,2560))
+            """, tx, ("$reset", !keepLegacy));
+        reset.ExecuteNonQuery();
+        using var remember = Query(connection, "INSERT OR REPLACE INTO idx_encoder VALUES(1,$sha)", tx,
+            ("$sha", model.Sha256));
+        remember.ExecuteNonQuery();
+        using var bump = Query(connection,
+            "UPDATE idx_state SET version=lower(hex(randomblob(16))) WHERE version<>''", tx);
+        bump.ExecuteNonQuery();
         tx.Commit();
+        NotifyPending();
+    }
+
+    internal static Models.ModelAsset Encoder(SqliteConnection connection, SqliteTransaction? tx = null)
+    {
+        using var read = Query(connection, "SELECT sha256 FROM idx_encoder WHERE id=1", tx);
+        return (string?)read.ExecuteScalar() == HarrierRuntime.Legacy.Sha256 ? HarrierRuntime.Legacy : HarrierRuntime.Current;
     }
 
     internal SqliteConnection Open() => _database.Open();
