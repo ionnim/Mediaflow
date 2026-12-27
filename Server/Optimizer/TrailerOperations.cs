@@ -113,19 +113,21 @@ public sealed partial class OptimizerService
         var allowed = rows.Select(j => j.Subject).Distinct().Where(id => Visible(id, user, locations)).ToHashSet();
         lock (gate)
         {
-            var jobs = rows.Take(12).Where(j => allowed.Contains(j.Subject)).Select(j => new
-            {
-                j.Id, j.State, j.FileName, j.Title, j.Choice, j.Created, j.Size, j.ResultSize, j.Error, j.Score, j.Budget, j.Attempt,
-                percent = runningTrailer?.Id == j.Id ? percent : 0,
-                phase = runningTrailer?.Id == j.Id ? phase : "",
-                backup = j.State is "applied" or "applying" or "restoring" or "finishing" ? ".mfo-" + j.Id + ".original" : null
-            }).ToArray();
+            var jobs = rows.Take(12).Where(j => allowed.Contains(j.Subject)).Select(j => JobStatus(j,
+                runningTrailer?.Id == j.Id ? percent : 0, runningTrailer?.Id == j.Id ? phase : "")).ToArray();
             return new { jobs, more = rows.Count > 12, batches, revision = scope.Revision,
                 profile = store.Defaults(), devices = TrailerEncoding.Devices(), playing = Playing(),
                 smart = SmartPreset.Presets, minimumSavings = SmartPreset.MinSavings, attempts = SmartPreset.MaxAttempts,
                 busy = operation != null || active != null };
         }
     }
+
+    private static object JobStatus(TrailerJob j, int percent = 0, string phase = "") => new
+    {
+        j.Id, j.State, j.FileName, j.Title, j.Choice, j.Created, j.Size, j.ResultSize, j.Error, j.Score, j.Budget, j.Attempt,
+        j.Review, reviewToken = j.ReviewToken(), percent, phase,
+        backup = j.State is "applied" or "applying" or "restoring" or "finishing" ? ".mfo-" + j.Id + ".original" : null
+    };
 
     internal void CancelTrailer(JUser admin, string id)
     {
@@ -192,12 +194,10 @@ public sealed partial class OptimizerService
                 if (choice.CopyVideo && choice.Audio.Length == media.Audio.Length &&
                     choice.Subtitles.Length == media.Subtitles.Length && (choice.AudioMode == "copy" || media.Audio.Length == 0))
                     skip = "Кодек и дорожки уже подходят. Для повторного сжатия отключите копирование видео.";
-                else if (store.SkippedPlans(scope.Owner).Contains(smartKey)) skip = SmartPreset.Known;
                 else
                 {
                     budget = await TrailerEncoding.BudgetAsync(tools.Probe, file.Path, file.Format, file.Size, media, choice, token)
                         .ConfigureAwait(false);
-                    if (!budget.Viable) skip = "С выбранными дорожками для видео остаётся слишком мало места.";
                 }
                 if (skip != null && start) throw new TrailerError(skip);
             }
@@ -303,11 +303,12 @@ public sealed partial class OptimizerService
             var result = await work.ConfigureAwait(false);
             if (await Digest(part, ct).ConfigureAwait(false) != result) throw new TrailerError(Changed);
             var size = new FileInfo(part).Length;
-            if (preset != null && job.Budget?.Fits(size) != true) throw new TrailerSkipped("Экономия меньше 10%. Оригинал сохранён.");
+            var review = preset?.Assess(job.Budget, job.Attempt, score, job.Size, size);
             lock (gate)
             {
                 ct.ThrowIfCancellationRequested();
-                store.SaveTrailer(job with { State = "ready", Result = result, ResultSize = size, Score = score });
+                store.SaveTrailer(job with { State = review == null ? "ready" : "review", Review = review,
+                    Result = result, ResultSize = size, Score = score });
             }
             return null;
 
@@ -365,12 +366,12 @@ public sealed partial class OptimizerService
                     job = job with { Attempt = new(0, media.Codec, "", true, budget.SourceVideoRate) };
                     store.SaveTrailer(job);
                     var remux = await Attempt(streamCopy, 1).ConfigureAwait(false);
-                    if (budget.Fits(new FileInfo(part).Length)) return remux;
-                    if (budget.CopyOnly) throw new TrailerSkipped("После копирования потоков экономия меньше 10%. Сохранён оригинал.");
+                    if (budget.CopyOnly || budget.Fits(new FileInfo(part).Length)) return remux;
                     await ClearAttempt(remux).ConfigureAwait(false);
                 }
-                int rate = budget.VideoRate;
-                if (rate < 16000) throw new TrailerSkipped("С выбранными дорожками для видео остаётся слишком мало места.");
+                // On heavily compressed clips, retained audio alone can exceed the
+                // budget. Make one constant-quality candidate in the requested codec.
+                int rate = budget.VideoRate < 16000 ? 0 : budget.VideoRate;
                 bool vmaf = await TrailerEncoding.HasVmafAsync(tools.Encoder, ct).ConfigureAwait(false);
                 bool fallback = selected.CpuFallback && selected.Device != "cpu" && selected.Codec == "hevc";
                 var profile = selected;
@@ -385,15 +386,10 @@ public sealed partial class OptimizerService
                     long bytes = new FileInfo(part).Length;
                     score = await Compare(number, vmaf).ConfigureAwait(false);
                     bool good = policy.Accept(score);
-                    if (good && budget.Fits(bytes)) return hash;
+                    if (rate == 0 || (good && budget.Fits(bytes))) return hash;
                     int next = budget.NextRate(rate, bytes, good);
                     bool cpu = fallback && profile.Device != "cpu" && (next == 0 || number + 1 == SmartPreset.MaxAttempts);
-                    if (number == SmartPreset.MaxAttempts || (!cpu && next == 0))
-                    {
-                        job = job with { ResultSize = bytes };
-                        throw new TrailerSkipped(good ? "Экономия меньше 10%. Сохранён оригинал."
-                            : "Не удалось одновременно сохранить качество и сэкономить 10%. Сохранён оригинал.");
-                    }
+                    if (number == SmartPreset.MaxAttempts || (!cpu && next == 0)) return hash;
                     await ClearAttempt(hash).ConfigureAwait(false);
                     if (cpu)
                     {
@@ -460,12 +456,12 @@ public sealed partial class OptimizerService
                 throw new TrailerError("Содержимое файла изменилось. Операция остановлена, проверьте файлы в папке трейлера.");
         }
 
-        if (action.Action == "discard" && job.State is "ready" or "interrupted")
+        if (action.Action == "discard" && job.State is "ready" or "review" or "interrupted")
         {
             if (Exists(backup)) throw new TrailerError(Changed);
             if (Exists(part))
             {
-                if (job.State == "ready") await Require(part, job.Result).ConfigureAwait(false);
+                if (job.State is "ready" or "review") await Require(part, job.Result).ConfigureAwait(false);
                 Validate(scope);
                 File.Delete(part);
             }
@@ -503,11 +499,14 @@ public sealed partial class OptimizerService
                 await Require(file.Path, job.Original).ConfigureAwait(false);
                 File.Delete(backup);
             }
-            return Finish("ready");
+            return Finish(job.Review == null ? "ready" : "review");
         }
 
         bool restoring = action.Action == "restore" && job.State == "applied";
-        if (!restoring && !(action.Action == "replace" && job.State == "ready"))
+        bool manual = action.Action == "replaceAnyway" && job.State == "review";
+        if (manual && (job.ReviewToken() is not { } expected || action.Confirmation != expected))
+            throw new TrailerError("Подтвердите замену именно этой копией в карточке трейлера.");
+        if (!restoring && !manual && !(action.Action == "replace" && job.State == "ready"))
             throw new TrailerError("Состояние задания изменилось. Обновите список.");
         if (Playing()) throw new TrailerError(DuringPlayback);
         var incoming = restoring ? backup : part;
@@ -517,11 +516,10 @@ public sealed partial class OptimizerService
         await Require(incoming, incomingHash).ConfigureAwait(false);
         if (!restoring)
         {
-            if (SmartPreset.Find(job.Choice.Profile) is { } policy &&
-                (job.Attempt == null || job.Budget == null || job.Budget.OriginalBytes != job.Size ||
-                 !job.Budget.Fits(new FileInfo(incoming).Length) ||
-                 (!job.Attempt.Copy && (job.Score == null || !policy.Accept(job.Score)))))
-                throw new TrailerError("Копия не прошла проверку размера и качества. Замена запрещена.");
+            var size = new FileInfo(incoming).Length;
+            var review = SmartPreset.Find(job.Choice.Profile)?.Assess(job.Budget, job.Attempt, job.Score, job.Size, size);
+            if (file.Size != job.Size || job.ResultSize != size || review != job.Review || manual != (review != null))
+                throw new TrailerError("Результаты проверки изменились. Замена остановлена.");
             if (Exists(backup)) throw new TrailerError("Файл резервной копии уже существует.");
             Space(file, job.Size + Reserve);
         }

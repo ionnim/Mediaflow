@@ -52,7 +52,22 @@ var example = new TrailerMedia("h264",1920,1080,120,3000,[],[]);
 var smartChoice = new TrailerChoice(preferred, [], [], "copy");
 var costs = SavingsPlan.Create(normal,smartChoice,example,25650000,23730000,1920000,0);
 Require(costs.SourceVideoRate == 1582000 && costs.VideoRate == 1154500, "subtract 128k AAC from 1.71Mbps total");
-Require(costs.Fits(23085000) && !costs.Fits(23085001) && !costs.Fits(25650001), "hard size gate");
+Require(costs.Fits(23085000) && !costs.Fits(23085001) && !costs.Fits(25650001), "size recommendation");
+var pass = new QualityScore(3000,.99,.98,.95,1,97);
+var encode = new SmartAttempt(1,"hevc","cpu",false,costs.VideoRate);
+TrailerReview? Assess(long size, QualityScore? score) => normal.Assess(costs,encode,score,costs.OriginalBytes,size);
+Require(Assess(23085000,pass) == null, "exact 10% qualifies");
+Require(Assess(23085001,pass) == new TrailerReview(true,false), "too little savings");
+Require(Assess(26000000,pass) == new TrailerReview(true,false), "larger candidate");
+Require(Assess(18000000,pass with { Vmaf=94 }) == new TrailerReview(false,true), "quality alone");
+Require(Assess(25650000,pass with { P05=.95 }) == new TrailerReview(true,true), "both warnings");
+Require(normal.Assess(costs with { TryCopy=true },encode with { Copy=true },null,costs.OriginalBytes,26000000)
+    == new TrailerReview(true,false), "lossless remux needs no frame comparison");
+foreach (var incomplete in new QualityScore?[] { null, pass with { Frames=0 }, pass with { Attempt=2 } })
+{
+    try { Assess(27000000,incomplete); throw new InvalidOperationException("offered invalid result"); }
+    catch (TrailerError) { passed++; }
+}
 Require(costs.NextRate(costs.VideoRate,26000000,true) < costs.VideoRate &&
         costs.NextRate(costs.VideoRate,19500000,false) > costs.VideoRate &&
         costs.NextRate(costs.VideoRate,26000000,false) == 0, "adjust for actual result");

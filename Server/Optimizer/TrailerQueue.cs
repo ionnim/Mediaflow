@@ -89,13 +89,14 @@ public sealed partial class OptimizerService
         }
     }
 
-    internal object QueuePage(JUser user, string batch, int offset)
+    internal object QueuePage(JUser user, string batch, int offset, bool reviewOnly)
     {
         var scope = Current(user);
         var locations = scope.Enabled.SelectMany(l => Locations(l, scope.Selection)).ToArray();
-        var rows = store.QueuePage(scope.Owner, batch, offset)
+        var rows = store.QueuePage(scope.Owner, batch, offset, reviewOnly)
             .Where(x => Visible(x.Clip.Subject, user, locations))
-            .Select(x => new { x.Clip.Id, x.Clip.Title, x.Clip.FileName, x.State, x.Note }).ToArray();
+            .Select(x => new { x.Clip.Id, x.Clip.Title, x.Clip.FileName, x.State, x.Note,
+                job = x.Job is { State: "review" } job ? JobStatus(job) : null }).ToArray();
         return new { rows };
     }
 
@@ -215,6 +216,7 @@ public sealed partial class OptimizerService
             state = result.State switch
             {
                 "ready" => "done",
+                "review" => "review",
                 "skipped" => "skipped",
                 "interrupted" => "failed",
                 _ when pause != null || queueStop.IsCancellationRequested || result.Error == DuringPlayback => "waiting",

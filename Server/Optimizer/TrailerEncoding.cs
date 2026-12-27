@@ -126,12 +126,12 @@ internal static partial class TrailerEncoding
         var filter = $"scale={width}:{height}:flags=lanczos," + (va ? "format=nv12,hwupload" :
             p.Device == "qsv" ? "format=nv12" : "format=yuv420p");
         args.AddRange(["-vf", filter, "-c:v", Encoder(p), "-threads:v", "2"]);
-        if (SmartPreset.Find(p) != null)
+        if (SmartPreset.Find(p) != null && rate != 0)
         {
             Adaptive(args, p, rate);
             return;
         }
-        if (p.Quality == "visual")
+        if (p.Quality == "visual" || SmartPreset.Find(p) != null)
         {
             Visual(args, p, Math.Min(width, height), attempt);
             return;

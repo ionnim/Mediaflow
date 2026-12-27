@@ -5,7 +5,12 @@ namespace Mediaflow.Optimizer;
 internal sealed record TrailerJob(string Id, string Owner, string Subject, string Item, string Target, string FileName, string Title,
     TrailerChoice Choice, DateTimeOffset Created, string Original, long Size, string State = "encoding",
     string? Result = null, long? ResultSize = null, string? Error = null, QualityScore? Score = null, string? SmartKey = null, SavingsPlan? Budget = null,
-    SmartAttempt? Attempt = null);
+    SmartAttempt? Attempt = null, TrailerReview? Review = null)
+{
+    internal string? ReviewToken() => State == "review" && Review != null && Result != null
+        ? Store.Hash(new { Id, Original, Result, ResultSize, Review, Score, Attempt, SmartKey })
+        : null;
+}
 
 public sealed partial class Store
 {
@@ -27,18 +32,29 @@ public sealed partial class Store
     internal void SaveTrailer(TrailerJob job)
     {
         using var c = Open();
+        using var tx = c.BeginTransaction();
         using var save = Command(c, """
             INSERT INTO trailer_jobs VALUES($i,$o,$t,$s,$j)
             ON CONFLICT(id) DO UPDATE SET data=$j,state=$s WHERE owner=$o AND target=$t;
-            """, null, ("i", job.Id), ("o", job.Owner), ("t", job.Target), ("s", job.State),
+            """, tx, ("i", job.Id), ("o", job.Owner), ("t", job.Target), ("s", job.State),
             ("j", JsonSerializer.Serialize(job)));
         if (save.ExecuteNonQuery() != 1) throw new InvalidOperationException();
+        if (job.Review != null && job.State is "applied" or "discarded")
+        {
+            using var resolve = Command(c, "UPDATE trailer_queue SET state=$s WHERE id=$i AND state='review'",
+                tx, ("s", job.State == "applied" ? "done" : "skipped"), ("i", job.Id));
+            resolve.ExecuteNonQuery();
+        }
+        tx.Commit();
     }
 
     internal HashSet<string> SkippedPlans(string owner)
     {
         using var c = Open();
-        using var cmd = Command(c, "SELECT json_extract(data,'$.SmartKey') FROM trailer_jobs WHERE owner=$o AND state='skipped'",
+        using var cmd = Command(c, """
+            SELECT json_extract(data,'$.SmartKey') FROM trailer_jobs WHERE owner=$o
+            AND state='discarded' AND json_extract(data,'$.Review') IS NOT NULL
+            """,
             null, ("o",owner));
         using var reader = cmd.ExecuteReader();
         var result = new HashSet<string>();

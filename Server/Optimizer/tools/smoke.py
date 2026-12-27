@@ -234,6 +234,7 @@ def check_dashboard(client, admin, info):
             html = response.read()
             assert all(key in html for key in (b"mfoResume", b"mfoDubState", b"mfoCategories", b"mfoScope",
                                                b"mfoTabOptimize", b"mfoJustTrailers", b"trailers/preview", b"trailers/start"))
+            assert b"replaceAnyway" in html and "Всё равно заменить".encode() in html and "Оставить оригинал".encode() in html
             contents.append(html)
         finally:
             connection.close()
@@ -495,7 +496,7 @@ def check_encoding(call, admin, root, selection):
     return job
 
 
-def check_smart(args, root, client, admin, sample):
+def check_smart(args, root, client, admin, viewer, sample):
     call = client.call
     base = API + "/trailers"
     folder = root / "Extra/Adaptive"
@@ -519,6 +520,8 @@ def check_smart(args, root, client, admin, sample):
     inventory = call("GET", API + "/findings?inventory=true&limit=100", admin)
     item = next(r["id"] for r in inventory["rows"] if r["fileName"] == path.name)
     tiny = next(r["id"] for r in inventory["rows"] if r["fileName"] == "DemoClip00-trailer.mkv")
+    second = next(r["id"] for r in inventory["rows"] if r["fileName"] == "DemoClip01-trailer.mkv")
+    solo = next(r["id"] for r in inventory["rows"] if r["fileName"] == "DemoClip02-trailer.mkv")
 
     def get():
         return call("GET", base, admin)
@@ -543,11 +546,46 @@ def check_smart(args, root, client, admin, sample):
     assert job["score"]["mean"] >= .985 and job["resultSize"] <= budget["limitBytes"]
     assert not job["attempt"]["copy"] and job["attempt"]["codec"] == "hevc"
     assert job["score"]["vmaf"] is None or job["score"]["vmaf"] >= 95
+    assert not job.get("reviewToken")
+    call("POST", base+"/action", admin, dict(id=key, action="replaceAnyway", confirmation=key), expected=409)
     post("action", id=key, action="discard")
+
+    def decide(job):
+        assert job["state"] == "review" and job["review"]["size"], (job["state"], job.get("error"))
+        assert job["resultSize"] > job["size"] and job["reviewToken"]
+        return dict(id=job["id"], action="replaceAnyway", confirmation=job["reviewToken"])
+
+    def deny(**body):
+        call("POST", base+"/action", admin, body, expected=409)
+
+    # Even when the audio alone takes up the target size the administrator can
+    # evaluate a complete copy. The two files stay bound to the exact decision.
+    keep = {**choice, "audio": [1, 2], "subtitles": [3, 4]}
+    draft = post("preview", id=solo, choice=keep)
+    post("start", id=solo, choice=keep, plan=draft["plan"])
+    wait(lambda: not get()["busy"])
+    one = get()["jobs"][0]
+    approve = decide(one)
+    source = root / "Extra/DemoClip02/DemoClip02-trailer.mkv"
+    before = source.read_bytes()
+    part = source.with_name(".mfo-" + one["id"] + ".part")
+    candidate = part.read_bytes()
+    deny(id=one["id"], action="replace")
+    deny(id=one["id"], action="replaceAnyway")
+    call("POST", base+"/action", viewer, approve, expected=403)
+    part.write_bytes(candidate[:-1] + bytes([candidate[-1] ^ 1]))
+    deny(**approve)
+    part.write_bytes(candidate)
+    assert source.read_bytes() == before and not list(source.parent.glob("*.original"))
+    assert post("action", **approve)["state"] == "applied"
+    assert source.read_bytes() == candidate and (source.parent / get()["jobs"][0]["backup"]).read_bytes() == before
+    deny(**approve)
+    post("action", id=one["id"], action="restore")
+    assert source.read_bytes() == before and not list(source.parent.glob(".mfo-*"))
 
     rules = dict(profile=profile, audioPolicy="any", audioLanguages=[], subtitleLanguages=[],
                  subtitlePolicy="any", unknownAudio="fallback", audioMode="copy")
-    req = dict(all=False, ids=[item, tiny], runId=inventory["runId"], rules=rules)
+    req = dict(all=False, ids=[item, tiny, second], runId=inventory["runId"], rules=rules)
 
     def run(request):
         plan = post("batch", **request)
@@ -557,13 +595,30 @@ def check_smart(args, root, client, admin, sample):
         return get()["batches"][0]
 
     result = run(req)
-    assert result["skipped"] == 1 and result["done"] == 1 and result["potentialBytes"] > 0, result
-    jobs = get()["jobs"][:2]
-    skipped = next(j for j in jobs if j["state"] == "skipped")
-    call("POST", base+"/action", admin, dict(id=skipped["id"], action="replace"), expected=409)
+    assert result["review"] == 2 and result["done"] == 1 and result["potentialBytes"] > 0, result
+    jobs = get()["jobs"][:3]
+    page = call("GET", base+"/queue?batch="+result["id"], admin)["rows"]
+    a, b = [row["job"] for row in page if row["state"] == "review"]
+    def pending():
+        return call("GET", base+"/queue?batch="+result["id"]+"&reviewOnly=true", admin)["rows"]
+    assert [r["id"] for r in pending()] == [a["id"], b["id"]]
+    first, other = decide(a), decide(b)
+    deny(**{**first, "confirmation": other["confirmation"]})
+    deny(id=a["id"], action="replace", confirmation=first["confirmation"])
+    assert not post("batch", **req)["eligible"]
+    post("action", **first)
+    assert get()["batches"][0]["review"] == 1 and get()["batches"][0]["done"] == 2
+    assert [r["id"] for r in pending()] == [b["id"]]
+    assert decide(next(j for j in get()["jobs"] if j["id"] == b["id"])) == other
+    post("action", id=b["id"], action="discard")
+    deny(**other)
+    assert not pending()
+    assert get()["batches"][0]["review"] == 0 and get()["batches"][0]["skipped"] == 1
+    post("action", id=a["id"], action="restore")
     post("action", id=next(j["id"] for j in jobs if j["state"] == "ready"), action="discard")
-    assert post("batch", **req)["eligible"] == 1
-    assert post("batch", **{**req, "rules": {**rules, "profile": {**profile, "quality": "careful"}}})["eligible"] == 2
+    assert post("batch", **req)["eligible"] == 2
+    assert post("batch", **{**req, "rules": {**rules, "profile": {**profile, "quality": "careful"}}})["eligible"] == 3
+    print("PASS per-clip review, larger HEVC copies, admin, confirmation and file guards, batch isolation and exact undo.", flush=True)
 
     copy = {**req, "ids": [item], "rules": {**rules, "profile": {**profile, "preferCopy": True},
                                             "audioPolicy": "first", "audioLanguages": ["eng"]}}
@@ -672,7 +727,7 @@ def check_batch(args, root, client, info, password, other, selection):
         ready = call("GET", base, admin)["jobs"][0]
         assert ready["state"] == "ready" and ready["choice"]["copyVideo"], ready["error"]
         call("POST", base + "/action", admin, dict(id=ready["id"], action="discard"))
-        check_smart(args, root, client, admin, sample)
+        check_smart(args, root, client, admin, viewer, sample)
     after = snapshot(root)
     after = {p: v for p, v in after.items() if p.parts[:2] != ("Extra", "Adaptive")}
     assert before.keys() == after.keys()
@@ -728,7 +783,7 @@ def exercise(args, root):
                 old_inventory = call("GET", API + "/findings?inventory=true", admin)
                 assert old_inventory["total"] == len(ALL_MOVIES)
                 assert any(row["dubbing"]["state"] == "later" for row in old_inventory["rows"])
-            if previous["version"] == "0.3.0.0":
+            if previous["version"] in ("0.3.0.0", "0.4.0.0"):
                 movie = call("GET", "/Items?Recursive=true&IncludeItemTypes=Movie", admin)["Items"][0]["Id"]
                 playing = {"ItemId": movie, "MediaSourceId": movie, "PlaySessionId": secrets.token_hex(16),
                            "PlayMethod": "DirectPlay", "CanSeek": True, "PositionTicks": 0}
@@ -762,7 +817,7 @@ def exercise(args, root):
         installed, = [p for p in call("GET", "/Plugins", admin) if UUID(p["Id"]) == UUID(GUID) and p["Status"] == "Active"]
         assert installed["Version"] == info["version"]
         check_dashboard(client, admin, info)
-        if args.previous and previous["version"] == "0.3.0.0":
+        if args.previous and previous["version"] in ("0.3.0.0", "0.4.0.0"):
             controls = call("GET", prefix, admin)
             batch, = controls["batches"]
             assert batch["id"] == prior and batch["waiting"] == 1 and batch["paused"]
@@ -772,7 +827,7 @@ def exercise(args, root):
             job = call("GET", prefix, admin)["jobs"][0]
             assert job["choice"]["copyVideo"] and job["state"] == "ready"
             call("POST", prefix+"/action", admin, dict(id=job["id"], action="discard"))
-            print("PASS 0.3.0.0 profile and paused queue survived catalog upgrade.", flush=True)
+            print(f"PASS {previous['version']} profile and paused queue survived catalog upgrade.", flush=True)
         for method, route, body in [("GET", "/status", None), ("GET", "/findings", None),
                                     ("GET", "/history", None), ("GET", "/folders?libraryId=0&rootId=0", None),
                                     ("POST", "/scan", None), ("POST", "/cancel", None),

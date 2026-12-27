@@ -15,12 +15,28 @@ internal sealed record SmartPreset(string Id, int Target, double Mean, double P0
 
     internal const int MinSavings = 10;
     internal const int MaxAttempts = 3;
-    internal const string Known = "Уже проверено. При этих настройках сэкономить 10% с нужным качеством не удалось.";
+    internal const string Known = "Вы уже оставили оригинал при этих настройках. Для повтора откройте трейлер отдельно.";
     internal static SmartPreset? Find(TrailerProfile profile) => Array.Find(Presets, p => p.Id == profile.Quality);
     internal bool Accept(QualityScore score) => score.Frames > 0 && score.Mean >= Mean && score.P05 >= P05 &&
         score.Minimum >= Minimum && (score.Vmaf is null || score.Vmaf >= Vmaf);
+
+    // Called after full verification and again just before a swap. Missing evidence is
+    // a hard failure. Only measured savings and perceptual scores can be overridden.
+    internal TrailerReview? Assess(SavingsPlan? plan, SmartAttempt? attempt, QualityScore? score,
+        long original, long result)
+    {
+        if (plan == null || plan.OriginalBytes != original || plan.LimitBytes != original * (100 - MinSavings) / 100 ||
+            result <= 0 || attempt == null || (attempt.Copy
+                ? !plan.TryCopy || score != null
+                : score == null || score.Frames <= 0 || score.Attempt != attempt.Number))
+            throw new TrailerError("Недостаточно данных проверки. Создайте копию заново.");
+        bool size = !plan.Fits(result);
+        bool quality = score != null && !Accept(score);
+        return size || quality ? new(size, quality) : null;
+    }
 }
 
+internal sealed record TrailerReview(bool Size, bool Quality);
 internal sealed record SmartAttempt(int Number, string Codec, string Device, bool Copy, int VideoRate);
 internal sealed record SavingsPlan(long OriginalBytes, long VideoBytes, long TrackBytes, long OverheadBytes,
     double Seconds, long TargetBytes, long LimitBytes, int SourceVideoRate, int VideoRate, bool TryCopy, bool CopyOnly)
@@ -44,7 +60,6 @@ internal sealed record SavingsPlan(long OriginalBytes, long VideoBytes, long Tra
 
     private static int Rate(long bytes, double seconds) => (int)Math.Clamp(Math.Floor(bytes * 8d / seconds), 0, int.MaxValue);
     internal bool Fits(long bytes) => bytes > 0 && bytes <= LimitBytes;
-    internal bool Viable => TryCopy || VideoRate >= 16000;
 
     // Feedback from the measured file includes muxing overhead and variable audio.
     // Aim below the acceptance boundary to leave some headroom on the final pass.

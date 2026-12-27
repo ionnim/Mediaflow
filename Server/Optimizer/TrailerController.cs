@@ -15,8 +15,8 @@ public sealed partial class OptimizerController
             optimizer.PlanBatch(admin, request, offset, enqueue, HttpContext.RequestAborted)));
 
     [HttpGet("trailers/queue")]
-    public IActionResult QueuePage([FromQuery] string batch, [FromQuery] int offset = 0) =>
-        Administrator() is { } admin ? Reply(admin, optimizer.QueuePage(admin, batch, Math.Max(0,offset))) : Forbid();
+    public IActionResult QueuePage([FromQuery] string batch, [FromQuery] int offset = 0, [FromQuery] bool reviewOnly = false) =>
+        Administrator() is { } admin ? Reply(admin, optimizer.QueuePage(admin, batch, Math.Max(0,offset), reviewOnly)) : Forbid();
 
     [HttpPost("trailers/queue"), RequestSizeLimit(1024)]
     public Task<IActionResult> Queue([FromBody] QueueAction action) =>

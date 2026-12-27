@@ -34,6 +34,9 @@
             min-height: 2.75rem; padding: .58rem 1rem; border: 1px solid var(--line); border-radius: .86rem; background: var(--fill);
             font-weight: 580; text-transform: none; white-space: normal }
         .mfo button.mfo-primary, .mfo button[aria-selected=true], .mfo button[aria-pressed=true] { color:var(--ink); background:var(--accent); border-color:transparent }
+        .mfo button.mfo-override { background:#e5a43624; border-color:#e5a436a0; font-weight:650 }
+        .mfo .mfo-copy[data-review=true] { border-color:#e5a43688 }
+        .mfo .mfo-copy[data-review=true] .mfo-visual { border-left-color:#e5a436 }
         .mfo button.mfo-danger { background: #d34d5420; border-color: #e5535d88 }
         .mfo button.mfo-icon { width: 2.75rem; padding: 0; border-radius: 50%; flex: none }
         .mfo button:enabled:hover, .mfo summary:hover { box-shadow: inset 0 0 0 100px #7f8d9f25 }
@@ -857,6 +860,8 @@
             subrip:'SRT',hdmv_pgs_subtitle:'PGS'}[code] || code?.toUpperCase());
         function size(bytes) {
             if (bytes == null) return '';
+            if (bytes > 0 && bytes < 1024) return number(bytes) + ' Б';
+            if (bytes >= 1024 && bytes < 1048576) return (bytes/1024).toLocaleString('ru-RU',{maximumFractionDigits:1}) + ' КиБ';
             const gb = bytes >= 1073741824;
             return (bytes/(gb ? 1073741824 : 1048576)).toLocaleString('ru-RU',{maximumFractionDigits:gb ? 2 : 1}) + (gb ? ' ГиБ' : ' МиБ');
         }
@@ -923,7 +928,7 @@
         // "All" carries exclusions, explicit selection carries inclusions. Never
         // infer membership from the current page or reuse IDs from another run.
         let pickRun = '', pickFilter = '', pickTotal = 0, pickAll = false;
-        let jobOffset = 0, queueOffset = 0, openBatch = '', jobStamp = '', batchStamp = '';
+        let jobOffset = 0, queueOffset = 0, openBatch = '', reviewOnly = false, jobStamp = '', batchStamp = '';
         const picked = new Set();
         function resetPick() {
             pickRun = pickFilter = '';
@@ -1082,7 +1087,7 @@
                     make(review,'p',[codecs[rules.profile.codec],qualities[rules.profile.quality],deviceName(rules.profile.device),
                         rules.audioMode === 'copy' ? 'Исходный звук' : 'AAC стерео'].join(' · '));
                     for (const [why,n] of Object.entries(plan.reasons)) make(review,'p',number(n) + ' · ' + why);
-                    make(review,'p','До запуска каждого задания ещё раз проверим доступ, файл, потоки и место на диске. Будут созданы отдельные копии. Замена каждого трейлера потребует вашего подтверждения.');
+                    make(review,'p','Перед каждым заданием проверим доступ, файл, потоки и место на диске. Временные копии сохранятся до вашего решения. Каждый трейлер заменяется отдельно с подтверждением.');
                     const submit = button(make(review,'div',null,'actions'),'В очередь · ' + number(plan.eligible),() => {
                         if (opBusy) return;
                         submit.disabled = true;
@@ -1126,13 +1131,18 @@
         };
         function batches(data) {
             const box = el('Batches'), groups = data.batches || [];
-            const stamp = JSON.stringify([groups,data.playing,data.revision,openBatch,queueOffset]);
+            if (reviewOnly) {
+                const count = groups.find(b => b.id === openBatch)?.review || 0;
+                if (!count) { reviewOnly = false; openBatch = ''; }
+                queueOffset = Math.min(queueOffset,Math.max(0,Math.floor((count-1)/20)*20));
+            }
+            const stamp = JSON.stringify([groups,data.busy,data.playing,data.revision,openBatch,queueOffset,reviewOnly]);
             if (stamp === batchStamp) return;
             batchStamp = stamp;
             box.replaceChildren();
             if (!groups.length) return;
             make(box,'h3','Очереди');
-            const phases = {waiting:'В очереди',running:'Обработка',done:'Обработано',skipped:'Оставлен оригинал',failed:'Ошибка',cancelled:'Отменено'};
+            const phases = {waiting:'В очереди',running:'Обработка',review:'Нужно решение',done:'Обработано',skipped:'Оставлен оригинал',failed:'Ошибка',cancelled:'Отменено'};
             function change(id,action,controls) {
                 operation(controls,el('OpNote'),'Обновляем очередь…',async valid => {
                     await request('trailers/queue',{}, {id,action});
@@ -1142,10 +1152,10 @@
             }
             for (const b of groups) {
                 const remaining = b.waiting + b.running;
-                const total = remaining + b.done + b.failed + b.cancelled + (b.skipped || 0);
+                const total = remaining + b.done + b.failed + b.cancelled + (b.skipped || 0) + (b.review || 0);
                 const card = make(box,'article',null,'panel stack compact');
                 const head = make(card,'div',null,'row');
-                const state = !remaining ? (b.cancelled === total ? 'Отменено' : 'Завершено') :
+                const state = !remaining ? (b.review ? 'Нужно решение' : b.cancelled === total ? 'Отменено' : 'Завершено') :
                     b.paused ? 'На паузе' : data.playing ? 'Ждём окончания просмотра' : b.running ? 'Обработка' : 'В очереди';
                 make(head,'strong',state + ' · ' + number(total-remaining) + ' из ' + number(total));
                 make(head,'span',date(b.created),'muted');
@@ -1159,14 +1169,21 @@
                 make(card,'p',Object.keys(phases).filter(k => b[k]).map(k => phases[k] + ' ' + number(b[k])).join(' · '));
                 if (b.potentialBytes > 0) make(card,'strong','Возможная экономия · ' + size(b.potentialBytes),'gain');
                 if (b.savedBytes > 0) make(card,'strong','После удаления резервов освобождено · ' + size(b.savedBytes),'gain');
+                if (b.potentialBytes < 0) make(card,'strong','Возможное увеличение · ' + size(-b.potentialBytes));
+                if (b.savedBytes < 0) make(card,'strong','После удаления резервов занято дополнительно · ' + size(-b.savedBytes));
+                if (b.review) make(card,'p','Каждую замену нужно подтвердить отдельно. Временные копии занимают место до вашего решения.');
                 if (b.note && remaining) notice(note(card),b.note,true);
                 const controls = make(card,'fieldset',null,'stack compact');
                 const buttons = make(controls,'div',null,'actions');
-                button(buttons,openBatch === b.id ? 'Свернуть' : 'Список заданий',() => {
-                    openBatch = openBatch === b.id ? '' : b.id;
+                function show(only) {
+                    openBatch = openBatch === b.id && reviewOnly === only ? '' : b.id;
+                    reviewOnly = !!openBatch && only;
                     queueOffset = 0;
                     batches(data);
-                });
+                }
+                if (b.review) button(buttons,'Нужно решение · ' + number(b.review),() => show(true),'override')
+                    .setAttribute('aria-pressed',String(openBatch === b.id && reviewOnly));
+                button(buttons,openBatch === b.id && !reviewOnly ? 'Свернуть' : 'Список заданий',() => show(false));
                 if (remaining) {
                     const pause = button(buttons,b.paused ? 'Продолжить очередь' : 'Приостановить',() =>
                         change(b.id,b.paused ? 'resume' : 'pause',controls));
@@ -1183,11 +1200,16 @@
                     },'danger');
                 }
                 if (openBatch !== b.id) continue;
-                const items = make(card,'div','Читаем очередь…');
-                request('trailers/queue',{batch:b.id,offset:queueOffset}).then(page => {
+                const items = make(card,'div','Читаем очередь…','stack');
+                const count = reviewOnly ? b.review : total;
+                request('trailers/queue',{batch:b.id,offset:queueOffset,reviewOnly}).then(page => {
                     if (!items.isConnected) return;
                     items.replaceChildren();
                     for (const item of page.rows) {
+                        if (item.state === 'review' && item.job) {
+                            jobCards(items,data,[item.job]);
+                            continue;
+                        }
                         const row = make(items,'div',null,'row queueitem');
                         const label = make(row,'div');
                         make(label,'strong',item.title + ' · ' + item.fileName);
@@ -1198,7 +1220,7 @@
                         }
                     }
                     if (!page.rows.length) make(items,'p','Нет доступных файлов для выбранных папок.');
-                    if (queueOffset || total > 20) pager(items,queueOffset,20,queueOffset+20<total,at => { queueOffset = at; batches(data); });
+                    if (queueOffset || count > 20) pager(items,queueOffset,20,queueOffset+20<count,at => { queueOffset = at; batches(data); });
                 }).catch(e => { if (items.isConnected) items.textContent = errorText(e); });
             }
         }
@@ -1220,6 +1242,7 @@
             jobRequest = opData = null;
             for (const id of ['Editor','Defaults','Jobs','Batches']) el(id).replaceChildren();
             jobOffset = queueOffset = 0;
+            reviewOnly = false;
             openBatch = jobStamp = batchStamp = '';
             el('Editor').hidden = true;
             el('ProfileLink').hidden = false;
@@ -1284,7 +1307,7 @@
                     ' · Минимум ' + opData.minimumSavings + '% экономии';
                 details.textContent = 'Сохраним разрешение. Битрейт видео рассчитаем после выбора дорожек. SSIM от ' +
                     mode.mean.toLocaleString('ru-RU') + ', VMAF от ' + mode.vmaf + ' при наличии фильтра. До ' +
-                    opData.attempts + ' попыток. Если качество или размер не пройдут проверку, останется оригинал.';
+                    opData.attempts + ' попыток. При меньшей экономии или снижении качества покажем предупреждение. Замену можно подтвердить для каждого файла отдельно.';
                 hint.textContent = !supported ? 'Выберите устройство, которое поддерживает этот кодек.' : {
                     h264:'H.264 подходит большинству устройств. Для быстрого запуска на Apple предпочтительны MP4 и AAC.',
                     hevc:'HEVC часто даёт меньший файл. Для прямого воспроизведения устройство должно поддерживать HEVC.',
@@ -1358,7 +1381,9 @@
             }).finally(() => {
                 if (key !== opEpoch) return;
                 jobRequest = null;
-                if (!opBusy && (opData?.busy || opData?.jobs.some(j => j.state === 'encoding') ||
+                const waitingForPlayback = opData?.playing && (opData.jobs.some(j => j.state === 'review') ||
+                    opData.batches?.some(b => b.review));
+                if (!opBusy && (opData?.busy || waitingForPlayback || opData?.jobs.some(j => j.state === 'encoding') ||
                     opData?.batches?.some(b => b.running || b.waiting && !b.paused)))
                     jobTimer = setTimeout(() => loadJobs(),1600);
             });
@@ -1440,8 +1465,9 @@
                             const b = plan.budget;
                             const estimate = make(review,'div',null,'gain');
                             make(estimate,'strong',size(b.originalBytes) + ' → цель ' + size(b.targetBytes));
-                            make(estimate,'p','Для замены · не больше ' + size(b.limitBytes) + '. Дорожки без видео · около ' + size(b.trackBytes) + '.');
+                            make(estimate,'p','Для рекомендованной замены · до ' + size(b.limitBytes) + '. Дорожки без видео · около ' + size(b.trackBytes) + '.');
                             if (b.tryCopy) make(estimate,'p','Сначала проверим копирование исходного ' + codecName(media.codec) + ' без потерь видео.');
+                            if (!b.copyOnly && b.videoRate < 16000) make(estimate,'p','Для заданной экономии не хватает места на видео. Сделаем одну пробу с постоянным качеством. Копия может оказаться больше.');
                             if (!b.copyOnly && b.videoRate >= 16000) make(estimate,'p','Видеопоток · ' + rateText(b.sourceVideoRate) +
                                 ' → ' + rateText(b.videoRate) + ' в первой попытке кодирования.');
                         }
@@ -1463,6 +1489,7 @@
                             operation(field,feedback,'Запускаем обработку…',async live => {
                                 await request('trailers/start',{}, {id:row.id,choice,plan:plan.plan});
                                 if (!live()) return;
+                                jobOffset = 0;
                                 box.hidden = true;
                                 box.replaceChildren();
                                 el('Defaults').hidden = false;
@@ -1486,27 +1513,34 @@
             if (data.jobs.length) make(top,'span',number(jobOffset+1) + '–' + number(jobOffset+data.jobs.length),'badge');
             if (data.playing) make(box,'p','Сейчас идёт просмотр. Создание копии и замена доступны после его окончания. При новом просмотре кодирование прервётся.');
             if (!data.jobs.length) make(box,'p','Здесь появятся задания для выбранных папок. Откройте «Файлы» после проверки и выберите локальный трейлер.');
-            const states = {ready:'Копия проверена',applied:'Трейлер заменён',restored:'Оригинал восстановлен',skipped:'Оставлен оригинал',
+            jobCards(box,data,data.jobs);
+            if (jobOffset || data.more) pager(box,jobOffset,12,data.more,at => { jobOffset = at; loadJobs(); });
+        }
+        function jobCards(box,data,entries) {
+            const states = {review:'Нужно решение',ready:'Копия проверена',applied:'Трейлер заменён',restored:'Оригинал восстановлен',skipped:'Оставлен оригинал',
                 failed:'Ошибка',cancelled:'Отменено',discarded:'Копия удалена',interrupted:'Обработка прервана',
                 applying:'Проверьте замену',restoring:'Проверьте восстановление',finishing:'Проверьте копию',finished:'Копия удалена · Оптимизация завершена'};
             const phases = {preparing:'Подготовка',testing:'Проверяем устройство',encoding:'Кодируем',verifying:'Проверяем все потоки',
                 measuring:'Измеряем дорожки',retry:'Подбираем битрейт',comparing:'Сравниваем кадры',copying:'Копируем видеопоток'};
-            const actions = {cancel:'Остановить',discard:'Удалить копию',replace:'Заменить трейлер',
+            const actions = {cancel:'Остановить',discard:'Удалить копию',replace:'Заменить трейлер',replaceAnyway:'Всё равно заменить',
                 restore:'Вернуть оригинал',recover:'Сверить файлы',finish:'Удалить резервную копию'};
-            for (const j of data.jobs) {
+            for (const j of entries) {
                 const article = make(box,'article',null,'panel stack copy');
+                const review = j.state === 'review';
+                article.dataset.review = String(review);
                 const heading = make(article,'div',null,'row');
                 const title = [j.title,j.fileName].filter(Boolean).join(' · ');
                 make(heading,'h3',title);
                 const badge = make(heading,'span',states[j.state] || (phases[j.phase] || 'Подготовка') +
                     (['encoding','copying','retry','comparing'].includes(j.phase) ? ' · ' + j.percent + '%' : ''),'badge');
-                badge.dataset.warn = String(['failed','interrupted','applying','restoring'].includes(j.state));
+                badge.dataset.warn = String(['review','failed','interrupted','applying','restoring'].includes(j.state));
                 const p = j.choice.profile;
                 const a = j.attempt, copied = a?.copy ?? j.choice.copyVideo;
                 make(article,'p',[date(j.created),codecs[a?.codec || p.codec],qualities[p.quality],
                     copied ? 'Видео без перекодирования' : deviceName(a?.device || p.device),
                     'Аудио ' + j.choice.audio.length,'Субтитры ' + j.choice.subtitles.length].join(' · '));
-                if (a && !copied) make(article,'p','Попытка ' + a.number + ' из ' + data.attempts +
+                if (a && !copied && !a.videoRate) make(article,'p','Пробная копия с постоянным качеством');
+                if (a?.videoRate && !copied) make(article,'p','Попытка ' + a.number + ' из ' + data.attempts +
                     ' · Целевой битрейт видео ' + rateText(a.videoRate));
                 if (j.state === 'encoding') {
                     const bar = make(article,'div',null,'meter');
@@ -1521,22 +1555,42 @@
                     a ? 'VMAF недоступен · ' : '') + 'SSIM · среднее ' + j.score.mean.toFixed(4) + ' · 5-й процентиль ' +
                     j.score.p05.toFixed(4) + ' · минимум ' + j.score.minimum.toFixed(4) +
                     ' · кадров ' + number(j.score.frames) + (a ? '' : ' · попытка ' + j.score.attempt),'visual');
-                if (j.resultSize && ['ready','applied','applying','restoring','finished'].includes(j.state)) {
+                if (j.resultSize && ['review','ready','applied','applying','restoring','finished'].includes(j.state)) {
                     const diff = (j.resultSize/j.size - 1)*100;
                     const stats = make(article,'div',null,'row');
                     make(stats,'strong',size(j.size) + ' → ' + size(j.resultSize));
                     const delta = make(stats,'span',(diff > 0 ? '+' : '') + diff.toLocaleString('ru-RU',{maximumFractionDigits:1}) + ' %','badge');
-                    delta.dataset.warn = String(diff > 0);
+                    delta.dataset.warn = String(diff > 0 || j.review?.size === true);
                     if (j.state === 'ready') make(article,'p',diff >= 0 ?
                         'Копия не меньше оригинала. Замена имеет смысл, только если нужен другой кодек или состав дорожек.' :
                         'Файл прошёл проверку длительности, видео, звука и состава дорожек. Исходник пока на месте.');
                 }
+                const warnings = [];
+                if (review) {
+                    if (j.review?.size) warnings.push(j.resultSize > j.size ? 'Копия больше оригинала на ' + size(j.resultSize - j.size) + '.' :
+                        j.resultSize === j.size ? 'Размер не изменился.' : 'Экономия меньше ' + data.minimumSavings + '%.');
+                    if (j.review?.quality) {
+                        const mode = data.smart.find(m => m.id === p.quality);
+                        const below = [['mean','Средний SSIM'],['p05','5-й процентиль SSIM'],['minimum','Минимальный SSIM'],['vmaf','VMAF']]
+                            .filter(([key]) => mode && j.score?.[key] != null && j.score[key] < mode[key])
+                            .map(([key,label]) => label + ' ниже ' + number(mode[key]));
+                        warnings.push('Качество ниже порога. Возможны видимые потери.');
+                        if (below.length) make(article,'p',below.join(' · '));
+                    }
+                    const warning = make(article,'div',null,'review stack compact');
+                    warning.dataset.warn = 'true';
+                    make(warning,'strong',warnings.join(' '));
+                    make(warning,'p','Технические проверки пройдены. Оригинал на месте, временная копия хранится рядом до вашего решения.');
+                    if (data.busy) make(warning,'p','Дождитесь окончания обработки. Можно приостановить очередь после текущего трейлера.');
+                    else if (data.playing) make(warning,'p','Замена станет доступна после окончания просмотра.');
+                }
+                if (j.state === 'applied' && j.review) make(article,'p','Замена подтверждена вручную, несмотря на предупреждение.');
                 if (j.state === 'skipped' && j.resultSize) make(article,'p','Исходник ' + size(j.size) + ' · Отклонённая копия ' + size(j.resultSize));
                 if (j.error) notice(note(article),j.error,j.state !== 'skipped');
                 if (j.state === 'interrupted') make(article,'p','После прерывания можно удалить незавершённую копию. Исходный трейлер сохранён.');
                 if (j.backup) make(article,'p','Резервная копия рядом с трейлером · ' + j.backup);
                 if (j.state === 'applied' || j.state === 'restored') make(article,'p','Обновите медиатеку Jellyfin и повторите проверку, чтобы увидеть свежие характеристики.');
-                const available = {ready:['replace','discard'],applied:['restore','finish'],interrupted:['discard'],
+                const available = {review:['replaceAnyway','discard'],ready:['replace','discard'],applied:['restore','finish'],interrupted:['discard'],
                     applying:['recover'],restoring:['recover'],finishing:['recover'],encoding:['cancel']}[j.state];
                 if (!available) continue;
                 const controls = make(article,'fieldset',null,'stack');
@@ -1544,21 +1598,27 @@
                 const confirm = make(controls,'div',null,'review stack');
                 confirm.hidden = true;
                 const messages = {
+                    replaceAnyway:'Заменить только «' + title + '» на ' + codecs[a?.codec || p.codec] + ' (' + size(j.size) + ' → ' + size(j.resultSize) + ')? ' +
+                        warnings.join(' ') + ' Сохраним оригинал для восстановления. Остальные трейлеры останутся без изменений.',
                     replace:'Заменить «' + title + '» проверенной копией? Оригинал останется в этой же папке для восстановления. Пока он хранится, место не освободится.',
                     restore:'Вернуть исходный «' + title + '»? Оптимизированная версия будет удалена.',
                     finish:'Проверьте воспроизведение «' + title + '» в Jellyfin. После удаления резервной копии (' + size(j.size) + ') вернуть оригинал через Optimizer будет невозможно.',
                     discard:'Удалить временную копию «' + title + '»? Исходный трейлер останется на месте.'
                 };
                 function execute(action,confirmation) {
-                    const busy = {cancel:'Останавливаем…',replace:'Проверяем файлы и сохраняем оригинал…',
+                    const busy = {cancel:'Останавливаем…',replace:'Проверяем файлы и сохраняем оригинал…',replaceAnyway:'Проверяем файлы и сохраняем оригинал…',
                         discard:'Удаляем копию…',restore:'Возвращаем оригинал…',recover:'Сверяем контрольные суммы…',finish:'Проверяем файлы…'};
                     operation(controls,el('OpNote'),busy[action],async valid => {
                         const reply = await request('trailers/action',{}, {id:j.id,action,confirmation});
-                        if (valid()) opNote(states[reply.state] || 'Запрос на остановку отправлен.');
+                        if (valid()) {
+                            jobStamp = batchStamp = '';
+                            opNote(states[reply.state] || 'Запрос на остановку отправлен.');
+                        }
                     });
                 }
                 for (const act of available) {
-                    const btn = button(buttons,actions[act],() => {
+                    const manual = act === 'replaceAnyway';
+                    const btn = button(buttons,review && act === 'discard' ? 'Оставить оригинал' : actions[act],() => {
                         if (!messages[act]) return execute(act);
                         confirm.replaceChildren();
                         confirm.hidden = false;
@@ -1571,17 +1631,17 @@
                         }
                         const group = make(confirm,'div',null,'actions');
                         button(group,'Назад',() => { confirm.hidden = true; btn.focus(); });
-                        const submit = button(group,typed ? 'Удалить безвозвратно' : 'Подтвердить',() => execute(act,typed?.value),'danger');
+                        const submit = button(group,typed ? 'Удалить безвозвратно' : manual ? 'Подтвердить замену' : 'Подтвердить',
+                            () => execute(act,manual ? j.reviewToken : typed?.value),'danger');
                         if (typed) {
                             submit.disabled = true;
                             typed.oninput = () => { submit.disabled = typed.value !== 'УДАЛИТЬ'; };
                         }
                         confirm.scrollIntoView({block:'nearest'});
-                    },act === 'replace' ? 'primary' : act === 'cancel' || act === 'finish' ? 'danger' : '');
-                    btn.disabled = (data.busy && act !== 'cancel');
+                    },manual ? 'override' : act === 'replace' ? 'primary' : act === 'cancel' || act === 'finish' ? 'danger' : '');
+                    btn.disabled = (data.busy && act !== 'cancel') || (manual && (data.playing || !j.reviewToken));
                 }
             }
-            if (jobOffset || data.more) pager(box,jobOffset,12,data.more,at => { jobOffset = at; loadJobs(); });
         }
         el('Choose').onclick = () => {
             el('DubState').value = '';

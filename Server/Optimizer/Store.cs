@@ -51,6 +51,7 @@ public sealed partial class Store
             CREATE UNIQUE INDEX IF NOT EXISTS trailer_pending ON trailer_queue(item) WHERE state IN ('waiting','running');
             CREATE INDEX IF NOT EXISTS trailer_progress ON trailer_queue(batch,state);
             UPDATE trailer_queue SET state=CASE
+                WHEN EXISTS(SELECT 1 FROM trailer_jobs j WHERE j.id=trailer_queue.id AND j.state='review') THEN 'review'
                 WHEN EXISTS(SELECT 1 FROM trailer_jobs j WHERE j.id=trailer_queue.id AND j.state='skipped') THEN 'skipped'
                 WHEN EXISTS(SELECT 1 FROM trailer_jobs j WHERE j.id=trailer_queue.id AND j.state IN ('ready','applied','finished','restored','discarded')) THEN 'done'
                 WHEN EXISTS(SELECT 1 FROM trailer_jobs j WHERE j.id=trailer_queue.id AND j.state='interrupted') THEN 'failed'

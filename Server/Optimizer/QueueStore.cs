@@ -6,7 +6,7 @@ internal sealed record QueuedClip(string Id, string Subject, string Item, string
     string Title, string TrackHash);
 internal sealed record QueueWork(string Owner, string Scope, string Batch, TrailerRules Rules, QueuedClip Clip);
 internal sealed record BatchStatus(string Id, string Scope, string Created, bool Paused, string? Note, TrailerRules Rules,
-    int Waiting, int Running, int Done, int Failed, int Cancelled, int Skipped, long PotentialBytes, long SavedBytes);
+    int Waiting, int Running, int Done, int Failed, int Cancelled, int Skipped, int Review, long PotentialBytes, long SavedBytes);
 
 public sealed partial class Store
 {
@@ -54,11 +54,12 @@ public sealed partial class Store
         using var cmd = Command(c, """
             SELECT b.id,b.scope,b.created,b.paused,b.note,b.rules,
               sum(q.state='waiting'),sum(q.state='running'),sum(q.state='done'),sum(q.state='failed'),sum(q.state='cancelled'),sum(q.state='skipped'),
+              sum(q.state='review'),
               sum(CASE WHEN j.state IN ('ready','applied') THEN json_extract(j.data,'$.Size')-json_extract(j.data,'$.ResultSize') ELSE 0 END),
               sum(CASE WHEN j.state='finished' THEN json_extract(j.data,'$.Size')-json_extract(j.data,'$.ResultSize') ELSE 0 END)
             FROM trailer_batches b JOIN trailer_queue q ON b.id=q.batch LEFT JOIN trailer_jobs j ON j.id=q.id
             WHERE b.owner=$o AND (b.rowid IN (SELECT rowid FROM trailer_batches WHERE owner=$o ORDER BY rowid DESC LIMIT 6)
-              OR EXISTS(SELECT 1 FROM trailer_queue p WHERE p.batch=b.id AND p.state IN ('waiting','running')))
+              OR EXISTS(SELECT 1 FROM trailer_queue p WHERE p.batch=b.id AND p.state IN ('waiting','running','review')))
             GROUP BY b.id ORDER BY b.rowid DESC
             """, null, ("o",owner));
         using var r = cmd.ExecuteReader();
@@ -66,21 +67,23 @@ public sealed partial class Store
         while (r.Read())
             result.Add(new(r.GetString(0),r.GetString(1),r.GetString(2),r.GetBoolean(3),r.IsDBNull(4) ? null : r.GetString(4),
                 JsonSerializer.Deserialize<TrailerRules>(r.GetString(5))!,r.GetInt32(6),r.GetInt32(7),r.GetInt32(8),r.GetInt32(9),r.GetInt32(10),
-                r.GetInt32(11),r.GetInt64(12),r.GetInt64(13)));
+                r.GetInt32(11),r.GetInt32(12),r.GetInt64(13),r.GetInt64(14)));
         return result;
     }
 
-    internal List<(QueuedClip Clip, string State, string? Note)> QueuePage(string owner, string batch, int offset)
+    internal List<(QueuedClip Clip, string State, string? Note, TrailerJob? Job)> QueuePage(string owner, string batch, int offset, bool reviewOnly)
     {
         using var c = Open();
         using var cmd = Command(c, """
-            SELECT q.data,q.state,q.note FROM trailer_queue q JOIN trailer_batches b ON b.id=q.batch
-            WHERE b.owner=$o AND q.batch=$b ORDER BY q.rowid LIMIT 20 OFFSET $offset
-            """, null, ("o",owner), ("b",batch), ("offset",offset));
+            SELECT q.data,q.state,q.note,j.data FROM trailer_queue q JOIN trailer_batches b ON b.id=q.batch
+            LEFT JOIN trailer_jobs j ON j.id=q.id AND j.owner=b.owner AND q.state='review' AND j.state='review'
+            WHERE b.owner=$o AND q.batch=$b AND ($only=0 OR q.state='review') ORDER BY q.rowid LIMIT 20 OFFSET $offset
+            """, null, ("o",owner), ("b",batch), ("offset",offset), ("only",reviewOnly ? 1 : 0));
         using var reader = cmd.ExecuteReader();
-        var result = new List<(QueuedClip, string, string?)>();
+        var result = new List<(QueuedClip, string, string?, TrailerJob?)>();
         while (reader.Read()) result.Add((JsonSerializer.Deserialize<QueuedClip>(reader.GetString(0))!,
-            reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2)));
+            reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2),
+            reader.IsDBNull(3) ? null : JsonSerializer.Deserialize<TrailerJob>(reader.GetString(3))));
         return result;
     }
 
