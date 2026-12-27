@@ -1,5 +1,5 @@
-# 0.6.24.0
+# 0.6.25.0
 
-Live details can inspect the selected source and a local HLS output sample. Slow progress reports keep one session without counting unobserved time. History groups matching timeout fragments without modifying stored events. Statistics navigation can request feature flags without scanning the library.
+Playback history groups matching fragments after slow reports or player reconnections, including past observations. Sparse position reports can supply a separate viewing time estimate. Confirmed hours and original events stay unchanged.
 
-В деталях сеанса доступны параметры выбранной версии и фрагмента HLS. Просмотр с редкими отчётами остаётся одним сеансом, пропущенное время не засчитывается. История объединяет связанные фрагменты без изменения исходных записей. При открытии разделов приложение может узнавать возможности плагина без обхода библиотеки.
+История объединяет связанные фрагменты просмотра после редких отчётов и переподключений плеера, включая ранее сохранённые записи. Для редких отчётов о позиции добавлена отдельная оценка времени просмотра. Подтверждённые часы и исходные события сохранены.

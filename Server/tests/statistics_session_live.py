@@ -208,7 +208,14 @@ def run(client, administrator, viewer, admin_id, movies):
         resumed = poll(direct, "slow client progress")
         assert resumed["observation"]["id"] == original["observation"]["id"]
         assert not resumed["observation"]["activeMs"]
+        def sparse_row():
+            rows = call("GET", "/Mediaflow/v1/statistics/self/history/page", viewer)["rows"]
+            return next((row for row in rows if row["id"] == str(original["observation"]["id"])
+                         and row.get("positionTicks") == 470000000), None)
+        sparse = poll(sparse_row, "sparse playback in personal history")
+        assert sparse["activeSeconds"] == 0 and 45 <= sparse["estimatedSeconds"] <= 50
+        assert sparse["isIncomplete"] and "userId" not in sparse
         call("POST", official + "/Playing/Stopped", viewer, now_playing, 204)
-        print("Slow Direct Stream retained its session without crediting the 47-second gap.", flush=True)
+        print("Slow Direct Stream retained its session and estimated the 47-second gap separately.", flush=True)
 
     print("Active session: original start and active time, rights, stale and restarted playback guards, capability checks, and all four WebSocket commands passed.", flush=True)
