@@ -6,15 +6,15 @@
     "category": "General",
     "overview": "Playback statistics, ratings, reviews and library search for Mediaflow.",
     "description": "Connect Mediaflow to Jellyfin for viewing history, year recaps, reviews, invitations, Kinopoisk imports, Spotlight and recommendations. Optional integrations include Seerr, Harrier and a model mirror.",
-    "imageUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.30.0/mediaflow.png",
+    "imageUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.31.0/mediaflow.png",
     "versions": [
       {
-        "version": "0.6.30.0",
-        "changelog": "Spotlight can fill in missing Russian and English actor names from TMDB using the configured Seerr connection. The server checks identities and caches names in the background. You can turn this off in Mediaflow’s Seerr settings. Jellyfin metadata and existing Harrier installations are unchanged.\n\nДля Spotlight плагин получает недостающие русские и английские имена актёров из TMDB через настроенный Seerr. Сервер сверяет идентификаторы и сохраняет имена в фоне. Функцию можно выключить в настройках Mediaflow в разделе Seerr. Метаданные Jellyfin и установленный Harrier сохраняются.",
+        "version": "0.6.31.0",
+        "changelog": "History now keeps one card per player when several Jellyfin Web tabs report progress at the same time. It uses each player's last reliable position, including in existing history. Pauses do not add watch time.\n\nИстория сохраняет одну карточку на плеер, даже если несколько вкладок Jellyfin Web сообщают о просмотре одновременно. Для каждого видео показывается его последняя достоверная позиция. Исправление действует и на прежние записи. Паузы не увеличивают время просмотра.",
         "targetAbi": "10.11.11.0",
-        "sourceUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.30.0/Mediaflow-0.6.30.0-jellyfin-10.11.11.zip",
-        "checksum": "ee34eae0dfbb493442ccd1faf90972c8",
-        "timestamp": "2026-12-27T13:42:54Z"
+        "sourceUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.31.0/Mediaflow-0.6.31.0-jellyfin-10.11.11.zip",
+        "checksum": "eec09d4fbf38fd0b77f5ebcab17206b9",
+        "timestamp": "2026-12-27T18:46:09Z"
       }
     ]
   }
