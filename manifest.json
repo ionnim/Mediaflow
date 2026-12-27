@@ -6,15 +6,15 @@
     "category": "General",
     "overview": "Playback statistics, ratings, reviews and library search for Mediaflow.",
     "description": "Connect Mediaflow to Jellyfin for viewing history, year recaps, reviews, invitations, Kinopoisk imports, Spotlight and recommendations. Optional integrations include Seerr, Harrier and a model mirror.",
-    "imageUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.25.0/mediaflow.png",
+    "imageUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.26.0/mediaflow.png",
     "versions": [
       {
-        "version": "0.6.25.0",
-        "changelog": "Playback history groups matching fragments after slow reports or player reconnections, including past observations. Sparse position reports can supply a separate viewing time estimate. Confirmed hours and original events stay unchanged.\n\nИстория объединяет связанные фрагменты просмотра после редких отчётов и переподключений плеера, включая ранее сохранённые записи. Для редких отчётов о позиции добавлена отдельная оценка времени просмотра. Подтверждённые часы и исходные события сохранены.",
+        "version": "0.6.26.0",
+        "changelog": "Administrators can use the Models tab to cache Qwen, Bonsai, Gemma 4 E2B LiteRT-LM and Ministral for devices. The server verifies each file before sharing it. Existing storage limits and Harrier settings are preserved.\n\nНа вкладке «Модели» администратор может скачать Qwen, Bonsai, Gemma 4 E2B LiteRT-LM и Ministral для раздачи устройствам. Сервер проверяет каждый файл перед раздачей. Существующий лимит места и настройки Harrier сохраняются.",
         "targetAbi": "12.4.0.0",
-        "sourceUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.25.0/Mediaflow-0.6.25.0-jellyfin-12.4.zip",
-        "checksum": "459ca605fdb56829362b33d8f6eea7ed",
-        "timestamp": "2026-12-27T10:23:28Z"
+        "sourceUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.26.0/Mediaflow-0.6.26.0-jellyfin-12.4.zip",
+        "checksum": "96cb75f508fccbb45ab790c5ff2043cb",
+        "timestamp": "2026-12-27T10:58:05Z"
       }
     ]
   }
