@@ -537,6 +537,11 @@ def exercise(args, root):
             wait(lambda: not call("GET", API + "/status", admin)["running"])
             original = call("GET", API + "/findings", admin)
             assert original["total"] > 0
+            structured = tuple(map(int, previous["version"].split("."))) >= (0, 1, 4, 0)
+            if structured:
+                old_inventory = call("GET", API + "/findings?inventory=true", admin)
+                assert old_inventory["total"] == len(ALL_MOVIES)
+                assert any(row["dubbing"]["state"] == "later" for row in old_inventory["rows"])
             call("POST", API + "/findings/" + original["rows"][0]["id"] + "/dismiss", admin, expected=204)
         if args.repository:
             with repository(args, info) as url:
@@ -575,7 +580,16 @@ def exercise(args, root):
             assert old_page["rows"][0]["id"] == original["rows"][0]["id"]
             old_type = old_page["rows"][0]["category"]
             assert call("GET", API + "/findings?dismissed=true&category=" + old_type, admin)["total"] == 1
-            assert call("GET", API + "/findings?inventory=true&dubbing=unknown", admin)["total"] == len(ALL_MOVIES)
+            # 0.1.4 introduced structured tracks. Check the original report before any new probe.
+            if structured:
+                current = call("GET", API + "/findings?inventory=true", admin)
+                assert current["runId"] == old_inventory["runId"]
+                def tracks(page):
+                    return {row["id"]: (row["media"], row["dubbing"]) for row in page["rows"]}
+                assert tracks(current) == tracks(old_inventory)
+                assert call("GET", API + "/findings?inventory=true&dubbing=later", admin)["total"] == 1
+            else:
+                assert call("GET", API + "/findings?inventory=true&dubbing=unknown", admin)["total"] == len(ALL_MOVIES)
             call("POST", API + "/findings/" + old_page["rows"][0]["id"] + "/restore", admin, expected=204)
         else:
             assert state["phase"] == "idle" and not any(lib["enabled"] for lib in state["libraries"])
