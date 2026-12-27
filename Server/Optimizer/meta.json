@@ -1,11 +1,11 @@
 {
   "guid": "8c73466f-94f2-4c06-a9a1-eb29a96b50d0",
   "name": "Mediaflow Optimizer",
-  "version": "0.2.0.0",
+  "version": "0.3.0.0",
   "targetAbi": "10.11.11.0",
   "owner": "ionnim",
   "overview": "Video library analysis and administrator-approved local trailer optimization.",
-  "description": "Review video, audio, subtitles, disc structures and movie folders. Scans are read-only. Administrators can separately encode, verify, replace and restore a linked local trailer from the web dashboard.",
+  "description": "Review video, audio, subtitles, disc structures and movie folders. Scans are read-only. Administrators can queue selected local trailers, set track rules, compare video quality and approve each replacement. Originals can be restored.",
   "imagePath": "mediaflow.png",
   "category": "General",
   "status": "Active",

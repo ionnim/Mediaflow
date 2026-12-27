@@ -36,11 +36,15 @@ public sealed partial class OptimizerService : IHostedService
         this.log = log;
     }
 
-    public Task StartAsync(CancellationToken token) => Task.CompletedTask;
+    public Task StartAsync(CancellationToken token)
+    {
+        queueWorker = Task.Run(ProcessQueue);
+        return Task.CompletedTask;
+    }
     public async Task StopAsync(CancellationToken token)
     {
-        lock (gate) { stopping = true; active?.Cancellation.Cancel(); operation?.Cancel(); }
-        await worker.WaitAsync(token).ConfigureAwait(false);
+        lock (gate) { stopping = true; active?.Cancellation.Cancel(); operation?.Cancel(); queueStop.Cancel(); }
+        await Task.WhenAll(worker, queueWorker).WaitAsync(token).ConfigureAwait(false);
     }
 
     internal static JUser? Admin(IUserManager users, Guid id) =>

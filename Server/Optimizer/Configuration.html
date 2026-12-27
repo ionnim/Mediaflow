@@ -151,6 +151,24 @@
         .mfo .mfo-copy .mfo-badge { background:var(--tint) }
         .mfo .mfo-copy .mfo-badge[data-warn=true] { background:#e5a43622 }
         .mfo #mfoTabOptimize svg { flex:none }
+        .mfo #mfoBulk { background:var(--tint); padding:.85rem 1rem; border:1px solid #21b7a859; border-radius:1.1rem }
+        .mfo .mfo-result[data-picked=true] { border-color:#24b7a7; box-shadow:inset .2rem 0 #24b7a7 }
+        .mfo .mfo-toggle { display:flex; gap:.6rem; align-items:center; font-size:.92rem; cursor:pointer }
+        .mfo .mfo-pick { padding:.35rem .7rem; background:var(--fill); border-radius:1rem }
+        .mfo .mfo-rule { padding-top:1rem; border-top:1px solid var(--line); gap:.72rem }
+        .mfo .mfo-compact { gap:.56rem }
+        .mfo .mfo-queueitem { padding:.75rem 0; border-top:1px solid var(--line) }
+        .mfo .mfo-queueitem > div { flex:1 1 16rem; min-width:0 }
+        .mfo .mfo-queueitem p { margin-top:.22rem }
+        .mfo .mfo-queueitem[data-skipped=true] p { border-left:3px solid #edb65f; padding-left:.55rem }
+        .mfo .mfo-queueitem strong { font-size:.94rem }
+        .mfo .mfo-result .mfo-toggle+button { margin-left:auto }
+        .mfo .mfo-visual { padding:.85rem; border-left:.22rem solid var(--accent); background:var(--fill); border-radius:.6rem }
+        .mfo #mfoBatches:empty { display:none }
+        .mfo .mfo-counter { font-variant-numeric:tabular-nums }
+        @media (min-height:560px) {
+            .mfo #mfoBulk[data-selected=true] { position:sticky; top:4.5rem; z-index:2; background:#163233; color:white; box-shadow:0 .5rem 1rem #0002 }
+        }
         @media (prefers-reduced-motion: reduce) {
             .mfo .mfo-mark[data-state=busy]::before, .mfo .mfo-meter[data-moving=true] div { animation:none }
             .mfo .mfo-meter div { transition:none }
@@ -164,6 +182,10 @@
             .mfo h1 { font-size:1.45rem }
             .mfo .mfo-metrics, .mfo .mfo-tabs[role=tablist] { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)) }
             .mfo .mfo-tabs[role=tablist] button { flex-direction:row; gap:.4rem }
+            .mfo #mfoBulk { padding:.65rem; gap:.5rem }
+            .mfo #mfoBulk .mfo-actions { width:100%; gap:.4rem }
+            .mfo #mfoBulk button { padding-inline:.45rem; flex:1 1 5rem }
+            .mfo #mfoBulk #mfoBatch { flex-grow:2 }
             .mfo #mfoTabOptimize { grid-column:1/-1 }
             .mfo .mfo-stage { min-width:100% }
             .mfo .mfo-runcontrols { flex:1 0 100%; overflow-wrap:normal }
@@ -274,10 +296,11 @@
                         <div class="mfo-row"><h2>Оптимизация трейлеров</h2>
                             <div class="mfo-actions"><button type="button" id="mfoUpdateJobs">Обновить</button>
                                 <button type="button" id="mfoProfileLink">Профиль сервера</button>
-                                <button type="button" id="mfoChoose" class="mfo-primary">Выбрать трейлер</button></div>
+                                <button type="button" id="mfoChoose" class="mfo-primary">Выбрать трейлеры</button></div>
                         </div>
                         <div id="mfoOpNote" class="mfo-message" role="status" aria-live="polite"></div>
                         <section id="mfoEditor" class="mfo-panel mfo-stack" hidden></section>
+                        <section id="mfoBatches" class="mfo-stack" aria-label="Очередь обработки"></section>
                         <section id="mfoJobs" class="mfo-stack" aria-label="Задания"></section>
                         <section id="mfoDefaults" class="mfo-panel mfo-stack"></section>
                     </section>
@@ -302,6 +325,12 @@
                         </label>
                         <p id="mfoReportNote"></p>
                         <div id="mfoCount" aria-live="polite"></div>
+                        <div id="mfoBulk" class="mfo-row" hidden>
+                            <label class="mfo-toggle"><input type="checkbox" id="mfoSelectAll">Все трейлеры по фильтру</label>
+                            <strong id="mfoPicked" class="mfo-counter" role="status"></strong>
+                            <div class="mfo-actions"><button type="button" id="mfoDeselect">Снять выбор</button>
+                                <button type="button" id="mfoBatch" class="mfo-primary" disabled>Настроить очередь</button></div>
+                        </div>
                         <div id="mfoRows" class="mfo-stack"></div>
                         <div class="mfo-row"><button id="mfoPrev" type="button" hidden>Назад</button><button id="mfoNext" type="button" hidden>Далее</button></div>
                     </section>
@@ -879,10 +908,289 @@
                 }
             }
         }
+        // "All" carries exclusions, explicit selection carries inclusions. Never
+        // infer membership from the current page or reuse IDs from another run.
+        let pickRun = '', pickFilter = '', pickTotal = 0, pickAll = false;
+        let jobOffset = 0, queueOffset = 0, openBatch = '', jobStamp = '', batchStamp = '';
+        const picked = new Set();
+        function resetPick() {
+            pickRun = pickFilter = '';
+            pickTotal = 0;
+            pickAll = false;
+            picked.clear();
+            el('Bulk').hidden = true;
+        }
+        const pickCount = () => pickAll ? pickTotal - picked.size : picked.size;
+        function updatePick() {
+            const count = pickCount();
+            text('Picked',number(count) + ' из ' + number(pickTotal));
+            el('SelectAll').checked = pickTotal > 0 && count === pickTotal;
+            el('SelectAll').indeterminate = count > 0 && count < pickTotal;
+            el('Batch').disabled = el('Deselect').disabled = !count;
+            el('Bulk').dataset.selected = String(count > 0);
+            for (const input of el('Rows').querySelectorAll('[data-trailer]')) {
+                input.checked = pickAll !== picked.has(input.dataset.trailer);
+                input.closest('article').dataset.picked = String(input.checked);
+            }
+        }
+        function setupPick(run,total) {
+            const filter = el('DubState').value;
+            if (pickRun !== run || filter !== pickFilter || pickTotal !== total) resetPick();
+            pickRun = run;
+            pickFilter = filter;
+            pickTotal = total;
+            el('Bulk').hidden = !total || !run;
+            updatePick();
+        }
+        el('SelectAll').onchange = () => {
+            pickAll = el('SelectAll').checked;
+            picked.clear();
+            updatePick();
+        };
+        el('Deselect').onclick = () => { pickAll = false; picked.clear(); updatePick(); };
+        function pickTrailer(box,article,row) {
+            const label = make(box,'label',null,'toggle pick');
+            const control = make(label,'input');
+            control.type = 'checkbox';
+            control.dataset.trailer = row.id;
+            control.checked = pickAll !== picked.has(row.id);
+            control.setAttribute('aria-label','Выбрать ' + row.fileName);
+            article.dataset.picked = String(control.checked);
+            control.onchange = () => {
+                if (control.checked !== pickAll) picked.add(row.id);
+                else picked.delete(row.id);
+                updatePick();
+            };
+            make(label,'span','В очередь');
+        }
+        function pager(box,position,step,more,go) {
+            const row = make(box,'div',null,'row');
+            button(row,'Назад',() => go(Math.max(0,position-step))).disabled = !position;
+            make(row,'span','Страница ' + (1+position/step),'muted');
+            button(row,'Далее',() => go(position+step)).disabled = !more;
+        }
+        function toggle(box,label,initial) {
+            const line = make(box,'label',null,'toggle');
+            const control = make(line,'input');
+            control.type = 'checkbox';
+            control.checked = initial;
+            make(line,'span',label);
+            return control;
+        }
+        function langInput(box,label,initial) {
+            const group = make(box,'label',label);
+            const input = make(group,'input');
+            input.value = initial.join(', ');
+            input.placeholder = 'rus, eng';
+            input.maxLength = 192;
+            input.spellcheck = false;
+            return input;
+        }
+        const codesFrom = input => input.value.toLowerCase().split(/[,\s]+/).filter(Boolean);
+        el('Batch').onclick = async () => {
+            if (!pickCount()) return;
+            const selection = {all:pickAll,ids:[...picked],runId:pickRun,dubbing:pickFilter || null};
+            const count = pickCount();
+            activate(4);
+            const key = opEpoch;
+            await loadJobs();
+            if (key !== opEpoch || !opData || opBusy) return;
+            const settings = opData.batches?.[0]?.rules || {};
+            const box = el('Editor');
+            box.replaceChildren();
+            box.hidden = false;
+            el('Defaults').hidden = el('ProfileLink').hidden = true;
+            const top = make(box,'div',null,'row');
+            make(top,'h2','Новая очередь · ' + number(count));
+            button(top,'К выбору файлов',() => activate(2));
+            make(box,'p', (selection.all ? 'Все отмеченные трейлеры по фильтру на всех страницах.' : 'Трейлеры, отмеченные вручную.') +
+                ' Профиль сервера можно изменить для этой очереди. ' +
+                (opData.batches?.length ? 'Подставлены ваши последние правила дорожек.' : 'Языки взяты из настроек проверки.'));
+            const field = make(box,'fieldset',null,'stack');
+            make(field,'h3','Видео');
+            const profile = profileControls(field,opData.profile);
+            const copy = toggle(field,'Если кодек уже подходит, копировать видеопоток',settings.copyMatching ?? true);
+            make(field,'p','При совпадении кодека и всех дорожек такой ролик пропустим. Если меняется только состав дорожек, сохраним исходное видео.');
+            const sound = make(field,'div',null,'stack rule');
+            make(sound,'h3','Звуковые дорожки');
+            const soundModes = make(sound,'div',null,'profile');
+            const audioPolicy = menu(soundModes,'Что оставить',{first:'По одной на каждый язык',preferred:'Одну по приоритету языков',
+                all:'Все на выбранных языках',any:'Все дорожки'},settings.audioPolicy || 'first');
+            const audioLang = langInput(soundModes,'Языки по приоритету',settings.audioLanguages?.length ? settings.audioLanguages : state.keepLanguages);
+            const audioMode = menu(soundModes,'Формат звука',{copy:'Копировать без потерь',aac:'AAC · Стерео · 160 кбит/с'},settings.audioMode || 'copy');
+            const unknown = menu(make(sound,'div',null,'profile'),'Звук без языка',{fallback:'Первую неизвестную, если нет первого языка',
+                keep:'Сохранить все неизвестные',review:'Пропустить ролик для ручного выбора'},settings.unknownAudio || 'fallback');
+            const dub = toggle(sound,'Предпочитать явно отмеченный дубляж',settings.preferDub ?? true);
+            make(sound,'p','Например, rus, eng оставит русскую и английскую озвучки. Если нет русской, можно сохранить первую неизвестную. Порядок в файле не меняется. При отсутствии подходящей озвучки ролик пропустим.');
+            const captions = make(field,'div',null,'stack rule');
+            make(captions,'h3','Встроенные субтитры');
+            const modes = make(captions,'div',null,'profile');
+            const subtitlePolicy = menu(modes,'Что оставить',{languages:'На выбранных языках',any:'Все субтитры',forced:'Только принудительные',none:'Не оставлять'},settings.subtitlePolicy || 'languages');
+            const subLang = langInput(modes,'Языки субтитров',settings.subtitleLanguages?.length ? settings.subtitleLanguages : state.keepLanguages);
+            const forced = toggle(captions,'Дополнительно сохранить принудительные на любом языке',settings.keepForced ?? true);
+            const und = toggle(captions,'Сохранить субтитры без языка',settings.keepUnknownSubs ?? true);
+            make(captions,'p','Внешние файлы субтитров останутся на месте.');
+            const safety = make(field,'div',null,'stack rule');
+            const protect = toggle(safety,'Защитить оригинальную озвучку, тифлокомментарии, lossless и Atmos',settings.protectSpecial ?? true);
+            const protectHint = make(safety,'p');
+            function adapt() {
+                audioLang.parentElement.hidden = unknown.parentElement.hidden = audioPolicy.value === 'any';
+                dub.parentElement.hidden = !['first','preferred'].includes(audioPolicy.value);
+                subLang.parentElement.hidden = und.parentElement.hidden = forced.parentElement.hidden = subtitlePolicy.value !== 'languages';
+                protectHint.textContent = 'Защищённые дорожки останутся дополнительно. При сведении lossless или Atmos в стерео пропустим ролик.' +
+                    (subtitlePolicy.value === 'languages' ? ' При отборе по языку также сохраним SDH.' : '');
+                protectHint.hidden = !protect.checked;
+            }
+            adapt();
+            button(make(field,'div',null,'actions'),'Проверить правила',() => preview(0),'primary');
+            const status = note(box);
+            const review = make(box,'div',null,'stack review');
+            review.hidden = true;
+            function invalidate() {
+                review.replaceChildren();
+                review.hidden = true;
+                notice(status,'');
+                adapt();
+            }
+            field.oninput = field.onchange = invalidate;
+            function preview(at) {
+                const rules = {profile:profile(),copyMatching:copy.checked,audioMode:audioMode.value,
+                    audioPolicy:audioPolicy.value,audioLanguages:audioPolicy.value === 'any' ? [] : codesFrom(audioLang),
+                    preferDub:dub.checked,unknownAudio:unknown.value,protectSpecial:protect.checked,
+                    subtitlePolicy:subtitlePolicy.value,subtitleLanguages:subtitlePolicy.value === 'languages' ? codesFrom(subLang) : [],
+                    keepForced:forced.checked,keepUnknownSubs:und.checked};
+                const body = {...selection,rules};
+                review.hidden = true;
+                operation(field,status,'Сверяем правила с отчётом…',async valid => {
+                    const plan = await request('trailers/batch',{offset:at},body);
+                    if (!valid()) return;
+                    notice(status,'');
+                    review.replaceChildren();
+                    review.hidden = false;
+                    make(review,'h3','К обработке ' + number(plan.eligible) + ' из ' + number(plan.total));
+                    make(review,'p',[codecs[rules.profile.codec],qualities[rules.profile.quality],deviceName(rules.profile.device),
+                        rules.audioMode === 'copy' ? 'Исходный звук' : 'AAC стерео'].join(' · '));
+                    for (const [why,n] of Object.entries(plan.reasons)) make(review,'p',number(n) + ' · ' + why);
+                    make(review,'p','До запуска каждого задания ещё раз проверим доступ, файл, потоки и место на диске. Будут созданы отдельные копии. Замена каждого трейлера потребует вашего подтверждения.');
+                    const submit = button(make(review,'div',null,'actions'),'В очередь · ' + number(plan.eligible),() => {
+                        if (opBusy) return;
+                        submit.disabled = true;
+                        operation(field,feedback,'Сохраняем очередь…', async current => {
+                            const result = await request('trailers/batch',{enqueue:true},{...body,plan:plan.plan});
+                            if (!current()) return;
+                            resetPick();
+                            jobOffset = 0;
+                            box.hidden = true;
+                            box.replaceChildren();
+                            el('Defaults').hidden = el('ProfileLink').hidden = false;
+                            opNote('Добавлено в очередь · ' + number(result.count) + '. Страницу можно закрыть.');
+                            el('Optimize').scrollIntoView({block:'start'});
+                        }).finally(() => { submit.disabled = false; });
+                    },'primary');
+                    submit.disabled = !plan.eligible;
+                    const feedback = note(review);
+                    const listing = make(review,'div');
+                    function describe(tracks) {
+                        return tracks.map(t => ['№'+t.number,language(t.language),codecName(t.codec),...(t.flags || [])].filter(Boolean).join(' ')).join(', ') || 'нет';
+                    }
+                    for (const row of plan.rows) {
+                        const card = make(listing,'div',null,'queueitem');
+                        make(card,'strong',row.title + ' · ' + row.fileName);
+                        card.dataset.skipped = String(!!row.skip);
+                        if (row.skip) make(card,'p',row.skip);
+                        else {
+                            make(card,'p',row.copyVideo ? 'Видеопоток без изменений' : 'Перекодирование в ' + codecs[rules.profile.codec]);
+                            make(card,'p','Аудио ' + row.audio.length + '/' + row.audioCount + ' · ' + describe(row.audio));
+                            make(card,'p','Субтитры ' + row.subtitles.length + '/' + row.subtitleCount + ' · ' + describe(row.subtitles));
+                        }
+                    }
+                    if (at || plan.total > 20) pager(review,at,20,at+20<plan.total,preview);
+                    review.scrollIntoView({block:'start'});
+                });
+            }
+            el('Optimize').scrollIntoView({block:'start'});
+        };
+        function batches(data) {
+            const box = el('Batches'), groups = data.batches || [];
+            const stamp = JSON.stringify([groups,data.playing,data.revision,openBatch,queueOffset]);
+            if (stamp === batchStamp) return;
+            batchStamp = stamp;
+            box.replaceChildren();
+            if (!groups.length) return;
+            make(box,'h3','Очереди');
+            const phases = {waiting:'В очереди',running:'Обработка',done:'Обработано',failed:'Ошибка',cancelled:'Отменено'};
+            function change(id,action,controls) {
+                operation(controls,el('OpNote'),'Обновляем очередь…',async valid => {
+                    await request('trailers/queue',{}, {id,action});
+                    if (valid()) opNote(({pause:'Пауза после текущего ролика.',resume:'Очередь продолжена.',
+                        cancel:'Очередь остановлена. Готовые копии сохранены.',skip:'Задание снято с очереди.'})[action]);
+                });
+            }
+            for (const b of groups) {
+                const remaining = b.waiting + b.running;
+                const total = remaining + b.done + b.failed + b.cancelled;
+                const card = make(box,'article',null,'panel stack compact');
+                const head = make(card,'div',null,'row');
+                const state = !remaining ? (b.cancelled === total ? 'Отменено' : 'Завершено') :
+                    b.paused ? 'На паузе' : data.playing ? 'Ждём окончания просмотра' : b.running ? 'Обработка' : 'В очереди';
+                make(head,'strong',state + ' · ' + number(total-remaining) + ' из ' + number(total));
+                make(head,'span',date(b.created),'muted');
+                const meter = make(card,'div',null,'meter');
+                const ratio = Math.round(100*(total-remaining)/total);
+                meter.setAttribute('role','progressbar');
+                meter.setAttribute('aria-label','Выполнено в очереди');
+                meter.setAttribute('aria-valuenow',ratio);
+                make(meter,'div').style.width = ratio+'%';
+                make(card,'p',[codecs[b.rules.profile.codec],qualities[b.rules.profile.quality],deviceName(b.rules.profile.device)].join(' · '));
+                make(card,'p',Object.keys(phases).filter(k => b[k]).map(k => phases[k] + ' ' + number(b[k])).join(' · '));
+                if (b.note && remaining) notice(note(card),b.note,true);
+                const controls = make(card,'fieldset',null,'stack compact');
+                const buttons = make(controls,'div',null,'actions');
+                button(buttons,openBatch === b.id ? 'Свернуть' : 'Список заданий',() => {
+                    openBatch = openBatch === b.id ? '' : b.id;
+                    queueOffset = 0;
+                    batches(data);
+                });
+                if (remaining) {
+                    const pause = button(buttons,b.paused ? 'Продолжить очередь' : 'Приостановить',() =>
+                        change(b.id,b.paused ? 'resume' : 'pause',controls));
+                    pause.disabled = b.paused && b.scope !== data.revision;
+                    if (pause.disabled) make(controls,'p','Верните исходные настройки проверки. После этого очередь можно продолжить.');
+                    const stop = button(buttons,'Отменить очередь',() => {
+                        stop.disabled = true;
+                        const confirm = make(controls,'div',null,'review stack');
+                        confirm.dataset.warn = 'true';
+                        make(confirm,'strong','Отменить оставшиеся задания? Уже проверенные копии сохранятся.');
+                        const row = make(confirm,'div',null,'actions');
+                        button(row,'Назад',() => { confirm.remove(); stop.disabled = false; });
+                        button(row,'Отменить задания',() => change(b.id,'cancel',controls),'danger');
+                    },'danger');
+                }
+                if (openBatch !== b.id) continue;
+                const items = make(card,'div','Читаем очередь…');
+                request('trailers/queue',{batch:b.id,offset:queueOffset}).then(page => {
+                    if (!items.isConnected) return;
+                    items.replaceChildren();
+                    for (const item of page.rows) {
+                        const row = make(items,'div',null,'row queueitem');
+                        const label = make(row,'div');
+                        make(label,'strong',item.title + ' · ' + item.fileName);
+                        make(label,'p',[phases[item.state],item.note].filter(Boolean).join(' · '));
+                        if (item.state === 'waiting' || item.state === 'running') {
+                            const field = make(row,'fieldset');
+                            button(field,item.state === 'running' ? 'Остановить' : 'Пропустить',() => change(item.id,'skip',field));
+                        }
+                    }
+                    if (!page.rows.length) make(items,'p','Нет доступных файлов для выбранных папок.');
+                    if (queueOffset || total > 20) pager(items,queueOffset,20,queueOffset+20<total,at => { queueOffset = at; batches(data); });
+                }).catch(e => { if (items.isConnected) items.textContent = errorText(e); });
+            }
+        }
+
         // Trailer operations have their own lifecycle. A scan, page refresh or tab
         // change can never start a transcode or authorize a file replacement.
         let opEpoch = 0, jobTimer, opData, jobRequest, opBusy = false;
-        const qualities = {compact:'Компактный',balanced:'Баланс',quality:'Высокое качество'};
+        const qualities = {compact:'Компактный',balanced:'Баланс',quality:'Высокое качество',visual:'Близко к оригиналу'};
         const codecs = {h264:'H.264',hevc:'HEVC / H.265',av1:'AV1'};
         const deviceName = id => opData?.devices.find(d => d.id === id)?.name || id;
         function opNote(message,error = false) {
@@ -894,7 +1202,9 @@
             clearTimeout(jobTimer);
             opBusy = false;
             jobRequest = opData = null;
-            for (const id of ['Editor','Defaults','Jobs']) el(id).replaceChildren();
+            for (const id of ['Editor','Defaults','Jobs','Batches']) el(id).replaceChildren();
+            jobOffset = queueOffset = 0;
+            openBatch = jobStamp = batchStamp = '';
             el('Editor').hidden = true;
             el('ProfileLink').hidden = false;
             el('Defaults').hidden = false;
@@ -934,6 +1244,14 @@
                 }[p.codec];
                 const current = opData.devices.find(d => d.id === p.device);
                 const tier = Object.keys(qualities).indexOf(p.quality);
+                details.classList.toggle('mfo-visual',p.quality === 'visual');
+                if (p.quality === 'visual' && current?.codecs.includes(p.codec)) {
+                    details.textContent = (p.device.startsWith('nv') ? 'NVENC P7 · HQ · CQ 18–23 по разрешению. ' :
+                        p.device === 'cpu' ? 'CRF ' + ({h264:18,hevc:19,av1:26}[p.codec]) + ' без ограничения битрейта. ' : '') +
+                        'Сохраняем исходное разрешение и сравниваем все кадры по SSIM. Если потери велики, пробуем ещё раз с более высоким качеством. ' +
+                        'Проверка дольше, размер может вырасти. SSIM не гарантирует незаметных потерь. Сравните картинку на своём экране.';
+                    return;
+                }
                 details.textContent = !current?.codecs.includes(p.codec) ? 'Выберите устройство, которое поддерживает этот кодек.' :
                     (p.device === 'cpu' ? 'CRF ' + ({h264:26,hevc:29,av1:37}[p.codec] - 4*tier) +
                         (p.codec === 'av1' ? '' : ' · до ' + (tier+1)*2 + ' Мбит/с') :
@@ -991,19 +1309,24 @@
             clearTimeout(jobTimer);
             const key = opEpoch;
             if (!opData) opNote('Получаем профиль и задания…');
-            jobRequest = request('trailers').then(data => {
+            jobRequest = request('trailers',{offset:jobOffset}).then(data => {
                 if (key !== opEpoch) return;
                 const first = !opData;
                 opData = data;
                 if (first || reset) defaults(data.profile);
                 if (first || reset) opNote('');
-                if (!opBusy) jobs(data);
+                if (!opBusy) {
+                    batches(data);
+                    const stamp = JSON.stringify([jobOffset,data.jobs,data.busy,data.more,data.playing]);
+                    if (stamp !== jobStamp) { jobStamp = stamp; jobs(data); }
+                }
             }).catch(error => {
                 if (key === opEpoch) opNote(errorText(error),true);
             }).finally(() => {
                 if (key !== opEpoch) return;
                 jobRequest = null;
-                if (!opBusy && (opData?.busy || opData?.jobs.some(j => j.state === 'encoding')))
+                if (!opBusy && (opData?.busy || opData?.jobs.some(j => j.state === 'encoding') ||
+                    opData?.batches?.some(b => b.running || b.waiting && !b.paused)))
                     jobTimer = setTimeout(() => loadJobs(),1600);
             });
             return jobRequest;
@@ -1112,13 +1435,14 @@
             if (!data.busy && el('OpNote').textContent.startsWith('Задание принято.')) opNote('');
             const top = make(box,'div',null,'row');
             make(top,'h3','Задания и резервные копии');
-            if (data.jobs.length) make(top,'span',number(data.jobs.length),'badge');
+            if (data.jobs.length) make(top,'span',number(jobOffset+1) + '–' + number(jobOffset+data.jobs.length),'badge');
             if (data.playing) make(box,'p','Сейчас идёт просмотр. Создание копии и замена доступны после его окончания. При новом просмотре кодирование прервётся.');
             if (!data.jobs.length) make(box,'p','Здесь появятся задания для выбранных папок. Откройте «Файлы» после проверки и выберите локальный трейлер.');
             const states = {ready:'Копия проверена',applied:'Трейлер заменён',restored:'Оригинал восстановлен',
                 failed:'Ошибка',cancelled:'Отменено',discarded:'Копия удалена',interrupted:'Обработка прервана',
                 applying:'Проверьте замену',restoring:'Проверьте восстановление',finishing:'Проверьте копию',finished:'Копия удалена · Оптимизация завершена'};
-            const phases = {testing:'Проверяем устройство',encoding:'Кодируем',verifying:'Проверяем все потоки'};
+            const phases = {preparing:'Подготовка',testing:'Проверяем устройство',encoding:'Кодируем',verifying:'Проверяем все потоки',
+                retry:'Повышаем качество',comparing:'Сравниваем кадры',copying:'Копируем видеопоток'};
             const actions = {cancel:'Остановить',discard:'Удалить копию',replace:'Заменить трейлер',
                 restore:'Вернуть оригинал',recover:'Сверить файлы',finish:'Удалить резервную копию'};
             for (const j of data.jobs) {
@@ -1127,19 +1451,23 @@
                 const title = [j.title,j.fileName].filter(Boolean).join(' · ');
                 make(heading,'h3',title);
                 const badge = make(heading,'span',states[j.state] || (phases[j.phase] || 'Подготовка') +
-                    (j.phase === 'encoding' ? ' · ' + j.percent + '%' : ''),'badge');
+                    (['encoding','copying','retry','comparing'].includes(j.phase) ? ' · ' + j.percent + '%' : ''),'badge');
                 badge.dataset.warn = String(['failed','interrupted','applying','restoring'].includes(j.state));
                 const p = j.choice.profile;
-                make(article,'p',[date(j.created),codecs[p.codec],qualities[p.quality],deviceName(p.device),
+                make(article,'p',[date(j.created),codecs[p.codec],j.choice.copyVideo ? 'Видеопоток сохранён' : qualities[p.quality],j.choice.copyVideo ? '' : deviceName(p.device),
                     'Аудио ' + j.choice.audio.length,'Субтитры ' + j.choice.subtitles.length].join(' · '));
                 if (j.state === 'encoding') {
                     const bar = make(article,'div',null,'meter');
                     bar.setAttribute('role','progressbar');
                     bar.setAttribute('aria-label','Создание копии трейлера');
-                    bar.dataset.moving = String(j.phase !== 'encoding');
-                    if (j.phase === 'encoding') bar.setAttribute('aria-valuenow',j.percent);
-                    make(bar,'div').style.width = (j.phase === 'encoding' ? j.percent : 35) + '%';
+                    const measured = ['encoding','copying','comparing','retry'].includes(j.phase);
+                    bar.dataset.moving = String(!measured);
+                    if (measured) bar.setAttribute('aria-valuenow',j.percent);
+                    make(bar,'div').style.width = (measured ? j.percent : 35) + '%';
                 }
+                if (j.score) make(article,'p','SSIM · среднее ' + j.score.mean.toFixed(4) + ' · 5-й процентиль ' +
+                    j.score.p05.toFixed(4) + ' · минимум ' + j.score.minimum.toFixed(4) +
+                    ' · кадров ' + number(j.score.frames) + ' · попытка ' + j.score.attempt,'visual');
                 if (j.resultSize && ['ready','applied','applying','restoring','finished'].includes(j.state)) {
                     const diff = (j.resultSize/j.size - 1)*100;
                     const stats = make(article,'div',null,'row');
@@ -1199,6 +1527,7 @@
                     btn.disabled = (data.busy && act !== 'cancel');
                 }
             }
+            if (jobOffset || data.more) pager(box,jobOffset,12,data.more,at => { jobOffset = at; loadJobs(); });
         }
         el('Choose').onclick = () => {
             el('DubState').value = '';
@@ -1230,6 +1559,7 @@
                 fileDetails(article,row,resolution);
                 if (row.kind === 'trailer') {
                     const tools = make(article,'div',null,'actions');
+                    pickTrailer(tools,article,row);
                     button(tools,'Оптимизировать трейлер',() => {
                         activate(4);
                         editTrailer(row);
@@ -1263,6 +1593,7 @@
         }
         async function report() {
             const serial = ++reportEpoch;
+            el('Bulk').hidden = true;
             const rows = el('Rows');
             rows.replaceChildren();
             el('Prev').hidden = el('Next').hidden = true;
@@ -1292,6 +1623,14 @@
                 });
                 if (serial !== reportEpoch) return;
                 const total = history ? data.rows.length : data.total;
+                if (tab === 2) {
+                    const inventory = el('JustTrailers').checked ? data : await request('findings',{
+                        inventory:true,trailersOnly:true,limit:1,offset:0,...(el('DubState').value ? {dubbing:el('DubState').value} : {})
+                    });
+                    if (serial !== reportEpoch) return;
+                    if (inventory.runId !== data.runId) throw 409;
+                    setupPick(data.runId,inventory.total);
+                }
                 if (tab === 1) categoryChips(data.counts);
                 if (offset > 0 && offset >= total) { offset = Math.max(0, offset - pageSize); return report(); }
                 const blank = !state.updatedUtc ? state.running ? 'Дождитесь окончания первой проверки.' :
@@ -1479,6 +1818,7 @@
             ++epoch;
             leaveOptimization();
             el('JustTrailers').checked = false;
+            resetPick();
             ++reportEpoch;
             clearTimeout(timer);
             clearInterval(tick);

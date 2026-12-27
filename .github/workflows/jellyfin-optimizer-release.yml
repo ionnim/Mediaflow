@@ -59,15 +59,15 @@ jobs:
             binary=$(find "$host" -type f -name jellyfin -print -quit)
             test -x "$binary"
             hosts[$target]=$(dirname "$binary")
-            curl -fsSL --retry 4 "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.24.0/Mediaflow-0.6.24.0-jellyfin-$target.zip" -o "$host/mediaflow.zip"
+            curl -fsSL --retry 4 "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.25.0/Mediaflow-0.6.25.0-jellyfin-$target.zip" -o "$host/mediaflow.zip"
             printf '%s  %s\n' "$plugin_checksum" "$host/mediaflow.zip" | sha256sum --check
             curl -fsSL --retry 4 "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-optimizer-v0.1.1.0/Mediaflow-Optimizer-0.1.1.0-jellyfin-$target.zip" -o "$host/previous.zip"
             printf '%s  %s\n' "$previous_checksum" "$host/previous.zip" | sha256sum --check
-            curl -fsSL --retry 4 "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-optimizer-v0.1.4.0/Mediaflow-Optimizer-0.1.4.0-jellyfin-$target.zip" -o "$host/recent.zip"
+            curl -fsSL --retry 4 "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-optimizer-v0.2.0.0/Mediaflow-Optimizer-0.2.0.0-jellyfin-$target.zip" -o "$host/recent.zip"
             printf '%s  %s\n' "$recent_checksum" "$host/recent.zip" | sha256sum --check
           }
-          prepare 10.11.11 9f7f194a7e37777cfde0d107c088fc47e81c7904440046ac0ceb7a289546cf79 675d970c378452459ac803fc6c5e1fc36513005e89a0ea29999d83f6407aa9f4 a6a9b224245a5d6913575a347a8545e9efdd0ee6b38799cc29f423b1d0ab5827 1687a15b6701a55878ab5e08db7f4e4da25931b394408a23859f9a3705e0b640
-          prepare 12.4 e835e224571ac9186eed1d2239eeb0e972ab31eb61ade44594289afc94c15875 d1b8cd993c0db875af4979db212e89d4278952f2541e992f1514a7bb18fe3dcd 5ed5d5ea4a092a5277e7477fdb61be3367a323bae0d806b2425b089d6a8c1be4 b31ca6b143ec4194cb07cfe7875169c829c4275492131b7b3f12f59eee9a81fa
+          prepare 10.11.11 9f7f194a7e37777cfde0d107c088fc47e81c7904440046ac0ceb7a289546cf79 0dd14e294bf0c4e2661fa6f409dbf349b3b5c597229b4d57ec165e05ec4a9c6f a6a9b224245a5d6913575a347a8545e9efdd0ee6b38799cc29f423b1d0ab5827 cdd2fcfb3850d1f056ec6b32a2d24b64d3f78003e728fa0496f86c35801751fa
+          prepare 12.4 e835e224571ac9186eed1d2239eeb0e972ab31eb61ade44594289afc94c15875 2be4be878f8623a5cd0c81b72f4a9f79ed7cd2ae5e48ca9c6e98951e04b4e18b 5ed5d5ea4a092a5277e7477fdb61be3367a323bae0d806b2425b089d6a8c1be4 68f16d7b037b3c3a9fa8e1932c8677870ceb2220e22118ea3d33a45119089bb9
           python3 -B Server/Optimizer/tools/build.py --jellyfin10 "${hosts[10.11.11]}" --jellyfin12 "${hosts[12.4]}" --output "$out"
           python3 -B Server/Optimizer/release/catalog.py --output "$out"
           ffmpeg -nostdin -loglevel error -f lavfi -i color=s=128x72:r=5 -f lavfi -i anullsrc \

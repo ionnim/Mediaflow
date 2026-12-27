@@ -44,7 +44,7 @@ public static partial class Analyzer
     }
 }
 
-internal static class TrailerEncoding
+internal static partial class TrailerEncoding
 {
     private static readonly string[] Codecs = ["h264", "hevc", "av1"];
     internal static List<EncoderDevice> Devices()
@@ -69,7 +69,7 @@ internal static class TrailerEncoding
 
     internal static void Validate(TrailerProfile? profile)
     {
-        if (profile == null || profile.Quality is not ("compact" or "balanced" or "quality") ||
+        if (profile == null || profile.Quality is not ("compact" or "balanced" or "quality" or "visual") ||
             !Devices().Any(d => d.Id == profile.Device && d.Codecs.Contains(profile.Codec)))
             throw new TrailerError("Выберите доступное устройство, кодек и качество.");
     }
@@ -77,6 +77,10 @@ internal static class TrailerEncoding
     internal static void Validate(TrailerChoice choice, TrailerMedia media)
     {
         Validate(choice.Profile);
+        if (choice.CopyVideo && choice.Profile.Codec != media.Codec)
+            throw new TrailerError("Для копирования нужен исходный кодек видео.");
+        if (!choice.CopyVideo && choice.Profile.Quality == "visual" && (media.Width % 2 != 0 || media.Height % 2 != 0))
+            throw new TrailerError("Для сохранения разрешения нужны чётные размеры кадра.");
         static bool Valid(int[]? indexes, TrailerTrack[] tracks) => indexes != null &&
             indexes.All(i => tracks.Any(t => t.Index == i)) && indexes.SequenceEqual(indexes.Distinct().Order());
         if (!Valid(choice.Audio, media.Audio) || !Valid(choice.Subtitles, media.Subtitles) ||
@@ -84,8 +88,9 @@ internal static class TrailerEncoding
             throw new TrailerError("Проверьте выбор дорожек. Если у ролика есть звук, оставьте хотя бы одну аудиодорожку.");
     }
 
-    internal static (int Width, int Height) Dimensions(TrailerMedia m)
+    internal static (int Width, int Height) Dimensions(TrailerMedia m, TrailerChoice? choice = null)
     {
+        if (choice?.CopyVideo == true || choice?.Profile.Quality == "visual") return (m.Width, m.Height);
         var scale = Math.Min(1, Math.Min(1920d / m.Width, 1080d / m.Height));
         return (Math.Max(2, (int)(m.Width * scale) & ~1), Math.Max(2, (int)(m.Height * scale) & ~1));
     }
@@ -115,12 +120,17 @@ internal static class TrailerEncoding
         _ => p.Codec + "_vaapi"
     };
 
-    private static void Video(List<string> args, TrailerProfile p, int width, int height)
+    private static void Video(List<string> args, TrailerProfile p, int width, int height, int attempt = 1)
     {
         var va = p.Device.StartsWith("va", StringComparison.Ordinal);
         var filter = $"scale={width}:{height}:flags=lanczos," + (va ? "format=nv12,hwupload" :
             p.Device == "qsv" ? "format=nv12" : "format=yuv420p");
         args.AddRange(["-vf", filter, "-c:v", Encoder(p), "-threads:v", "2"]);
+        if (p.Quality == "visual")
+        {
+            Visual(args, p, Math.Min(width, height), attempt);
+            return;
+        }
         var tier = p.Quality switch { "compact" => 0, "balanced" => 1, _ => 2 };
         var bitrate = new[] { "2000k", "4000k", "6000k" }[tier];
         if (p.Device == "cpu")
@@ -142,10 +152,11 @@ internal static class TrailerEncoding
         }
     }
 
-    private static List<string> Base(TrailerProfile? profile)
+    private static List<string> Base(TrailerProfile? profile, bool progress = true)
     {
         var args = new List<string> { "-nostdin", "-hide_banner", "-loglevel", "error", "-xerror", "-n",
-            "-filter_threads", "1", "-threads", "2", "-nostats", "-progress", "pipe:1" };
+            "-filter_threads", "1", "-threads", "2", "-nostats" };
+        if (progress) args.AddRange(["-progress", "pipe:1"]);
         if (profile?.Device.StartsWith("va", StringComparison.Ordinal) == true)
             args.AddRange(["-vaapi_device", "/dev/dri/renderD" + profile.Device[2..]]);
         return args;
@@ -166,9 +177,9 @@ internal static class TrailerEncoding
         args.AddRange(["-protocol_whitelist", "file", "-max_streams", "128", "-f", format, "-i", path]);
 
     internal static Task EncodeAsync(string exe, string path, string output, string format, TrailerMedia media,
-        TrailerChoice choice, long maxBytes, Action<double> progress, CancellationToken token)
+        TrailerChoice choice, long maxBytes, Action<double> progress, CancellationToken token, int attempt = 1)
     {
-        var args = Base(choice.Profile);
+        var args = Base(choice.CopyVideo ? null : choice.Profile);
         Input(args, path, format);
         args.AddRange(["-map", "0:v:0"]);
         void Map(int[] ids, TrailerTrack[] tracks, string type)
@@ -181,8 +192,9 @@ internal static class TrailerEncoding
         }
         Map(choice.Audio, media.Audio, "a");
         Map(choice.Subtitles, media.Subtitles, "s");
-        var (w, h) = Dimensions(media);
-        Video(args, choice.Profile, w, h);
+        var (w, h) = Dimensions(media, choice);
+        if (choice.CopyVideo) args.AddRange(["-c:v", "copy"]);
+        else Video(args, choice.Profile, w, h, attempt);
         args.AddRange(["-fps_mode", "passthrough", "-map_chapters", "0", "-c:s", "copy", "-c:a", choice.AudioMode]);
         if (choice.AudioMode == "aac" && choice.Audio.Length > 0)
             args.AddRange(["-ac", "2", "-b:a", "160k", "-threads:a", "1"]);
@@ -207,7 +219,7 @@ internal static class TrailerEncoding
 
     internal static void Verify(TrailerMedia source, TrailerMedia result, TrailerChoice choice)
     {
-        var dimensions = Dimensions(source);
+        var dimensions = Dimensions(source, choice);
         if (result.Codec != choice.Profile.Codec || dimensions != (result.Width, result.Height) ||
             Math.Abs(result.Seconds - source.Seconds) > Math.Clamp(source.Seconds * .005, .25, 1)
             || result.Frames != source.Frames)
@@ -232,7 +244,7 @@ internal static class TrailerEncoding
     }
 
     private static async Task RunAsync(string exe, List<string> args, int seconds, Action<double>? progress,
-        CancellationToken token, string failure)
+        CancellationToken token, string failure, Action<string>? lineHandler = null)
     {
         token.ThrowIfCancellationRequested();
         var start = new ProcessStartInfo(exe) { UseShellExecute = false, CreateNoWindow = true,
@@ -255,8 +267,11 @@ internal static class TrailerEncoding
                 catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException) { }
             var drain = proc.StandardError.BaseStream.CopyToAsync(Stream.Null);
             while (await proc.StandardOutput.ReadLineAsync().ConfigureAwait(false) is { } line)
+            {
+                lineHandler?.Invoke(line);
                 if (line.StartsWith("out_time_us=", StringComparison.Ordinal) &&
                     long.TryParse(line.AsSpan(12), CultureInfo.InvariantCulture, out long us)) progress?.Invoke(us / 1e6);
+            }
             await Task.WhenAll(drain, proc.WaitForExitAsync()).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             if (limit.IsCancellationRequested) throw new TrailerError("FFmpeg превысил отведённое время.");

@@ -42,6 +42,16 @@ public sealed partial class Store
             CREATE UNIQUE INDEX IF NOT EXISTS trailer_target ON trailer_jobs(target)
                 WHERE state NOT IN ('failed','cancelled','restored','discarded','finished');
             UPDATE trailer_jobs SET state='interrupted' WHERE state='encoding';
+            CREATE TABLE IF NOT EXISTS trailer_batches(id TEXT PRIMARY KEY, owner TEXT NOT NULL, scope TEXT NOT NULL,
+                rules TEXT NOT NULL, created TEXT NOT NULL, paused INTEGER NOT NULL DEFAULT 0, note TEXT);
+            CREATE TABLE IF NOT EXISTS trailer_queue(id TEXT PRIMARY KEY, batch TEXT NOT NULL REFERENCES trailer_batches(id),
+                item TEXT NOT NULL, state TEXT NOT NULL, data TEXT NOT NULL, note TEXT);
+            CREATE UNIQUE INDEX IF NOT EXISTS trailer_pending ON trailer_queue(item) WHERE state IN ('waiting','running');
+            CREATE INDEX IF NOT EXISTS trailer_progress ON trailer_queue(batch,state);
+            UPDATE trailer_queue SET state=CASE
+                WHEN EXISTS(SELECT 1 FROM trailer_jobs j WHERE j.id=trailer_queue.id AND j.state IN ('ready','applied','finished','restored','discarded')) THEN 'done'
+                WHEN EXISTS(SELECT 1 FROM trailer_jobs j WHERE j.id=trailer_queue.id AND j.state='interrupted') THEN 'failed'
+                ELSE 'waiting' END WHERE state='running';
             DELETE FROM scans WHERE finished IS NULL;
             """);
         setup.ExecuteNonQuery();

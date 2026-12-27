@@ -495,6 +495,107 @@ def check_encoding(call, admin, root, selection):
     return job
 
 
+def check_batch(args, root, client, info, password, other, selection):
+    call = client.call
+    base = API + "/trailers"
+    original = root / "Archive/Группа 1/Alpha/Alpha-trailer.mkv"
+    sample = root / "sample.mkv"
+    for i in range(26):
+        name = f"DemoClip{i:02}"
+        folder = root / "Extra" / name
+        folder.mkdir()
+        (folder / (name + ".mkv")).write_bytes(sample.read_bytes())
+        (folder / (name + "-trailer.mkv")).write_bytes(original.read_bytes())
+    before = snapshot(root)
+    with server(args, root, client, info):
+        admin, _ = client.login("Fixture-admin", password)
+        viewer, _ = client.login("Fixture-viewer", other)
+        call("POST", "/Library/Refresh", admin, expected=204)
+        wait(lambda: len(call("GET", "/Items?Recursive=true&IncludeItemTypes=Movie", admin)["Items"]) == 31)
+        wait(lambda: not any(t["Key"] == "RefreshLibrary" and t["State"] != "Idle"
+                             for t in call("GET", "/ScheduledTasks", admin) if "Key" in t))
+        call("POST", API + "/libraries", admin, {**selection, "trailersOnly": True}, expected=204)
+        call("POST", API + "/scan", admin, expected=204)
+        wait(lambda: not call("GET", API + "/status", admin)["running"])
+        inventory = call("GET", API + "/findings?inventory=true&limit=100", admin)
+        assert inventory["total"] == 27
+        ids = [row["id"] for row in inventory["rows"]]
+        rules = dict(profile=dict(codec="hevc", quality="visual", device="cpu"), audioLanguages=["en"],
+                     subtitleLanguages=["eng"], audioPolicy="first", subtitlePolicy="languages",
+                     unknownAudio="fallback", audioMode="copy", keepForced=False)
+        req = dict(all=True, ids=[], runId=inventory["runId"], rules=rules)
+        def preview(body, expected=200):
+            return call("POST", base + "/batch", admin, body, expected=expected)
+        def submit(body, expected=200):
+            return call("POST", base + "/batch?enqueue=true", admin, body, expected=expected)
+        def queue(key, command):
+            return call("POST", base + "/queue", admin, dict(id=key, action=command))
+        def status():
+            return call("GET", base, admin)["batches"][0]
+        call("POST", base + "/batch", viewer, req, expected=403)
+        preview({**req, "runId": "0"*32}, 409)
+        preview({**req, "ids": [ids[0], ids[0]]}, 409)
+        preview({**req, "rules": {**rules, "audioLanguages": ["invalid"]}}, 409)
+        assert preview({**req, "ids": [ids[0]]})["eligible"] == 26
+        assert preview({**req, "dubbing": "later"})["eligible"] == 0
+        assert preview({**req, "rules": {**rules, "audioLanguages": ["rus"]}})["eligible"] == 0
+        plan = preview(req)
+        assert plan["eligible"] == 27 and len(plan["rows"]) == 20
+        assert len(call("POST", base + "/batch?offset=20", admin, req)["rows"]) == 7
+        assert all(len(row["audio"]) == len(row["subtitles"]) == 1 for row in plan["rows"])
+        submit({**req, "plan": plan["plan"], "rules": {**rules, "audioMode": "aac"}}, 409)
+        film = call("GET", "/Items?Recursive=true&IncludeItemTypes=Movie", admin)["Items"][0]["Id"]
+        playing = {"ItemId": film, "MediaSourceId": film, "PlaySessionId": secrets.token_hex(16),
+                   "PlayMethod": "DirectPlay", "CanSeek": True, "PositionTicks": 0}
+        call("POST", "/Sessions/Playing", viewer, playing, expected=204)
+        try:
+            batch = submit({**req, "plan": plan["plan"]})
+            assert batch["count"] == status()["waiting"] == 27
+            assert preview(req)["eligible"] == 0
+            submit({**req, "plan": plan["plan"]}, 409)
+            page = call("GET", base + "/queue?batch=" + batch["id"] + "&offset=20", admin)
+            assert len(page["rows"]) == 7 and str(root) not in json.dumps(page)
+            queue(page["rows"][0]["id"], "skip")
+            assert status()["waiting"] == 26
+            queue(batch["id"], "cancel")
+            assert status()["cancelled"] == 27
+            manual = {**req, "all": False, "ids": [ids[0], ids[-1]]}
+            chosen = preview(manual)
+            assert chosen["eligible"] == chosen["total"] == 2
+            pending = submit({**manual, "plan": chosen["plan"]})
+            queue(pending["id"], "pause")
+            assert status()["paused"] and status()["waiting"] == 2
+        finally:
+            call("POST", "/Sessions/Playing/Stopped", viewer, playing, expected=204)
+    with server(args, root, client, info):
+        admin, _ = client.login("Fixture-admin", password)
+        assert status()["paused"] and status()["waiting"] == 2
+        queue(pending["id"], "resume")
+        wait(lambda: status()["waiting"] + status()["running"] == 0)
+        final = status()
+        jobs = call("GET", base, admin)["jobs"][:2]
+        assert final["done"] == 2, [(j["state"], j["error"]) for j in jobs]
+        for j in jobs:
+            assert j["state"] == "ready" and j["score"]["mean"] >= 0.985 and j["score"]["frames"] > 0
+            assert j["choice"]["audio"] == [1] and j["choice"]["subtitles"] == [3]
+            call("POST", base + "/action", admin, dict(id=j["id"], action="discard"))
+        assert preview({**req, "rules": {**rules, "profile": {**rules["profile"], "codec": "h264"},
+                        "audioPolicy": "any", "subtitlePolicy": "any"}})["eligible"] == 0
+        repack = {**req, "all": False, "ids": [ids[2]], "rules": {**rules,
+                  "profile": {**rules["profile"], "codec": "h264"}}}
+        assert preview(repack)["rows"][0]["copyVideo"]
+        submit({**repack, "plan": preview(repack)["plan"]})
+        wait(lambda: status()["waiting"] + status()["running"] == 0)
+        ready = call("GET", base, admin)["jobs"][0]
+        assert ready["state"] == "ready" and ready["choice"]["copyVideo"], ready["error"]
+        call("POST", base + "/action", admin, dict(id=ready["id"], action="discard"))
+    after = snapshot(root)
+    assert before.keys() == after.keys()
+    assert all(after[p] == entry for p, entry in before.items() if entry[1])
+    print("PASS trailer queue across 27 items, pause, restart, duplicate protection, cancellation, SSIM, remux and source safety.", flush=True)
+
+
+
 def exercise(args, root):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -739,6 +840,8 @@ def exercise(args, root):
             assert after[path][1] == digest
         if digest and path.name != "Alpha-trailer.mkv":
             assert after[path][0] == mtime
+    if not args.previous:
+        check_batch(args, root, client, info, password, other, selection)
     print(f"PASS {info['targetAbi']} Optimizer {info['version']}, {len(rows)} findings, "
           f"dashboard aliases, 401/403, roots, folder search, ranges, progress, owner-only resume, throttling, pause/cancel, "
           f"missing mount, scope history, "

@@ -6,8 +6,21 @@ namespace Mediaflow.Optimizer;
 public sealed partial class OptimizerController
 {
     [HttpGet("trailers")]
-    public IActionResult TrailerStatus() => Administrator() is { } admin
-        ? Reply(admin, optimizer.TrailerStatus(admin)) : Forbid();
+    public IActionResult TrailerStatus([FromQuery] int offset = 0) => Administrator() is { } admin
+        ? Reply(admin, optimizer.TrailerStatus(admin, Math.Max(0,offset))) : Forbid();
+
+    [HttpPost("trailers/batch"), RequestSizeLimit(8 * 1024 * 1024)]
+    public Task<IActionResult> Batch([FromBody] BatchRequest request, [FromQuery] int offset = 0,
+        [FromQuery] bool enqueue = false) => TrailerReply(admin => Task.FromResult(
+            optimizer.PlanBatch(admin, request, offset, enqueue, HttpContext.RequestAborted)));
+
+    [HttpGet("trailers/queue")]
+    public IActionResult QueuePage([FromQuery] string batch, [FromQuery] int offset = 0) =>
+        Administrator() is { } admin ? Reply(admin, optimizer.QueuePage(admin, batch, Math.Max(0,offset))) : Forbid();
+
+    [HttpPost("trailers/queue"), RequestSizeLimit(1024)]
+    public Task<IActionResult> Queue([FromBody] QueueAction action) =>
+        TrailerReply(admin => Task.FromResult(optimizer.ControlQueue(admin, action)));
 
     [HttpPost("trailers/profile"), RequestSizeLimit(4096)]
     public Task<IActionResult> Profile([FromBody] TrailerProfile profile, [FromQuery] bool save = false) =>

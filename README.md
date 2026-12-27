@@ -41,6 +41,23 @@ A standalone video library analyzer with optional local trailer optimization. Sc
 
 Старые отчёты доступны для просмотра. Один раз повторите проверку, чтобы заполнить подробные характеристики и метки дубляжа. После обновления заново откройте параметры плагина.
 
+### Очередь трейлеров
+
+1. После проверки откройте **Файлы**. Отметьте ролики вручную или нажмите **Все трейлеры по фильтру**. Выбор действует на всех страницах текущего отчёта. Можно снять галочки с отдельных файлов. Фильтр дубляжа учитывается. При смене фильтра дубляжа или отчёта выбор сбрасывается.
+2. Откройте **Настроить очередь**. Для видео подставляется общий профиль сервера, для дорожек — правила вашей последней очереди. При первом запуске проверьте порядок языков из настроек проверки. Если включено копирование подходящего видео, при одном лишь изменении дорожек плагин сохранит исходный видеопоток. При копировании звука без изменений подходящие ролики со всеми нужными дорожками будут пропущены.
+3. Для звука можно оставить все дорожки, все на указанных языках, по одной на каждый язык или одну по приоритету. Например, укажите `rus, eng`, выберите **По одной на каждый язык** и предпочтение дубляжа. При отсутствии русского звука можно дополнительно оставить первую дорожку без языка. Другие варианты — оставить все неопознанные или отложить ролик для ручного выбора. Отбор сохраняет порядок дорожек в файле. Если не удаётся выбрать основную озвучку, файл со звуком пропускается.
+4. Для встроенных субтитров доступны все, по языкам, только принудительные и удаление всех. При выборе по языкам можно дополнительно сохранять forced и дорожки без языка. Защита особых дорожек сохраняет отмеченные оригинальные озвучки, тифлокомментарии, lossless и возможный Atmos, а при отборе субтитров по языкам также SDH. При конфликте защиты lossless или Atmos с AAC ролик пропускается. Проверьте разметку в предпросмотре. Отдельные файлы субтитров не меняются.
+5. Нажмите **Проверить правила**. Сверьте число подходящих файлов, состав дорожек у каждого и причины пропусков. Нажмите **В очередь**. Перед обработкой плагин повторно проверит доступ, источник, потоки и свободное место. Изменённый файл может быть пропущен на этом этапе. Дубликаты активных заданий, готовые копии и резервы исключаются.
+6. Во вкладке **Оптимизация** можно приостановить очередь после текущего ролика, продолжить, снять отдельное задание или отменить оставшиеся. Задания выполняются по одному. Ожидающие задания и ручная пауза сохраняются после перезапуска. При нехватке места перед запуском или ошибке теста кодировщика устраните причину и продолжите очередь. При изменении области проверки верните прежние настройки. Страницу можно закрыть.
+
+**Очередь создаёт отдельные проверенные копии.** На диске должно хватить места для всех остающихся рядом с оригиналами копий. Сверьте размер и результат каждого задания. Замена и удаление резерва подтверждаются отдельно для каждого ролика.
+
+### Близко к оригиналу
+
+Этот режим доступен в профиле сервера, отдельном задании и очереди. Сохраняет разрешение без общего ограничения на битрейт. На CPU стартовые значения CRF для x264 и x265 составляют 18 и 19 с пресетом slow, для SVT-AV1 используется CRF 26 с пресетом 6. Для NVENC применяются P7, HQ, VBR, пространственная и временная адаптация квантования. CQ по короткой стороне кадра составляет 18 до 576 пикселей, 19 до 720, 20 до 1080 и 23 выше. Для остальных устройств используются их собственные настройки качества.
+
+После перекодирования FFmpeg сравнивает все кадры с исходными через [SSIM](https://ffmpeg.org/ffmpeg-filters.html#ssim). Пороги этого профиля — среднее не ниже 0,985, пятый процентиль не ниже 0,970, минимум не ниже 0,900. Если хотя бы один порог не достигнут, плагин повторяет кодирование с исходника один раз с более высоким качеством. Если результат снова не проходит или сравнение недоступно, замена исключена. Показатели помогают обнаружить потери, но не гарантируют неразличимость для глаза. Размер может вырасти. Проверьте сложные сцены на своём устройстве. Для неизменного видео выбирайте копирование видеопотока в очереди.
+
 ### Оптимизация одного трейлера
 
 1. Откройте **Оптимизация → Профиль сервера**. Выберите кодек, качество и устройство. **Проверить и сохранить** сначала кодирует три тестовых кадра и только при успехе сохраняет настройки для новых заданий всех администраторов. Исходный профиль использует H.264, «Баланс» и CPU. Настройка сама по себе ничего не запускает.
@@ -51,7 +68,7 @@ A standalone video library analyzer with optional local trailer optimization. Sc
 
 #### Ограничения и восстановление
 
-Работают только проиндексированные локальные трейлеры фильмов в выбранных папках, с именем `*-trailer`, `trailer` или внутри соседней папки `trailers`. Поддерживаются MP4, M4V и MKV до 512 МБ и 10 минут с одним 8-битным SDR-видеопотоком без поворота, вложений и служебных дорожек. HDR, Dolby Vision, обложки, диски и удалённые источники исключены. Размер кадра ограничен 1920×1080 без увеличения. У MP4 индекс переносится в начало файла, HEVC получает метку hvc1. Для лучшей совместимости начните с H.264 и AAC в MP4. MKV сохраняет контейнер.
+Работают только проиндексированные локальные трейлеры фильмов в выбранных папках, с именем `*-trailer`, `trailer` или внутри соседней папки `trailers`. Поддерживаются MP4, M4V и MKV до 512 МБ и 10 минут с одним 8-битным SDR-видеопотоком без поворота, вложений и служебных дорожек. HDR, Dolby Vision, обложки, диски и удалённые источники исключены. У трёх профилей из таблицы размер кадра ограничен 1920×1080 без увеличения. В режиме «Близко к оригиналу» и при копировании видео сохраняется исходное разрешение до 4096 пикселей по каждой стороне. У MP4 индекс переносится в начало файла, HEVC получает метку hvc1. Для лучшей совместимости начните с H.264 и AAC в MP4. MKV сохраняет контейнер.
 
 | Профиль | H.264 на CPU, CRF | HEVC на CPU, CRF | AV1 на CPU, CRF | Целевой битрейт на GPU |
 |---|---|---|---|---|
@@ -63,7 +80,7 @@ A standalone video library analyzer with optional local trailer optimization. Sc
 
 Понадобятся права на чтение, создание, удаление и замену файлов в доверенной папке трейлера. Подключение только для чтения подходит для анализа. Перед созданием копии проверяется, что на диске свободно не меньше размера исходника плюс 768 МБ. Фактическое выделение места зависит от файловой системы и квоты. Не редактируйте папку другими инструментами во время операции. На Windows закройте приложения, удерживающие файлы. На сетевых дисках проверьте поддержку замены на тестовом файле.
 
-Проверка и обработка выполняются по очереди. Активный просмотр блокирует запуск, замену и восстановление. Если просмотр начнётся во время кодирования, незавершённое задание остановится. Запустите его заново после просмотра. Кнопка «Продолжить сейчас» относится только к анализу.
+Проверка и обработка выполняются по очереди. Активный просмотр блокирует обработку, замену и восстановление. Если просмотр начнётся во время кодирования, незавершённое задание остановится. Очередь сама повторит его после просмотра. Одиночное задание запустите заново вручную. Кнопка «Продолжить сейчас» относится только к анализу.
 
 После перезапуска откройте ту же папку под тем же администратором. Прерванную копию можно удалить, проверенную можно заменить или отклонить. При прерывании замены нажмите **Сверить файлы**. Плагин сверит контрольные суммы и состояние операции. Если файл изменён извне, проверьте исходник и резервную копию вручную. Не переименовывайте файлы и не удаляйте журнал SQLite до завершения работы. Сохраните независимую резервную копию важных материалов.
 
@@ -91,8 +108,10 @@ In Jellyfin, open **Plugins → Repositories**, add **Mediaflow Optimizer** with
 
 For trailer optimization, choose a server profile under **Оптимизация**, then select a local trailer under **Файлы**. The first step creates and validates a separate copy. Replacement requires approval and preserves a sibling backup. After watching the result you can restore the original or explicitly confirm irreversible backup removal. Write access to the trailer directory is required. Only linked local SDR MP4, M4V and MKV files up to 10 minutes and 512 MB are eligible.
 
+In **Файлы**, select several trailers or all matching pages, preview shared rules and queue copies. Waiting jobs and manual pauses survive a restart. Playback suspends batch processing. When codecs match, keep the video stream intact or skip unchanged files. The optional **Близко к оригиналу** mode preserves resolution and uses all-frame SSIM with one bounded retry. It cannot guarantee visually identical output. Each replacement still needs explicit approval.
+
 ## Build and verification
 
-The [release workflow](.github/workflows/jellyfin-optimizer-release.yml) pins both self-contained Linux server distributions. Use .NET SDKs 9 and 10, Python 3.10+, FFmpeg and ffprobe. Pass the directories containing the matching Jellyfin binaries to `python3 -B Server/Optimizer/tools/build.py --jellyfin10 <dir> --jellyfin12 <dir>`, then run `python3 -B Server/Optimizer/release/catalog.py`. The workflow runs analysis tests and installs each package through a disposable catalog with synthetic media. It also checks access control, repeated scans, persistence after restart, coexistence with Mediaflow, unchanged media hashes and modification times during scans, trailer track selection, verified replacement, exact rollback and confirmed backup cleanup.
+The [release workflow](.github/workflows/jellyfin-optimizer-release.yml) pins both self-contained Linux server distributions. Use .NET SDKs 9 and 10, Python 3.10+, FFmpeg and ffprobe. Pass the directories containing the matching Jellyfin binaries to `python3 -B Server/Optimizer/tools/build.py --jellyfin10 <dir> --jellyfin12 <dir>`, then run `python3 -B Server/Optimizer/release/catalog.py`. The workflow runs analysis tests and installs each package through a disposable catalog with synthetic media. It also checks access control, repeated scans, persistence after restart, coexistence with Mediaflow, unchanged media hashes and modification times during scans, trailer track selection, batch previews, queue cancellation, restart, duplicate protection, SSIM, stream copy, verified replacement, exact rollback and confirmed backup cleanup.
 
 Public packages include the plugin assembly, metadata, artwork and [license](LICENSE). FFmpeg is provided by the host. Jellyfin 10.11.11 and 12.4.0 use separate feeds and binaries. Replace the feed when switching server lines.

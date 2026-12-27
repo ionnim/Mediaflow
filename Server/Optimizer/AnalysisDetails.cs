@@ -75,7 +75,7 @@ public static partial class Analyzer
         return map;
     }
 
-    private static string? Language(string? value) => value is { Length: > 0 and <= 35 }
+    internal static string? Language(string? value) => value is { Length: > 0 and <= 35 }
         ? Languages.GetValueOrDefault(value.Trim().Split('-', '_')[0]) : null;
 
     // Only expose normalized technical fields and a fixed set of labels. A stream

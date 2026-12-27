@@ -29,7 +29,7 @@ public sealed partial class OptimizerService
     {
         var tools = Tools();
         if (tools.Encoder == null || tools.Probe == null)
-            throw new TrailerError("Нужны FFmpeg и ffprobe из конфигурации Jellyfin.");
+            throw new TrailerResourceError("Нужны FFmpeg и ffprobe из конфигурации Jellyfin.");
         return (tools.Encoder, tools.Probe);
     }
 
@@ -98,25 +98,27 @@ public sealed partial class OptimizerService
         var drive = DriveInfo.GetDrives().Where(d => UnderRoot(file.Path, d.Name))
             .OrderByDescending(d => d.Name.Length).FirstOrDefault();
         if (drive == null || !drive.IsReady || drive.AvailableFreeSpace < needed)
-            throw new TrailerError($"На диске с трейлером нужно не менее {(needed + MB - 1) / MB} МБ свободного места.");
+            throw new TrailerResourceError($"На диске с трейлером нужно не менее {(needed + MB - 1) / MB} МБ свободного места.");
     }
 
-    internal object TrailerStatus(JUser user)
+    internal object TrailerStatus(JUser user, int offset)
     {
         var scope = Current(user);
         var locations = scope.Enabled.SelectMany(l => Locations(l, scope.Selection)).ToArray();
-        var rows = store.TrailerJobs(scope.Owner);
+        var rows = store.TrailerJobs(scope.Owner, offset:offset);
+        var batches = store.Batches(scope.Owner);
         var allowed = rows.Select(j => j.Subject).Distinct().Where(id => Visible(id, user, locations)).ToHashSet();
         lock (gate)
         {
-            var jobs = rows.Where(j => allowed.Contains(j.Subject)).Select(j => new
+            var jobs = rows.Take(12).Where(j => allowed.Contains(j.Subject)).Select(j => new
             {
-                j.Id, j.State, j.FileName, j.Title, j.Choice, j.Created, j.Size, j.ResultSize, j.Error,
+                j.Id, j.State, j.FileName, j.Title, j.Choice, j.Created, j.Size, j.ResultSize, j.Error, j.Score,
                 percent = runningTrailer?.Id == j.Id ? percent : 0,
                 phase = runningTrailer?.Id == j.Id ? phase : "",
                 backup = j.State is "applied" or "applying" or "restoring" or "finishing" ? ".mfo-" + j.Id + ".original" : null
             }).ToArray();
-            return new { jobs, profile = store.Defaults(), devices = TrailerEncoding.Devices(), playing = Playing(),
+            return new { jobs, more = rows.Count > 12, batches, revision = scope.Revision,
+                profile = store.Defaults(), devices = TrailerEncoding.Devices(), playing = Playing(),
                 busy = operation != null || active != null };
         }
     }
@@ -166,7 +168,8 @@ public sealed partial class OptimizerService
             if (page.Rows is not [var entry] || entry.Row.Kind != "trailer") throw new TrailerError(Changed);
             var file = ResolveTrailer(scope, entry.Subject, entry.Row.ItemId);
             if (file.InventoryId != request.Id) throw new TrailerError(Changed);
-            if (store.Reserved(file.Target)) throw new TrailerError("Для этого трейлера уже есть задание или резервная копия.");
+            if (store.Reserved(file.Target) || store.ReservedItems().Contains(entry.Row.ItemId))
+                throw new TrailerError("Для этого трейлера уже есть задание или резервная копия.");
             using var probe = await AnalysisProbe.ReadAsync(tools.Probe, file.Path, token, true, file.Format).ConfigureAwait(false);
             var media = Analyzer.TrailerStreams(probe, file.Range);
             var choice = request.Choice ?? new TrailerChoice(store.Defaults(), media.Audio.Select(t => t.Index).ToArray(),
@@ -176,7 +179,7 @@ public sealed partial class OptimizerService
             var expected = TrailerEncoding.OutputFlags(media, choice, file.Format);
             var original = await Digest(file.Path, token).ConfigureAwait(false);
             var plan = Store.Hash(new { scope.Owner, scope.Revision, report.RunId, file.InventoryId, original, choice, media });
-            var (width, height) = TrailerEncoding.Dimensions(media);
+            var (width, height) = TrailerEncoding.Dimensions(media, choice);
             var needed = MaxTrailer + file.Size + Reserve;
             if (!start)
             {
@@ -184,7 +187,7 @@ public sealed partial class OptimizerService
                 if (request.Choice != null) Space(file, needed);
                 return new { media, choice, file.Size, width, height, needed, plan,
                     audioDefault = expected.Audio != media.Audio, subtitleDefault = expected.Subtitles != media.Subtitles,
-                    encoder = TrailerEncoding.Encoder(choice.Profile), fileName = entry.Row.FileName };
+                    encoder = choice.CopyVideo ? "Без перекодирования" : TrailerEncoding.Encoder(choice.Profile), fileName = entry.Row.FileName };
             }
             if (request.Choice == null || request.Plan != plan) throw new TrailerError("Обновите предпросмотр перед запуском.");
             Space(file, needed);
@@ -233,16 +236,21 @@ public sealed partial class OptimizerService
         catch (FileNotFoundException) { return false; }
     }
 
-    private async Task EncodeAsync(Scope scope, TrailerJob job, LocalTrailer file, TrailerMedia media, CancellationToken token)
+    // A missing encoder or exhausted disk affects the rest of a batch as well.
+    // Report that reason to the queue only after safely cleaning up this attempt.
+    private async Task<string?> EncodeAsync(Scope scope, TrailerJob job, LocalTrailer file, TrailerMedia media, CancellationToken token)
     {
         var part = file.Side(job.Id, "part");
-        bool started = false, playback = false;
+        bool started = false, playback = false, testing = true;
+        QualityScore? score = null;
         using var run = CancellationTokenSource.CreateLinkedTokenSource(token);
         var ct = run.Token;
         try
         {
             var tools = RequiredTools();
-            await TrailerEncoding.TestAsync(tools.Encoder, job.Choice.Profile, ct).ConfigureAwait(false);
+            if (!job.Choice.CopyVideo)
+                await TrailerEncoding.TestAsync(tools.Encoder, job.Choice.Profile, ct).ConfigureAwait(false);
+            testing = false;
             if (Playing()) throw new TrailerError(DuringPlayback);
             if (ResolveTrailer(scope, job.Subject, job.Item, job.Target).InventoryId != file.InventoryId ||
                 Exists(part) || Exists(file.Side(job.Id, "original"))) throw new TrailerError(Changed);
@@ -275,13 +283,36 @@ public sealed partial class OptimizerService
             lock (gate)
             {
                 ct.ThrowIfCancellationRequested();
-                store.SaveTrailer(job with { State = "ready", Result = result, ResultSize = size });
+                store.SaveTrailer(job with { State = "ready", Result = result, ResultSize = size, Score = score });
             }
+            return null;
 
             async Task<string> EncodeAndCheck()
             {
+                for (int attempt = 1; ; attempt++)
+                {
+                    percent = 0;
+                    phase = job.Choice.CopyVideo ? "copying" : attempt == 1 ? "encoding" : "retry";
+                    var fingerprint = await Attempt(attempt).ConfigureAwait(false);
+                    if (job.Choice.Profile.Quality != "visual" || job.Choice.CopyVideo) return fingerprint;
+                    phase = "comparing";
+                    percent = 0;
+                    score = await TrailerEncoding.CompareAsync(tools.Encoder, file.Path, part, file.Format, media.Frames,
+                        attempt, value => percent = value, ct).ConfigureAwait(false);
+                    if (score.Passed) return fingerprint;
+                    if (attempt == 2) throw new TrailerError("После двух попыток качество ниже порога. Сохранён исходный ролик.");
+                    if (await Digest(part, ct).ConfigureAwait(false) != fingerprint ||
+                        await Digest(file.Path, ct).ConfigureAwait(false) != job.Original) throw new TrailerError(Changed);
+                    ResolveTrailer(scope, job.Subject, job.Item, job.Target);
+                    File.Delete(part);
+                    Space(file, MaxTrailer + file.Size + Reserve);
+                }
+            }
+
+            async Task<string> Attempt(int attempt)
+            {
                 await TrailerEncoding.EncodeAsync(tools.Encoder, file.Path, part, file.Format, media, job.Choice, MaxTrailer,
-                    seconds => percent = Math.Clamp((int)(seconds * 100 / media.Seconds), 0, 99), ct).ConfigureAwait(false);
+                    seconds => percent = Math.Clamp((int)(seconds * 100 / media.Seconds), 0, 99), ct, attempt).ConfigureAwait(false);
                 phase = "verifying";
                 if (!Regular(part) || new FileInfo(part).Length is <= 0 or >= MaxTrailer)
                     throw new TrailerError("Размер результата вне допустимых пределов.");
@@ -307,7 +338,8 @@ public sealed partial class OptimizerService
                 }
             }
             catch (Exception) { state = "interrupted"; }
-            store.SaveTrailer(job with { State = state, Error = message });
+            store.SaveTrailer(job with { State = state, Error = message, Score = score });
+            return state == "failed" && (testing || ex is TrailerResourceError) ? message : null;
         }
     }
 

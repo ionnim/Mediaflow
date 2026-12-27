@@ -2,12 +2,39 @@ using System.Text.Json;
 using Mediaflow.Optimizer;
 
 int passed = 0;
+var rules = TrailerSelection.Normalize(new TrailerRules(new("hevc", "visual", "cpu"), ["ru", "eng"],
+    ["rus"], "first", "languages", "fallback", "copy", PreferDub: true));
+TrackInfo TaggedTrack(string? lang, params string[] flags) => new(lang, "aac", 2, null, flags);
 void Require(bool condition, string name)
 {
     if (!condition) throw new InvalidOperationException(name);
     passed++;
 }
 
+var mix = TrailerSelection.Choose(rules, [TaggedTrack(null), TaggedTrack("rus"), TaggedTrack("eng"), TaggedTrack("rus","дубляж")],
+    [TaggedTrack("eng"), TaggedTrack("rus"), TaggedTrack("eng","forced"), TaggedTrack(null)], "hevc");
+Require(mix.Audio.SequenceEqual([2,3]) && mix.Subtitles.SequenceEqual([1,2,3]) && mix.CopyVideo, "dub and protected captions");
+Require(TrailerSelection.Choose(rules, [TaggedTrack(null), TaggedTrack(null)], [], "h264").Audio.SequenceEqual([0]), "only first und");
+Require(TrailerSelection.Choose(rules, [TaggedTrack("eng"), TaggedTrack(null), TaggedTrack(null)], [], "h264").Audio.SequenceEqual([0,1]), "keep und when primary language missing");
+Require(TrailerSelection.Choose(rules with { UnknownAudio = "review" }, [TaggedTrack("rus"), TaggedTrack(null)], [], "h264").Skip != null, "uncertain audio for review");
+Require(TrailerSelection.Choose(rules with { AudioPolicy = "preferred" }, [TaggedTrack("eng"), TaggedTrack("rus")], [], "h264").Audio.SequenceEqual([1]), "one by priority");
+Require(TrailerSelection.Choose(rules with { AudioPolicy = "all" }, [TaggedTrack("rus"), TaggedTrack("rus"), TaggedTrack("fra")], [], "h264").Audio.SequenceEqual([0,1]), "all matching");
+var special = TrailerSelection.Choose(rules, [TaggedTrack("rus"), TaggedTrack("fra","AD"), TaggedTrack("spa","оригинал")],
+    [TaggedTrack("spa","SDH"), TaggedTrack("fra")], "h264");
+Require(special.Audio.SequenceEqual([0,1,2]) && special.Subtitles.SequenceEqual([0]), "protect AD, original audio and SDH");
+Require(TrailerSelection.Choose(rules with { SubtitlePolicy = "forced" }, [], [TaggedTrack("rus"), TaggedTrack("eng","forced")], "h264").Subtitles.SequenceEqual([1]), "forced only");
+Require(TrailerSelection.Choose(rules, [TaggedTrack("fra")], [], "h264").Skip != null, "never strip last audio");
+Require(TrailerSelection.Choose(rules, [TaggedTrack("rus")], [], "hevc").Skip != null, "skip matching trailer");
+Require(TrailerSelection.Choose(rules, [TaggedTrack("eng","комментарий")], [], "h264").Skip != null, "no commentary only");
+Require(TrailerSelection.Choose(rules with { AudioMode = "aac" }, [TaggedTrack("eng","Atmos?")], [], "hevc").Skip != null, "protect immersive audio");
+Require(!new QualityScore(100, .999, .960, .92, 1).Passed && !new QualityScore(100, .99, .98, .6, 2).Passed, "bad frames despite high mean");
+foreach (var (side, expected) in new[] { (480, "18"), (720, "19"), (1080, "20"), (2160, "23") })
+{
+    var parameters = new List<string>();
+    TrailerEncoding.Visual(parameters, new("hevc", "visual", "nv0"), side, 1);
+    Require(parameters[parameters.IndexOf("-cq")+1] == expected && parameters.Contains("p7") &&
+        parameters.Contains("hq") && parameters.Contains("-temporal-aq") && !parameters.Contains("-maxrate"), "NVENC CQ by resolution");
+}
 var scratch = Directory.CreateTempSubdirectory("optimizer-analysis-");
 try
 {
@@ -111,6 +138,8 @@ try
             Require(TrailerEncoding.OutputFlags(multiple, onlySecond, "mov").Audio[1].Disposition == "default", "MP4 default");
             Require(TrailerEncoding.OutputFlags(multiple, onlySecond, "matroska").Audio[1].Disposition == "0", "MKV flag preserved");
             Require(TrailerEncoding.Dimensions(streams with { Width = 3840, Height = 2160 }) == (1920,1080), "1080p ceiling");
+            Require(TrailerEncoding.Dimensions(streams with { Width = 3840, Height = 2160 },
+                onlySecond with { Profile = rules.Profile }) == (3840,2160), "visual keeps resolution");
             foreach (var range in new[] { "HDR10", "Dolby Vision", "HLG" })
             {
                 try { Analyzer.TrailerStreams(input, range); throw new InvalidOperationException("accepted HDR"); }
@@ -119,7 +148,7 @@ try
             foreach (var target in args.Length == 3 ? new[] { "h264", "hevc" } : args[3..])
             {
                 var parts = target.Split(':');
-                var settings = new TrailerProfile(parts[0], "balanced", parts.Length == 1 ? "cpu" : parts[1]);
+                var settings = new TrailerProfile(parts[0], parts.Length < 3 ? "balanced" : parts[2], parts.Length == 1 ? "cpu" : parts[1]);
                 var choice = new TrailerChoice(settings, [streams.Audio[^1].Index],
                     streams.Subtitles.Length == 0 ? [] : [streams.Subtitles[^1].Index], "aac");
                 TrailerEncoding.Validate(choice, streams);
@@ -132,6 +161,18 @@ try
                 var encoded = Analyzer.TrailerStreams(output, null);
                 TrailerEncoding.Verify(planned, encoded, choice);
                 await TrailerEncoding.DecodeAsync(ffmpeg, destination, "mov", default);
+                var score = await TrailerEncoding.CompareAsync(ffmpeg, tiny.FullName, destination, "mov", streams.Frames, 1, _ => { }, default);
+                Require(score.Frames == streams.Frames && score.Mean > 0, "SSIM all frames");
+                Console.WriteLine($"SSIM {target} mean {score.Mean:F4}, p05 {score.P05:F4}, min {score.Minimum:F4}, passed {score.Passed}, size {new FileInfo(destination).Length}");
+                if (!score.Passed && settings.Quality == "visual")
+                {
+                    var retry = destination + ".retry";
+                    await TrailerEncoding.EncodeAsync(ffmpeg, tiny.FullName, retry, "mov", planned, choice, 512000000, _ => { }, default, 2);
+                    var again = await TrailerEncoding.CompareAsync(ffmpeg, tiny.FullName, retry, "mov", streams.Frames, 2, _ => { }, default);
+                    Require(again.Attempt == 2 && again.Frames == score.Frames, "bounded retry");
+                    Console.WriteLine($"SSIM retry {target} mean {again.Mean:F4}, p05 {again.P05:F4}, min {again.Minimum:F4}, passed {again.Passed}, size {new FileInfo(retry).Length}");
+                }
+                if (args.Length == 3) Require(score.Passed, "synthetic constant colour stays close");
                 var bytes = File.ReadAllBytes(destination);
                 Require(bytes.AsSpan().IndexOf("moov"u8) is var pos && pos > 0 && pos < bytes.AsSpan().IndexOf("mdat"u8),
                     "MP4 faststart");

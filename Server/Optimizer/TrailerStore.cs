@@ -4,7 +4,7 @@ namespace Mediaflow.Optimizer;
 
 internal sealed record TrailerJob(string Id, string Owner, string Subject, string Item, string Target, string FileName, string Title,
     TrailerChoice Choice, DateTimeOffset Created, string Original, long Size, string State = "encoding",
-    string? Result = null, long? ResultSize = null, string? Error = null);
+    string? Result = null, long? ResultSize = null, string? Error = null, QualityScore? Score = null);
 
 public sealed partial class Store
 {
@@ -43,7 +43,7 @@ public sealed partial class Store
         return read.ExecuteScalar() != null;
     }
 
-    internal List<TrailerJob> TrailerJobs(string owner, string? id = null)
+    internal List<TrailerJob> TrailerJobs(string owner, string? id = null, int offset = 0)
     {
         using var c = Open();
         // Keep every pending copy and backup reachable, even after many subsequent jobs.
@@ -51,8 +51,8 @@ public sealed partial class Store
             SELECT state,data FROM trailer_jobs WHERE owner=$o AND ($i='' OR id=$i)
               AND ($i<>'' OR state NOT IN ('failed','cancelled','restored','discarded','finished') OR rowid IN
                 (SELECT rowid FROM trailer_jobs WHERE owner=$o ORDER BY rowid DESC LIMIT 8))
-            ORDER BY rowid DESC
-            """, null, ("o", owner), ("i", id ?? ""));
+            ORDER BY rowid DESC LIMIT 13 OFFSET $start
+            """, null, ("o", owner), ("i", id ?? ""), ("start",offset));
         using var rows = read.ExecuteReader();
         var result = new List<TrailerJob>();
         while (rows.Read())
