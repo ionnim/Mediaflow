@@ -23,7 +23,7 @@ public sealed class SeerrQueueService : BackgroundService
     internal QueueEngine Engine { get; }
 
     internal static bool Configured => Settings() is not null;
-    static (string Address, string Key)? Settings()
+    internal static (string Address, string Key)? Settings()
     {
         var plugin = MediaflowPlugin.Instance;
         var config = plugin.Configuration;

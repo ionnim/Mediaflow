@@ -1,18 +1,14 @@
 using System.Globalization;
 using System.Text;
-using Jellyfin.Data.Enums;
-using Jellyfin.Database.Implementations.Enums;
-using MediaBrowser.Controller.Entities;
-using MediaBrowser.Controller.Library;
 
 namespace Mediaflow.Plugin.Spotlight;
 
 // Only IDs in the current viewer's cast reach this lookup. Keep the unmerged
 // facts so removing a credit, changing a provider or revoking a folder can split
 // a group on the next revision. Never modify Jellyfin person records.
-internal static class SpotlightPeople
+internal static partial class SpotlightPeople
 {
-    internal sealed record Fact(Guid Id, string Name, string? Original, string? Tmdb, string? Imdb, string? Birth)
+    internal sealed record Fact(Guid Id, string Name, string? Original, string? Tmdb, string? Imdb, string? Birth, bool EveningUtc = false)
     {
         internal readonly string Key = Normalize(Name);
         internal readonly string Roman = RomanKey(Name);
@@ -21,46 +17,47 @@ internal static class SpotlightPeople
             Imdb != null && other.Imdb != null && Imdb != other.Imdb;
     }
 
-    // Emitted only for group members. Clients recheck these proposals using
+    // A translated singleton keeps its own ID. Clients recheck group proposals using
     // PersonLibrary.aliases before choosing a single reachable route and JPEG.
     internal sealed record Identity(string group, string? original, string? tmdb, string? imdb, string? birth);
 
-    internal static Dictionary<Guid, Fact> Read(ILibraryManager library, IEnumerable<Guid> cast,
-        Dictionary<Guid, Fact>? previous, HashSet<Guid> changed, CancellationToken token)
+    // Resolve only absent spellings. Do not feed translated names into grouping
+    // or change Jellyfin's primary name, credited ID, photo or original title.
+    internal static Dictionary<NameKey, Fact> Missing(Dictionary<Guid, Fact> people, Dictionary<Guid, Identity> groups)
     {
-        var facts = new Dictionary<Guid, Fact>();
-        var needed = new List<Guid>();
-        foreach (var id in cast.Distinct())
+        var result = new Dictionary<NameKey, Fact>();
+        var members = groups.ToLookup(pair => pair.Value.group, pair => people[pair.Key]);
+        foreach (var sameId in people.Values.Where(p => p.Tmdb != null).GroupBy(p => p.Tmdb!))
         {
-            if (!changed.Contains(id) && previous != null && previous.TryGetValue(id, out var saved)) facts.Add(id, saved);
-            else needed.Add(id);
-        }
-        foreach (var batch in needed.Chunk(256))
-        {
-            token.ThrowIfCancellationRequested();
-            var items = library.GetItemList(new InternalItemsQuery {
-                ItemIds = batch, IncludeItemTypes = [BaseItemKind.Person],
-                EnableTotalRecordCount = false, GroupByPresentationUniqueKey = false
-            });
-            foreach (var person in items.OfType<Person>())
+            if (!long.TryParse(sameId.Key, NumberStyles.None, CultureInfo.InvariantCulture, out var id) || id <= 0) continue;
+            var actor = sameId.Count() == 1 ? sameId.First() : sameId.OrderByDescending(p => p.Imdb != null)
+                .ThenByDescending(p => p.Birth != null).ThenBy(p => p.Id).First();
+            if (!string.IsNullOrWhiteSpace(actor.Original) || SpotlightTranslation.Language(actor.Name) is not { } source) continue;
+            if (groups.TryGetValue(actor.Id, out var identity))
             {
-                if (!batch.Contains(person.Id) || string.IsNullOrWhiteSpace(person.Name)) continue;
-                string? Provider(string name)
-                {
-                    if (person.ProviderIds?.TryGetValue(name, out var raw) != true) return null;
-                    raw = raw?.Trim();
-                    if (string.IsNullOrEmpty(raw)) return null;
-                    var imdb = name == "Imdb";
-                    if (imdb && !raw.StartsWith("nm", StringComparison.OrdinalIgnoreCase)) return null;
-                    if (!long.TryParse(imdb ? raw.AsSpan(2) : raw.AsSpan(), NumberStyles.None,
-                                       CultureInfo.InvariantCulture, out var value) || value <= 0) return null;
-                    return (imdb ? "nm" : "") + value.ToString(CultureInfo.InvariantCulture);
-                }
-                facts[person.Id] = new(person.Id, person.Name, person.OriginalTitle, Provider("Tmdb"), Provider("Imdb"),
-                    person.PremiereDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+                var peers = members[identity.group];
+                if (peers.Any(p => p.Conflicts(actor) || !string.IsNullOrWhiteSpace(p.Original)
+                    || SpotlightTranslation.Language(p.Name) != source)
+                    || peers.Select(p => p.Birth).OfType<string>().Distinct().Skip(1).Any()
+                    || peers.Select(p => p.Imdb).OfType<string>().Distinct().Skip(1).Any()
+                    || sameId.Any(p => groups.GetValueOrDefault(p.Id)?.group != identity.group)) continue;
             }
+            else if (sameId.Count() > 1) continue;
+            result[new(id, source == "ru" ? "en" : "ru")] = actor;
         }
-        return facts;
+        return result;
+    }
+
+    internal static bool Known(Fact actor, Guid otherId, string? imdb, string? birth) =>
+        actor.Id != otherId && (actor.Imdb == null || imdb == null || imdb == actor.Imdb)
+        && (actor.Birth == null || birth == null || actor.Birth == birth);
+
+    internal static void AddTranslation(Dictionary<Guid, Identity> projected, Fact actor, NameResult entry)
+    {
+        if (entry.Name == null || actor.Tmdb != entry.Key.Tmdb.ToString(CultureInfo.InvariantCulture)
+            || !entry.Matches(actor.Imdb, actor.Birth, actor.EveningUtc) || !string.IsNullOrWhiteSpace(actor.Original)) return;
+        var group = projected.GetValueOrDefault(actor.Id)?.group ?? actor.Id.ToString("N");
+        projected[actor.Id] = new(group, entry.Name, actor.Tmdb, actor.Imdb, actor.Birth);
     }
 
     // Mirror PersonLibrary.aliases. A shared spelling alone is not evidence.

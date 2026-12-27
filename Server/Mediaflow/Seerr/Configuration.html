@@ -208,6 +208,11 @@
                         <p id="mediaflowKeyInfo" aria-live="polite"></p>
                         <p id="mediaflowKeyHelp"></p>
                     </div>
+                    <label class="mf-toggle">
+                        <input id="mediaflowSpotlightNames" type="checkbox" disabled>
+                        <span id="mediaflowSpotlightNamesText"></span>
+                    </label>
+                    <p id="mediaflowSpotlightNamesHelp"></p>
                     <label class="mf-toggle hide" id="mediaflowRemoveKeyRow">
                         <input id="mediaflowRemoveKey" type="checkbox" disabled>
                         <span id="mediaflowRemoveKeyText"></span>
@@ -261,6 +266,7 @@
         const form = page.querySelector('form');
         const field = page.querySelector('#mediaflowSeerrUrl');
         const key = page.querySelector('#mediaflowSeerrKey');
+        const spotlightNames = page.querySelector('#mediaflowSpotlightNames');
         const keyInfo = page.querySelector('#mediaflowKeyInfo');
         const remove = page.querySelector('#mediaflowRemoveKey');
         const removeRow = page.querySelector('#mediaflowRemoveKeyRow');
@@ -297,6 +303,10 @@
         });
         label('mfMapLabel', 'Map · GeoIP', 'Карта · GeoIP');
         label('mfSearchLabel', 'Search', 'Поиск');
+        label('mediaflowSpotlightNamesText', 'Fill in missing Spotlight actor names from TMDB',
+            'Дополнять имена актёров для Spotlight из TMDB');
+        label('mediaflowSpotlightNamesHelp', 'Requires the Seerr API key. Only the TMDB person ID and language are sent. The server caches results.',
+            'Нужен API-ключ Seerr. Сервер запрашивает имена по номеру актёра в TMDB и языку, затем сохраняет их в кэше.');
         button.textContent = choose('Save Seerr settings', 'Сохранить настройки Seerr');
 
         // GeoIP has its own revision, credentials and lifecycle, independent of Seerr.
@@ -774,6 +784,7 @@
 
         function setEnabled(enabled) {
             field.disabled = !enabled;
+            spotlightNames.disabled = !enabled;
             key.disabled = !enabled || remove.checked;
             remove.disabled = !enabled || !savedKey;
             button.disabled = !enabled;
@@ -782,6 +793,7 @@
         function showConfig(config) {
             initialUrl = config.SeerrUrl || '';
             field.value = initialUrl;
+            spotlightNames.checked = config.EnableSpotlightNames !== false;
             key.value = '';
             remove.checked = false;
             const source = config.SeerrApiKeyStatus;
@@ -849,6 +861,7 @@
                     return;
                 }
                 config.SeerrUrl = value || null;
+                config.EnableSpotlightNames = spotlightNames.checked;
                 if (remove.checked) config.RemoveSeerrApiKey = true;
                 else if (replacement) config.SeerrApiKey = replacement;
                 await api.updatePluginConfiguration(pluginId, config);

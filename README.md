@@ -12,6 +12,12 @@ The plugin maintains a seven-day ETV guide for all viewers on the server. Restri
 
 Starting with 0.6.15.0, the optional Seerr queue submits confirmed movies and seasons as the viewer’s quota becomes available. With a compatible app and plugin 0.6.16.0 or later, enter the Seerr URL and API key under **Plugins → My Plugins → Mediaflow**. [Seerr setup](Server/docs/SeerrQueue.md)
 
+## Actor names in Spotlight
+
+With a Seerr URL and API key configured, Mediaflow uses Seerr’s TMDB person details to fill in missing Russian or Latin spellings for actors in the viewer’s Spotlight index. Disable this in **Mediaflow → Seerr**. Only the public TMDB person ID and requested language are sent with the service credentials. The plugin never searches by name or modifies Jellyfin metadata.
+
+The first index request starts background work. Later refreshes include newly translated credits. The server shares a SQLite cache between devices, rechecking names after 30 days and missing translations after 7 days. Temporary failures do not replace a cached name. Old entries expire after 90 days. No separate TMDB key is required.
+
 ## Models for devices
 
 Open **Plugins → My Plugins → Mediaflow → Models**. Enable sharing, save the storage limit and choose which files to download. All four models take 7.28 GB. New installations default to an 8 GB limit. Upgrades keep your previous limit. Jellyfin verifies each file from Hugging Face before serving it to Mediaflow. Recommendations run on the device. Harrier runs separately on your server for semantic search.
@@ -44,6 +50,12 @@ When upgrading from 0.6.19.0 or earlier, let **Update Plugins** finish, then res
 Starting with 0.6.20.0, Mediaflow checks old Mediaflow installation folders once at startup. If Windows has kept an old DLL open, the old copy stays disabled until Jellyfin can remove it on a later restart. A temporary second folder is expected. Keep the active folder, plugin configuration and server data in place.
 
 If a previous update already left a folder without `meta.json` and Jellyfin keeps loading an earlier version, stop the service and back up the plugin directories. Move only the verified obsolete Mediaflow folders outside `plugins`. Start the service and install the latest package from the catalog if needed. The protection takes effect when the new plugin first loads.
+
+## Имена актёров в Spotlight
+
+Если заданы адрес и API-ключ Seerr, плагин запрашивает в TMDB через Seerr недостающие русские и латинские написания имён актёров из доступных зрителю фильмов и сериалов. Функцию можно выключить в разделе **Mediaflow → Seerr**. Для запроса нужны только публичный номер актёра в TMDB, язык и служебный ключ Seerr. Плагин не ищет совпадения по имени и не меняет метаданные Jellyfin.
+
+Первый запрос индекса запускает фоновую проверку. Новые имена поступают на устройства при последующих обновлениях Spotlight. Кэш SQLite общий для устройств. Плагин проверяет найденные имена через 30 дней, отсутствующие переводы через 7 дней. При временной ошибке ранее полученное имя сохраняется до 90 дней. Отдельный ключ TMDB не нужен.
 
 ## Установка
 

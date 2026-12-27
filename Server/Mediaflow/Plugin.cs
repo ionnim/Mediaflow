@@ -22,6 +22,7 @@ public sealed class Configuration : BasePluginConfiguration
     public bool EnableEnhancedReviewSync { get; set; }
     public long ModelQuotaBytes { get; set; } = 8_000_000_000;
     public string? SeerrUrl { get; set; }
+    public bool EnableSpotlightNames { get; set; } = true;
 
     // XML persists only the protected value. The dashboard can write a replacement but never read it.
     [JsonIgnore]
@@ -125,6 +126,8 @@ public sealed class Registration : IPluginServiceRegistrator
         Statistics.DeliveryServices.Register(services);
         Reviews.ReviewServices.AddReviews(services);
         Index.IndexServices.AddIndex(services);
+        services.AddSingleton<Spotlight.SpotlightNames>();
+        services.AddHostedService(provider => provider.GetRequiredService<Spotlight.SpotlightNames>());
         services.AddSingleton<Spotlight.SpotlightIndex>();
         services.Configure<MvcOptions>(options => options.Filters.Add(new MediaflowResults()));
     }

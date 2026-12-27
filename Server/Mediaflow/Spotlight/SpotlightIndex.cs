@@ -25,7 +25,8 @@ public sealed class SpotlightIndex : IDisposable
     internal sealed record Version(string Revision, Dictionary<Guid, string> Hashes);
     internal sealed record Snapshot(string Scope, long Generation, DateTime Checked, DateTime Rebuilt,
         Version Current, Version[] Previous, Dictionary<Guid, Document> Titles, Dictionary<Guid, Picture> Pictures,
-        Dictionary<Guid, SpotlightPeople.Fact> People, Dictionary<Guid, SpotlightPeople.Identity> Groups)
+        Dictionary<Guid, SpotlightPeople.Fact> People, Dictionary<Guid, SpotlightPeople.Identity> BaseGroups,
+        Dictionary<Guid, SpotlightPeople.Identity> Groups)
     {
         // Keys come only from the four retained versions or the initial full download.
         // Pagination does not repeatedly diff and allocate the entire library.
@@ -48,6 +49,7 @@ public sealed class SpotlightIndex : IDisposable
     private readonly ILibraryManager _library;
     private readonly IUserManager _users;
     private readonly ViewerAccess _access;
+    private readonly SpotlightNames _names;
     // Keep at most a few recently used libraries, weighted by titles and cast size.
     private readonly MemoryCache _cache = new(new MemoryCacheOptions { SizeLimit = 1_500_000 });
     private readonly SemaphoreSlim _scan = new(1, 1);
@@ -56,11 +58,12 @@ public sealed class SpotlightIndex : IDisposable
     private readonly Dictionary<Guid, long> _changes = new();
     private long _reset, _generation;
 
-    public SpotlightIndex(ILibraryManager library, IUserManager users, ViewerAccess access)
+    public SpotlightIndex(ILibraryManager library, IUserManager users, ViewerAccess access, SpotlightNames names)
     {
         _library = library;
         _users = users;
         _access = access;
+        _names = names;
         library.ItemAdded += Changed;
         library.ItemUpdated += Changed;
         library.ItemRemoved += Changed;
@@ -169,9 +172,10 @@ public sealed class SpotlightIndex : IDisposable
             if (generation != Volatile.Read(ref _generation)) return null;
             var people = SpotlightPeople.Read(_library, titles.Values.SelectMany(row => row.Credits.Keys),
                 rebuild ? null : prior!.People, changed, token);
-            var groups = !rebuild && prior!.People.Count == people.Count
+            var baseGroups = !rebuild && prior!.People.Count == people.Count
                 && people.All(p => ReferenceEquals(prior.People.GetValueOrDefault(p.Key), p.Value))
-                ? prior.Groups : SpotlightPeople.Group(people.Values, token);
+                ? prior.BaseGroups : SpotlightPeople.Group(people.Values, token);
+            var groups = _names.Apply(user.Id, people, baseGroups);
             // A change to a different title can join or split this actor. Include
             // the projection in each credit's hash, even for an unchanged raw DTO.
             string Fingerprint(Document row) => groups.Count == 0 || !row.Credits.Keys.Any(groups.ContainsKey)
@@ -191,7 +195,7 @@ public sealed class SpotlightIndex : IDisposable
             }
             if (generation != Volatile.Read(ref _generation)) return null;
             var result = new Snapshot(scope, generation, now, rebuild ? now : prior!.Rebuilt, version, history, titles, images,
-                people, groups);
+                people, baseGroups, groups);
             _cache.Set(user.Id, result, new MemoryCacheEntryOptions().SetSize(weight).SetSlidingExpiration(TimeSpan.FromHours(2)));
             return result;
         }
