@@ -181,7 +181,7 @@ public sealed class StatisticsHistoryController(
         using var select = t.Command($"""
             SELECT id,viewer,user_name,item,title,item_type,client,device,method,started,ended,active_ms,
                    position_ms,runtime_ms,incomplete,started_raw,stopped_raw,reported_ms,bitrate,paused_ms,
-                   platform,watched,quality,video,audio,active_ms+extra_ms
+                   platform,watched,quality,video,audio,active_ms+extra_ms,observed_ms,last_paused
             FROM mf_history_page
             WHERE $cursor=0 OR ({key},id) {comparison} (SELECT {key},id FROM mf_history_page WHERE id=$cursor)
             ORDER BY {key} {direction},id {direction} LIMIT $limit
@@ -198,7 +198,8 @@ public sealed class StatisticsHistoryController(
                 IntOrNull(r, 11) / 1000, ToTicks(IntOrNull(r, 12)), ToTicks(IntOrNull(r, 13)), r.GetBoolean(14),
                 StringOrNull(r, 15), IntOrNull(r, 17) / 1000, IntOrNull(r, 18), IntOrNull(r, 19) / 1000,
                 StringOrNull(r, 20), r.IsDBNull(21) ? null : r.GetBoolean(21), StringOrNull(r, 22),
-                StringOrNull(r, 23), StringOrNull(r, 24), IntOrNull(r, 25) / 1000));
+                StringOrNull(r, 23), StringOrNull(r, 24), IntOrNull(r, 25) / 1000,
+                IntOrNull(r, 26) / 1000, r.IsDBNull(27) ? null : r.GetBoolean(27)));
         }
         return rows;
     }
@@ -283,7 +284,9 @@ public sealed class StatisticsHistoryController(
         DateTime? StartedAt, DateTime? EndedAt, long? ActiveSeconds, long? PositionTicks, long? RuntimeTicks,
         bool IsIncomplete, string? OriginalDate, long? ReportedSeconds, long? Bitrate, long? PausedSeconds,
         string? Platform, bool? ReportedComplete, string? Quality, string? VideoCodec, string? AudioCodec,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? EstimatedSeconds);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? EstimatedSeconds,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? ObservedSeconds,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? LastReportPaused);
 
     private sealed record CoverageGap(DateTime Start, DateTime? End);
     private sealed record Coverage(DateTime? CollectionStartedAt, DateTime? EarliestRecordedAt,

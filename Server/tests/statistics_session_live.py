@@ -9,7 +9,7 @@ import time
 from urllib.parse import urlencode
 from uuid import uuid4
 
-from statistics_v1_live import poll
+from statistics_v1_live import FixturePlayback, poll
 
 
 ROOT = "/Mediaflow/v1/statistics/admin/live"
@@ -219,3 +219,40 @@ def run(client, administrator, viewer, admin_id, movies):
         print("Slow Direct Stream retained its session and estimated the 47-second gap separately.", flush=True)
 
     print("Active session: original start and active time, rights, stale and restarted playback guards, capability checks, and all four WebSocket commands passed.", flush=True)
+    verify_tabs(client, administrator, viewer, movies[1:4])
+
+
+def verify_tabs(client, administrator, viewer, items):
+    """Three paused players on the same connection report in changing order."""
+    tabs = [FixturePlayback(client, viewer, item) for item in items]
+    personal = "/Mediaflow/v1/statistics/self/history/page"
+    administrative = "/Mediaflow/v1/statistics/admin/history/page"
+    call = client.call
+    before = call("GET", personal, viewer)
+    tabs[0].report(0)
+    time.sleep(2.2)
+    tabs[0].report(2.2, "Progress", paused=True)
+    for i in (1, 2):
+        tabs[i].report(i, paused=True)
+        tabs[i].report(i, "Progress", paused=True)
+    def read_tabs():
+        return [r for r in call("GET", personal, viewer)["rows"] if r["itemId"] in items]
+    initial = poll(lambda: (rows if len(rows := read_tabs()) == 3 else None), "three tab starts")
+    active = {r["itemId"]: r["activeSeconds"] for r in initial}
+    for order in [(0, 2, 1), (2, 1, 0), (1, 0, 2)]:
+        time.sleep(1.1)
+        for i in order:
+            tabs[i].report(2.2 if i == 0 else i, "Progress", paused=True)
+    rows = poll(lambda: (r if (r := read_tabs()) and r[0]["itemId"] == items[2] and
+                          r[0].get("observedSeconds", 0) >= 3 else None), "last paused report in history")
+    assert len(rows) == 3 and {r["id"] for r in rows} == {r["id"] for r in initial}
+    assert all(r["lastReportPaused"] and not r.get("estimatedSeconds") and "userId" not in r for r in rows)
+    assert active == {r["itemId"]: r["activeSeconds"] for r in rows}
+    assert call("GET", personal, viewer)["totalSessions"] == before["totalSessions"] + 3
+    admin_page = call("GET", administrative + "?combined=true&limit=2", administrator)
+    following = call("GET", administrative + "?combined=true&limit=2&cursor=" + admin_page["nextCursor"], administrator)
+    first_three = admin_page["rows"] + following["rows"][:1]
+    assert {r["id"] for r in first_three} == {r["id"] for r in rows}
+    assert all(r.get("userId") for r in first_three)
+    tabs[2].report(2, "Stopped")
+    print("Three interleaved paused tabs retained three stable cards, active time and admin/self paging.", flush=True)

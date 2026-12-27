@@ -1,53 +1,76 @@
--- Group only consecutive observations on one transport. Keep raw session IDs
--- independent for live controls, including when a client restarts its player.
+-- Multiple tabs can share a Jellyfin transport. Keep raw session IDs independent
+-- for live controls and build the per-title history only after access checks.
 DROP TABLE IF EXISTS temp.mf_history_segments;
 CREATE TEMP TABLE mf_history_segments AS
-WITH links AS (
-  SELECT s.id,s.transport,a.id before_id,b.id after_id,
-    CASE WHEN a.source_id IS b.source_id COLLATE NOCASE
-      AND (a.runtime_ms IS NULL OR b.runtime_ms IS NULL OR a.runtime_ms=b.runtime_ms)
-      AND (
-        -- A timeout can span a slow heartbeat. Beyond the short polling window
-        -- require both the same playback and a plausible advance on the same file.
-        (p.state='signalLost' AND s.source IN ('jellyfin.progress','jellyfin.poll')
-          AND (s.play_key IS NULL OR s.play_key=coalesce(p.play_key,
-            (SELECT x.play_key FROM mf_sessions x WHERE x.transport=s.transport AND x.id<p.id
-              AND x.play_key IS NOT NULL ORDER BY x.id DESC LIMIT 1),s.play_key))
-          AND (b.kind='poll' OR a.kind='poll' OR a.position_ms IS NULL OR b.position_ms IS NULL
-            OR b.position_ms>1000 OR a.position_ms<=1000)
-          AND (s.play_key=p.play_key OR (a.source_id IS NOT NULL AND
-            (b.kind='poll' OR a.kind='poll' OR b.position_ms>=a.position_ms)))
-          AND (s.started-p.last_seen<=120000 OR
-            (a.source_id IS NOT NULL AND b.position_ms>a.position_ms
-             AND abs(b.position_ms-a.position_ms-(s.started-p.last_seen))<=5000)))
-        -- Repeated starts without a key, or progress with a rotating key, can
-        -- replace a running observation. Never merge a restart from the beginning.
-        OR (p.state='replaced' AND a.source_id IS NOT NULL AND a.paused=0
-          AND (b.kind='progress' OR (b.kind='start' AND (s.play_key IS NULL OR p.play_key IS NULL)))
-          AND a.position_ms>=0 AND b.position_ms>a.position_ms AND b.position_ms>1000
-          AND abs(b.position_ms-a.position_ms-(s.started-p.last_seen))<=2000)
-        -- Reconnecting the very same playback at its stop position is different
-        -- from resuming later in a fresh playback or replaying a completed item.
-        OR (p.state='stopped' AND b.kind='start' AND a.kind='stop' AND s.play_key=p.play_key
-          AND a.source_id IS NOT NULL AND s.started-p.last_seen<=15000
-          AND a.position_ms>1000 AND b.position_ms>1000 AND abs(b.position_ms-a.position_ms)<=1000)
-      ) THEN NULL ELSE s.id END boundary
+WITH pairs AS (
+  SELECT s.id,s.transport,s.item,a.id before_id,b.id after_id,
+         p.state previous_state,s.source,s.started-p.last_seen gap,
+         a.kind previous_kind,b.kind,a.paused was_paused,b.paused,
+         a.position_ms previous_position,b.position_ms position,
+         a.source_id IS b.source_id COLLATE NOCASE same_source,a.source_id IS NOT NULL known_source,
+         a.source_id IS NULL OR b.source_id IS NULL OR a.source_id=b.source_id COLLATE NOCASE compatible_source,
+         a.runtime_ms IS NULL OR b.runtime_ms IS NULL OR a.runtime_ms=b.runtime_ms compatible_runtime,
+         s.play_key=p.play_key same_key,s.play_key IS NULL OR p.play_key IS NULL missing_key,
+         s.play_key IS NULL OR s.play_key=coalesce(p.play_key,
+           (SELECT x.play_key FROM mf_sessions x WHERE x.transport=s.transport AND x.item=s.item
+             AND x.id<p.id AND x.play_key IS NOT NULL ORDER BY x.id DESC LIMIT 1),s.play_key) compatible_key,
+         p.id=(SELECT max(x.id) FROM mf_sessions x WHERE x.transport=s.transport AND x.id<s.id) adjacent
   FROM mf_sessions s JOIN mf_history_items items ON items.item=s.item
   LEFT JOIN mf_sessions p ON p.id=(
-    SELECT max(x.id) FROM mf_sessions x WHERE x.transport=s.transport AND x.id<s.id)
-    AND p.state IN ('signalLost','replaced','stopped') AND coalesce(p.reported_complete,0)=0
-    AND p.last_seen >= $from AND s.started-p.last_seen BETWEEN 0 AND 315000
-    AND p.item=s.item AND p.viewer=s.viewer AND p.client IS s.client AND p.device_type IS s.device_type
+    SELECT max(x.id) FROM mf_sessions x WHERE x.transport=s.transport AND x.item=s.item AND x.id<s.id)
+    AND p.state IN ('signalLost','replaced','stopped','restart') AND coalesce(p.reported_complete,0)=0
+    AND p.last_seen >= $from AND s.started>=p.last_seen
+    AND (s.started-p.last_seen<=315000 OR s.play_key=p.play_key)
+    AND p.viewer=s.viewer AND p.client IS s.client AND p.device_type IS s.device_type
     AND (p.state!='stopped' OR s.play_key=p.play_key)
+    AND NOT EXISTS (SELECT 1 FROM mf_sessions x WHERE x.transport=s.transport
+                    AND x.id>p.id AND x.id<s.id AND x.viewer!=s.viewer)
   LEFT JOIN mf_events a ON a.id=(SELECT max(id) FROM mf_events WHERE session=p.id)
   LEFT JOIN mf_events b ON b.id=CASE WHEN a.id IS NOT NULL THEN (SELECT min(id) FROM mf_events WHERE session=s.id) END
   WHERE s.last_seen >= $from AND s.started < $until
     AND ($personal IS NULL OR s.viewer=$personal)
     AND ($filterViewer IS NULL OR s.viewer=$filterViewer)
     AND ($filterClient IS NULL OR mf_stats_fold(s.client)=$filterClient)
+), links AS (
+  SELECT id,transport,item,before_id,after_id,
+    CASE
+      WHEN before_id IS NULL OR after_id IS NULL OR NOT compatible_runtime OR NOT compatible_source THEN id
+      -- A paused tab may sleep longer than a heartbeat. Across a long gap require
+      -- the identical playback key and an unchanged position on both pause reports.
+      WHEN previous_state IN ('replaced','signalLost','restart') AND source='jellyfin.progress'
+        AND same_key AND was_paused AND paused AND position=previous_position THEN NULL
+      WHEN gap>315000 THEN id
+      -- Tabs can alternate A/B/C/A. Do not lose the original playback when the
+      -- reports hold position, or when they advance at the rate of the clock.
+      WHEN previous_state IN ('replaced','signalLost','restart')
+        AND source IN ('jellyfin.progress','jellyfin.poll') AND compatible_key
+        AND (same_key OR (known_source AND same_source) OR (was_paused AND paused AND position=previous_position))
+        AND ((position=previous_position AND (was_paused OR paused OR position>1000))
+          OR ((previous_kind='poll' OR kind='poll') AND (was_paused OR paused))
+          OR (previous_state!='restart' AND was_paused=0 AND position>1000 AND position>previous_position
+            AND abs(position-previous_position-gap)<=CASE WHEN same_key THEN 5000 ELSE 2000 END)) THEN NULL
+      -- Weaker evidence requires uninterrupted use of the same transport.
+      WHEN NOT adjacent OR NOT same_source THEN id
+      WHEN previous_state='signalLost' AND source IN ('jellyfin.progress','jellyfin.poll') AND compatible_key
+        AND (kind='poll' OR previous_kind='poll' OR position IS NULL OR previous_position IS NULL
+          OR position>1000 OR previous_position<=1000)
+        AND (same_key OR (known_source AND (kind='poll' OR previous_kind='poll' OR position>=previous_position)))
+        AND (gap<=120000 OR (known_source AND position>previous_position
+          AND abs(position-previous_position-gap)<=5000)) THEN NULL
+      -- Repeated starts without a key, or progress with a rotating key.
+      WHEN previous_state='replaced' AND known_source AND was_paused=0
+        AND (kind='progress' OR (kind='start' AND missing_key))
+        AND previous_position>=0 AND position>previous_position AND position>1000
+        AND abs(position-previous_position-gap)<=2000 THEN NULL
+      -- Only an immediate reconnect to the same playback can cross a real stop.
+      WHEN previous_state='stopped' AND kind='start' AND previous_kind='stop' AND same_key
+        AND known_source AND gap<=15000 AND previous_position>1000 AND position>1000
+        AND abs(position-previous_position)<=1000 THEN NULL
+      ELSE id END boundary
+  FROM pairs
 )
 -- INTEGER affinity lets SQLite use mf_history_root for each card.
-SELECT id session,CAST(max(boundary) OVER (PARTITION BY transport ORDER BY id) AS INTEGER) root,
+SELECT id session,CAST(max(boundary) OVER (PARTITION BY transport,item ORDER BY id) AS INTEGER) root,
        before_id,after_id FROM links;
 CREATE INDEX temp.mf_history_root ON mf_history_segments(root,session);
 CREATE TEMP TABLE mf_history_page AS
@@ -77,13 +100,21 @@ WITH cards AS (
   SELECT first.id,s.viewer,u.name user_name,s.item,items.title,items.item_type,mf_stats_fold(items.title) title_sort,
          s.client,s.device_type device,ev.method,first.started,
          CASE WHEN s.state NOT IN ('playing','paused','observed') AND s.last_seen<$until THEN s.last_seen END ended,
-         ev.position_ms,ev.runtime_ms,
+         coalesce(ev.position_ms,CASE WHEN first.id!=s.id THEN
+           (SELECT e.position_ms FROM mf_history_segments g JOIN mf_events e ON e.session=g.session
+            WHERE g.root=c.root AND e.stamp<$until AND e.position_ms IS NOT NULL
+            ORDER BY g.session DESC,e.id DESC LIMIT 1) END) position_ms,
+         coalesce(ev.runtime_ms,CASE WHEN first.id!=s.id THEN
+           (SELECT e.runtime_ms FROM mf_history_segments g JOIN mf_events e ON e.session=g.session
+            WHERE g.root=c.root AND e.stamp<$until AND e.runtime_ms>0
+            ORDER BY g.session DESC,e.id DESC LIMIT 1) END) runtime_ms,
          first.id!=s.id OR s.state!='stopped' OR s.source!='jellyfin.start' OR EXISTS (
            SELECT 1 FROM mf_intervals gap WHERE gap.session=s.id AND gap.finish>$from AND gap.start<$until
               AND (gap.kind='unknown' OR (gap.kind='active' AND gap.position_end IS NULL))
          ) incomplete,NULL started_raw,NULL stopped_raw,NULL reported_ms,ev.bitrate,NULL paused_ms,NULL platform,s.reported_complete watched,
          (SELECT CAST(d.source_height AS TEXT) FROM mf_events e JOIN mf_playback_details d ON d.event=e.id
-          WHERE e.session=s.id AND e.stamp<$until AND d.source_height>0 ORDER BY e.id DESC LIMIT 1) quality,ev.video,ev.audio
+          WHERE e.session=s.id AND e.stamp<$until AND d.source_height>0 ORDER BY e.id DESC LIMIT 1) quality,ev.video,ev.audio,
+         ev.stamp-first.started observed_ms,ev.paused last_paused
   FROM cards c JOIN mf_sessions first ON first.id=c.root JOIN mf_sessions s ON s.id=c.latest
   JOIN mf_history_items items ON items.item=s.item
   LEFT JOIN mf_history_users u ON u.viewer=s.viewer
@@ -99,7 +130,7 @@ WITH cards AS (
          h.client,h.device,h.method,h.started_utc_ms,h.ended_utc_ms,h.position_ms,h.runtime_ms,
          h.source='tracearr' AND (h.stopped_raw IS NULL OR coalesce(h.force_stopped,0)=1),
          h.started_raw,h.stopped_raw,h.duration_ms,h.bitrate_kbps*1000,h.paused_ms,h.platform,h.watched,
-         h.quality,h.video,h.audio,NULL,NULL
+         h.quality,h.video,h.audio,NULL,NULL,NULL,NULL
   FROM mf_import_playback h JOIN mf_history_items items ON items.item=h.item
   LEFT JOIN mf_history_users u ON u.viewer=h.viewer
   WHERE $combined AND h.origin_server=$origin

@@ -48,6 +48,8 @@ CREATE INDEX IF NOT EXISTS mf_import_date ON mf_import_history(started_utc_ms);
 CREATE INDEX IF NOT EXISTS mf_sessions_last_seen ON mf_sessions(last_seen);
 CREATE INDEX IF NOT EXISTS mf_sessions_transport ON mf_sessions(transport,last_seen);
 CREATE INDEX IF NOT EXISTS mf_transport_sequence ON mf_sessions(transport,id);
+CREATE INDEX IF NOT EXISTS mf_transport_item_sequence ON mf_sessions(transport,item,id);
+CREATE INDEX IF NOT EXISTS mf_unknown_intervals ON mf_intervals(session,start) WHERE kind='unknown';
 CREATE INDEX IF NOT EXISTS mf_download_stamp ON mf_downloads(stamp);
 CREATE TABLE IF NOT EXISTS mf_collection_windows (
   started INTEGER PRIMARY KEY,
