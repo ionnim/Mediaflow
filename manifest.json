@@ -5,16 +5,16 @@
     "owner": "ionnim",
     "category": "General",
     "overview": "Video library analysis and administrator-approved local trailer optimization.",
-    "description": "Review video, audio, subtitles, disc structures and movie folders. Scans are read-only. Administrators can separately encode, verify, replace and restore a linked local trailer from the web dashboard.",
-    "imageUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-optimizer-v0.2.0.0/mediaflow.png",
+    "description": "Review video, audio, subtitles, disc structures and movie folders. Scans are read-only. Administrators can queue selected local trailers, set track rules, compare video quality and approve each replacement. Originals can be restored.",
+    "imageUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-optimizer-v0.3.0.0/mediaflow.png",
     "versions": [
       {
-        "version": "0.2.0.0",
+        "version": "0.3.0.0",
         "targetAbi": "12.4.0.0",
-        "timestamp": "2026-12-27T09:11:38Z",
-        "changelog": "Во вкладке **Оптимизация** задайте общий профиль сервера для будущих заданий. Выберите H.264, HEVC или AV1, качество и устройство. FFmpeg проверит его на тестовых кадрах. Для одного трейлера профиль можно изменить.\n\nВ **Файлах** включите **Только трейлеры**, выберите ролик и отметьте аудио и субтитры. После предпросмотра Optimizer создаст и проверит отдельную копию. Сравните размеры и подтвердите замену. Оригинал можно вернуть. Удаление резервной копии требует отдельного подтверждения.\n\nПоддерживаются связанные локальные MP4, M4V и MKV до 10 минут и 512 МБ, с одним 8-битным SDR-видеопотоком. Нужны FFmpeg, ffprobe и права на запись в папке трейлера. Обычная проверка остаётся доступной без записи. Обновите плагин, перезапустите Jellyfin и заново откройте параметры.\n\nWeb administrators can now choose server defaults, keep individual audio and subtitle tracks, encode and verify a local SDR trailer, compare sizes and explicitly approve replacement. Restore the original or confirm removal of its backup separately. Scans remain read-only.",
-        "sourceUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-optimizer-v0.2.0.0/Mediaflow-Optimizer-0.2.0.0-jellyfin-12.4.zip",
-        "checksum": "b746d9caa99a0e5ce83aec8e4ae292b8"
+        "timestamp": "2026-12-27T10:53:05Z",
+        "changelog": "В **Файлах** отметьте несколько трейлеров или выберите **Все трейлеры по фильтру** на всех страницах. В **Настроить очередь** задайте языки, правила для озвучек и субтитров, кодек и устройство. **Проверить правила** покажет выбранные дорожки и причины пропусков. Подтвердите отправку в очередь.\n\nЕсли кодек подходит, можно сохранить видео без перекодирования. Новый профиль **Близко к оригиналу** сохраняет разрешение и при перекодировании сравнивает кадры по SSIM. Если двух попыток недостаточно, копия не допускается к замене. Проверка занимает время и не гарантирует визуальной идентичности.\n\nВ **Оптимизации** видны прогресс и результат каждого задания. Доступны пауза, продолжение, пропуск и отмена. Очередь ждёт окончания просмотра и сохраняется при перезапуске. Для замены каждого оригинала нужно отдельное подтверждение. После обновления перезапустите Jellyfin и заново откройте страницу плагина.\n\nSelect multiple trailers or all matching trailers across pages, preview audio and subtitle rules and queue verified copies. The new quality profile preserves resolution, compares all frames with SSIM and retries once when needed. Matching video can be copied without re-encoding. Each replacement still requires separate approval.",
+        "sourceUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-optimizer-v0.3.0.0/Mediaflow-Optimizer-0.3.0.0-jellyfin-12.4.zip",
+        "checksum": "4cd7eea74c77da35e96a66ee77463d55"
       }
     ]
   }
