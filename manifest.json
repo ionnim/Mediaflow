@@ -6,15 +6,15 @@
     "category": "General",
     "overview": "Video library analysis and administrator-approved local trailer optimization.",
     "description": "Review video, audio, subtitles, disc structures and movie folders. Scans are read-only. Administrators can queue selected local trailers, set track rules, compare video quality and approve each replacement. Originals can be restored.",
-    "imageUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-optimizer-v0.4.2.0/mediaflow.png",
+    "imageUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-optimizer-v0.5.0.0/mediaflow.png",
     "versions": [
       {
-        "version": "0.4.2.0",
+        "version": "0.5.0.0",
         "targetAbi": "12.4.0.0",
-        "timestamp": "2026-12-27T13:36:09Z",
-        "changelog": "**Перекодирование трейлеров при просмотре.** Для одного трейлера или новой очереди включите «Кодировать при просмотре» перед предпросмотром. Если очередь уже ждёт окончания просмотра, нажмите «Кодировать сейчас» в её карточке. По умолчанию обработка ждёт. Разрешение действует только для выбранного задания или очереди. Ручная пауза или перезапуск Jellyfin сбросят разрешение для оставшихся файлов.\n\nOptimizer обрабатывает один трейлер за раз и ограничивает скорость чтения и число рабочих потоков. Влияние на воспроизведение зависит от сервера. При помехах остановите текущее задание и приостановите очередь. Замена, восстановление и удаление резерва доступны после окончания просмотра.\n\nВ разделе «Оптимизация» статус «Нужно решение» отмечает исправные копии с экономией ниже 10% или недостаточным качеством. Выберите «Всё равно заменить» и подтвердите замену конкретного файла либо нажмите «Оставить оригинал». Это работает и для отдельных заданий, и для очередей. При замене оригинал сохраняется для восстановления. Результаты, удалённые версией 0.4.0.0, нужно создать заново.\n\nПосле обновления перезапустите Jellyfin и заново откройте параметры Optimizer.\n\nAllow paced trailer encoding during playback for one job or one queue. Ordinary jobs still wait. File swaps, restores and backup deletion remain blocked during playback. Size and quality warnings require an individual decision. Technical verification and backups remain mandatory.",
-        "sourceUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-optimizer-v0.4.2.0/Mediaflow-Optimizer-0.4.2.0-jellyfin-12.4.zip",
-        "checksum": "95f7c139c11a781d2af807e9b8b11b36"
+        "timestamp": "2026-12-27T18:54:31Z",
+        "changelog": "**Сравнение кадров перед заменой.** Во вкладке «Оптимизация» откройте «Сравнить кадры» у проверенной копии или у трейлера со статусом «Нужно решение». В обычной карточке и внутри очереди можно посмотреть пять пар кадров, потянуть разделитель и включить масштаб 1:1. Замена каждого трейлера по-прежнему требует подтверждения.\n\n**Папки хранения.** По умолчанию снимки находятся в каталоге данных Jellyfin, а временная копия остаётся рядом с исходным трейлером. Обе папки можно указать отдельно. Кадры создаются при первом сравнении и удаляются после замены или отказа. Уже принятые задания и очереди сохраняют прежние пути к копиям. Оригинал для восстановления остаётся рядом с трейлером.\n\nЗапустите «Обновить плагины», перезапустите Jellyfin и заново откройте страницу Optimizer.\n\n**English.** Compare five matched frame pairs with a draggable divider before approving a single or queued trailer. Configure preview and pending-copy folders independently. Existing jobs keep their destinations. The default preview location is Jellyfin's data directory. Pending copies and recovery backups remain beside the trailer by default.",
+        "sourceUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-optimizer-v0.5.0.0/Mediaflow-Optimizer-0.5.0.0-jellyfin-12.4.zip",
+        "checksum": "bb26df7c28ac3a9dc2f2d5a896da605a"
       }
     ]
   }
