@@ -76,8 +76,18 @@
         .mf-shell progress::-webkit-progress-value { background: #15b9ac; border-radius: 1rem }
         .mf-shell progress::-moz-progress-bar { background: #15b9ac }
         .mf-shell #geoFeedback:not(:empty) { margin-top: .9rem }
+        .mf-shell #mfModels .mf-switch { flex-wrap: nowrap }
+        .mf-shell #mfModelsFeedback:empty { display: none }
+        .mf-shell #mfModels .mf-grid { align-items: stretch; grid-template-columns: repeat(auto-fit,minmax(min(100%,21rem),1fr)) }
+        .mf-shell .mf-model { gap: .75rem; align-content: space-between }
+        .mf-shell .mf-model .mf-row { gap: .55rem }
+        .mf-shell .mf-model p { font-variant-numeric: tabular-nums }
+        .mf-shell #mfModelsQuota { width: 7rem; margin: 0 }
         @media (max-width: 560px) {
+            .mf-shell .mf-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)) }
             .mf-shell { padding: .85rem .5rem 2rem }
+            .mf-shell #mfModels .mf-row > div.mf-actions { width: 100% }
+            .mf-shell #mfModels button { padding-inline: .55rem }
             .mf-shell .mf-tabs button { flex-direction: column; font-size: .83rem; gap: .3rem }
             .mf-shell .mf-actions>button:not(.mf-icon) { flex: 1 }
             .mf-shell h1 { font-size: 1.45rem }
@@ -98,6 +108,10 @@
                     <button id="mfSearchTab" type="button" role="tab" tabindex="-1" aria-selected="false" aria-controls="mfSearch">
                         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6.8"/><path d="m15 15 6 6M10 7v6M7 10h6"/></svg>
                         <span id="mfSearchLabel">Harrier</span>
+                    </button>
+                    <button id="mfModelsTab" type="button" role="tab" tabindex="-1" aria-selected="false" aria-controls="mfModels">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11m-5-5 5 5 5-5M4 14v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
+                        <span id="mfModelsLabel">Models</span>
                     </button>
                 </div>
                 <section id="mediaflowGeo" role="tabpanel" aria-labelledby="mfMapTab">
@@ -212,6 +226,31 @@
                     </dl>
                     <div class="mf-actions"><button id="mediaflowRefreshIndex" type="button"></button></div>
                 </section>
+                <section id="mfModels" class="mf-stack" role="tabpanel" aria-labelledby="mfModelsTab" hidden>
+                    <div class="mf-card mf-stack">
+                        <div class="mf-row">
+                            <h2 id="mfModelsTitle"></h2>
+                            <span id="mfModelsUsage" class="mf-banner"></span>
+                        </div>
+                        <p id="mfModelsHelp"></p>
+                        <label class="mf-row mf-switch">
+                            <input type="checkbox" role="switch" id="mfModelsEnabled" disabled>
+                            <span id="mfModelsEnabledLabel"></span>
+                        </label>
+                        <div class="mf-row">
+                            <label class="mf-actions"><span id="mfModelsLimit"></span>
+                                <input id="mfModelsQuota" type="number" step="any" min="0" inputmode="decimal" disabled>
+                            </label>
+                            <div class="mf-actions">
+                                <button type="button" id="mfModelsRefresh"></button>
+                                <button type="button" class="mf-primary" id="mfModelsSave" disabled></button>
+                            </div>
+                        </div>
+                        <p id="mfModelsHint"></p>
+                        <div id="mfModelsFeedback" role="status" aria-live="polite"></div>
+                    </div>
+                    <div id="mfModelsList" class="mf-grid"></div>
+                </section>
             </div>
         </div>
     </div>
@@ -235,6 +274,7 @@
         const id = name => page.querySelector('#' + name);
         const label = (name, en, ru) => { id(name).textContent = choose(en, ru); };
         const tabs = Array.from(page.querySelectorAll('[role="tab"]'));
+        let modelTabChanged = () => {};
         function activate(tab) {
             tabs.forEach(item => {
                 const shown = tab === item;
@@ -242,6 +282,7 @@
                 item.tabIndex = shown ? 0 : -1;
                 id(item.getAttribute('aria-controls')).hidden = !shown;
             });
+            modelTabChanged();
         }
         tabs.forEach((tab, i) => {
             tab.addEventListener('click', () => activate(tab));
@@ -470,6 +511,167 @@
             page.addEventListener('pagehide', clear);
             page.addEventListener('pageshow', () => { clear(); refresh(); });
         })();
+        // Device models are file downloads only. Harrier has a separate index and lifecycle.
+        (() => {
+            const base = 'Mediaflow/v1/models/admin';
+            const panel = id('mfModels'), list = id('mfModelsList'), feedback = id('mfModelsFeedback');
+            const enabled = id('mfModelsEnabled'), quota = id('mfModelsQuota');
+            const save = id('mfModelsSave'), refresh = id('mfModelsRefresh');
+            const unit = 1000000000;
+            const size = bytes => (bytes / unit).toLocaleString(russian ? 'ru' : 'en', { maximumFractionDigits: 2 }) + choose(' GB', ' ГБ');
+            const cards = new Map();
+            let info, timer, epoch = 0, pending = false, dirty = false;
+            label('mfModelsLabel', 'Models', 'Модели');
+            label('mfModelsTitle', 'AI models for devices', 'Модели ИИ для устройств');
+            label('mfModelsHelp', 'Save a copy from Hugging Face here. Each user chooses what to download in Mediaflow. Recommendations run on the device. Turning sharing off cancels the queue and keeps saved files.',
+                'Скачайте файлы с Hugging Face на сервер один раз. Пользователь сам выберет модель в Mediaflow и скачает её с вашего сервера. Подбор работает на устройстве. Отключение раздачи остановит очередь и сохранит готовые файлы.');
+            label('mfModelsEnabledLabel', 'Share models via Jellyfin', 'Раздавать модели через Jellyfin');
+            label('mfModelsLimit', 'Storage limit, GB', 'Лимит места, ГБ');
+            label('mfModelsRefresh', 'Refresh', 'Обновить');
+            label('mfModelsSave', 'Save', 'Сохранить');
+            const states = {
+                available: choose('Not downloaded', 'Не скачана'),
+                installed: choose('On server', 'На сервере'),
+                queued: choose('Queued', 'В очереди'),
+                stopping: choose('Stopping…', 'Останавливаем…'),
+                integrity: choose('Verification failed', 'Файл не прошёл проверку'),
+                network: choose('Download interrupted', 'Загрузка прервалась'),
+                storage: choose('Check disk space and permissions', 'Проверьте место и доступ к диску'),
+                busy: choose('Another import is running', 'Идёт другой импорт')
+            };
+            const running = state => ['queued', 'downloading', 'stopping'].includes(state);
+            function tell(message, failed = false) {
+                feedback.textContent = message;
+                feedback.dataset.error = String(failed);
+            }
+            function makeCard(m) {
+                const node = document.createElement('article');
+                node.className = 'mf-card mf-stack mf-model';
+                const title = document.createElement('h3');
+                title.textContent = m.name;
+                const details = document.createElement('p');
+                details.textContent = m.format + ' · ' + size(m.bytes) +
+                    (m.id === 'gemmaLite' ? ' · iPhone / iPad' : '');
+                const progress = document.createElement('progress');
+                progress.setAttribute('aria-label', m.name);
+                progress.max = m.bytes;
+                const row = document.createElement('div');
+                row.className = 'mf-row';
+                const badge = document.createElement('span');
+                badge.className = 'mf-banner';
+                const action = document.createElement('button');
+                action.type = 'button';
+                action.addEventListener('click', () => {
+                    const op = action.dataset.action;
+                    if (op === 'remove' && !window.confirm(choose('Delete ' + m.name + ' from the server? Device copies will remain.',
+                        'Удалить ' + m.name + ' с сервера? Копии на устройствах останутся.'))) return;
+                    request(m.id + '/' + op);
+                });
+                row.append(badge, action);
+                node.append(title, details, progress, row);
+                list.append(node);
+                cards.set(m.id, { progress, badge, action });
+            }
+            function sync() {
+                refresh.disabled = pending;
+                enabled.disabled = quota.disabled = pending || !info;
+                save.disabled = !dirty || pending || !info;
+                if (!info) return;
+                for (const m of info.models) {
+                    const { action } = cards.get(m.id);
+                    const op = action.dataset.action;
+                    action.disabled = pending || m.state === 'stopping' ||
+                        (op === 'download' && (!info.enabled || dirty)) ||
+                        (op === 'remove' && info.models.some(other => running(other.state)));
+                }
+            }
+            function render(s) {
+                info = s;
+                if (!dirty) {
+                    enabled.checked = s.enabled;
+                    quota.value = s.quotaBytes / unit;
+                }
+                id('mfModelsUsage').textContent = size(s.usedBytes) + ' / ' + size(s.quotaBytes);
+                const total = size(s.models.reduce((n, m) => n + m.bytes, 0));
+                label('mfModelsHint', 'All four files need ' + total + '. Save your settings first, then download individual models. You can close this page.',
+                    'Четыре файла занимают ' + total + '. Сохраните настройки и нажмите «Скачать» у нужных моделей. Страницу можно закрыть.');
+                for (const m of s.models) {
+                    if (!cards.has(m.id)) makeCard(m);
+                    const { action, badge, progress } = cards.get(m.id);
+                    const busy = running(m.state), saved = m.state === 'installed';
+                    progress.hidden = m.state !== 'downloading';
+                    progress.value = m.received;
+                    badge.textContent = progress.hidden ? states[m.state] :
+                        (m.received === m.bytes ? choose('Verifying…', 'Проверяем…') : Math.floor(100 * m.received / m.bytes) + '% · ' + size(m.received));
+                    badge.dataset.state = saved ? 'ok' : busy ? 'busy' : m.state === 'available' ? '' : 'warning';
+                    action.dataset.action = saved ? 'remove' : busy ? 'cancel' : 'download';
+                    action.className = saved ? 'mf-danger' : busy ? '' : 'mf-primary';
+                    action.textContent = saved ? choose('Delete', 'Удалить') : busy ? choose('Cancel', 'Отменить')
+                        : m.state === 'available' ? choose('Download', 'Скачать') : choose('Retry', 'Повторить');
+                    action.setAttribute('aria-label', action.textContent + ' ' + m.name);
+                }
+            }
+            async function request(op, body) {
+                if (pending || panel.hidden) return;
+                clearTimeout(timer);
+                const current = ++epoch, api = window.ApiClient;
+                // Polling must not move keyboard focus or interrupt a quota edit.
+                pending = Boolean(op) || !info;
+                sync();
+                try {
+                    if (op) {
+                        const headers = { 'Content-Type': 'application/json' };
+                        api.setRequestHeaders(headers);
+                        const response = await fetch(api.getUrl(base + '/' + op), { method: 'POST', headers, body, redirect: 'error' });
+                        if (current !== epoch) return;
+                        if (!response.ok) throw response.status;
+                        if (op === 'settings') dirty = false;
+                    }
+                    const data = await api.getJSON(api.getUrl(base));
+                    if (current !== epoch) return;
+                    render(data);
+                    if (op || feedback.dataset.error !== 'true') {
+                        tell(op === 'settings' ? choose('Settings saved', 'Настройки сохранены') : '');
+                    }
+                    if (data.models.some(m => running(m.state))) timer = setTimeout(() => request(), 1500);
+                } catch (error) {
+                    if (current !== epoch) return;
+                    tell(error === 507 ? choose('Increase the limit or delete an unused model.', 'Увеличьте лимит или удалите ненужную модель.')
+                        : error === 409 ? choose('Server busy. Refresh and retry.', 'Сервер занят. Обновите список и повторите попытку.')
+                        : choose('Request failed. Refresh the list.', 'Запрос не удался. Обновите список.'), true);
+                } finally {
+                    if (current === epoch) { pending = false; sync(); }
+                }
+            }
+            function reset() {
+                ++epoch;
+                clearTimeout(timer);
+                pending = dirty = false;
+                info = null;
+                list.replaceChildren();
+                cards.clear();
+                tell('');
+                id('mfModelsUsage').textContent = id('mfModelsHint').textContent = quota.value = '';
+                enabled.checked = false;
+                sync();
+            }
+            modelTabChanged = () => { if (panel.hidden) reset(); else request(); };
+            page.addEventListener('pageshow', modelTabChanged);
+            page.addEventListener('pagehide', reset);
+            const edit = () => { dirty = true; sync(); };
+            enabled.addEventListener('change', edit);
+            quota.addEventListener('input', edit);
+            refresh.addEventListener('click', () => { dirty = false; tell(''); request(); });
+            save.addEventListener('click', () => {
+                const bytes = Math.round(quota.valueAsNumber * unit);
+                if (!Number.isSafeInteger(bytes) || bytes <= 0) {
+                    tell(choose('Enter a positive storage limit in GB.', 'Укажите лимит больше нуля в ГБ.'), true);
+                    return;
+                }
+                request('settings', JSON.stringify({ enabled: enabled.checked, quotaBytes: bytes }));
+            });
+        })();
+
         const indexStatus = page.querySelector('#mediaflowIndexStatus');
         const refresh = page.querySelector('#mediaflowRefreshIndex');
         refresh.textContent = russian ? 'Обновить статус' : 'Refresh status';

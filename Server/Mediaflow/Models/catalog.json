@@ -12,6 +12,12 @@
     "sha256": "64a5183b44921bdb5ac4a6f5f92007821d6ebe5c66997d3c147fd214ab9433d4", "license": "Apache-2.0"
   },
   {
+    "id": "gemmaLite", "name": "Gemma 4 E2B-it", "format": "LiteRT-LM",
+    "repository": "litert-community/gemma-4-E2B-it-litert-lm", "version": "2e12bfd869b2962984f97a1f2a26807316d534cc",
+    "filename": "gemma-4-E2B-it.litertlm", "bytes": 2588147712,
+    "sha256": "181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c", "license": "Apache-2.0"
+  },
+  {
     "id": "harrier", "name": "Microsoft Harrier 270M", "format": "GGUF · Q8_0",
     "repository": "sonalect/harrier-oss-v1-270m-GGUF", "version": "61ef596dcd326bf442e6838fb958d9a9112f29ed",
     "filename": "harrier-oss-v1-270m-q8_0.gguf", "bytes": 299746688,

@@ -20,7 +20,7 @@ public sealed class Configuration : BasePluginConfiguration
 {
     public bool EnableModelMirror { get; set; }
     public bool EnableEnhancedReviewSync { get; set; }
-    public long ModelQuotaBytes { get; set; } = 3_000_000_000;
+    public long ModelQuotaBytes { get; set; } = 8_000_000_000;
     public string? SeerrUrl { get; set; }
 
     // XML persists only the protected value. The dashboard can write a replacement but never read it.
@@ -71,6 +71,25 @@ public sealed class MediaflowPlugin : BasePlugin<Configuration>, IHasWebPages
     public IEnumerable<PluginPageInfo> GetPages() =>
         [new() { Name = Name, EmbeddedResourcePath = "Mediaflow.Plugin.Seerr.Configuration.html" }];
 
+    internal void ConfigureMirror(bool enabled, long quota)
+    {
+        lock (settingsLock)
+        {
+            var config = Configuration;
+            var previous = (config.EnableModelMirror, config.ModelQuotaBytes);
+            try
+            {
+                (config.EnableModelMirror, config.ModelQuotaBytes) = (enabled, quota);
+                SaveConfiguration();
+            }
+            catch
+            {
+                (config.EnableModelMirror, config.ModelQuotaBytes) = previous;
+                throw;
+            }
+        }
+    }
+
     public override void UpdateConfiguration(BasePluginConfiguration configuration)
     {
         lock (settingsLock)
@@ -98,6 +117,8 @@ public sealed class Registration : IPluginServiceRegistrator
         services.AddSingleton<Imports.ImportItemLocks>();
         services.Configure<MvcOptions>(options => options.Filters.AddService<Imports.ImportItemLocks>());
         services.AddSingleton<Models.ModelMirror>();
+        services.AddSingleton<Models.ModelDownloads>();
+        services.AddHostedService(provider => provider.GetRequiredService<Models.ModelDownloads>());
         services.AddSingleton<Invitations.InvitationStore>();
         services.AddSingleton<Invitations.InvitedAccounts>();
         Statistics.StatisticsServices.AddStatistics(services);

@@ -44,6 +44,7 @@ def run(client, administrator, viewer, restart, config_path):
         assert response.status == 200
         assert "text/html" in response.getheader("Content-Type", "")
         html = response.read()
+        assert b"mfModelsTab" in html and b"Mediaflow/v1/models/admin" in html and b"mfModelsQuota" in html
         assert b"Seerr" in html and b"Mediaflow/v1/index/status" in html and b"mediaflowRefreshIndex" in html
         assert b'mediaflowSeerrKey' in html and b'type="password"' in html and b'mediaflowRemoveKey' in html
         assert b'geoUpload' in html and b'geoAutomatic' in html and b'geoLicense' in html
@@ -149,6 +150,32 @@ def run(client, administrator, viewer, restart, config_path):
     check_key(False)
     call("POST", CONFIGURATION, administrator, {**stored, "SeerrApiKey": first}, expected=204)
     original = check_key(True)
+    # Model settings must leave the saved Seerr key and the separate index worker alone.
+    mirror = "/Mediaflow/v1/models/admin"
+    config = {"enabled": True, "quotaBytes": original_config["ModelQuotaBytes"]}
+    for token, code in ((None, 401), (viewer, 403), (api_key, 403)):
+        call("GET", mirror, token, expected=code)
+        for action in ("/settings", "/bonsai/download", "/bonsai/cancel", "/bonsai/remove"):
+            call("POST", mirror + action, token, config, code)
+    state = call("GET", mirror, administrator)
+    assert state["enabled"] and state["quotaBytes"] == config["quotaBytes"]
+    assert [m["id"] for m in state["models"]] == ["qwen", "bonsai", "gemmaLite", "ministral"]
+    assert state["models"][2]["bytes"] == 2_588_147_712
+    assert all(m["state"] == "available" for m in state["models"])
+    for model in ("harrier", "other"):
+        for action in ("download", "cancel", "remove"):
+            call("POST", f"{mirror}/{model}/{action}", administrator, expected=404)
+    call("POST", mirror + "/settings", administrator, {"enabled": True, "quotaBytes": 0}, 400)
+    call("POST", mirror + "/settings", administrator, {"enabled": True, "quotaBytes": 1}, 204)
+    call("POST", mirror + "/bonsai/download", administrator, expected=507)
+    call("POST", mirror + "/settings", administrator, {"enabled": False, "quotaBytes": 8_000_000_000}, 204)
+    call("POST", mirror + "/bonsai/download", administrator, expected=404)
+    assert "models" not in call("GET", "/Mediaflow/v1/capabilities", viewer)["features"]
+    assert ET.parse(config_path).findtext("ModelQuotaBytes") == "8000000000"
+    call("POST", mirror + "/settings", administrator, config, 204)
+    assert "models" in call("GET", "/Mediaflow/v1/capabilities", viewer)["features"]
+    assert check_key(True) == original
+    print("Model dashboard: admin access, four files, quota, opt-in and Seerr isolation verified.", flush=True)
     restart()
     assert check_key(True) == original
     call("POST", CONFIGURATION, administrator, {**stored, "SeerrApiKey": "", "ProtectedSeerrApiKey": "ignored"}, expected=204)

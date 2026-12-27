@@ -1,4 +1,4 @@
-"""Exercise the fixture mirror with optional, unmodified GGUF catalog files."""
+"""Exercise the fixture mirror with optional, unmodified catalog files."""
 
 import hashlib
 import json
@@ -19,7 +19,7 @@ def files_from_arguments(arguments):
             raise ValueError("Unknown model ID in --model")
         file = Path(filename).expanduser().resolve()
         if model_id in files or not file.is_file() or file.stat().st_size != CATALOG[model_id]["bytes"]:
-            raise ValueError(f"Expected a single catalog-sized GGUF file for {model_id}")
+            raise ValueError(f"Expected a single catalog-sized model file for {model_id}")
         files[model_id] = file
     return files
 
@@ -122,6 +122,14 @@ def run(client, admin, viewer, files):
         installed[model_id] = asset
         assert manifest() == installed
         verify_ranges(client, viewer, asset)
+        if model_id != "harrier":
+            admin_route = f"{BASE}/admin/{model_id}"
+            call("POST", admin_route + "/download", admin, expected=204)
+            call("POST", admin_route + "/remove", admin, expected=204)
+            assert model_id not in manifest()
+            call("POST", f"{BASE}/{model_id}/lease", viewer, expected=404)
+            with path.open("rb") as source:
+                request_status(client, "PUT", route, 204, admin, source, file_headers(asset))
 
     remaining = quota_for(files) - sum(asset["bytes"] for asset in installed.values())
     for model_id, asset in CATALOG.items():

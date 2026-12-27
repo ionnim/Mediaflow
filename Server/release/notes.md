@@ -1,5 +1,5 @@
-# 0.6.25.0
+# 0.6.26.0
 
-Playback history groups matching fragments after slow reports or player reconnections, including past observations. Sparse position reports can supply a separate viewing time estimate. Confirmed hours and original events stay unchanged.
+Administrators can use the Models tab to cache Qwen, Bonsai, Gemma 4 E2B LiteRT-LM and Ministral for devices. The server verifies each file before sharing it. Existing storage limits and Harrier settings are preserved.
 
-История объединяет связанные фрагменты просмотра после редких отчётов и переподключений плеера, включая ранее сохранённые записи. Для редких отчётов о позиции добавлена отдельная оценка времени просмотра. Подтверждённые часы и исходные события сохранены.
+На вкладке «Модели» администратор может скачать Qwen, Bonsai, Gemma 4 E2B LiteRT-LM и Ministral для раздачи устройствам. Сервер проверяет каждый файл перед раздачей. Существующий лимит места и настройки Harrier сохраняются.

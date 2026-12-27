@@ -12,6 +12,10 @@ The plugin maintains a seven-day ETV guide for all viewers on the server. Restri
 
 Starting with 0.6.15.0, the optional Seerr queue submits confirmed movies and seasons as the viewer’s quota becomes available. With a compatible app and plugin 0.6.16.0 or later, enter the Seerr URL and API key under **Plugins → My Plugins → Mediaflow**. [Seerr setup](Server/docs/SeerrQueue.md)
 
+## Models for devices
+
+Open **Plugins → My Plugins → Mediaflow → Models**. Enable sharing, save the storage limit and choose which files to download. All four models take 7.38 GB. New installations default to an 8 GB limit. Upgrades keep your previous limit. Jellyfin verifies each file from Hugging Face before serving it to Mediaflow. Recommendations run on the device. Harrier runs separately on your server for semantic search.
+
 ## Live map
 
 Starting with 0.6.22.0, an unconfigured server automatically downloads [DB-IP City Lite](https://db-ip.com/db/download/ip-to-city-lite). No account is needed. The plugin checks daily for new monthly editions over HTTPS at db-ip.com and download.db-ip.com. A failed update leaves the last working file in use. DB-IP supplies approximate coordinates without an accuracy radius. IP Geolocation by [DB-IP](https://db-ip.com/) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Coordinates are rounded for display.
@@ -52,6 +56,10 @@ If a previous update already left a folder without `meta.json` and Jellyfin keep
 3. Если вы ставили 0.6.11.0 или более раннюю версию вручную, сделайте резервную копию данных Jellyfin и один раз установите новую версию из каталога поверх прежней. Дальше обновления скачивает штатная задача Jellyfin **Обновить плагины**. После обновления перезапустите сервер.
 
 Для перехода между версиями Jellyfin из таблицы смените адрес репозитория и установите подходящий пакет. Плагин хранит историю воспроизведения в каталоге данных сервера и проверяет права зрителя при доступе к медиатеке. Настроенный обработчик Harrier и скачанные модели хранятся отдельно.
+
+### Модели для устройств
+
+Откройте **Плагины → Мои плагины → Mediaflow → Модели**. Включите раздачу, сохраните лимит места и выберите, какие файлы скачать. Все четыре модели занимают 7,38 ГБ. У новых установок лимит 8 ГБ, при обновлении сохраняется прежний лимит. Jellyfin проверяет каждый файл с Hugging Face перед раздачей. Подбор работает на устройстве. Серверный поиск по смыслу использует отдельную модель Harrier.
 
 ### Карта просмотров
 

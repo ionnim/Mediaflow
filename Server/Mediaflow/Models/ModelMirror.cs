@@ -67,7 +67,29 @@ public sealed class ModelMirror : IDisposable
     public Guid? LeasedViewer(string key, string model) =>
         key.Length == 64 && _leases.TryGetValue(key, out Lease? lease) && lease?.Model == model ? lease.Viewer : null;
 
-    public async Task<int> Import(ModelAsset model, Stream source, long? contentLength, CancellationToken token)
+    internal long UsedBytes => new DirectoryInfo(_directory).EnumerateFiles()
+        .Where(f => !f.Name.EndsWith(".partial", StringComparison.Ordinal)).Sum(f => f.Length);
+
+    internal int Remove(ModelAsset model)
+    {
+        if (!_writer.Wait(0)) return StatusCodes.Status409Conflict;
+        try
+        {
+            File.Delete(PathFor(model));
+            return StatusCodes.Status204NoContent;
+        }
+        finally { _writer.Release(); }
+    }
+
+    public Task<int> Import(ModelAsset model, Stream source, long? contentLength, CancellationToken token) =>
+        Write(model, source, contentLength, null, null, token);
+
+    internal Task<int> Download(ModelAsset model, HttpClient client, Action<long> progress, CancellationToken token) =>
+        Write(model, null, null, client, progress, token);
+
+    // Direct downloads and legacy uploads share the writer, quota and atomic verification step.
+    private async Task<int> Write(ModelAsset model, Stream? source, long? contentLength,
+        HttpClient? client, Action<long>? progress, CancellationToken token)
     {
         if (contentLength.HasValue && contentLength != model.Bytes) return StatusCodes.Status422UnprocessableEntity;
         if (!await _writer.WaitAsync(0, token)) return StatusCodes.Status409Conflict;
@@ -76,35 +98,57 @@ public sealed class ModelMirror : IDisposable
         try
         {
             if (Available(model)) return StatusCodes.Status204NoContent;
-            var used = Directory.EnumerateFiles(_directory).Sum(file => new FileInfo(file).Length);
             var quota = MediaflowPlugin.Instance.Configuration.ModelQuotaBytes;
             const long reserve = 128L * 1024 * 1024;
-            if (quota < model.Bytes || used > quota - model.Bytes ||
+            if (quota < model.Bytes || UsedBytes > quota - model.Bytes ||
                 new DriveInfo(_directory).AvailableFreeSpace < model.Bytes + reserve)
                 return StatusCodes.Status507InsufficientStorage;
-            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            await using (var output = new FileStream(partial, FileMode.Create, FileAccess.Write, FileShare.None, 65536, true))
-            {
-                var buffer = new byte[128 * 1024];
-                long total = 0;
-                int read;
-                while ((read = await source.ReadAsync(buffer, token)) > 0)
-                {
-                    total += read;
-                    if (total > model.Bytes) return StatusCodes.Status413PayloadTooLarge;
-                    hash.AppendData(buffer, 0, read);
-                    await output.WriteAsync(buffer.AsMemory(0, read), token);
-                }
-                if (total != model.Bytes ||
-                    !Convert.ToHexStringLower(hash.GetHashAndReset()).Equals(model.Sha256, StringComparison.Ordinal))
-                    return StatusCodes.Status422UnprocessableEntity;
-                output.Flush(true);
-            }
-            File.Move(partial, path, true);
-            return StatusCodes.Status204NoContent;
+
+            if (source != null) return await Store(model, source, partial, null, token);
+
+            // The URL comes exclusively from the embedded catalog. No Jellyfin credentials or cookies.
+            var url = $"https://huggingface.co/{model.Repository}/resolve/{model.Version}/{model.Filename}?download=true";
+            using var response = await client!.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, token);
+            if (response.StatusCode != System.Net.HttpStatusCode.OK) return StatusCodes.Status502BadGateway;
+            if (response.Content.Headers.ContentLength is long length && length != model.Bytes)
+                return StatusCodes.Status422UnprocessableEntity;
+            await using var stream = await response.Content.ReadAsStreamAsync(token);
+            return await Store(model, stream, partial, progress, token);
         }
         catch (IOException) { return StatusCodes.Status507InsufficientStorage; }
         finally { try { File.Delete(partial); } finally { _writer.Release(); } }
+    }
+
+    private async Task<int> Store(ModelAsset model, Stream source, string partial,
+        Action<long>? progress, CancellationToken token)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        await using (var output = new FileStream(partial, FileMode.Create, FileAccess.Write, FileShare.None, 65536, true))
+        {
+            var buffer = new byte[128 * 1024];
+            long total = 0;
+            while (true)
+            {
+                int read;
+                if (progress != null) timeout.CancelAfter(TimeSpan.FromMinutes(2));
+                try { read = await source.ReadAsync(buffer, timeout.Token); }
+                catch (IOException) when (progress != null) { return StatusCodes.Status502BadGateway; }
+                if (read == 0) break;
+                total += read;
+                if (total > model.Bytes) return StatusCodes.Status413PayloadTooLarge;
+                hash.AppendData(buffer, 0, read);
+                await output.WriteAsync(buffer.AsMemory(0, read), token);
+                progress?.Invoke(total);
+            }
+            if (total != model.Bytes ||
+                !Convert.ToHexStringLower(hash.GetHashAndReset()).Equals(model.Sha256, StringComparison.Ordinal))
+                return StatusCodes.Status422UnprocessableEntity;
+            output.Flush(true);
+        }
+        token.ThrowIfCancellationRequested();
+        File.Move(partial, PathFor(model), true);
+        return StatusCodes.Status204NoContent;
     }
 
     public void Dispose()

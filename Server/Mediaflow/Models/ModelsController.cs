@@ -54,7 +54,7 @@ public sealed class ModelsController(ModelMirror mirror, ViewerAccess access, IU
         return File(ModelMirror.LicenseFor(model), "text/plain; charset=utf-8");
     }
 
-    [HttpPut("{id}/file"), RequestSizeLimit(2_147_023_008L)]
+    [HttpPut("{id}/file"), RequestSizeLimit(2_588_147_712L)]
     public async Task<IActionResult> Import(string id, CancellationToken token)
     {
         if (access.Current(User) is not { } user || !ViewerAccess.IsAdmin(user)) return Forbid();
