@@ -4,7 +4,8 @@ namespace Mediaflow.Optimizer;
 
 internal sealed record TrailerJob(string Id, string Owner, string Subject, string Item, string Target, string FileName, string Title,
     TrailerChoice Choice, DateTimeOffset Created, string Original, long Size, string State = "encoding",
-    string? Result = null, long? ResultSize = null, string? Error = null, QualityScore? Score = null);
+    string? Result = null, long? ResultSize = null, string? Error = null, QualityScore? Score = null, string? SmartKey = null, SavingsPlan? Budget = null,
+    SmartAttempt? Attempt = null);
 
 public sealed partial class Store
 {
@@ -20,7 +21,7 @@ public sealed partial class Store
         }
         using var read = Command(c, "SELECT profile FROM trailer_defaults WHERE id=1");
         return read.ExecuteScalar() is string json ? JsonSerializer.Deserialize<TrailerProfile>(json)!
-            : new("h264", "balanced", "cpu");
+            : new("h264", "optimal", "cpu");
     }
 
     internal void SaveTrailer(TrailerJob job)
@@ -34,11 +35,22 @@ public sealed partial class Store
         if (save.ExecuteNonQuery() != 1) throw new InvalidOperationException();
     }
 
+    internal HashSet<string> SkippedPlans(string owner)
+    {
+        using var c = Open();
+        using var cmd = Command(c, "SELECT json_extract(data,'$.SmartKey') FROM trailer_jobs WHERE owner=$o AND state='skipped'",
+            null, ("o",owner));
+        using var reader = cmd.ExecuteReader();
+        var result = new HashSet<string>();
+        while (reader.Read()) if (!reader.IsDBNull(0)) result.Add(reader.GetString(0));
+        return result;
+    }
+
     internal bool Reserved(string target)
     {
         using var c = Open();
         using var read = Command(c, """
-            SELECT 1 FROM trailer_jobs WHERE target=$t AND state NOT IN ('failed','cancelled','restored','discarded','finished')
+            SELECT 1 FROM trailer_jobs WHERE target=$t AND state NOT IN ('failed','cancelled','skipped','restored','discarded','finished')
             """, null, ("t", target));
         return read.ExecuteScalar() != null;
     }
@@ -49,7 +61,7 @@ public sealed partial class Store
         // Keep every pending copy and backup reachable, even after many subsequent jobs.
         using var read = Command(c, """
             SELECT state,data FROM trailer_jobs WHERE owner=$o AND ($i='' OR id=$i)
-              AND ($i<>'' OR state NOT IN ('failed','cancelled','restored','discarded','finished') OR rowid IN
+              AND ($i<>'' OR state NOT IN ('failed','cancelled','skipped','restored','discarded','finished') OR rowid IN
                 (SELECT rowid FROM trailer_jobs WHERE owner=$o ORDER BY rowid DESC LIMIT 8))
             ORDER BY rowid DESC LIMIT 13 OFFSET $start
             """, null, ("o", owner), ("i", id ?? ""), ("start",offset));

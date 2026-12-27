@@ -39,8 +39,10 @@ public sealed partial class Store
             CREATE TABLE IF NOT EXISTS trailer_defaults(id INTEGER PRIMARY KEY CHECK(id=1), profile TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS trailer_jobs(id TEXT PRIMARY KEY, owner TEXT NOT NULL, target TEXT NOT NULL,
                 state TEXT NOT NULL, data TEXT NOT NULL);
-            CREATE UNIQUE INDEX IF NOT EXISTS trailer_target ON trailer_jobs(target)
-                WHERE state NOT IN ('failed','cancelled','restored','discarded','finished');
+            DROP INDEX IF EXISTS trailer_target;
+            CREATE INDEX IF NOT EXISTS trailer_skipped ON trailer_jobs(owner) WHERE state='skipped';
+            CREATE UNIQUE INDEX IF NOT EXISTS trailer_target_v2 ON trailer_jobs(target)
+                WHERE state NOT IN ('failed','cancelled','skipped','restored','discarded','finished');
             UPDATE trailer_jobs SET state='interrupted' WHERE state='encoding';
             CREATE TABLE IF NOT EXISTS trailer_batches(id TEXT PRIMARY KEY, owner TEXT NOT NULL, scope TEXT NOT NULL,
                 rules TEXT NOT NULL, created TEXT NOT NULL, paused INTEGER NOT NULL DEFAULT 0, note TEXT);
@@ -49,6 +51,7 @@ public sealed partial class Store
             CREATE UNIQUE INDEX IF NOT EXISTS trailer_pending ON trailer_queue(item) WHERE state IN ('waiting','running');
             CREATE INDEX IF NOT EXISTS trailer_progress ON trailer_queue(batch,state);
             UPDATE trailer_queue SET state=CASE
+                WHEN EXISTS(SELECT 1 FROM trailer_jobs j WHERE j.id=trailer_queue.id AND j.state='skipped') THEN 'skipped'
                 WHEN EXISTS(SELECT 1 FROM trailer_jobs j WHERE j.id=trailer_queue.id AND j.state IN ('ready','applied','finished','restored','discarded')) THEN 'done'
                 WHEN EXISTS(SELECT 1 FROM trailer_jobs j WHERE j.id=trailer_queue.id AND j.state='interrupted') THEN 'failed'
                 ELSE 'waiting' END WHERE state='running';

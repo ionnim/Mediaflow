@@ -6,7 +6,7 @@ internal sealed record QueuedClip(string Id, string Subject, string Item, string
     string Title, string TrackHash);
 internal sealed record QueueWork(string Owner, string Scope, string Batch, TrailerRules Rules, QueuedClip Clip);
 internal sealed record BatchStatus(string Id, string Scope, string Created, bool Paused, string? Note, TrailerRules Rules,
-    int Waiting, int Running, int Done, int Failed, int Cancelled);
+    int Waiting, int Running, int Done, int Failed, int Cancelled, int Skipped, long PotentialBytes, long SavedBytes);
 
 public sealed partial class Store
 {
@@ -15,7 +15,7 @@ public sealed partial class Store
         using var c = Open();
         using var cmd = Command(c, """
             SELECT item FROM trailer_queue WHERE state IN ('waiting','running') UNION
-            SELECT json_extract(data,'$.Item') FROM trailer_jobs WHERE state NOT IN ('failed','cancelled','restored','discarded','finished')
+            SELECT json_extract(data,'$.Item') FROM trailer_jobs WHERE state NOT IN ('failed','cancelled','skipped','restored','discarded','finished')
             """);
         using var rows = cmd.ExecuteReader();
         var result = new HashSet<string>();
@@ -53,8 +53,10 @@ public sealed partial class Store
         using var c = Open();
         using var cmd = Command(c, """
             SELECT b.id,b.scope,b.created,b.paused,b.note,b.rules,
-              sum(q.state='waiting'),sum(q.state='running'),sum(q.state='done'),sum(q.state='failed'),sum(q.state='cancelled')
-            FROM trailer_batches b JOIN trailer_queue q ON b.id=q.batch
+              sum(q.state='waiting'),sum(q.state='running'),sum(q.state='done'),sum(q.state='failed'),sum(q.state='cancelled'),sum(q.state='skipped'),
+              sum(CASE WHEN j.state IN ('ready','applied') THEN json_extract(j.data,'$.Size')-json_extract(j.data,'$.ResultSize') ELSE 0 END),
+              sum(CASE WHEN j.state='finished' THEN json_extract(j.data,'$.Size')-json_extract(j.data,'$.ResultSize') ELSE 0 END)
+            FROM trailer_batches b JOIN trailer_queue q ON b.id=q.batch LEFT JOIN trailer_jobs j ON j.id=q.id
             WHERE b.owner=$o AND (b.rowid IN (SELECT rowid FROM trailer_batches WHERE owner=$o ORDER BY rowid DESC LIMIT 6)
               OR EXISTS(SELECT 1 FROM trailer_queue p WHERE p.batch=b.id AND p.state IN ('waiting','running')))
             GROUP BY b.id ORDER BY b.rowid DESC
@@ -63,7 +65,8 @@ public sealed partial class Store
         var result = new List<BatchStatus>();
         while (r.Read())
             result.Add(new(r.GetString(0),r.GetString(1),r.GetString(2),r.GetBoolean(3),r.IsDBNull(4) ? null : r.GetString(4),
-                JsonSerializer.Deserialize<TrailerRules>(r.GetString(5))!,r.GetInt32(6),r.GetInt32(7),r.GetInt32(8),r.GetInt32(9),r.GetInt32(10)));
+                JsonSerializer.Deserialize<TrailerRules>(r.GetString(5))!,r.GetInt32(6),r.GetInt32(7),r.GetInt32(8),r.GetInt32(9),r.GetInt32(10),
+                r.GetInt32(11),r.GetInt64(12),r.GetInt64(13)));
         return result;
     }
 

@@ -26,6 +26,8 @@ public sealed partial class OptimizerService
         if (request.RunId != snapshot.RunId) throw new TrailerError(Changed);
         var locations = scope.Enabled.SelectMany(l => Locations(l, scope.Selection)).ToArray();
         var reserved = store.ReservedItems();
+        var preset = SmartPreset.Find(rules.Profile);
+        var previous = preset == null ? [] : store.SkippedPlans(scope.Owner);
         var selected = request.Ids.ToHashSet();
         // In 'all' mode the client submits only the excluded IDs. Filtering runs
         // over the complete committed inventory, independent of dashboard paging.
@@ -53,6 +55,8 @@ public sealed partial class OptimizerService
                 { Media.Audio: null } or { Media.Subtitles: null } or { Media: null } => "Нет данных о потоках. Повторите проверку.",
                 { Media.Hdr: not null } => "HDR или расширенный цветовой охват.",
                 { SizeBytes: null or <= 0 or > MaxTrailer } or { Media.DurationSeconds: > 600 } => "Больше 10 минут или размер вне допустимого диапазона.",
+                _ when preset != null && previous.Contains(SmartKey(row.Id, rules.Profile, plan.Audio, plan.Subtitles,
+                    rules.AudioMode, plan.CopyVideo)) => SmartPreset.Known,
                 _ => plan.Skip
             };
             decisions.Add((row.Id,skip ?? ""));
@@ -200,8 +204,10 @@ public sealed partial class OptimizerService
             var hash = await Digest(file.Path, token).ConfigureAwait(false);
             if (Playing()) { state = "waiting"; return; }
             token.ThrowIfCancellationRequested();
+            var key = SmartPreset.Find(choice.Profile) == null ? null :
+                SmartKey(file.InventoryId, choice.Profile, selection.Audio, selection.Subtitles, choice.AudioMode, choice.CopyVideo);
             var job = new TrailerJob(clip.Id, work.Owner, clip.Subject, clip.Item, file.Target, clip.FileName, clip.Title,
-                choice, DateTimeOffset.UtcNow, hash, file.Size);
+                choice, DateTimeOffset.UtcNow, hash, file.Size, SmartKey: key);
             store.SaveTrailer(job);
             phase = "testing";
             pause = await EncodeAsync(scope, job, file, TrailerEncoding.OutputFlags(media, choice, file.Format), token).ConfigureAwait(false);
@@ -209,12 +215,13 @@ public sealed partial class OptimizerService
             state = result.State switch
             {
                 "ready" => "done",
+                "skipped" => "skipped",
                 "interrupted" => "failed",
                 _ when pause != null || queueStop.IsCancellationRequested || result.Error == DuringPlayback => "waiting",
                 "cancelled" => "cancelled",
                 _ => "failed"
             };
-            note = state == "failed" ? result.Error : null;
+            note = state is "failed" or "skipped" ? result.Error : null;
         }
         catch (OperationCanceledException) { state = queueStop.IsCancellationRequested ? "waiting" : "cancelled"; }
         catch (TrailerResourceError ex) { state = "waiting"; pause = ex.Message; }

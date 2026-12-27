@@ -51,7 +51,7 @@ internal sealed record Session(string RunId, string Owner, CancellationTokenSour
     internal volatile string? CurrentTitle;
 }
 
-public sealed record TrailerProfile(string Codec, string Quality, string Device);
+public sealed record TrailerProfile(string Codec, string Quality, string Device, bool PreferCopy = true, bool CpuFallback = false);
 public sealed record TrailerChoice(TrailerProfile Profile, int[] Audio, int[] Subtitles, string AudioMode, bool CopyVideo = false);
 public sealed record TrailerRules(TrailerProfile Profile, string[] AudioLanguages, string[] SubtitleLanguages,
     string AudioPolicy, string SubtitlePolicy, string UnknownAudio, string AudioMode, bool PreferDub = false,
@@ -61,4 +61,5 @@ public sealed record QueueAction(string Id, string Action);
 public sealed record TrailerRequest(string Id, TrailerChoice? Choice = null, string? Plan = null);
 public sealed record TrailerAction(string Id, string Action, string? Confirmation = null);
 internal class TrailerError(string message) : Exception(message);
+internal sealed class TrailerSkipped(string message) : TrailerError(message);
 internal sealed class TrailerResourceError(string message) : TrailerError(message);

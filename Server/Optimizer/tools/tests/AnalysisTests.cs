@@ -35,6 +35,31 @@ foreach (var (side, expected) in new[] { (480, "18"), (720, "19"), (1080, "20"),
     Require(parameters[parameters.IndexOf("-cq")+1] == expected && parameters.Contains("p7") &&
         parameters.Contains("hq") && parameters.Contains("-temporal-aq") && !parameters.Contains("-maxrate"), "NVENC CQ by resolution");
 }
+var preferred = new TrailerProfile("hevc", "optimal", "cpu");
+var normal = SmartPreset.Find(preferred)!;
+Require(SmartPreset.Find(new("hevc", "visual", "cpu")) == null, "previous jobs keep original policy");
+Require(SmartPreset.Presets.Select(x => x.Target).SequenceEqual([15,25,40]), "only three smart presets");
+Require(normal.Accept(new(60,.991,.985,.965,1,95)) && !normal.Accept(new(60,.991,.985,.965,1,94)), "VMAF threshold");
+Require(!normal.Accept(new(60,.991,.965,.91,1,99)) && !normal.Accept(new(60,.991,.982,.87,3)), "reject local damage");
+using (var scores = new MemoryStream("""{"frames":[{"frameNum":0,"metrics":{"vmaf":93}},{"frameNum":1,"metrics":{"vmaf":99}}]}"""u8.ToArray()))
+{
+    Require(TrailerEncoding.VmafScore(scores, 2) == 96, "read VMAF by frame");
+    scores.Position = 0;
+    try { TrailerEncoding.VmafScore(scores, 3); throw new InvalidOperationException("accepted short VMAF report"); }
+    catch (TrailerError) { passed++; }
+}
+var example = new TrailerMedia("h264",1920,1080,120,3000,[],[]);
+var smartChoice = new TrailerChoice(preferred, [], [], "copy");
+var costs = SavingsPlan.Create(normal,smartChoice,example,25650000,23730000,1920000,0);
+Require(costs.SourceVideoRate == 1582000 && costs.VideoRate == 1154500, "subtract 128k AAC from 1.71Mbps total");
+Require(costs.Fits(23085000) && !costs.Fits(23085001) && !costs.Fits(25650001), "hard size gate");
+Require(costs.NextRate(costs.VideoRate,26000000,true) < costs.VideoRate &&
+        costs.NextRate(costs.VideoRate,19500000,false) > costs.VideoRate &&
+        costs.NextRate(costs.VideoRate,26000000,false) == 0, "adjust for actual result");
+var smartNv = new List<string>();
+TrailerEncoding.Adaptive(smartNv, preferred with { Device="nv0" }, costs.VideoRate);
+Require(smartNv.Contains("fullres") && smartNv.Contains("1154500") && !smartNv.Contains("2000k") &&
+        smartNv.Contains("p7") && smartNv.Contains("-rc-lookahead"), "adaptive NVENC rate and multipass");
 var scratch = Directory.CreateTempSubdirectory("optimizer-analysis-");
 try
 {
@@ -134,6 +159,15 @@ try
             var streams = Analyzer.TrailerStreams(input, null);
             var otherTrack = streams.Audio[0] with { Index = 2, Disposition = "0" };
             var multiple = streams with { Audio = [streams.Audio[0], otherTrack] };
+            var measured = await TrailerEncoding.BudgetAsync(executable,tiny.FullName,"mov",tiny.Length,streams,
+                smartChoice with { Audio = [streams.Audio[0].Index] }, default);
+            Require(measured.VideoBytes > 0 && measured.TrackBytes > 0 && measured.VideoBytes + measured.TrackBytes <= tiny.Length, "packet sizes");
+            var removedTrack = smartChoice with { Audio = [streams.Audio[0].Index] };
+            Require(SavingsPlan.Create(normal,removedTrack,multiple,10000000,7000000,1000000,25000).TryCopy &&
+                !SavingsPlan.Create(normal,removedTrack with { Profile = preferred with { PreferCopy = false } },
+                    multiple,10000000,7000000,1000000,25000).TryCopy, "optional stream preservation");
+            Require(TrailerEncoding.Dimensions(multiple with { Width = 3840, Height = 2160 }, removedTrack) == (3840,2160),
+                "smart modes never downscale");
             var onlySecond = new TrailerChoice(new("h264", "compact", "cpu"), [2], [], "copy");
             Require(TrailerEncoding.OutputFlags(multiple, onlySecond, "mov").Audio[1].Disposition == "default", "MP4 default");
             Require(TrailerEncoding.OutputFlags(multiple, onlySecond, "matroska").Audio[1].Disposition == "0", "MKV flag preserved");
@@ -155,13 +189,17 @@ try
                 var planned = TrailerEncoding.OutputFlags(streams, choice, "mov");
                 var destination = Path.Combine(scratch.FullName, "Копия-" + target.Replace(':', '-') + ".part");
                 await TrailerEncoding.TestAsync(ffmpeg, settings, default);
+                var rate = SmartPreset.Find(settings) == null ? 0 :
+                    (await TrailerEncoding.BudgetAsync(executable,tiny.FullName,"mov",tiny.Length,streams,choice,default)).VideoRate;
                 await TrailerEncoding.EncodeAsync(ffmpeg, tiny.FullName, destination, "mov", planned, choice,
-                    512000000, _ => { }, default);
+                    512000000, _ => { }, default, rate: rate);
                 using var output = await AnalysisProbe.ReadAsync(executable, destination, default, true, "mov");
                 var encoded = Analyzer.TrailerStreams(output, null);
                 TrailerEncoding.Verify(planned, encoded, choice);
                 await TrailerEncoding.DecodeAsync(ffmpeg, destination, "mov", default);
-                var score = await TrailerEncoding.CompareAsync(ffmpeg, tiny.FullName, destination, "mov", streams.Frames, 1, _ => { }, default);
+                bool vmaf = await TrailerEncoding.HasVmafAsync(ffmpeg, default);
+                var score = await TrailerEncoding.CompareAsync(ffmpeg, tiny.FullName, destination, "mov", streams.Frames, 1, _ => { }, default, vmaf);
+                Require(vmaf == score.Vmaf.HasValue, "VMAF only when the filter exists");
                 Require(score.Frames == streams.Frames && score.Mean > 0, "SSIM all frames");
                 Console.WriteLine($"SSIM {target} mean {score.Mean:F4}, p05 {score.P05:F4}, min {score.Minimum:F4}, passed {score.Passed}, size {new FileInfo(destination).Length}");
                 if (!score.Passed && settings.Quality == "visual")
