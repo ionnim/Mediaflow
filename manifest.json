@@ -6,15 +6,15 @@
     "category": "General",
     "overview": "Playback statistics, ratings, reviews and library search for Mediaflow.",
     "description": "Connect Mediaflow to Jellyfin for viewing history, year recaps, reviews, invitations, Kinopoisk imports, Spotlight and recommendations. Optional integrations include Seerr, Harrier and a model mirror.",
-    "imageUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.35.0/mediaflow.png",
+    "imageUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.36.0/mediaflow.png",
     "versions": [
       {
-        "version": "0.6.35.0",
-        "changelog": "Personal Year in Review adds local calendar days, first movie, night viewing, streaks, cast and directors, personal reviews and a private match for requested titles. Earlier clients can keep using the UTC report.\n\nВ личных «Итогах года» появились местный календарь, первый фильм, ночные просмотры, серии активных дней, актёры и режиссёры, собственные оценки и отзывы. Приложение может сопоставить личные заявки с просмотрами. Для предыдущих версий приложения сохранена сводка по UTC.",
+        "version": "0.6.36.0",
+        "changelog": "Mediaflow can look up shared movies and series by TMDB, IMDb or TVDB using the viewer's Spotlight index. Each lookup checks current library access and parental restrictions, including on repeated requests. Older clients remain compatible.\n\nMediaflow быстрее находит фильмы и сериалы по ссылке через индекс Spotlight. Поиск по TMDB, IMDb и TVDB учитывает доступные библиотеки и родительские ограничения при каждом открытии. Прежние версии приложения продолжают работать.",
         "targetAbi": "12.4.0.0",
-        "sourceUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.35.0/Mediaflow-0.6.35.0-jellyfin-12.4.zip",
-        "checksum": "e42b496d0d477b8cf7fec2420a2d3cb1",
-        "timestamp": "2026-12-28T15:05:08Z"
+        "sourceUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.36.0/Mediaflow-0.6.36.0-jellyfin-12.4.zip",
+        "checksum": "3ef9bdab834b42b56a38b8ea53aa89af",
+        "timestamp": "2026-12-28T17:41:07Z"
       }
     ]
   }
