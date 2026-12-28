@@ -6,13 +6,39 @@ import json
 import sqlite3
 import statistics
 import subprocess
-from time import perf_counter
+from time import perf_counter, sleep
 from urllib.parse import urlencode
 from uuid import uuid4
 
 BASE = "/Mediaflow/v1/statistics"
 ROUTE = BASE + "/self/analytics/year"
 DAY = 86_400_000
+HOUR = 3_600_000
+
+
+def probe_cache(client, admin, viewer, kind):
+    # A cached current year preserves the same cutoff. This avoids inferring a
+    # hit from a noisy wall-clock timing or exposing a production cache header.
+    route = ROUTE + "?includeHighlights=true&timeZone=UTC"
+    first = client.call("GET", route, viewer)
+    for _ in range(3):
+        sleep(0.01)
+        again = client.call("GET", route, viewer)
+        if first["untilUtcMs"] == again["untilUtcMs"]:
+            assert first == again
+            print(f"Recap cache hit for {kind} login, stable cutoff and identical response.", flush=True)
+            return
+        first = again
+    sessions = client.call("GET", "/Sessions", admin)
+    matches = sum(s.get("DeviceId") == client.devices[viewer] for s in sessions)
+    print(f"No recap cache hit for {kind} login, {matches} sessions for device.", flush=True)
+
+
+def add_credits(root):
+    for i in [0, 1]:
+        nfo, = (root / "movies").glob(f"Fixture {i:02}*/*.nfo")
+        nfo.write_text(nfo.read_text().replace("</movie>",
+            "<director>Recap Director</director><actor><name>Recap Actor</name><role>Test</role></actor></movie>"))
 
 
 def create_poster(root, ffmpeg):
@@ -73,7 +99,7 @@ def check_import_pages(call, viewer, allow, db_path, origin, viewer_id, movies, 
         allow(["movies", "shows"])
 
 
-def check_upgrade(call, viewer, uid, movies, data, server_id, restart):
+def check_upgrade(call, viewer, uid, movies, data, server_id, restart, version):
     """Compare the exact same 16 pages across the upgrade on a separate, closed year."""
     database, = (data / "data" / "mediaflow").glob("*/mediaflow.db")
     year = datetime.now(timezone.utc).year - 5
@@ -86,7 +112,9 @@ def check_upgrade(call, viewer, uid, movies, data, server_id, restart):
             """, ((origin, f"upgrade-{i}", viewer_id, movies[i % len(movies)], start + i) for i in range(count)))
     route = f"{ROUTE}?year={year}"
     old = call("GET", route + "&includeHighlights=true", viewer)
-    assert "highlights" not in old and old["tracearr"]["sessions"] == count
+    old_details = old.pop("highlights", None)
+    assert "spotlight" not in old and old["tracearr"]["sessions"] == count
+    assert (old_details is None) == (version == "0.6.7.0")
 
     def pages():
         begin = perf_counter()
@@ -109,7 +137,8 @@ def check_upgrade(call, viewer, uid, movies, data, server_id, restart):
     one_ms = (perf_counter() - begin) * 1000
     extra = result.pop("highlights")
     assert result == old and extra["archiveSessions"] == count and extra["movies"] == min(count, len(movies))
-    print(f"Upgrade 0.6.7.0, {count} starts, {extra['movies']} films. Identical 16 pages "
+    assert old_details is None or old_details == extra
+    print(f"Upgrade {version}, {count} starts, {extra['movies']} films. Identical 16 pages "
           f"{old_ms:.1f} -> {new_ms:.1f} ms, one annual request {one_ms:.1f} ms.", flush=True)
 
 
@@ -172,15 +201,114 @@ def check_large_year(client, admin, viewer, db_path, origin, viewer_id, movies, 
     expected = Counter(tuple(sorted(item["Genres"])) for item in metadata if item.get("Genres"))
     groups = [(tuple(sorted(group["names"])), group["titles"]) for group in extra["genreGroups"] if group["names"]]
     assert sorted(groups) == sorted(expected.items())
+    started = perf_counter()
+    full = client.call("GET", route + "&includeHighlights=true&timeZone=UTC", viewer)
+    full_ms = (perf_counter() - started) * 1000
+    started = perf_counter()
+    assert full == client.call("GET", route + "&includeHighlights=true&timeZone=UTC", viewer)
+    repeat_ms = (perf_counter() - started) * 1000
+    assert full["highlights"] == extra
+    spot = full["spotlight"]
+    assert spot["days"] == [-1] * days and spot["streak"] == 0
+    assert spot["nightStarts"] == spot["totalStarts"] == count and spot["firstMovieUtcMs"] == start
+    size_with_calendar = len(json.dumps(full, separators=(",", ":"), ensure_ascii=False).encode())
+    assert size_with_calendar < 64 * 1024
+    print(f"Recap with calendar and cast, {size_with_calendar} bytes. "
+          f"First request {full_ms:.1f} ms, repeat {repeat_ms:.1f} ms.", flush=True)
     print(f"Annual recap, {count} imported starts, {len(subjects)} items, {days} days, {size} bytes. "
           f"Concurrent viewer requests {elapsed:.1f} / {second[2]:.1f} ms, separate administrator {other[2]:.1f} ms.",
+          flush=True)
+
+
+def check_spotlight(call, viewer, admin, key, viewer_id, admin_id, movies, hidden, database, allow, year):
+    """Keep local-day, cache and request tests separate from the mixed legacy year."""
+    january = datetime(year, 1, 1, tzinfo=timezone(timedelta(hours=3)))
+    begin = int(january.timestamp() * 1000)
+    end = int(january.replace(year=year + 1).timestamp() * 1000)
+    route = f"{ROUTE}?year={year}&includeHighlights=true"
+    local = route + "&timeZone=Europe%2FMoscow"
+    requests = f"{ROUTE}/requests?year={year}&timeZone=Europe%2FMoscow"
+    call("GET", local, expected=401)
+    call("GET", local, key, expected=403)
+    call("GET", route + "&timeZone=Unknown%2FZone", viewer, expected=400)
+    first_year = call("GET", ROUTE + "?year=1970&includeHighlights=true&timeZone=Europe%2FMoscow", viewer)
+    assert first_year["fromUtcMs"] == -3 * HOUR and first_year["spotlight"]["days"] == [0] * 365
+    episode, = call("GET", "/Items?Recursive=true&IncludeItemTypes=Episode", viewer)["Items"]
+    episode_id = episode["Id"].replace("-", "").lower()
+    assert call("GET", local, viewer)["spotlight"]["totalStarts"] == 0
+    with sqlite3.connect(database) as db:
+        db.execute("INSERT INTO mf_collection_windows VALUES(?,?)", (begin, end))
+        play(db, viewer_id, movies[0], begin + 1000)
+        play(db, viewer_id, movies[1], begin + DAY + 6 * HOUR - 60000)
+        play(db, viewer_id, movies[0], begin + 2 * DAY + 6 * HOUR)
+        play(db, viewer_id, episode_id, begin + 2 * DAY + 22 * HOUR)
+        play(db, viewer_id, hidden, begin + 100)
+        play(db, admin_id, movies[2], begin + 300)
+        stamp = january.isoformat()
+        for item, author, stars, content, created in [
+                (movies[0], viewer_id, 4, "private text", stamp), (movies[1], viewer_id, 5, "", stamp),
+                (movies[2], viewer_id, 1, "old", january.replace(year=year - 1).isoformat()),
+                (hidden, viewer_id, 1, "hidden", stamp), (movies[0], admin_id, 3, "", stamp)]:
+            db.execute("""
+                INSERT INTO mf_reviews(item_id,author_id,content,rating,created_at,updated_at,updated_ms,revision,shared,in_feed,source)
+                VALUES(?,?,?,?,?,?,?,?,0,0,'mediaflow')
+                """, (item, author, content, stars, created, stamp, begin, uuid4().hex))
+    result = call("GET", local, viewer)
+    assert result == call("GET", local + "&userId=" + admin_id, viewer)
+    assert result["timeZone"] == "Europe/Moscow" and (result["fromUtcMs"], result["untilUtcMs"]) == (begin, end)
+    assert result["highlights"]["busyDay"] == dict(dateUtcMs=begin + 2 * DAY, titles=2)
+    assert sum(m["activeMs"] for m in result["months"]) == 40000
+    spot = result["spotlight"]
+    assert spot["firstMovieUtcMs"] == begin + 1000 and spot["firstMovie"]["itemId"] == movies[0]
+    assert spot["posters"][0]["itemId"] == movies[0]
+    assert (spot["totalStarts"], spot["nightStarts"], spot["streak"]) == (4, 3, 3)
+    assert spot["days"] == [10_000, 10_000, 20_000] + [0] * ((end - begin) // DAY - 3)
+    assert spot["director"] == dict(name="Recap Director", titles=2)
+    assert spot["actor"] == dict(name="Recap Actor", titles=2)
+    assert (spot["ratings"], spot["reviews"], spot["averageRating"]) == (2, 1, 4.5)
+    assert "private text" not in json.dumps(result) and hidden not in json.dumps(result)
+    other = call("GET", local, admin)["spotlight"]
+    assert other["totalStarts"] == 1 and other["firstMovie"]["itemId"] == movies[2] and other["averageRating"] == 3
+    utc = call("GET", route + "&timeZone=UTC", viewer)
+    assert utc.pop("spotlight")["totalStarts"] == 3
+    assert utc == call("GET", route, viewer)
+
+    def request(tmdb, created=begin, seasons=None):
+        return dict(tmdbId=tmdb, type="movie" if seasons is None else "tv", seasons=seasons, createdUtcMs=created)
+    payload = dict(requests=[request(1000), request(1001, begin + 2 * DAY), request(2000, seasons=[1, 2]),
+                             request(2000, seasons=[2]), request(1016)])
+    call("POST", requests, None, payload, expected=401)
+    call("POST", requests, key, payload, expected=403)
+    call("POST", requests, viewer, dict(requests=[request(1000, begin - 1)]), expected=400)
+    call("POST", requests, viewer, dict(requests=[request(1000)] * 1201), expected=400)
+    assert call("POST", requests, viewer, payload)["watched"] == 2
+    assert call("POST", requests, admin, payload)["watched"] == 0
+    try:
+        allow(["movies", "shows"], blocked_tags=["fixture-parental"])
+        limited = call("GET", local, viewer)["spotlight"]
+        assert not limited["actor"] and not limited["director"] and limited["ratings"] == 1
+        assert not limited["reviews"] and movies[0] not in json.dumps(limited)
+        assert call("POST", requests, viewer, payload)["watched"] == 1
+        allow(["shows"])
+        restricted = call("GET", local, viewer)["spotlight"]
+        assert restricted["totalStarts"] == 1 and not restricted["firstMovie"] and not restricted["ratings"]
+    finally:
+        allow(["movies", "shows"])
+    assert call("GET", local, viewer) == result
+    # Same visible IDs and year, only data changed. A stale cache would still return four starts.
+    with sqlite3.connect(database) as db:
+        play(db, viewer_id, movies[1], begin + 3 * DAY + 8 * HOUR)
+    latest = call("GET", local, viewer)["spotlight"]
+    assert latest["totalStarts"] == 5 and latest["streak"] == 4
+    assert call("POST", requests, viewer, payload)["watched"] == 3
+    print("Local year, night starts, streak, cast, ratings, cache invalidation, personal request matches and ACLs passed.",
           flush=True)
 
 
 def run(client, admin, viewer, admin_id, viewer_id, movies, hidden, data, server_id, allow):
     call = client.call
     caps = call("GET", BASE + "/capabilities", viewer)
-    assert {"yearRecap", "yearRecapHighlights"} <= set(caps["features"])
+    assert {"yearRecap", "yearRecapHighlights", "yearRecapSpotlight"} <= set(caps["features"])
     call("GET", ROUTE, expected=401)
     call("GET", ROUTE + "?includeHighlights=true", expected=401)
     call("POST", "/Auth/Keys?" + urlencode({"app": "annual fixture"}), admin, expected=204)
@@ -263,6 +391,8 @@ def run(client, admin, viewer, admin_id, viewer_id, movies, hidden, data, server
     assert admin_report["tracearr"] == dict(sessions=1, sessionsWithDuration=1, reportedWatchMs=3_000, movies=1, episodes=0)
     own = highlights(client, route, admin, admin_report)
     assert own["nativeStarts"] == 1 and own["movie"]["count"] == 2 and own["movie"]["itemId"] == movies[2]
+    check_spotlight(call, viewer, admin, key, viewer_id, admin_id.replace("-", "").lower(),
+                    movies, hidden, database, allow, year - 3)
 
     poster = f"{ROUTE}/poster/{movies[0]}"
     conn, response = client.request("GET", poster, viewer)

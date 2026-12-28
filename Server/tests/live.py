@@ -143,7 +143,7 @@ def exercise(root, args, port):
                                             "0.5.2.0", "0.5.3.0", "0.6.0.0", "0.6.1.0", "0.6.2.0")
                     or (args.area in ("spotlight", "index") and previous["version"] == "0.6.9.0")
                     or (args.area == "spotlight" and previous["version"] in ("0.6.10.0", "0.6.11.0"))
-                    or (args.area == "statistics-year" and previous["version"] == "0.6.7.0")
+                    or (args.area == "statistics-year" and previous["version"] in ("0.6.7.0", "0.6.34.0"))
                     or (args.area in ("reviews", "reviews-sync") and previous["version"] == "0.6.3.0")
                     or (args.area == "kinopoisk" and previous["version"] in ("0.6.3.0", "0.6.4.0")))
             assert previous["guid"] == plugin_info["guid"]
@@ -187,6 +187,7 @@ def exercise(root, args, port):
         spotlight_live.seed(root)
     if args.area == "statistics-year":
         statistics_year_live.create_poster(root, args.ffmpeg)
+        statistics_year_live.add_credits(root)
     client = Client(port)
     call = client.call
     # Keep synthetic titles local even when a host plugin tries to look them up.
@@ -387,11 +388,15 @@ def exercise(root, args, port):
             movies += [i["Id"].replace("-", "") for i in all_movies[17:]]
             hidden = all_movies[16]["Id"].replace("-", "")
             if previous_path is not None:
-                if previous["version"] == "0.6.7.0":
-                    statistics_year_live.check_upgrade(call, viewer, uid, movies, data, server["Id"], restart)
+                if previous["version"] in ("0.6.7.0", "0.6.34.0"):
+                    statistics_year_live.check_upgrade(call, viewer, uid, movies, data, server["Id"], restart,
+                                                       previous["version"])
                 else:
                     call("GET", statistics_year_live.ROUTE, viewer, expected=404)
                     restart()
+                statistics_year_live.probe_cache(client, admin, viewer, "restored")
+                viewer, _ = client.login("Fixture-viewer", password, device_id="Fixture-recap-relogin")
+            statistics_year_live.probe_cache(client, admin, viewer, "fresh")
             statistics_year_live.run(client, admin, viewer, aid, uid, movies, hidden, data, server["Id"], allow)
             return
         if verify_map:

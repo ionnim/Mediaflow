@@ -301,14 +301,14 @@ public sealed partial class StatisticsController(PluginDatabase db, ViewerAccess
     }
 
     private IActionResult WithViewer(bool admin, long? from, long? until,
-        Func<SqliteConnection, JUser, long, long, IActionResult> action)
+        Func<SqliteConnection, JUser, long, long, IActionResult> action, long minimumStart = 0)
     {
         _ = store;
         var viewer = access.Current(User);
         if (viewer == null || (admin && !ViewerAccess.IsAdmin(viewer))) return Forbid();
         var end = until ?? (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 1);
         var start = from ?? end - (long)TimeSpan.FromDays(7).TotalMilliseconds;
-        if (start < 0 || start >= end) return BadRequest();
+        if (start < minimumStart || start >= end) return BadRequest();
         var originalPolicy = JsonSerializer.Serialize(userManager.GetUserDto(viewer).Policy);
         using var c = db.Open();
         var result = action(c, viewer, start, end);
@@ -319,7 +319,7 @@ public sealed partial class StatisticsController(PluginDatabase db, ViewerAccess
 
     private IActionResult Scoped(bool admin, long? from, long? until, string candidates,
         Func<SqliteConnection, JUser, long, long, string, IActionResult> action, bool allParticipants = false,
-        Action<BaseItem>? onVisible = null) => WithViewer(admin, from, until, (c, viewer, start, end) =>
+        Action<BaseItem>? onVisible = null, long minimumStart = 0) => WithViewer(admin, from, until, (c, viewer, start, end) =>
     {
         // A temporary table is connection-local. Pooled connections must discard their previous viewer.
         c.Execute("DROP TABLE IF EXISTS temp.mf_visible; CREATE TEMP TABLE mf_visible(item TEXT PRIMARY KEY)");
@@ -346,7 +346,7 @@ public sealed partial class StatisticsController(PluginDatabase db, ViewerAccess
             } while (batch.Count == 128);
         }
         return action(c, viewer, start, end, Convert.ToHexString(hash.GetHashAndReset()));
-    });
+    }, minimumStart);
 
     internal static List<Dictionary<string, object?>> Rows(SqliteConnection c, string sql, params (string, object?)[] args)
     {

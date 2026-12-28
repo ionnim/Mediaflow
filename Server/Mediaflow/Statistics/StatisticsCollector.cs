@@ -22,6 +22,7 @@ public static class StatisticsServices
     public static void AddStatistics(IServiceCollection services)
     {
         services.AddSingleton<StatisticsStore>();
+        services.AddSingleton<YearRecapCache>();
         services.AddSingleton<PlaybackLocations>();
         services.AddSingleton<StatisticsCollector>();
         services.AddSingleton<LiveStreamProbe>();
