@@ -6,15 +6,15 @@
     "category": "General",
     "overview": "Playback statistics, ratings, reviews and library search for Mediaflow.",
     "description": "Connect Mediaflow to Jellyfin for viewing history, year recaps, reviews, invitations, Kinopoisk imports, Spotlight and recommendations. Optional integrations include Seerr, Harrier and a model mirror.",
-    "imageUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.36.0/mediaflow.png",
+    "imageUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.37.0/mediaflow.png",
     "versions": [
       {
-        "version": "0.6.36.0",
-        "changelog": "Mediaflow can look up shared movies and series by TMDB, IMDb or TVDB using the viewer's Spotlight index. Each lookup checks current library access and parental restrictions, including on repeated requests. Older clients remain compatible.\n\nMediaflow быстрее находит фильмы и сериалы по ссылке через индекс Spotlight. Поиск по TMDB, IMDb и TVDB учитывает доступные библиотеки и родительские ограничения при каждом открытии. Прежние версии приложения продолжают работать.",
+        "version": "0.6.37.0",
+        "changelog": "Spotlight can now sync Jellyfin collections and directors with compatible Mediaflow clients. A person’s name or photo is sent once, even when they appear in many titles. The server persists a catalog per viewer in SQLite, rechecks library access after a restart and verifies a visible credit when opening a person. Older clients keep the original catalog format.\n\nНовая версия Mediaflow сможет искать коллекции Jellyfin и режиссёров в Spotlight. Обновлённое имя или фото человека передаётся один раз для всех его фильмов и сериалов. Плагин сохраняет индекс каждого профиля в SQLite, после перезапуска сверяет доступ к медиатеке и проверяет роль при открытии карточки человека. Для прежних клиентов сохраняется старый формат.",
         "targetAbi": "10.11.11.0",
-        "sourceUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.36.0/Mediaflow-0.6.36.0-jellyfin-10.11.11.zip",
-        "checksum": "ee46d85d9e028e74abd4aa674a882543",
-        "timestamp": "2026-12-28T17:41:07Z"
+        "sourceUrl": "https://github.com/ionnim/Mediaflow/releases/download/jellyfin-v0.6.37.0/Mediaflow-0.6.37.0-jellyfin-10.11.11.zip",
+        "checksum": "eb3cc3cba23acdc0b89f14ccc776bf12",
+        "timestamp": "2026-12-28T22:04:05Z"
       }
     ]
   }
