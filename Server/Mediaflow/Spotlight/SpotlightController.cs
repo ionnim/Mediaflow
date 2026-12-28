@@ -53,9 +53,38 @@ public sealed class SpotlightController(SpotlightIndex index, ViewerAccess acces
         });
     }
 
+    private IEnumerable<Guid> SearchablePeople(BaseItem title) =>
+        library.GetPeople(title).Where(p => p.Type.ToString() is "Actor" or "GuestStar" or "Director")
+#if NET10_0_OR_GREATER
+            .Select(p => library.GetPersonId(p.Name));
+#else
+            .Select(p => library.GetPerson(p.Name)?.Id ?? Guid.Empty);
+#endif
+
+    // Never force an expensive full scan on a tap. A cold or changed snapshot
+    // returns a miss, so the app can go straight to its scoped Jellyfin lookup.
+    [HttpGet("person"), ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public IActionResult PersonCredit([FromQuery] Guid id)
+    {
+        if (id == Guid.Empty) return BadRequest();
+        var user = access.Current(User);
+        if (user == null) return Forbid();
+        var snapshot = index.Ready(user);
+        if (snapshot == null || !snapshot.Feed.People.TryGetValue(id, out var credit)) return NotFound();
+        var title = access.VisibleItems(user, [credit.Proof]).FirstOrDefault();
+        if (title == null || !SearchablePeople(title).Contains(id)
+            || library.GetItemById(id) is not Person person || string.IsNullOrWhiteSpace(person.Name)) return NotFound();
+        var fresh = access.Current(User);
+        if (fresh == null || fresh.Id != user.Id) return Forbid();
+        if (!index.IsCurrent(fresh, snapshot)) return Conflict();
+        return Ok(new { serverId = host.SystemId, userId = fresh.Id.ToString("N"),
+            id = id.ToString("N"), name = person.Name, primaryImageTag = credit.Credit.Tag });
+    }
+
     [HttpGet]
     public async Task<IActionResult> Get(CancellationToken token, [FromQuery] string? since = null,
-        [FromQuery] string? revision = null, [FromQuery] int offset = 0, [FromQuery] int limit = 120)
+        [FromQuery] string? revision = null, [FromQuery] int offset = 0, [FromQuery] int limit = 120,
+        [FromQuery] bool separatePeople = false)
     {
         var user = access.Current(User);
         if (user == null) return Forbid();
@@ -63,6 +92,9 @@ public sealed class SpotlightController(SpotlightIndex index, ViewerAccess acces
             || revision is { Length: not 64 } || (offset > 0) != (revision != null)) return BadRequest();
         var snapshot = revision == null ? await index.Read(user, dtos, token) : index.Current(user, revision);
         if (snapshot == null) return Conflict();
+        if (revision != null && revision != (separatePeople ? snapshot.Current.Separate : snapshot.Current.Revision))
+            return Conflict();
+        if (separatePeople) return SeparatePage(snapshot, since, offset, limit, user.Id);
         var baseline = since == snapshot.Current.Revision ? snapshot.Current
             : snapshot.Previous.FirstOrDefault(x => x.Revision == since);
         var changes = SpotlightIndex.Diff(snapshot, baseline);
@@ -74,9 +106,32 @@ public sealed class SpotlightController(SpotlightIndex index, ViewerAccess acces
         return Ok(new {
             schema = 1, pluginVersion = PluginVersion, imageBatchLimit = ImageBatchLimit, groupedCast = true,
             serverId = host.SystemId, userId = user.Id.ToString("N"),
-            revision = snapshot.Current.Revision, baseline = baseline?.Revision, offset, total = snapshot.Titles.Count,
+            revision = snapshot.Current.Revision, baseline = baseline?.Revision, offset, total = snapshot.Current.Hashes.Count,
             changeCount = changes.Length, items = page.Where(c => c.Row != null).Select(c => snapshot.Project(c.Row!)),
             removed = page.Where(c => c.Row == null).Select(c => c.Id.ToString("N"))
+        });
+    }
+
+    private IActionResult SeparatePage(SpotlightIndex.Snapshot snapshot, string? since, int offset, int limit, Guid viewer)
+    {
+        var baseline = since == snapshot.Current.Separate ? snapshot.Current
+            : snapshot.Previous.FirstOrDefault(x => x.Separate == since);
+        var changes = baseline == snapshot.Current ? [] : snapshot.Feed.Diff(baseline);
+        if (offset > changes.Length) return BadRequest();
+        // People are compact rows, sent once irrespective of their number of credits.
+        var size = offset < changes.Length && changes[offset].Person && limit == 120 ? 960 : limit;
+        var page = changes.AsSpan(offset, Math.Min(size, changes.Length - offset)).ToArray();
+        var fresh = access.Current(User);
+        if (fresh == null || fresh.Id != viewer) return Forbid();
+        if (!index.IsCurrent(fresh, snapshot)) return Conflict();
+        return Ok(new {
+            schema = 2, pluginVersion = PluginVersion, imageBatchLimit = ImageBatchLimit, groupedCast = true,
+            serverId = host.SystemId, userId = viewer.ToString("N"),
+            revision = snapshot.Current.Separate, baseline = baseline?.Separate, offset,
+            total = snapshot.Feed.Count, changeCount = changes.Length,
+            items = page.Where(c => !c.Removed && !c.Person).Select(c => snapshot.Titles[c.Id].Data),
+            people = page.Where(c => !c.Removed && c.Person).Select(c => snapshot.Feed.People[c.Id].Project(c.Id)),
+            removed = page.Where(c => c.Removed).Select(c => c.Id.ToString("N"))
         });
     }
 
@@ -119,12 +174,7 @@ public sealed class SpotlightController(SpotlightIndex index, ViewerAccess acces
                         // person entity returned by /Items. Resolve each cast once.
                         if (!cast.TryGetValue(title.Id, out var ids))
                         {
-                            ids = library.GetPeople(title).Where(p => p.Type.ToString() is "Actor" or "GuestStar")
-#if NET10_0_OR_GREATER
-                                .Select(p => library.GetPersonId(p.Name)).ToHashSet();
-#else
-                                .Select(p => library.GetPerson(p.Name)?.Id ?? Guid.Empty).ToHashSet();
-#endif
+                            ids = SearchablePeople(title).ToHashSet();
                             cast.Add(title.Id, ids);
                         }
                         if (!ids.Contains(id)) return Conflict();

@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Jellyfin.Data.Enums;
@@ -12,22 +11,20 @@ using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.Querying;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.Logging;
 using Viewer = Jellyfin.Database.Implementations.Entities.User;
 
 namespace Mediaflow.Plugin.Spotlight;
 
 // Independent of the recommender, its scan and its optional model. Only active viewers
-// occupy memory. Eviction or a server restart is recoverable with a full first page.
-public sealed class SpotlightIndex : IDisposable
+// occupy memory. Restored metadata is always reconciled with current viewer access.
+public sealed partial class SpotlightIndex : IDisposable
 {
-    internal sealed record Document(long Stamp, string Hash, JsonElement Data, Dictionary<Guid, string?> Credits,
-        string? Poster, long TmdbTitle);
     internal sealed record Picture(Guid Title, string Tag);
-    internal sealed record Version(string Revision, Dictionary<Guid, string> Hashes);
     internal sealed record Snapshot(string Scope, long Generation, DateTime Checked, DateTime Rebuilt,
         Version Current, Version[] Previous, Dictionary<Guid, Document> Titles, Dictionary<Guid, Picture> Pictures,
         Dictionary<Guid, SpotlightPeople.Fact> People, Dictionary<Guid, SpotlightPeople.Identity> BaseGroups,
-        Dictionary<Guid, SpotlightPeople.Identity> Groups)
+        Dictionary<Guid, SpotlightPeople.Identity> Groups, SeparateFeed Feed)
     {
         // Keys come only from the four retained versions or the initial full download.
         // Pagination does not repeatedly diff and allocate the entire library.
@@ -65,13 +62,18 @@ public sealed class SpotlightIndex : IDisposable
 
         // Project only affected rows on the requested page. The raw DTOs stay
         // immutable and usable by older clients and by later revisions.
+        private static readonly JsonSerializerOptions Legacy = new() {
+            DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull
+        };
+
         internal JsonElement Project(Document row)
         {
-            if (Groups.Count == 0 || !row.Credits.Keys.Any(Groups.ContainsKey)) return row.Data;
             var data = JsonNode.Parse(row.Data.GetRawText())!;
-            foreach (var actor in data["People"]!.AsArray())
-                if (Groups.TryGetValue(Guid.ParseExact(actor!["Id"]!.GetValue<string>(), "N"), out var identity))
-                    actor["SpotlightIdentity"] = JsonSerializer.SerializeToNode(identity);
+            data["People"] = JsonSerializer.SerializeToNode(row.Credits.Where(pair => pair.Value.Actor)
+                .Select(pair => new {
+                    Id = pair.Key.ToString("N"), pair.Value.Name, Type = "Actor", PrimaryImageTag = pair.Value.Tag,
+                    SpotlightIdentity = Groups.GetValueOrDefault(pair.Key)
+                }), Legacy);
             return JsonSerializer.SerializeToElement(data);
         }
     }
@@ -81,6 +83,7 @@ public sealed class SpotlightIndex : IDisposable
     private readonly IUserManager _users;
     private readonly ViewerAccess _access;
     private readonly SpotlightNames _names;
+    private readonly Store _store;
     // Keep at most a few recently used libraries, weighted by titles and cast size.
     private readonly MemoryCache _cache = new(new MemoryCacheOptions { SizeLimit = 1_500_000 });
     private readonly SemaphoreSlim _scan = new(1, 1);
@@ -89,12 +92,14 @@ public sealed class SpotlightIndex : IDisposable
     private readonly Dictionary<Guid, long> _changes = new();
     private long _reset, _generation;
 
-    public SpotlightIndex(ILibraryManager library, IUserManager users, ViewerAccess access, SpotlightNames names)
+    public SpotlightIndex(ILibraryManager library, IUserManager users, ViewerAccess access, SpotlightNames names,
+        PluginDatabase database, ILogger<SpotlightIndex> logger)
     {
         _library = library;
         _users = users;
         _access = access;
         _names = names;
+        _store = new Store(database.Open, logger);
         library.ItemAdded += Changed;
         library.ItemUpdated += Changed;
         library.ItemRemoved += Changed;
@@ -114,8 +119,6 @@ public sealed class SpotlightIndex : IDisposable
         }
     }
 
-    private static string Hash<T>(T value) => Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(value)));
-
     private string Scope(Viewer user, List<BaseItem> roots) => Hash(new {
         user.Id, _users.GetUserDto(user).Policy,
         Roots = roots.OrderBy(x => x.Id).Select(x => new { x.Id, x.PhysicalLocations })
@@ -124,9 +127,12 @@ public sealed class SpotlightIndex : IDisposable
     internal bool IsCurrent(Viewer user, Snapshot snapshot) =>
         snapshot.Generation == Volatile.Read(ref _generation) && Scope(user, _access.AvailableRoots(user)) == snapshot.Scope;
 
+    internal Snapshot? Ready(Viewer user) =>
+        _cache.TryGetValue(user.Id, out Snapshot? value) && value != null && IsCurrent(user, value) ? value : null;
+
     internal Snapshot? Current(Viewer user, string revision) =>
         _cache.TryGetValue(user.Id, out Snapshot? value) && value != null
-        && value.Current.Revision == revision && IsCurrent(user, value) ? value : null;
+        && (value.Current.Revision == revision || value.Current.Separate == revision) && IsCurrent(user, value) ? value : null;
 
     // Pages after the first always use a pinned, immutable revision. Never concatenate
     // a response assembled before a library or policy change with one assembled after.
@@ -147,10 +153,14 @@ public sealed class SpotlightIndex : IDisposable
                 generation = _generation;
                 reset = _reset;
                 if (prior?.Generation == generation && now - prior.Checked < TimeSpan.FromMinutes(5)) return prior;
-                changed = _changes.Where(e => e.Value > (prior?.Generation ?? generation)).Select(e => e.Key).ToHashSet();
+                changed = _changes.Where(e => e.Value > (prior?.Generation ?? 0)).Select(e => e.Key).ToHashSet();
             }
 
-            var rebuild = prior == null || prior.Generation < reset || now - prior.Rebuilt >= TimeSpan.FromHours(1);
+            var savedCatalog = prior == null ? _store.Load(user.Id, scope) : null;
+            var priorTitles = prior?.Titles ?? savedCatalog?.Titles;
+            var rebuilt = prior?.Rebuilt ?? savedCatalog?.Rebuilt ?? DateTime.MinValue;
+            var rebuild = priorTitles == null || (prior?.Generation ?? 0) < reset
+                || rebuilt > now || now - rebuilt >= TimeSpan.FromHours(1);
             var titles = new Dictionary<Guid, Document>();
             var options = new DtoOptions(false) {
                 Fields = [ItemFields.OriginalTitle, ItemFields.ProviderIds, ItemFields.Genres, ItemFields.People, ItemFields.SortName],
@@ -160,16 +170,16 @@ public sealed class SpotlightIndex : IDisposable
             {
                 token.ThrowIfCancellationRequested();
                 var batch = _library.GetItemList(new InternalItemsQuery(user) {
-                    Recursive = true, IsVirtualItem = false, IncludeItemTypes = [BaseItemKind.Movie, BaseItemKind.Series],
+                    Recursive = true, IsVirtualItem = false, IncludeItemTypes = [BaseItemKind.Movie, BaseItemKind.Series, BaseItemKind.BoxSet],
                     EnableTotalRecordCount = false, OrderBy = [(ItemSortBy.SortName, SortOrder.Ascending)],
                     StartIndex = start, Limit = 256
                 }, roots);
                 var pending = new List<BaseItem>();
                 foreach (var item in batch)
                 {
-                    if (item is not (Movie or Series) || item.IsVirtualItem || !item.IsVisible(user)
+                    if (item is not (Movie or Series or BoxSet) || item.IsVirtualItem || !item.IsVisible(user)
                         || !item.GetParents().All(p => p.IsVisible(user, true))) continue;
-                    if (!rebuild && prior!.Titles.TryGetValue(item.Id, out var saved)
+                    if (!rebuild && priorTitles!.TryGetValue(item.Id, out var saved)
                         && saved.Stamp == item.DateLastSaved.Ticks && !changed.Contains(item.Id)
                         && !saved.Credits.Keys.Any(changed.Contains))
                         titles.Add(item.Id, saved);
@@ -184,18 +194,25 @@ public sealed class SpotlightIndex : IDisposable
                     {
                         token.ThrowIfCancellationRequested();
                         var d = results[item.Id];
-                        var cast = (d.People ?? []).Where(p => p.Id != Guid.Empty && p.Type.ToString() is "Actor" or "GuestStar")
-                            .DistinctBy(p => p.Id).ToArray();
+                        var credits = new Dictionary<Guid, Credit>();
+                        if (item is not BoxSet)
+                            foreach (var member in d.People ?? [])
+                            {
+                                var type = member.Type.ToString();
+                                if (member.Id == Guid.Empty || string.IsNullOrWhiteSpace(member.Name) ||
+                                    type is not ("Actor" or "GuestStar" or "Director")) continue;
+                                credits.TryGetValue(member.Id, out var previous);
+                                credits[member.Id] = new(member.Name, member.PrimaryImageTag ?? previous?.Tag,
+                                    type != "Director" || previous?.Actor == true, type == "Director" || previous?.Director == true);
+                            }
                         var data = JsonSerializer.SerializeToElement(new {
                             Id = item.Id.ToString("N"), d.Name, d.SortName, Type = d.Type.ToString(), d.OriginalTitle,
-                            d.ProductionYear, d.CommunityRating, d.ProviderIds, d.Genres, d.ImageTags,
-                            People = cast.Select(p => new { Id = p.Id.ToString("N"), p.Name, Type = p.Type.ToString(), p.PrimaryImageTag })
+                            d.ProductionYear, d.CommunityRating, d.ProviderIds, d.Genres, d.ImageTags
                         });
-                        titles.Add(item.Id, new(item.DateLastSaved.Ticks, Hash(data), data,
-                            cast.ToDictionary(p => p.Id, p => (string?)p.PrimaryImageTag),
+                        titles.Add(item.Id, new(item.DateLastSaved.Ticks, Hash(data), data, credits,
                             d.ImageTags?.GetValueOrDefault(ImageType.Primary),
                             long.TryParse(d.ProviderIds?.GetValueOrDefault("Tmdb"), out var tmdb) && tmdb > 0
-                                ? SpotlightWikidata.Title(tmdb, item is Series) : 0));
+                                ? SpotlightWikidata.Title(tmdb, item is Series) : 0, item is BoxSet));
                     }
                 }
                 start += batch.Count;
@@ -204,31 +221,39 @@ public sealed class SpotlightIndex : IDisposable
             }
             if (generation != Volatile.Read(ref _generation)) return null;
             var people = SpotlightPeople.Read(_library, titles.Values.SelectMany(row => row.Credits.Keys),
-                rebuild ? null : prior!.People, changed, token);
-            var baseGroups = !rebuild && prior!.People.Count == people.Count
+                rebuild ? null : prior?.People, changed, token);
+            var baseGroups = !rebuild && prior != null && prior.People.Count == people.Count
                 && people.All(p => ReferenceEquals(prior.People.GetValueOrDefault(p.Key), p.Value))
                 ? prior.BaseGroups : SpotlightPeople.Group(people.Values, token);
             var groups = _names.Apply(user.Id, people, baseGroups, titles.Values);
-            // A change to a different title can join or split this actor. Include
-            // the projection in each credit's hash, even for an unchanged raw DTO.
-            string Fingerprint(Document row) => groups.Count == 0 || !row.Credits.Keys.Any(groups.ContainsKey)
-                ? row.Hash : Hash(new { row.Hash, Actors = row.Credits.Keys.Select(groups.GetValueOrDefault) });
-            var hashes = titles.OrderBy(x => x.Key).ToDictionary(x => x.Key, x => Fingerprint(x.Value));
-            var version = new Version(Hash(new { scope, groupedCast = true, hashes }), hashes);
-            var history = prior == null ? [] : prior.Previous.Prepend(prior.Current)
-                .Where(x => x.Revision != version.Revision).Take(4).ToArray();
+            var feed = SeparateFeed.Build(titles, groups);
+            // Preserve v1: only movies, series and actors, including full legacy cast changes.
+            var hashes = titles.Where(p => !p.Value.Collection).OrderBy(p => p.Key)
+                .ToDictionary(p => p.Key, p => Hash(new { p.Value.TitleHash,
+                    Actors = p.Value.Credits.Where(c => c.Value.Actor).Select(c => new { c.Key, Hash = feed.Persons[c.Key] })
+                }));
+            var version = new Version(Hash(new { scope, groupedCast = true, hashes }), hashes,
+                Hash(new { scope, schema = 2, Titles = feed.Titles.OrderBy(p => p.Key),
+                    People = feed.Persons.OrderBy(p => p.Key) }), feed.Titles, feed.Persons);
+            var baseline = prior?.Current ?? savedCatalog?.Current;
+            var history = baseline == null ? [] : (prior?.Previous ?? []).Prepend(baseline)
+                .Where(x => x.Separate != version.Separate || x.Revision != version.Revision).Take(4).ToArray();
             var images = new Dictionary<Guid, Picture>();
-            long weight = 1 + titles.Count + people.Count + groups.Count + history.Sum(h => (long)h.Hashes.Count);
+            long weight = 1 + titles.Count + people.Count + groups.Count + feed.Count + history.Sum(h => (long)h.Hashes.Count + h.Persons.Count + h.Titles.Count);
             foreach (var (id, row) in titles)
             {
                 if (!string.IsNullOrEmpty(row.Poster)) images[id] = new(id, row.Poster);
                 weight += row.Credits.Count;
-                foreach (var (person, tag) in row.Credits)
-                    if (!string.IsNullOrEmpty(tag)) images.TryAdd(person, new(id, tag));
+                foreach (var (person, credit) in row.Credits)
+                    if (!string.IsNullOrEmpty(credit.Tag)) images.TryAdd(person, new(id, credit.Tag));
             }
             if (generation != Volatile.Read(ref _generation)) return null;
-            var result = new Snapshot(scope, generation, now, rebuild ? now : prior!.Rebuilt, version, history, titles, images,
-                people, baseGroups, groups);
+            var result = new Snapshot(scope, generation, now, rebuild ? now : rebuilt, version, history, titles, images,
+                people, baseGroups, groups, feed);
+            if (rebuild || baseline?.Separate != version.Separate || baseline.Revision != version.Revision
+                || titles.Any(p => priorTitles!.GetValueOrDefault(p.Key)?.Stamp != p.Value.Stamp))
+                _store.Save(user.Id, new(scope, result.Rebuilt, version, titles), token);
+            if (generation != Volatile.Read(ref _generation)) return null;
             _cache.Set(user.Id, result, new MemoryCacheEntryOptions().SetSize(weight).SetSlidingExpiration(TimeSpan.FromHours(2)));
             return result;
         }
@@ -242,7 +267,7 @@ public sealed class SpotlightIndex : IDisposable
         {
             var changed = new List<Change>();
             foreach (var (id, row) in snapshot.Titles)
-                if (baseline?.Hashes.GetValueOrDefault(id) != snapshot.Current.Hashes[id]) changed.Add(new(id, row));
+                if (!row.Collection && baseline?.Hashes.GetValueOrDefault(id) != snapshot.Current.Hashes[id]) changed.Add(new(id, row));
             if (baseline != null)
                 foreach (var id in baseline.Hashes.Keys)
                     if (!snapshot.Titles.ContainsKey(id)) changed.Add(new(id, null));

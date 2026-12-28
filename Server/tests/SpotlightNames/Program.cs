@@ -73,6 +73,45 @@ SqliteConnection Open()
 }
 try
 {
+    var logger = Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
+    var disk = new SpotlightIndex.Store(Open, logger);
+    var viewer = Guid.NewGuid();
+    var film = Guid.NewGuid();
+    var show = Guid.NewGuid();
+    var collection = Guid.NewGuid();
+    var directors = Guid.NewGuid();
+    var documents = new Dictionary<Guid, SpotlightIndex.Document>();
+    SpotlightIndex.Document Row(Guid id, bool box, Dictionary<Guid, SpotlightIndex.Credit> credits) =>
+        new(1, id.ToString("N"), JsonSerializer.SerializeToElement(new { Id = id, Type = box ? "BoxSet" : "Movie" }),
+            credits, "image", 0, box);
+    documents[film] = Row(film, false, new() { [actor.Id] = new("A", "photo", true, false) });
+    documents[show] = Row(show, false, new() { [actor.Id] = new("A", null, false, true),
+        [directors] = new("B", "portrait", false, true) });
+    documents[collection] = Row(collection, true, new());
+    var feed = SpotlightIndex.SeparateFeed.Build(documents, new());
+    var version = new SpotlightIndex.Version("old", new(), "split", feed.Titles, feed.Persons);
+    Require(feed.Count == 5 && feed.Diff(null).Length == 5, "titles, collection and unique people");
+    Require(feed.People[actor.Id].Credit is { Actor: true, Director: true, Tag: "photo" }, "one person, two roles");
+    Require(feed.People[directors].Project(directors).GetProperty("Type").GetString() == "Director", "director type");
+    var stored = new SpotlightIndex.Stored("scope", DateTime.UtcNow, version, documents);
+    disk.Save(viewer, stored, default);
+    disk = new SpotlightIndex.Store(Open, logger);
+    var boot = disk.Load(viewer, "scope")!;
+    Require(boot.Titles[collection].Collection && boot.Titles[film].Poster == "image", "cold restore");
+    var again = SpotlightIndex.SeparateFeed.Build(boot.Titles, new());
+    Require(again.Diff(boot.Current).Length == 0 && disk.Load(Guid.NewGuid(), "scope") == null, "restart and user isolation");
+    var translated = SpotlightIndex.SeparateFeed.Build(boot.Titles, projection);
+    Require(translated.Diff(boot.Current) is [{ Person: true, Removed: false } patch] && patch.Id == actor.Id,
+        "an alias does not resend either title");
+    boot.Titles.Remove(show);
+    var less = SpotlightIndex.SeparateFeed.Build(boot.Titles, new());
+    var diff = less.Diff(boot.Current);
+    Require(diff.Length == 3 && diff.Contains(new SpotlightIndex.Delta(show, false, true))
+        && diff.Contains(new SpotlightIndex.Delta(directors, true, true))
+        && diff.Contains(new SpotlightIndex.Delta(actor.Id, true, false)), "lose role and remove inaccessible director");
+    Require(disk.Load(viewer, "other") == null && disk.Load(viewer, "scope") == null, "discard old permission scope");
+    Console.WriteLine("Spotlight: independent changes, director/actor credits, collections, restart and permission changes passed.");
+
     var store = new SpotlightNameStore(Open);
     using (var db = Open())
     using (var cmd = db.CreateCommand())

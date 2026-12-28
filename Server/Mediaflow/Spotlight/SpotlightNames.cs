@@ -49,8 +49,8 @@ public sealed class SpotlightNames(PluginDatabase database, ILibraryManager libr
         if (alternatives.Count > 0)
             foreach (var title in titles)
                 if (title.TmdbTitle != 0)
-                    foreach (var id in title.Credits.Keys)
-                        if (alternatives.TryGetValue(id, out var works)) works.Add(title.TmdbTitle);
+                    foreach (var (id, credit) in title.Credits)
+                        if (credit.Actor && alternatives.TryGetValue(id, out var works)) works.Add(title.TmdbTitle);
         foreach (var (key, actor) in needs)
         {
             if (known?.Contains(key) == true) continue;

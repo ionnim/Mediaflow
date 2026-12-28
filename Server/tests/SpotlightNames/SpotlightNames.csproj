@@ -7,6 +7,9 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.0" />
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <Compile Include="../../Mediaflow/Spotlight/SpotlightFeed.cs" />
+    <Compile Include="../../Mediaflow/Spotlight/SpotlightStore.cs" />
     <Compile Include="../../Mediaflow/Spotlight/SpotlightPeople.cs" />
     <Compile Include="../../Mediaflow/Spotlight/SpotlightTranslation.cs" />
     <Compile Include="../../Mediaflow/Spotlight/SpotlightWikidata.cs" />

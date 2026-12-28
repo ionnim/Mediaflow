@@ -12,6 +12,10 @@ The plugin maintains a seven-day ETV guide for all viewers on the server. Restri
 
 Starting with 0.6.15.0, the optional Seerr queue submits confirmed movies and seasons as the viewer’s quota becomes available. With a compatible app and plugin 0.6.16.0 or later, enter the Seerr URL and API key under **Plugins → My Plugins → Mediaflow**. [Seerr setup](Server/docs/SeerrQueue.md)
 
+## Spotlight library
+
+Clients can request separate title and person changes with `separatePeople=true` on the Spotlight endpoint. The same revision covers movies, series, Jellyfin BoxSets and people with acting or directing credits. A person with both roles has a single portrait and destination. The server stores compressed metadata and the last sync baseline per viewer in SQLite. It checks visibility before reusing data and verifies a current credit on the fast path for opening a person. Earlier clients continue to receive schema 1.
+
 ## Actor names in Spotlight
 
 With Seerr configured, Mediaflow fills in missing Russian or Latin spellings for actors in the viewer’s Spotlight index. Disable this in **Mediaflow → Seerr**. Only a public person ID and language are sent to Seerr with the service credentials. Jellyfin metadata, profile details and library titles stay local.
@@ -64,6 +68,10 @@ When upgrading from 0.6.19.0 or earlier, let **Update Plugins** finish, then res
 Starting with 0.6.20.0, Mediaflow checks old Mediaflow installation folders once at startup. If Windows has kept an old DLL open, the old copy stays disabled until Jellyfin can remove it on a later restart. A temporary second folder is expected. Keep the active folder, plugin configuration and server data in place.
 
 If a previous update already left a folder without `meta.json` and Jellyfin keeps loading an earlier version, stop the service and back up the plugin directories. Move only the verified obsolete Mediaflow folders outside `plugins`. Start the service and install the latest package from the catalog if needed. The protection takes effect when the new plugin first loads.
+
+## Медиатека Spotlight
+
+С параметром `separatePeople=true` плагин передаёт изменения персон отдельно от фильмов, сериалов и коллекций Jellyfin. Общая версия связывает обе части ответа. Человек с актёрскими и режиссёрскими работами получает одну карточку и одно фото. Сжатые данные и последняя версия индекса хранятся в SQLite для каждого профиля. Плагин сверяет права при восстановлении и проверяет доступность роли при быстром открытии персоны. Для прежних клиентов сохраняется первая версия протокола.
 
 ## Имена актёров в Spotlight
 

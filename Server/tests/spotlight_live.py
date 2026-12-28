@@ -13,6 +13,8 @@ def seed(root):
         actor = "Fixture Actor" if folder == "movies" else "Private Actor"
         nfo.write_text(nfo.read_text().replace("</movie>",
             f"<actor><name>{actor}</name><role>Test</role></actor></movie>"))
+    directed = next((root / "movies").glob("Fixture 04*/*.nfo"))
+    directed.write_text(directed.read_text().replace("</movie>", "<director>Fixture Director</director></movie>"))
     shutil.copyfile(next((root / "movies").glob("*/poster.jpg")), next((root / "private").glob("*")) / "poster.jpg")
     for i, name in [(1, "Крис Эванс"), (2, "Chris Evans"), (6, "Chris Evans Jr"), (7, "Somebody Else")]:
         nfo = next((root / "movies").glob(f"Fixture {i:02}*/*.nfo"))
@@ -114,6 +116,21 @@ def run(client, admin, viewer, uid, movies, series, hidden, allow, root, version
     assert actor["Name"] == "Fixture Actor" and actor["Type"] == "Actor"
     assert rows[movies[0]]["ImageTags"]["Primary"]
     rev = full["revision"]
+    split_route = ROUTE + "?separatePeople=true"
+    split_page = stable_page(client, viewer, split_route)
+    assert split_page["schema"] == 2 and split_page["baseline"] is None
+    assert split_page["total"] == len(split_page["items"]) + len(split_page["people"])
+    assert all("People" not in row for row in split_page["items"])
+    assert len({p["Id"] for p in split_page["people"]}) == len(split_page["people"])
+    assert all(p["Name"] != "Private Actor" for p in split_page["people"])
+    director, = [p for p in split_page["people"] if p["Name"] == "Fixture Director"]
+    assert director["Type"] == "Director" and director["Director"]
+    for entry in (actor, director):
+        direct = call("GET", ROUTE + "/person?id=" + entry["Id"], viewer)
+        assert direct["id"] == entry["Id"] and direct["name"] == entry["Name"]
+        assert direct["userId"] == uid.replace("-", "") and direct["serverId"] == full["serverId"]
+    assert stable_page(client, viewer, split_route + "&since=" + split_page["revision"])["changeCount"] == 0
+    assert stable_page(client, viewer, split_route + "&since=" + rev)["baseline"] is None
     photo = base64.b64encode(next((root / "movies").glob("*/poster.jpg")).read_bytes())
     conn, response = client.request("POST", "/Items/" + actor["Id"] + "/Images/Primary",
                                     admin, photo, {"Content-Type": "image/jpeg"})
@@ -125,6 +142,10 @@ def run(client, admin, viewer, uid, movies, series, hidden, allow, root, version
     changed = read(rev)
     assert changed["baseline"] == rev and changed["changeCount"] == 1, changed["changeCount"]
     assert changed["items"][0]["People"][0]["PrimaryImageTag"]
+    photo_delta = stable_page(client, viewer, split_route + "&since=" + split_page["revision"])
+    assert photo_delta["changeCount"] == 1 and photo_delta["items"] == []
+    assert photo_delta["people"][0]["Id"] == actor["Id"] and photo_delta["people"][0]["PrimaryImageTag"]
+    assert images(photo_delta["revision"], [actor["Id"]])[0].startswith(b"\xff\xd8")
     rev = changed["revision"]
     same = read(rev)
     assert same["changeCount"] == 0 and not same["items"] and same["revision"] == rev
@@ -189,6 +210,8 @@ def run(client, admin, viewer, uid, movies, series, hidden, allow, root, version
     allow(["shows"])
     call("GET", ROUTE + "?offset=3&revision=" + rev, viewer, expected=409)
     call("POST", ROUTE + "/images", viewer, {"revision": removed["revision"], "ids": [movies[0]]}, 409)
+    for entry in (actor, director):
+        call("GET", ROUTE + "/person?id=" + entry["Id"], viewer, expected=404)
     narrowed = read(removed["revision"])
     assert narrowed["baseline"] is None and [r["Id"] for r in narrowed["items"]] == series
     print("Spotlight: complete catalog, 0 unchanged, 1 photo update, 1 title update, 1 removal, "

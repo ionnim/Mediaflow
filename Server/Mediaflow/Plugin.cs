@@ -157,7 +157,7 @@ public sealed class CapabilitiesController(ViewerAccess access, IServerApplicati
     {
         var user = access.Current(User);
         if (user is null) return Forbid();
-        List<string> features = ["statistics", "reviews", "reviewSpoilers", "index", "moods", "spotlight", "kinopoiskImport", "kinopoiskPreview", "kinopoiskCatalogMatch"];
+        List<string> features = ["statistics", "reviews", "reviewSpoilers", "index", "moods", "spotlight", "spotlightPeopleV2", "kinopoiskImport", "kinopoiskPreview", "kinopoiskCatalogMatch"];
         features.Add("etv");
         if (Seerr.SeerrQueueService.Configured) features.Add("seerrRequestQueueV1");
         if (ViewerAccess.IsAdmin(user)) features.Add("invitations");
