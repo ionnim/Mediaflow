@@ -69,7 +69,9 @@ internal static partial class TrailerEncoding
 
     internal static void Validate(TrailerProfile? profile)
     {
-        if (profile == null || (SmartPreset.Find(profile) == null && profile.Quality is not ("compact" or "balanced" or "quality" or "visual")) ||
+        if (profile == null || profile.Metrics is not (null or "ssim" or "vmaf" or "both" or "none") ||
+            (profile.Metrics != null && SmartPreset.Find(profile) == null) ||
+            (SmartPreset.Find(profile) == null && profile.Quality is not ("compact" or "balanced" or "quality" or "visual")) ||
             !Devices().Any(d => d.Id == profile.Device && d.Codecs.Contains(profile.Codec)))
             throw new TrailerError("Выберите доступное устройство, кодек и качество.");
     }

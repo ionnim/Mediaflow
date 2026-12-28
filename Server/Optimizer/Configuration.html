@@ -201,6 +201,10 @@
         .mfo .mfo-pick { padding:.35rem .7rem; background:var(--fill); border-radius:1rem }
         .mfo .mfo-rule { padding-top:1rem; border-top:1px solid var(--line); gap:.72rem }
         .mfo .mfo-compact { gap:.56rem }
+        .mfo .mfo-checks { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr)); gap:.65rem }
+        .mfo .mfo-checks .mfo-check { padding:.85rem 1rem; border-radius:.9rem; border:1px solid var(--line); cursor:pointer }
+        .mfo .mfo-checks .mfo-check:has(:checked) { border-color:#24b7a7; background:var(--tint) }
+        .mfo .mfo-checks .mfo-check:has(:disabled) { opacity:.67; cursor:default }
         .mfo .mfo-queueitem { padding:.75rem 0; border-top:1px solid var(--line) }
         .mfo .mfo-queueitem > div { flex:1 1 16rem; min-width:0 }
         .mfo .mfo-queueitem p { margin-top:.22rem }
@@ -272,8 +276,8 @@
                         <div id="mfoMeter" role="progressbar" aria-label="Проверка выбранных видео" class="mfo-meter"><div></div></div>
                     </div>
                     <dl class="mfo-metrics" id="mfoMetrics" hidden>
-                        <div><dt>Проверено файлов</dt><dd id="mfoScanned">0</dd></div>
-                        <div><dt>Из кэша</dt><dd id="mfoReused">0</dd></div>
+                        <div><dt>Проверено сейчас</dt><dd id="mfoScanned">0</dd></div>
+                        <div><dt>Без повтора</dt><dd id="mfoReused">0</dd></div>
                         <div><dt>Пропущено</dt><dd id="mfoSkipped">0</dd></div>
                         <div><dt>Рекомендаций</dt><dd id="mfoIssues">0</dd></div>
                     </dl>
@@ -301,6 +305,10 @@
                                         <button type="button" aria-pressed="false">Только трейлеры</button>
                                     </div>
                                     <p id="mfoScopeHelp"></p>
+                                    <label class="mfo-toggle mfo-rule"><input type="checkbox" id="mfoSkipChecked" checked>
+                                        <span>Пропускать уже проверенные файлы</span>
+                                    </label>
+                                    <p id="mfoSkipHelp"></p>
                                 </div>
                             </section>
                             <div class="mfo-options">
@@ -503,7 +511,7 @@
             const folders = selected.flatMap(lib => lib.chosen);
             const keepLanguages = languages();
             const body = { ids:selected.map(lib => lib.id), folders, keepLanguages, startAt, limit,
-                trailersOnly, dubLanguage:el('DubLanguage').value };
+                trailersOnly, skipChecked:el('SkipChecked').checked, dubLanguage:el('DubLanguage').value };
             let problem = '';
             if (selected.some(lib => lib.custom && !lib.chosen.length)) problem = 'Отметьте папку или выберите «Все папки».';
             else if (selected.some(lib => lib.chosen.some(f => !lib.roots.some(r => r.id === f.rootId)))) problem = 'Удалите недоступную папку из выбора.';
@@ -517,7 +525,7 @@
         function key(body) {
             return JSON.stringify([body.ids.slice().sort(), body.keepLanguages.slice().sort(),
                 body.folders.map(f => JSON.stringify([f.libraryId,f.rootId,f.relative])).sort(), body.startAt, body.limit,
-                !!body.trailersOnly,body.dubLanguage]);
+                !!body.trailersOnly,body.dubLanguage,body.skipChecked !== false]);
         }
         function savedKey(s) { return key({ ...s, ids:s.libraries.filter(l => l.enabled).map(l => l.id) }); }
         function canResume(s) {
@@ -537,6 +545,9 @@
             const range = problem ? '' : rangeText(body);
             text('Selected','Выбрано ' + n + ' из ' + draft.length);
             scopes.forEach((b,i) => b.setAttribute('aria-pressed',String(trailersOnly === (i === 1))));
+            text('SkipHelp',el('SkipChecked').checked ?
+                'Проверим только новые и изменённые файлы. Остальные останутся в отчёте с прежними результатами.' :
+                'Повторно проанализируем все файлы в выбранном диапазоне и обновим результаты.');
             text('ScopeHelp',trailersOnly ? 'Только локальные трейлеры, привязанные к фильмам в Jellyfin. Основные файлы фильмов не проверяются.' :
                 'Проверяем видео, связанные с фильмами трейлеры и наличие локальных роликов.');
             text('RangeHelp',rangeMode === 0 ? (trailersOnly ? 'Все найденные трейлеры в выбранных папках.' : 'Все видео в выбранных папках.') :
@@ -580,6 +591,7 @@
             el('Languages').value = s.keepLanguages.join(', ');
             languageOptions(s.dubLanguage);
             trailersOnly = !!s.trailersOnly;
+            el('SkipChecked').checked = s.skipChecked !== false;
             el('Start').value = s.startAt;
             el('Limit').value = s.limit || (s.startAt === 1 ? 25 : 0);
             mode(s.limit === 0 && s.startAt === 1 ? 0 : s.startAt === 1 && s.limit === 10 ? 1 : 2);
@@ -792,6 +804,8 @@
                     s.trailersOnly ? 'В выбранном диапазоне нет фильмов с доступными локальными трейлерами.' :
                     'В выбранном диапазоне нет доступных видео. Проверьте индекс Jellyfin и границы диапазона.') :
                     date(s.updatedUtc) + ' · ' + choice;
+                if (!empty && s.reused && s.reused === s.scanned && !s.skipped)
+                    heading = 'Новых и изменённых файлов нет';
             }
             text('Status',heading);
             text('Info',info);
@@ -819,7 +833,7 @@
                     'Просмотрено записей индекса · ' + number(s.indexedTitles) : 'Подготовка списка');
             if (starting) text('Elapsed',''); else elapsed();
             el('Metrics').hidden = starting || dirty || other || !(s.running || s.updatedUtc);
-            text('Scanned',number(s.scanned));
+            text('Scanned',number(Math.max(0,(s.scanned || 0) - (s.reused || 0))));
             text('Reused',number(s.reused));
             text('Skipped',number(s.skipped));
             text('Issues',number(s.issueCount));
@@ -1135,6 +1149,7 @@
                     make(review,'p',plan.separateStorage ? 'Копии появятся в выбранной рабочей папке сервера.' : 'Копии появятся рядом с исходными трейлерами.');
                     const target = opData.smart.find(p => p.id === rules.profile.quality).target;
                     make(review,'p','Цель −' + target + '% от каждого файла. Размер звука, субтитров и битрейт видео рассчитаем отдельно для каждого ролика.');
+                    make(review,'p',metricLabel(rules.profile));
                     make(review,'p',[codecs[rules.profile.codec],qualities[rules.profile.quality],deviceName(rules.profile.device),
                         rules.audioMode === 'copy' ? 'Исходный звук' : 'AAC стерео'].join(' · '));
                     for (const [why,n] of Object.entries(plan.reasons)) make(review,'p',number(n) + ' · ' + why);
@@ -1220,7 +1235,7 @@
                 meter.setAttribute('aria-label','Выполнено в очереди');
                 meter.setAttribute('aria-valuenow',ratio);
                 make(meter,'div').style.width = ratio+'%';
-                make(card,'p',[codecs[b.rules.profile.codec],qualities[b.rules.profile.quality],deviceName(b.rules.profile.device)].join(' · '));
+                make(card,'p',[codecs[b.rules.profile.codec],qualities[b.rules.profile.quality],deviceName(b.rules.profile.device),metricLabel(b.rules.profile)].join(' · '));
                 make(card,'p',Object.keys(phases).filter(k => b[k]).map(k => phases[k] + ' ' + number(b[k])).join(' · '));
                 if (b.potentialBytes > 0) make(card,'strong','Возможная экономия · ' + size(b.potentialBytes),'gain');
                 if (b.savedBytes > 0) make(card,'strong','После удаления резервов освобождено · ' + size(b.savedBytes),'gain');
@@ -1334,6 +1349,9 @@
             return select;
         }
         const rateText = rate => (rate/1e6).toLocaleString('ru-RU',{maximumFractionDigits:3}) + ' Мбит/с';
+        let metricSupport = null;
+        const metricLabel = p => ({both:'SSIM + VMAF',ssim:'Только SSIM',vmaf:'Только VMAF',
+            none:'Без метрик · визуальное сравнение'}[p.metrics] || (p.quality === 'visual' ? 'SSIM' : 'Автовыбор метрик'));
         function profileControls(box,initial) {
             const modes = opData.smart;
             const selected = modes.find(p => p.id === initial.quality);
@@ -1364,7 +1382,30 @@
             const keep = toggle(box,'По возможности сохранить исходное видео',initial.preferCopy ?? true);
             make(box,'p','Если кодек уже подходит, изменятся только дорожки. При экономии от 10% за счёт дорожек можно оставить исходный H.264 или HEVC, даже если выбран другой кодек. Отключите для обязательного перекодирования.');
             const cpu = toggle(box,'Разрешить повторную попытку на CPU с x265 Slow',initial.cpuFallback ?? false);
+            const metrics = make(box,'div',null,'stack compact rule');
+            make(metrics,'h3','Проверка качества');
+            const options = make(metrics,'div',null,'checks');
+            const available = metricSupport || {ssim:true,vmaf:true};
+            function check(id,name,detail) {
+                const supported = available[id] !== false;
+                const selected = initial.metrics == null ? (id === 'ssim' || !!metricSupport?.vmaf) :
+                    initial.metrics === 'both' || initial.metrics === id;
+                const line = make(options,'label',null,'check');
+                const input = make(line,'input');
+                input.type = 'checkbox';
+                input.checked = supported && selected;
+                input.disabled = !supported;
+                const label = make(line,'span',name);
+                make(label,'small',supported ? detail : 'Нет фильтра в FFmpeg сервера');
+                input.onchange = explain;
+                return input;
+            }
+            const ssim = check('ssim','SSIM','Сравнение структуры и деталей');
+            const vmaf = check('vmaf','VMAF','Визуальное качество · выше нагрузка');
+            const help = make(metrics,'p');
+            if (!metricSupport) make(metrics,'p','Не удалось получить список фильтров. Проверьте доступность FFmpeg.');
             const value = () => ({codec:codec.value,quality:mode.id,device:device.value,preferCopy:keep.checked,
+                metrics:ssim.checked ? vmaf.checked ? 'both' : 'ssim' : vmaf.checked ? 'vmaf' : 'none',
                 cpuFallback:cpu.checked && !cpu.parentElement.hidden});
             function explain() {
                 choices.forEach((b,i) => b.setAttribute('aria-pressed',String(modes[i].id === mode.id)));
@@ -1372,9 +1413,15 @@
                 cpu.parentElement.hidden = codec.value !== 'hevc' || device.value === 'cpu';
                 summary.textContent = ({careful:'Приоритет деталям',optimal:'Баланс размера и качества',economy:'Больше экономии'})[mode.id] +
                     ' · Минимум ' + opData.minimumSavings + '% экономии';
-                details.textContent = 'Сохраним разрешение. Битрейт видео рассчитаем после выбора дорожек. SSIM от ' +
-                    mode.mean.toLocaleString('ru-RU') + ', VMAF от ' + mode.vmaf + ' при наличии фильтра. До ' +
-                    opData.attempts + ' попыток. При меньшей экономии или снижении качества покажем предупреждение. Замену можно подтвердить для каждого файла отдельно.';
+                details.textContent = 'Сохраним разрешение. Битрейт видео рассчитаем после выбора дорожек. При экономии меньше ' +
+                    opData.minimumSavings + '% покажем предупреждение.';
+                const limits = [];
+                if (ssim.checked) limits.push('SSIM от ' + mode.mean.toLocaleString('ru-RU'));
+                if (vmaf.checked) limits.push('VMAF от ' + mode.vmaf);
+                help.textContent = (limits.length ? limits.join(' · ') + '. До ' + opData.attempts +
+                    ' попыток. Снимите обе галочки, чтобы оценить качество самостоятельно.' :
+                    'Одна попытка перекодирования без оценки качества. Перед заменой сравните кадры вручную.') +
+                    ' Проверка потоков и декодирования обязательна. Сравнение кадров доступно всегда.';
                 hint.textContent = !supported ? 'Выберите устройство, которое поддерживает этот кодек.' : {
                     h264:'H.264 подходит большинству устройств. Для быстрого запуска на Apple предпочтительны MP4 и AAC.',
                     hevc:'HEVC часто даёт меньший файл. Для прямого воспроизведения устройство должно поддерживать HEVC.',
@@ -1607,7 +1654,7 @@
             make(box,'p','Настройки применяются к новым заданиям для трейлеров у всех администраторов. Для отдельного ролика или очереди их можно изменить. Фильмы и уже принятые задания не затрагиваются.');
             const field = make(box,'fieldset',null,'stack');
             const read = profileControls(field,profile);
-            make(field,'p','Тест кодирует три синтетических кадра и проверяет запуск выбранного устройства. Качество и размер каждого ролика проверяются при обработке.');
+            make(field,'p','Тест кодирует три синтетических кадра и проверяет запуск устройства. Выбор метрик сохранится вместе с профилем.');
             const buttons = make(field,'div',null,'actions');
             const status = note(box);
             function check(save) {
@@ -1627,8 +1674,10 @@
             clearTimeout(jobTimer);
             const key = opEpoch;
             if (!opData) opNote('Получаем профиль и задания…');
-            jobRequest = request('trailers',{offset:jobOffset}).then(data => {
+            jobRequest = Promise.all([request('trailers',{offset:jobOffset}),
+                !opData || reset ? request('trailers/metrics').catch(() => null) : metricSupport]).then(([data,filters]) => {
                 if (key !== opEpoch) return;
+                metricSupport = filters;
                 const first = !opData;
                 opData = data;
                 if (first || reset) defaults(data.profile);
@@ -1737,6 +1786,7 @@
                         }
                         make(review,'strong',[codecs[choice.profile.codec],plan.width+'×'+plan.height,
                             qualities[choice.profile.quality],deviceName(choice.profile.device),plan.encoder].join(' · '));
+                        if (!choice.copyVideo) make(review,'p',metricLabel(choice.profile));
                         const kept = (list,ids) => list.map((t,i) => ids.includes(t.index) ?
                             '№' + (i+1) + ' ' + language(t.info.language) : '').filter(Boolean).join(', ') || 'нет';
                         make(review,'p','Аудио · ' + kept(media.audio,choice.audio) +
@@ -1818,7 +1868,7 @@
                     copied ? 'Видео без перекодирования' : deviceName(a?.device || p.device),
                     'Аудио ' + j.choice.audio.length,'Субтитры ' + j.choice.subtitles.length].join(' · '));
                 if (a && !copied && !a.videoRate) make(article,'p','Пробная копия с постоянным качеством');
-                if (a?.videoRate && !copied) make(article,'p','Попытка ' + a.number + ' из ' + data.attempts +
+                if (a?.videoRate && !copied) make(article,'p','Попытка ' + a.number + ' из ' + (p.metrics === 'none' ? 1 : data.attempts) +
                     ' · Целевой битрейт видео ' + rateText(a.videoRate));
                 if (j.state === 'encoding') {
                     const bar = make(article,'div',null,'meter');
@@ -1829,10 +1879,16 @@
                     if (measured) bar.setAttribute('aria-valuenow',j.percent);
                     make(bar,'div').style.width = (measured ? j.percent : 35) + '%';
                 }
-                if (j.score) make(article,'p',(j.score.vmaf != null ? 'VMAF ' + j.score.vmaf.toFixed(2) + ' · ' :
-                    a ? 'VMAF недоступен · ' : '') + 'SSIM · среднее ' + j.score.mean.toFixed(4) + ' · 5-й процентиль ' +
-                    j.score.p05.toFixed(4) + ' · минимум ' + j.score.minimum.toFixed(4) +
-                    ' · кадров ' + number(j.score.frames) + (a ? '' : ' · попытка ' + j.score.attempt),'visual');
+                if (j.score) {
+                    const measurements = [];
+                    if (j.score.vmaf != null) measurements.push('VMAF ' + j.score.vmaf.toFixed(2));
+                    if (j.score.mean != null) measurements.push('SSIM · среднее ' + j.score.mean.toFixed(4) +
+                        ' · 5-й процентиль ' + j.score.p05.toFixed(4) + ' · минимум ' + j.score.minimum.toFixed(4));
+                    measurements.push('Кадров ' + number(j.score.frames));
+                    make(article,'p',measurements.join(' · '),'visual');
+                } else if (!copied && p.metrics === 'none' && (review || j.state === 'ready')) {
+                    make(article,'p','SSIM и VMAF отключены. Оцените качество по кадрам перед заменой.','visual');
+                } else if (!copied && j.state === 'encoding') make(article,'p',metricLabel(p));
                 if (j.resultSize && ['review','ready','applied','applying','restoring','finished'].includes(j.state)) {
                     const diff = (j.resultSize/j.size - 1)*100;
                     const stats = make(article,'div',null,'row');
@@ -1917,22 +1973,13 @@
                         confirm.hidden = false;
                         confirm.dataset.warn = 'true';
                         make(confirm,'strong',messages[act]);
-                        let typed;
-                        if (act === 'finish') {
-                            typed = make(make(confirm,'label','Введите УДАЛИТЬ для подтверждения'),'input');
-                            typed.autocomplete = 'off';
-                        }
                         const group = make(confirm,'div',null,'actions');
                         button(group,'Назад',() => { confirm.hidden = true; btn.focus(); });
-                        const submit = button(group,typed ? 'Удалить безвозвратно' : manual ? 'Подтвердить замену' : 'Подтвердить',
-                            () => execute(act,manual ? j.reviewToken : typed?.value),'danger');
-                        if (typed) {
-                            submit.disabled = true;
-                            typed.oninput = () => { submit.disabled = typed.value !== 'УДАЛИТЬ'; };
-                        }
+                        button(group,act === 'finish' ? 'Да, удалить резервную копию' : manual ? 'Подтвердить замену' : 'Подтвердить',
+                            () => execute(act,manual ? j.reviewToken : act === 'finish' ? j.finishToken : undefined),'danger');
                         confirm.scrollIntoView({block:'nearest'});
                     },manual ? 'override' : act === 'replace' ? 'primary' : act === 'cancel' || act === 'finish' ? 'danger' : '');
-                    btn.disabled = (data.busy && act !== 'cancel') || (manual && !j.reviewToken) ||
+                    btn.disabled = (data.busy && act !== 'cancel') || (manual && !j.reviewToken) || (act === 'finish' && !j.finishToken) ||
                         (data.playing && ['replace','replaceAnyway','restore','finish'].includes(act));
                 }
             }
@@ -1952,7 +1999,7 @@
             if (tab === 3) {
                 make(top,'h3',date(row.updatedUtc));
                 if (row.startedUtc) make(top,'span',duration(row.startedUtc,row.updatedUtc),'badge');
-                make(article,'p','Файлов ' + number(row.scanned) + ' · из кэша ' + number(row.reused) +
+                make(article,'p','Проверено ' + number(Math.max(0,row.scanned - row.reused)) + ' · без повтора ' + number(row.reused) +
                     ' · пропущено ' + number(row.skipped) + ' · рекомендаций ' + number(row.issueCount));
                 return;
             }
@@ -2174,7 +2221,8 @@
                 else if (s.running && (begin || recovered || previous?.paused !== s.paused))
                     notify(s.paused ? 'Запрос принят. Просмотр на сервере имеет приоритет.' : 'Проверка идёт. Страницу можно закрыть.');
                 else if (!s.running && (begin || previous?.running) && s.updatedUtc)
-                    notify('Готово. Проверено файлов ' + number(s.scanned) + ', рекомендаций ' + number(s.issueCount) + '. Результаты доступны во вкладках ниже.');
+                    notify('Готово. Проверено сейчас ' + number(Math.max(0,s.scanned - s.reused)) + ' · без повтора ' + number(s.reused) +
+                        ' · рекомендаций ' + number(s.issueCount) + '. Результаты доступны во вкладках ниже.');
                 else if (!poll || recovered) notify(save && !begin ? 'Выбор сохранён. Можно начинать проверку.' :
                     command === 'cancel' && s.running ? 'Дожидаемся остановки…' : '');
                 if (!poll || recovered || previous?.running !== s.running || previous?.updatedUtc !== s.updatedUtc) {
@@ -2214,7 +2262,7 @@
         }
         modes.forEach((b,i) => { b.onclick = () => { mode(i); changed(); }; });
         scopes.forEach((b,i) => { b.onclick = () => { trailersOnly = i === 1; changed(); }; });
-        el('Start').oninput = el('Limit').oninput = el('DubLanguage').onchange = changed;
+        el('Start').oninput = el('Limit').oninput = el('DubLanguage').onchange = el('SkipChecked').onchange = changed;
         el('Languages').oninput = () => { languageOptions(el('DubLanguage').value); changed(); };
         el('Save').onclick = () => refresh('save');
         el('Scan').onclick = el('StartBottom').onclick = () => refresh('start');

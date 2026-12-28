@@ -106,6 +106,25 @@ var pass = new QualityScore(3000,.99,.98,.95,1,97);
 var encode = new SmartAttempt(1,"hevc","cpu",false,costs.VideoRate);
 TrailerReview? Assess(long size, QualityScore? score) => normal.Assess(costs,encode,score,costs.OriginalBytes,size);
 Require(Assess(23085000,pass) == null, "exact 10% qualifies");
+TrailerReview? Selected(string mode, QualityScore? result, long size = 18000000)
+    => normal.Assess(costs,encode,result,costs.OriginalBytes,size,mode);
+var onlyVmaf = pass with { Mean=null, P05=null, Minimum=null };
+var onlySsim = pass with { Vmaf=null };
+Require(Selected("none",null) == null && Selected("none",null,26000000) == new TrailerReview(true,false), "manual keeps size guard");
+Require(Selected("vmaf",onlyVmaf) == null && Selected("vmaf",onlyVmaf with { Vmaf=94 }) == new TrailerReview(false,true), "VMAF alone");
+Require(Selected("ssim",onlySsim) == null && Selected("ssim",onlySsim with { Minimum=.80 }) == new TrailerReview(false,true), "SSIM alone");
+Require(Selected("both",pass) == null && Selected("both",pass with { Vmaf=85 }) != null, "both requested");
+var both = new MetricSupport(true,true);
+Require(both.Select("none") == new MetricSupport(false,false) && both.Select("ssim") == new MetricSupport(true,false)
+    && both.Select("vmaf") == new MetricSupport(false,true) && both.Select(null) == both, "independent choices");
+try { new MetricSupport(true,false).Select("vmaf"); throw new InvalidOperationException("VMAF silently skipped"); }
+catch (TrailerResourceError) { passed++; }
+foreach (var (mode, report) in new (string,QualityScore?)[]{ ("ssim",null), ("vmaf",onlySsim), ("both",onlyVmaf),
+    ("both",onlySsim), ("none",pass), ("vmaf",pass), ("ssim",onlySsim with { Minimum=null }) })
+{
+    try { Selected(mode,report); throw new InvalidOperationException("accepted mismatched quality evidence"); }
+    catch (TrailerError) { passed++; }
+}
 Require(Assess(23085001,pass) == new TrailerReview(true,false), "too little savings");
 Require(Assess(26000000,pass) == new TrailerReview(true,false), "larger candidate");
 Require(Assess(18000000,pass with { Vmaf=94 }) == new TrailerReview(false,true), "quality alone");
@@ -261,9 +280,19 @@ try
                 var encoded = Analyzer.TrailerStreams(output, null);
                 TrailerEncoding.Verify(planned, encoded, choice);
                 await TrailerEncoding.DecodeAsync(ffmpeg, destination, "mov", default);
-                bool vmaf = await TrailerEncoding.HasVmafAsync(ffmpeg, default);
+                var filters = await TrailerEncoding.FiltersAsync(ffmpeg, default);
+                Require(filters.Ssim, "SSIM is available in test FFmpeg");
+                bool vmaf = filters.Vmaf;
                 var score = await TrailerEncoding.CompareAsync(ffmpeg, tiny.FullName, destination, "mov", streams.Frames, 1, _ => { }, default, vmaf);
                 Require(vmaf == score.Vmaf.HasValue, "VMAF only when the filter exists");
+                if (vmaf)
+                {
+                    var separate = await TrailerEncoding.CompareAsync(ffmpeg, tiny.FullName, destination, "mov", streams.Frames,
+                        1, _ => { }, default, vmaf:true, ssim:false);
+                    Require(separate.Mean == null && separate.P05 == null && separate.Minimum == null &&
+                        separate.Vmaf == score.Vmaf, "VMAF alone matches combined filter");
+                    Console.WriteLine("PASS separate VMAF filter");
+                }
                 Require(score.Frames == streams.Frames && score.Mean > 0, "SSIM all frames");
                 Console.WriteLine($"SSIM {target} mean {score.Mean:F4}, p05 {score.P05:F4}, min {score.Minimum:F4}, passed {score.Passed}, size {new FileInfo(destination).Length}");
                 if (!score.Passed && settings.Quality == "visual")

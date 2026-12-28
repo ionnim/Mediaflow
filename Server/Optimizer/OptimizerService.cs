@@ -180,6 +180,7 @@ public sealed partial class OptimizerService : IHostedService
                 ffmpegAvailable = tools.Encoder != null, issueCount = job?.IssueCount ?? last.IssueCount,
                 folders = (scope.Selection.Folders ?? []).Where(f => scope.Enabled.Any(l => l.Id.ToString("N") == f.LibraryId)).ToArray(),
                 startAt = scope.Selection.StartAt ?? 1, limit = scope.Selection.Limit ?? 0,
+                skipChecked = scope.Selection.SkipChecked ?? true,
                 trailersOnly = scope.Selection.TrailersOnly == true, dubLanguage = scope.Selection.TargetLanguage,
                 libraryCount = libs.Length, libraries = libs, scope.Selection.KeepLanguages, error = attempt.Error
             };
@@ -203,6 +204,8 @@ public sealed partial class OptimizerService : IHostedService
             Folders = selection.Folders ?? scope.Selection.Folders ?? [],
             StartAt = selection.StartAt ?? scope.Selection.StartAt ?? 1,
             Limit = selection.Limit ?? scope.Selection.Limit ?? 0,
+            // A scan strategy does not change file identities, report scope or queued authorizations.
+            SkipChecked = selection.SkipChecked ?? scope.Selection.SkipChecked ?? true,
             TrailersOnly = selection.TrailersOnly ?? scope.Selection.TrailersOnly ?? false,
             DubLanguage = selection.DubLanguage ?? (selection.KeepLanguages.Contains(scope.Selection.TargetLanguage)
                 ? scope.Selection.TargetLanguage : selection.DefaultLanguage)

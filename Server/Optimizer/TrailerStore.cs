@@ -8,6 +8,10 @@ internal sealed record TrailerJob(string Id, string Owner, string Subject, strin
     SmartAttempt? Attempt = null, TrailerReview? Review = null, bool ReducedLoad = false,
     string? CopyDirectory = null, FrameSet? Comparison = null)
 {
+    internal string? FinishToken() => State == "applied" && Result != null
+        ? Store.Hash(new { action = "finish", Id, Owner, Original, Result, Target })
+        : null;
+
     internal string? ReviewToken() => State == "review" && Review != null && Result != null
         ? Store.Hash(new { Id, Original, Result, ResultSize, Review, Score, Attempt, SmartKey })
         : null;

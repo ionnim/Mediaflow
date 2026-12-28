@@ -9,6 +9,10 @@ public sealed partial class OptimizerController
     public IActionResult TrailerStatus([FromQuery] int offset = 0) => Administrator() is { } admin
         ? Reply(admin, optimizer.TrailerStatus(admin, Math.Max(0,offset))) : Forbid();
 
+    [HttpGet("trailers/metrics")]
+    public Task<IActionResult> Metrics() => TrailerReply(async _ =>
+        await optimizer.AvailableMetrics(HttpContext.RequestAborted).ConfigureAwait(false));
+
     [HttpPost("trailers/batch"), RequestSizeLimit(8 * 1024 * 1024)]
     public Task<IActionResult> Batch([FromBody] BatchRequest request, [FromQuery] int offset = 0,
         [FromQuery] bool enqueue = false) => TrailerReply(admin => Task.FromResult(

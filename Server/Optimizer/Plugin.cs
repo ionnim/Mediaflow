@@ -97,7 +97,7 @@ public sealed partial class OptimizerController(OptimizerService optimizer, IUse
             selection.Folders?.Select(f => f with { LibraryId = Guid.Parse(f.LibraryId).ToString("N") })
                 .OrderBy(f => f.LibraryId, StringComparer.Ordinal).ThenBy(f => f.RootId, StringComparer.Ordinal)
                 .ThenBy(f => f.Relative, StringComparer.Ordinal).ToArray(),
-            selection.StartAt, selection.Limit, selection.TrailersOnly, selection.DubLanguage?.ToLowerInvariant());
+            selection.StartAt, selection.Limit, selection.TrailersOnly, selection.DubLanguage?.ToLowerInvariant(), selection.SkipChecked);
         return StatusCode(optimizer.Configure(admin, normalized));
     }
 

@@ -4,7 +4,20 @@ namespace Mediaflow.Optimizer;
 
 // These are conservative acceptance criteria for this profile, not a perceptual guarantee.
 // Failing the check never grants permission to replace a file.
-internal sealed record QualityScore(int Frames, double Mean, double P05, double Minimum, int Attempt, double? Vmaf = null)
+internal sealed record MetricSupport(bool Ssim, bool Vmaf)
+{
+    internal MetricSupport Select(string? mode)
+    {
+        if (mode == "none") return new(false, false);
+        bool ssim = mode != "vmaf";
+        bool vmaf = mode is "vmaf" or "both" || (mode == null && Vmaf);
+        if (ssim && !Ssim) throw new TrailerResourceError("В FFmpeg нет SSIM. Измените выбор проверки качества.");
+        if (vmaf && !Vmaf) throw new TrailerResourceError("В FFmpeg нет фильтра libvmaf. Отключите VMAF или выберите другой FFmpeg.");
+        return new(ssim, vmaf);
+    }
+}
+
+internal sealed record QualityScore(int Frames, double? Mean, double? P05, double? Minimum, int Attempt, double? Vmaf = null)
 {
     internal bool Passed => Frames > 0 && Mean >= .985 && P05 >= .970 && Minimum >= .90;
 }
@@ -47,8 +60,9 @@ internal static partial class TrailerEncoding
     }
 
     internal static async Task<QualityScore> CompareAsync(string exe, string original, string part, string format,
-        int frames, int attempt, Action<int> progress, CancellationToken token, bool vmaf = false, bool reducedLoad = false)
+        int frames, int attempt, Action<int> progress, CancellationToken token, bool vmaf = false, bool reducedLoad = false, bool ssim = true)
     {
+        if (!ssim && !vmaf) throw new ArgumentException("Select at least one metric.");
         if (!vmaf) return await CompareCore(null).ConfigureAwait(false);
         var directory = Directory.CreateTempSubdirectory("mfo-metrics-");
         try { return await CompareCore(directory.FullName).ConfigureAwait(false); }
@@ -60,34 +74,41 @@ internal static partial class TrailerEncoding
 
         async Task<QualityScore> CompareCore(string? outputDirectory)
         {
-            return await MeasureAsync(exe, original, part, format, frames, attempt, progress, token, outputDirectory, reducedLoad).ConfigureAwait(false);
+            return await MeasureAsync(exe, original, part, format, frames, attempt, progress, token, outputDirectory, reducedLoad, ssim).ConfigureAwait(false);
         }
     }
 
     private static async Task<QualityScore> MeasureAsync(string exe, string original, string part, string format,
-        int frames, int attempt, Action<int> progress, CancellationToken token, string? outputDirectory, bool reducedLoad)
+        int frames, int attempt, Action<int> progress, CancellationToken token, string? outputDirectory, bool reducedLoad, bool ssim)
     {
         string failure = outputDirectory == null
             ? "Не удалось сравнить все кадры. Проверьте поддержку фильтра SSIM в FFmpeg."
-            : "Не удалось сравнить все кадры по SSIM и VMAF. Проверьте фильтры, модель VMAF и доступ к временной папке.";
+            : "Не удалось измерить VMAF. Проверьте фильтр libvmaf, модель и доступ к временной папке.";
         // Reserve stdout for the filter's per-frame records.
-        var args = Base(null, progress: false, reducedLoad: reducedLoad);
+        var args = Base(null, progress: !ssim, reducedLoad: reducedLoad);
         if (reducedLoad) args.AddRange(["-readrate", "2"]);
         Input(args, original, format);
         args.AddRange(["-threads", Threads(reducedLoad)]);
         Input(args, part, format);
         // Sequence numbers avoid rounding differences between MKV and MP4 timestamps.
         // No scaling, frame interpolation or repeating the last frame to pad a short output.
+        string vmafFilter = $"libvmaf=n_threads={Threads(reducedLoad)}:log_fmt=json:log_path=scores.json:shortest=1:repeatlast=0[scored]";
         args.AddRange(["-filter_complex_threads", "1", "-filter_complex",
             "[0:v:0]settb=1/25,setpts=N[ref];[1:v:0]settb=1/25,setpts=N[out];" +
             (outputDirectory == null
                 ? "[out][ref]ssim=stats_file=-:shortest=1:repeatlast=0[scored]"
-                : "[ref]split=2[a][b];[out][a]ssim=stats_file=-:shortest=1:repeatlast=0[paired];" +
-                  $"[paired][b]libvmaf=n_threads={Threads(reducedLoad)}:log_fmt=json:log_path=scores.json:shortest=1:repeatlast=0[scored]"),
+                : !ssim ? "[out][ref]" + vmafFilter
+                : "[ref]split=2[a][b];[out][a]ssim=stats_file=-:shortest=1:repeatlast=0[paired];[paired][b]" + vmafFilter),
             "-map", "[scored]", "-an", "-sn", "-fps_mode", "passthrough", "-f", "null", "-"]);
         var values = new List<double>(Math.Min(frames, 65536));
         await RunAsync(exe, args, 1800, null, token, failure, line =>
         {
+            if (!ssim)
+            {
+                if (line.StartsWith("frame=", StringComparison.Ordinal) && int.TryParse(line.AsSpan(6), out int n) && frames > 0)
+                    progress(Math.Clamp((int)(100L * n / frames), 0, 99));
+                return;
+            }
             if (!line.StartsWith("n:", StringComparison.Ordinal)) return;
             int pos = line.IndexOf("All:", StringComparison.Ordinal);
             if (pos < 0 || values.Count >= frames) throw new TrailerError(failure);
@@ -98,7 +119,7 @@ internal static partial class TrailerEncoding
             values.Add(score);
             if (values.Count % 20 == 0) progress(100 * values.Count / frames);
         }, outputDirectory).ConfigureAwait(false);
-        if (values.Count != frames || frames <= 0) throw new TrailerError(failure);
+        if ((ssim && values.Count != frames) || frames <= 0) throw new TrailerError(failure);
         values.Sort();
         double? vmaf = null;
         if (outputDirectory != null)
@@ -111,6 +132,7 @@ internal static partial class TrailerEncoding
             catch (Exception ex) when (ex is IOException or System.Text.Json.JsonException or InvalidOperationException or KeyNotFoundException)
             { throw new TrailerError("Не удалось прочитать результаты VMAF."); }
         }
+        if (!ssim) return new(frames, null, null, null, attempt, vmaf);
         return new(frames, values.Average(), values[(frames - 1) / 20], values[0], attempt, vmaf);
     }
 }

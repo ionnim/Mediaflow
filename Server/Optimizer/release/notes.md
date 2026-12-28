@@ -1,7 +1,9 @@
-# 0.5.1.0
+# 0.6.0.0
 
-При перезапуске Jellyfin Optimizer останавливает проверку медиатеки и очередь трейлеров сразу после сигнала о завершении работы. Если сервер исчерпал время ожидания, Optimizer больше не сообщает об этом как о сбое остановки. Ошибки самих заданий по-прежнему регистрируются.
+**Повторная проверка.** Во вкладке «Проверка» появилась галочка «Пропускать уже проверенные файлы». По умолчанию она включена. Неизменённые файлы с успешным результатом остаются в отчёте. Видно, сколько файлов проверено сейчас и сколько осталось без повтора. Снимите галочку для полного анализа выбранного диапазона.
 
-Настройки и очередь сохраняются. Запустите «Обновить плагины» и перезапустите Jellyfin, когда нет активных просмотров.
+**Проверка качества трейлеров.** В общем профиле, для одного трейлера и для очереди можно включить SSIM, VMAF, обе метрики или отключить обе. Доступность зависит от FFmpeg сервера. Без метрик выполняется одна попытка перекодирования. Для оценки качества используйте «Сравнить кадры». Проверки потоков, декодирования, размера и контрольных сумм сохраняются.
 
-Optimizer now begins stopping scans and trailer processing as soon as Jellyfin signals shutdown. An expired host deadline no longer produces a shutdown error from Optimizer. Worker failures remain visible. Settings and queued jobs are preserved. Run Update Plugins and restart Jellyfin when no one is watching.
+**Резервная копия.** После замены выберите «Удалить резервную копию» и подтвердите кнопкой «Да, удалить резервную копию». Вводить текст больше не нужно. После удаления восстановить оригинал через Optimizer будет невозможно.
+
+**English.** Skip unchanged files or force a fresh analysis. Select SSIM and VMAF independently per profile, trailer or batch. With both off, use the visual comparison after one encode. Stream, decode and file checks remain in place. Backup deletion requires two clicks with no typing.

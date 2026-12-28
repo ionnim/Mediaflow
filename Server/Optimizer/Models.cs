@@ -22,7 +22,8 @@ public sealed record FolderSelection(string LibraryId, string RootId, string Rel
 // Omitted fields from the first client keep the current restrictions. Explicit [] and
 // 1/0 clear folder and range restrictions, respectively.
 public sealed record LibrarySelection(string[] Ids, string[] KeepLanguages, FolderSelection[]? Folders = null,
-    int? StartAt = null, int? Limit = null, bool? TrailersOnly = null, string? DubLanguage = null)
+    int? StartAt = null, int? Limit = null, bool? TrailersOnly = null, string? DubLanguage = null,
+    bool? SkipChecked = null)
 {
     // Older versions saved the languages in alphabetical order, not preference order.
     internal string DefaultLanguage => KeepLanguages.FirstOrDefault(c => c is "rus" or "ru") ?? KeepLanguages[0];
@@ -51,7 +52,10 @@ internal sealed record Session(string RunId, string Owner, CancellationTokenSour
     internal volatile string? CurrentTitle;
 }
 
-public sealed record TrailerProfile(string Codec, string Quality, string Device, bool PreferCopy = true, bool CpuFallback = false);
+public sealed record TrailerProfile(string Codec, string Quality, string Device, bool PreferCopy = true, bool CpuFallback = false,
+    // Preserve the serialized legacy profile (including its skip-history hash). Null means SSIM plus VMAF if available.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    string? Metrics = null);
 public sealed record TrailerChoice(TrailerProfile Profile, int[] Audio, int[] Subtitles, string AudioMode, bool CopyVideo = false);
 public sealed record TrailerRules(TrailerProfile Profile, string[] AudioLanguages, string[] SubtitleLanguages,
     string AudioPolicy, string SubtitlePolicy, string UnknownAudio, string AudioMode, bool PreferDub = false,

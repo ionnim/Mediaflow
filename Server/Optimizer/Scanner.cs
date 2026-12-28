@@ -262,9 +262,10 @@ public sealed partial class OptimizerService
                     // Keep the file identity used for dismissals. A legacy summary cannot
                     // answer structured track queries, so refresh its probe once.
                     var cacheKey = Store.Hash(new { schema = 2, stamp, scope.Selection.TargetLanguage });
-                    var result = Store.Cached(c, job.Owner, cacheKey);
-                    if (result != null) job.Reused++;
-                    else result = await Analyzer.InspectAsync(asset, probe, scope.Selection.KeepLanguages, token,
+                    // Reuse only a matching successful analysis. Keep the complete inventory available to the queue.
+                    var result = scope.Selection.SkipChecked == false ? null : Store.Cached(c, job.Owner, cacheKey);
+                    bool reused = result != null;
+                    result ??= await Analyzer.InspectAsync(asset, probe, scope.Selection.KeepLanguages, token,
                         job.ReducedLoad, scope.Selection.TargetLanguage).ConfigureAwait(false);
                     token.ThrowIfCancellationRequested();
                     file.Refresh();
@@ -272,6 +273,7 @@ public sealed partial class OptimizerService
                         (file is FileInfo final && final.Length != asset.SizeBytes)) { job.Skipped++; continue; }
                     Store.Add(c, job, stamp, cacheKey, parent.Id.ToString("N"), asset, result);
                     job.Scanned++;
+                    if (reused) job.Reused++;
                 }
             }
         }

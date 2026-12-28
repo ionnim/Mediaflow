@@ -17,18 +17,27 @@ internal sealed record SmartPreset(string Id, int Target, double Mean, double P0
     internal const int MaxAttempts = 3;
     internal const string Known = "Вы уже оставили оригинал при этих настройках. Для повтора откройте трейлер отдельно.";
     internal static SmartPreset? Find(TrailerProfile profile) => Array.Find(Presets, p => p.Id == profile.Quality);
-    internal bool Accept(QualityScore score) => score.Frames > 0 && score.Mean >= Mean && score.P05 >= P05 &&
-        score.Minimum >= Minimum && (score.Vmaf is null || score.Vmaf >= Vmaf);
+    internal bool Accept(QualityScore score) => score.Frames > 0 &&
+        (score.Mean != null ? score.Mean >= Mean && score.P05 >= P05 && score.Minimum >= Minimum :
+            score.P05 == null && score.Minimum == null && score.Vmaf != null) &&
+        (score.Vmaf == null || score.Vmaf >= Vmaf);
+
+    private static bool Evidence(string? metrics, QualityScore? score, SmartAttempt attempt)
+    {
+        if (attempt.Copy || metrics == "none") return score == null;
+        if (score == null || score.Frames <= 0 || score.Attempt != attempt.Number) return false;
+        bool ssim = metrics != "vmaf";
+        return score.Mean.HasValue == ssim && score.P05.HasValue == ssim && score.Minimum.HasValue == ssim &&
+            (metrics == null || score.Vmaf.HasValue == (metrics is "both" or "vmaf"));
+    }
 
     // Called after full verification and again just before a swap. Missing evidence is
     // a hard failure. Only measured savings and perceptual scores can be overridden.
     internal TrailerReview? Assess(SavingsPlan? plan, SmartAttempt? attempt, QualityScore? score,
-        long original, long result)
+        long original, long result, string? metrics = null)
     {
         if (plan == null || plan.OriginalBytes != original || plan.LimitBytes != original * (100 - MinSavings) / 100 ||
-            result <= 0 || attempt == null || (attempt.Copy
-                ? !plan.TryCopy || score != null
-                : score == null || score.Frames <= 0 || score.Attempt != attempt.Number))
+            result <= 0 || attempt == null || (attempt.Copy && !plan.TryCopy) || !Evidence(metrics, score, attempt))
             throw new TrailerError("Недостаточно данных проверки. Создайте копию заново.");
         bool size = !plan.Fits(result);
         bool quality = score != null && !Accept(score);
@@ -138,16 +147,18 @@ internal static partial class TrailerEncoding
         args.AddRange(["-maxrate", peak, "-bufsize", peak]);
     }
 
-    internal static async Task<bool> HasVmafAsync(string exe, CancellationToken token)
+    internal static async Task<MetricSupport> FiltersAsync(string exe, CancellationToken token)
     {
-        bool supported = false;
+        bool ssim = false, vmaf = false;
         await RunAsync(exe, ["-hide_banner", "-filters"], 20, null, token,
             "Не удалось получить фильтры FFmpeg.", line =>
             {
                 var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                if (parts.Length > 1 && parts[1] == "libvmaf") supported = true;
+                if (parts.Length < 2) return;
+                if (parts[1] == "libvmaf") vmaf = true;
+                if (parts[1] == "ssim") ssim = true;
             }).ConfigureAwait(false);
-        return supported;
+        return new(ssim, vmaf);
     }
 
     internal static double VmafScore(Stream stream, int expected)

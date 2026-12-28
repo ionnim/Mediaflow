@@ -155,9 +155,16 @@ public sealed partial class Store
         {
             using var cache = Command(c, """
                 INSERT INTO probes VALUES($o,$s,$r,$j)
-                ON CONFLICT(owner,stamp) DO UPDATE SET run=excluded.run
+                ON CONFLICT(owner,stamp) DO UPDATE SET run=excluded.run, result=excluded.result
                 """, tx, ("o", job.Owner), ("s", cacheKey), ("r", job.RunId), ("j", JsonSerializer.Serialize(report)));
             cache.ExecuteNonQuery();
+        }
+        else
+        {
+            // A failed fresh probe invalidates a previous success for the same fingerprint.
+            using var remove = Command(c, "DELETE FROM probes WHERE owner=$o AND stamp=$s", tx,
+                ("o", job.Owner), ("s", cacheKey));
+            remove.ExecuteNonQuery();
         }
 
         string name = Path.GetFileName(Path.TrimEndingDirectorySeparator(a.Path));

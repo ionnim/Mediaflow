@@ -29,6 +29,32 @@ public sealed partial class OptimizerService
             ".mfo-" + Guid.ParseExact(id, "N").ToString("N") + "." + kind);
     }
 
+    private readonly SemaphoreSlim filterGate = new(1, 1);
+    private (string Path, long Stamp, MetricSupport Support)? filterCache;
+
+    internal async Task<MetricSupport> AvailableMetrics(CancellationToken token)
+    {
+        if (Tools().Encoder is not { } exe) return new(false, false);
+        await filterGate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            long stamp = File.GetLastWriteTimeUtc(exe).Ticks;
+            if (filterCache is { } cached && cached.Path == exe && cached.Stamp == stamp)
+                return cached.Support;
+            var filters = await TrailerEncoding.FiltersAsync(exe, token).ConfigureAwait(false);
+            filterCache = (exe, stamp, filters);
+            return filters;
+        }
+        finally { filterGate.Release(); }
+    }
+
+    private async Task<MetricSupport> Checks(TrailerProfile profile, CancellationToken token)
+    {
+        if (profile.Metrics == "none") return new(false, false);
+        var available = await AvailableMetrics(token).ConfigureAwait(false);
+        return available.Select(profile.Metrics);
+    }
+
     private (string Encoder, string Probe) RequiredTools()
     {
         var tools = Tools();
@@ -126,7 +152,7 @@ public sealed partial class OptimizerService
     private static object JobStatus(TrailerJob j, int percent = 0, string phase = "") => new
     {
         j.Id, j.State, j.FileName, j.Title, j.Choice, j.Created, j.Size, j.ResultSize, j.Error, j.Score, j.Budget, j.Attempt,
-        j.Review, j.ReducedLoad, separateStorage = j.CopyDirectory != null, reviewToken = j.ReviewToken(), percent, phase,
+        j.Review, j.ReducedLoad, separateStorage = j.CopyDirectory != null, reviewToken = j.ReviewToken(), finishToken = j.FinishToken(), percent, phase,
         backup = j.State is "applied" or "applying" or "restoring" or "finishing" ? ".mfo-" + j.Id + ".original" : null
     };
 
@@ -166,6 +192,8 @@ public sealed partial class OptimizerService
             var tools = RequiredTools();
             if (profile != null)
             {
+                TrailerEncoding.Validate(profile);
+                if (profile.Metrics != null) await Checks(profile, token).ConfigureAwait(false);
                 await TrailerEncoding.TestAsync(tools.Encoder, profile, token).ConfigureAwait(false);
                 Validate(scope);
                 if (save) store.Defaults(profile);
@@ -190,6 +218,8 @@ public sealed partial class OptimizerService
             string? skip = null;
             if (request.Choice != null && SmartPreset.Find(choice.Profile) != null)
             {
+                if (!choice.CopyVideo && choice.Profile.Metrics != null)
+                    await Checks(choice.Profile, token).ConfigureAwait(false);
                 static int[] Positions(TrailerTrack[] list, int[] ids) =>
                     ids.Select(id => Array.FindIndex(list, t => t.Index == id)).ToArray();
                 smartKey = SmartKey(file.InventoryId, choice.Profile, Positions(media.Audio, choice.Audio),
@@ -309,7 +339,7 @@ public sealed partial class OptimizerService
             var result = await work.ConfigureAwait(false);
             if (await Digest(part, ct).ConfigureAwait(false) != result) throw new TrailerError(Changed);
             var size = new FileInfo(part).Length;
-            var review = preset?.Assess(job.Budget, job.Attempt, score, job.Size, size);
+            var review = preset?.Assess(job.Budget, job.Attempt, score, job.Size, size, job.Choice.Profile.Metrics);
             lock (gate)
             {
                 ct.ThrowIfCancellationRequested();
@@ -326,7 +356,7 @@ public sealed partial class OptimizerService
                 {
                     var fingerprint = await Attempt(job.Choice, attempt).ConfigureAwait(false);
                     if (job.Choice.Profile.Quality != "visual" || job.Choice.CopyVideo) return fingerprint;
-                    score = await Compare(attempt, false).ConfigureAwait(false);
+                    score = await Compare(attempt, new(true, false)).ConfigureAwait(false);
                     if (score.Passed) return fingerprint;
                     if (attempt == 2) throw new TrailerError("После двух попыток качество ниже порога. Сохранён исходный ролик.");
                     await ClearAttempt(fingerprint).ConfigureAwait(false);
@@ -351,12 +381,12 @@ public sealed partial class OptimizerService
                 EncodingSpace(file, job.CopyDirectory);
             }
 
-            Task<QualityScore> Compare(int attempt, bool vmaf)
+            Task<QualityScore> Compare(int attempt, MetricSupport checks)
             {
                 phase = "comparing";
                 percent = 0;
                 return TrailerEncoding.CompareAsync(tools.Encoder, file.Path, part, file.Format, media.Frames,
-                    attempt, value => percent = value, ct, vmaf, job.ReducedLoad);
+                    attempt, value => percent = value, ct, checks.Vmaf, job.ReducedLoad, checks.Ssim);
             }
 
             async Task<string> Optimize(SmartPreset policy)
@@ -378,7 +408,7 @@ public sealed partial class OptimizerService
                 // On heavily compressed clips, retained audio alone can exceed the
                 // budget. Make one constant-quality candidate in the requested codec.
                 int rate = budget.VideoRate < 16000 ? 0 : budget.VideoRate;
-                bool vmaf = await TrailerEncoding.HasVmafAsync(tools.Encoder, ct).ConfigureAwait(false);
+                var checks = await Checks(selected, ct).ConfigureAwait(false);
                 bool fallback = selected.CpuFallback && selected.Device != "cpu" && selected.Codec == "hevc";
                 var profile = selected;
                 await Test(profile).ConfigureAwait(false);
@@ -390,7 +420,10 @@ public sealed partial class OptimizerService
                     store.SaveTrailer(job);
                     var hash = await Attempt(job.Choice with { Profile = profile, CopyVideo = false }, number, rate).ConfigureAwait(false);
                     long bytes = new FileInfo(part).Length;
-                    score = await Compare(number, vmaf).ConfigureAwait(false);
+                    // Without a quality signal never chase a smaller file through unmeasured retries.
+                    // Attempt already performed the full stream, frame-count and decode checks.
+                    if (!checks.Ssim && !checks.Vmaf) return hash;
+                    score = await Compare(number, checks).ConfigureAwait(false);
                     bool good = policy.Accept(score);
                     if (rate == 0 || (good && budget.Fits(bytes))) return hash;
                     int next = budget.NextRate(rate, bytes, good);
@@ -485,7 +518,8 @@ public sealed partial class OptimizerService
         }
         if (action.Action == "finish" && job.State == "applied")
         {
-            if (action.Confirmation != "УДАЛИТЬ") throw new TrailerError("Подтвердите удаление резервной копии.");
+            if (job.FinishToken() is not { } confirmation || action.Confirmation != confirmation)
+                throw new TrailerError("Подтвердите удаление в карточке этой резервной копии.");
             await Require(backup, job.Original).ConfigureAwait(false);
             await Require(file.Path, job.Result).ConfigureAwait(false);
             ResolveTrailer(scope, job.Subject, job.Item, job.Target);
@@ -543,7 +577,7 @@ public sealed partial class OptimizerService
         if (!restoring)
         {
             var size = new FileInfo(incoming).Length;
-            var review = SmartPreset.Find(job.Choice.Profile)?.Assess(job.Budget, job.Attempt, job.Score, job.Size, size);
+            var review = SmartPreset.Find(job.Choice.Profile)?.Assess(job.Budget, job.Attempt, job.Score, job.Size, size, job.Choice.Profile.Metrics);
             if (file.Size != job.Size || job.ResultSize != size || review != job.Review || manual != (review != null))
                 throw new TrailerError("Результаты проверки изменились. Замена остановлена.");
             if (Exists(backup)) throw new TrailerError("Файл резервной копии уже существует.");

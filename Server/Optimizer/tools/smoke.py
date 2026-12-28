@@ -237,6 +237,8 @@ def check_dashboard(client, admin, info):
             assert b"replaceAnyway" in html and "Всё равно заменить".encode() in html and "Оставить оригинал".encode() in html
             assert b"allowPlayback" in html and "Кодировать сейчас".encode() in html
             assert b"trailers/frame" in html and b"trailers/storage" in html and "Сравнить кадры".encode() in html
+            assert b"mfoSkipChecked" in html and b"trailers/metrics" in html
+            assert b"finishToken" in html and "УДАЛИТЬ".encode() not in html
             contents.append(html)
         finally:
             connection.close()
@@ -596,6 +598,39 @@ def check_smart(args, root, client, admin, viewer, sample):
     profile = dict(codec="hevc", quality="optimal", device="cpu", preferCopy=False)
     choice = dict(profile=profile, audio=[1], subtitles=[], audioMode="copy")
     plan = post("preview", id=item, choice=choice)
+    current_stamp = path.stat().st_mtime_ns
+    filters = call("GET", base+"/metrics", admin)
+    call("GET", base+"/metrics", viewer, expected=403)
+    assert filters["ssim"]
+    call("POST", base+"/profile?save=true", admin, {**profile, "metrics": "unknown"}, expected=409)
+    if not filters["vmaf"]:
+        call("POST", base+"/profile?save=true", admin, {**profile, "metrics": "vmaf"}, expected=409)
+    post("profile?save=true", **{**profile, "metrics": "none"})
+    assert get()["profile"]["metrics"] == "none"
+    assert post("preview", id=item)["choice"]["profile"]["metrics"] == "none"
+    for mode in ["none", "ssim"] + (["vmaf", "both"] if filters["vmaf"] else []):
+        selected = {**choice, "profile": {**profile,"metrics":mode}}
+        current = post("preview", id=item, choice=selected)
+        assert current["plan"] != plan["plan"]
+        call("POST", base+"/start", admin, dict(id=item, choice=selected, plan=plan["plan"]), expected=409)
+        candidate = post("start", id=item, choice=selected, plan=current["plan"])["id"]
+        wait(lambda: not get()["busy"])
+        row = get()["jobs"][0]
+        assert row["id"] == candidate and row["state"] in ("review","ready"), row.get("error")
+        score = row["score"] or {}
+        assert (score.get("mean") is not None) == (mode in ("ssim","both"))
+        assert (score.get("vmaf") is not None) == (mode in ("vmaf","both"))
+        if mode == "none":
+            assert not score and row["attempt"]["number"] == 1
+            assert len(post("action",id=candidate,action="compare")["positions"]) == 5
+            if row["state"] == "ready":
+                post("action", id=candidate, action="replace")
+                post("action", id=candidate, action="restore")
+                assert path.read_bytes() == original
+                os.utime(path, ns=(current_stamp, current_stamp))
+                continue
+        post("action", id=candidate, action="discard")
+    print("PASS metric selection, visual comparison with metrics off, VMAF filter available", filters["vmaf"], flush=True)
     budget = plan["budget"]
     assert budget["videoRate"] < budget["sourceVideoRate"] < 1000000 and budget["trackBytes"] > 0
     assert budget["limitBytes"] == len(original) * 9 // 10 and not budget["tryCopy"]
@@ -730,6 +765,13 @@ def check_smart(args, root, client, admin, viewer, sample):
         wait(lambda: not (get()["batches"][0]["waiting"] or get()["batches"][0]["running"]))
         return get()["batches"][0]
 
+    unmeasured = run({**req, "ids":[tiny], "rules":{**rules, "profile":{**profile, "metrics":"none"}}})
+    manual = get()["jobs"][0]
+    assert unmeasured["review"] == 1 and manual["score"] is None and manual["review"]["size"]
+    assert not manual["review"]["quality"] and manual["attempt"]["number"] == 1
+    assert len(post("action",id=manual["id"],action="compare")["positions"]) == 5
+    post("action", id=manual["id"], action="discard")
+    print("PASS queue without metrics kept size warning, manual comparison and per-profile history.", flush=True)
     result = run(req)
     assert result["review"] == 2 and result["done"] == 1 and result["potentialBytes"] > 0, result
     jobs = get()["jobs"][:3]
@@ -1055,8 +1097,25 @@ def exercise(args, root):
         call("POST", finding + "/dismiss", admin, expected=204)
         hidden = call("GET", API + "/findings?dismissed=true&category=" + rows[0]["category"], admin)
         assert hidden["total"] == 1 and hidden["counts"] == {rows[0]["category"]: 1}
+        assert call("GET", API + "/status", admin)["skipChecked"]
+        call("POST", API + "/libraries", admin, {**selection, "skipChecked": False}, expected=204)
+        # A legacy client saving unrelated settings must leave the new preference alone.
+        call("POST", API + "/libraries", admin, selection, expected=204)
+        full = scan()
+        assert not full["skipChecked"] and full["reused"] == 0
+        call("POST", API + "/libraries", admin, {**selection, "skipChecked": True}, expected=204)
+        assert call("GET", API+"/status", admin)["runId"] == full["runId"]
+        modified = root / "Archive/Группа 1/Alpha/Alpha-trailer.mkv"
+        stamp = modified.stat()
+        try:
+            os.utime(modified, ns=(stamp.st_atime_ns, stamp.st_mtime_ns - 60000000000))
+            partial = scan()
+            assert partial["reused"] == len(ALL_MOVIES)-1
+        finally:
+            os.utime(modified, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
         repeated = scan()
         assert repeated["reused"] == len(ALL_MOVIES)
+        print("PASS forced scan, one changed trailer, unchanged files reused, scope and inventory preserved.", flush=True)
         assert call("GET", API + "/findings?dismissed=true", admin)["total"] == 1
         movie = next(r["itemId"] for r in rows if r["kind"] == "movie")
         repeated = check_resume(client, admin, viewer, movie, selection, repeated)
@@ -1139,15 +1198,23 @@ def exercise(args, root):
         def act(verb, expected=200, **extra):
             return call("POST", API + "/trailers/action", admin, {**fresh, "action": verb, **extra}, expected=expected)
         assert act("replace")["state"] == "applied"
+        applied = call("GET", API + "/trailers", admin)["jobs"][0]
+        token = applied["finishToken"]
+        assert applied["id"] == fresh["id"] and token and not applied.get("reviewToken")
+        act("finish", 409)
         act("finish", 409, confirmation="no")
+        act("finish", 409, confirmation="УДАЛИТЬ")
         backup, = path.parent.glob(".mfo-*.original")
         assert hashlib.sha256(backup.read_bytes()).digest() == before[path.relative_to(root)][1]
         current = path.read_bytes()
         path.write_bytes(current + b"changed")
-        act("finish", 409, confirmation="УДАЛИТЬ")
+        act("finish", 409, confirmation=token)
         assert backup.exists()
         path.write_bytes(current)
-        assert act("finish", confirmation="УДАЛИТЬ")["state"] == "finished"
+        assert act("finish", confirmation=token)["state"] == "finished"
+        act("finish", 409, confirmation=token)
+        assert not call("GET", API + "/trailers", admin)["jobs"][0].get("finishToken")
+        print("PASS per-job backup confirmation, hash guards and replay rejection.", flush=True)
         assert path.read_bytes() == current and not list(path.parent.glob(".mfo-*"))
         act("restore", 409)
         call("POST", API + "/libraries", admin, {**selection, "ids": []}, expected=204)
