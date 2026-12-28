@@ -313,6 +313,8 @@ def exercise(root, args, port):
             call("POST", f"/Users/{uid}/Policy", admin, updated, 204)
         allow(["movies", "shows"])
         assert len(titles("Movie", viewer)) == 16 + extra_movies
+        if args.area in ("catalog", "spotlight") and tuple(map(int, plugin_info["version"].split("."))) >= (0, 6, 36, 0):
+            spotlight_live.resolve_links(client, viewer, uid, movies, series, allow)
         if args.area in ("popular", "catalog"):
             import popular_live
             episode = wait(lambda: titles("Episode", admin))[0]["Id"].replace("-", "")

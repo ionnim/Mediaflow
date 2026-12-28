@@ -20,6 +20,46 @@ def seed(root):
             f"<actor><name>{name}</name><role>Test</role></actor></movie>"))
 
 
+def stable_page(client, viewer, path=ROUTE):
+    # Jellyfin can still be writing metadata immediately after the fixture scan.
+    for _ in range(20):
+        connection, resp = client.request("GET", path, viewer)
+        try:
+            if resp.status == 200:
+                return json.loads(resp.read())
+            assert resp.status == 409, resp.status
+        finally:
+            connection.close()
+        time.sleep(.25)
+    raise AssertionError("unstable revision")
+
+
+def resolve_links(client, viewer, uid, movies, series, allow):
+    path = ROUTE + "/resolve?"
+    client.call("GET", path + "kind=movie&tmdb=1000", expected=401)
+    for query in ("kind=film&tmdb=1000", "kind=movie&imdb=nm1234567", "kind=series&tvdb=0",
+                  "kind=movie&tmdb=1000&tmdb=1001", "kind=series&userId=x&tmdb=2000"):
+        client.call("GET", path + query, viewer, expected=400)
+
+    def lookup(query):
+        answer = stable_page(client, viewer, path + query)
+        assert set(answer) == {"schema", "serverId", "userId", "ids"}
+        assert answer["schema"] == 1 and answer["userId"] == uid.replace("-", "")
+        return answer["ids"]
+
+    assert lookup("kind=movie&tmdb=1000") == [movies[0]]
+    assert lookup("kind=movie&tmdb=1000&imdb=tt0000001&tvdb=1") == [movies[0]]
+    assert lookup("kind=series&tmdb=2000") == [series[0]]
+    assert not lookup("kind=series&tmdb=1000") and not lookup("kind=movie&tmdb=1016")
+    allow(["movies", "shows"], blocked_tags=["fixture-parental"])
+    assert not lookup("kind=movie&tmdb=1000")
+    allow(["shows"])
+    assert not lookup("kind=movie&tmdb=1001")
+    allow(["movies", "shows"])
+    assert lookup("kind=movie&tmdb=1000") == [movies[0]]
+    print("Share links: scoped lookup, denied folders, blocked tags and revocation passed.")
+
+
 def run(client, admin, viewer, uid, movies, series, hidden, allow, root, version):
     call = client.call
     assert "spotlight" in call("GET", "/Mediaflow/v1/capabilities", viewer)["features"]

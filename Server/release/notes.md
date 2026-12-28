@@ -1,5 +1,5 @@
-# 0.6.35.0
+# 0.6.36.0
 
-Personal Year in Review adds local calendar days, first movie, night viewing, streaks, cast and directors, personal reviews and a private match for requested titles. Earlier clients can keep using the UTC report.
+Mediaflow can look up shared movies and series by TMDB, IMDb or TVDB using the viewer's Spotlight index. Each lookup checks current library access and parental restrictions, including on repeated requests. Older clients remain compatible.
 
-В личных «Итогах года» появились местный календарь, первый фильм, ночные просмотры, серии активных дней, актёры и режиссёры, собственные оценки и отзывы. Приложение может сопоставить личные заявки с просмотрами. Для предыдущих версий приложения сохранена сводка по UTC.
+Mediaflow быстрее находит фильмы и сериалы по ссылке через индекс Spotlight. Поиск по TMDB, IMDb и TVDB учитывает доступные библиотеки и родительские ограничения при каждом открытии. Прежние версии приложения продолжают работать.

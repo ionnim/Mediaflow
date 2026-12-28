@@ -33,6 +33,36 @@ public sealed class SpotlightIndex : IDisposable
         // Pagination does not repeatedly diff and allocate the entire library.
         internal ConcurrentDictionary<string, Change[]> Pages { get; } = new();
 
+        // Never cache a request, a permission decision or an arbitrary lookup key.
+        // The only entries are provider IDs already in this viewer's immutable revision.
+        private readonly Lazy<ILookup<(string Kind, string Provider, string Value), Guid>> _providers =
+            new(() => ProviderKeys(Titles).ToLookup(pair => pair.Key, pair => pair.Id));
+
+        private static IEnumerable<((string, string, string) Key, Guid Id)> ProviderKeys(Dictionary<Guid, Document> titles)
+        {
+            foreach (var (id, row) in titles)
+            {
+                if (!row.Data.TryGetProperty("ProviderIds", out var ids) || ids.ValueKind != JsonValueKind.Object)
+                    continue;
+                var kind = row.Data.GetProperty("Type").GetString();
+                if (kind is not ("Movie" or "Series")) continue;
+                foreach (var prop in ids.EnumerateObject())
+                {
+                    var key = prop.Name.ToLowerInvariant();
+                    if (key is ("tmdb" or "imdb" or "tvdb") && prop.Value.ValueKind == JsonValueKind.String
+                        && prop.Value.GetString() is { Length: > 0 and <= 19 } value)
+                    {
+                        if (key != "imdb" && long.TryParse(value, out var number) && number > 0)
+                            value = number.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                        yield return ((kind, key, value.ToLowerInvariant()), id);
+                    }
+                }
+            }
+        }
+
+        internal IEnumerable<Guid> Candidates(string kind, string provider, string value) =>
+            _providers.Value[(kind, provider, value)];
+
         // Project only affected rows on the requested page. The raw DTOs stay
         // immutable and usable by older clients and by later revisions.
         internal JsonElement Project(Document row)
