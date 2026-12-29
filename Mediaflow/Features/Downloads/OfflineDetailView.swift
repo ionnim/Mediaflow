@@ -40,11 +40,12 @@ struct OfflineDetailView: View {
             }
             .padding()
         }
-        .navigationTitle(displayName)
-        .inlineNavigationTitle()
         #if os(iOS)
+        .modifier(MobileInlineTitle(title: Text(verbatim: displayName)))
         .toolbarVisibility(.visible, for: .navigationBar)
         .restoresEdgeSwipeBack(withHiddenToolbar: false)
+        #else
+        .navigationTitle(displayName)
         #endif
         .overlay {
             OfflineDownloadPlayer(download: item, isPresented: $showPlayer, measurement: playMeasurement)

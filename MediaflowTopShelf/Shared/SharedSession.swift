@@ -4,7 +4,7 @@ import Security
 nonisolated private let log = ShelfLog(category: "SharedSession")
 
 /// Reads the active Jellyfin session from the shared keychain access group the main app mirrors into via SharedSessionMirror. Read-only; missing/undecodable slot is treated as no session (shelf renders empty).
-nonisolated struct SharedSession: Sendable {
+nonisolated struct SharedSession: Sendable, Equatable {
     let baseURL: URL
     let userID: String
     let accessToken: String
@@ -63,7 +63,7 @@ nonisolated struct ShelfParticipants: Codable, Equatable, Sendable {
 }
 
 /// Every session the shelf asks, active first. A single server unless the profile combines them.
-nonisolated struct ShelfSessions: Sendable {
+nonisolated struct ShelfSessions: Sendable, Equatable {
     let active: SharedSession
     let secondaries: [SharedSession]
 

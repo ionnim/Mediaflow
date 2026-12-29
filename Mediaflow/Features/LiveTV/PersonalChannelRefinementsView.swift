@@ -550,7 +550,7 @@ private struct PersonalChannelRefinementGrid: View {
                                               maxWidth: ImageWidth.avatar, serverID: serverID)
             let cast = CastMember(id: person.id, name: option.title, role: nil, imageURL: image,
                                   personID: nil, jellyfinPersonID: person.id)
-            MediaCastCard(member: cast, portrait: min(width * 0.88, 125), labelWidth: width, onSelect: action)
+            MediaCastCard(member: cast, portrait: min(width * 0.88, 125), labelWidth: width, onSelect: { _ in action() })
                 .contentShape(Rectangle())
                 .overlay(alignment: .topTrailing) { if picked { MediaCardSelectionMark(isNeutral: true) } }
                 .accessibilityElement(children: .ignore)

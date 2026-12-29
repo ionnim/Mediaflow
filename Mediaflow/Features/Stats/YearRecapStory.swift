@@ -39,8 +39,7 @@ struct YearRecapHighlights: Equatable {
         }
     }
 
-    init(starts: [Start], items: [String: JellyfinItem]) {
-        let calendar = YearRecapCalendar.utc
+    init(starts: [Start], items: [String: JellyfinItem], calendar: Calendar = YearRecapCalendar.utc) {
         var days = Array(repeating: 0, count: 7)
         var monthCounts = Array(repeating: 0, count: 12)
         var byDate: [Date: Set<String>] = [:]
@@ -123,11 +122,21 @@ struct YearRecapStory {
     let report: YearRecapReport
     let highlights: YearRecapHighlights?
     let requestCount: Int?
+    let availableCount: Int?
+    let watchedCount: Int?
+    let reserveRequests: Bool
+    let spotlight: YearRecapReport.Spotlight?
 
-    init(_ report: YearRecapReport, highlights: YearRecapHighlights? = nil, requestCount: Int? = nil) {
+    init(_ report: YearRecapReport, highlights: YearRecapHighlights? = nil, requestCount: Int? = nil,
+         availableCount: Int? = nil, watchedCount: Int? = nil, reserveRequests: Bool = false) {
         self.report = report
         self.highlights = highlights
         self.requestCount = requestCount
+        self.availableCount = availableCount
+        self.watchedCount = watchedCount
+        self.reserveRequests = reserveRequests
+        if let more = report.spotlight?.value, more.isValid(for: report) { spotlight = more }
+        else { spotlight = nil }
     }
 
     var genres: [YearRecapReport.Genre] {
@@ -169,36 +178,125 @@ struct YearRecapStory {
     var activePeak: YearRecapReport.Month? { report.tracearr == nil ? report.peakMonth : nil }
     var startPeak: Int? { highlights?.peakMonth }
     var activeDays: Int? {
+        if let spotlight { return spotlight.days.filter { $0 != 0 }.count }
         if report.tracearr == nil { return report.activeDays }
         guard let days = highlights?.daysWithStarts, days > 0 else { return nil }
         return days
     }
 
+    var posterTitles: [YearRecapReport.Title] {
+        let leads = [spotlight?.firstMovie, movie, series, highlights?.series].compactMap { $0 }
+        var seen = Set<String>()
+        return (leads + (spotlight?.posters ?? [])).filter { seen.insert($0.id).inserted }
+    }
+
+    var artworkQueue: [YearRecapReport.Title] {
+        Array(posterTitles.filter(\.hasPoster).prefix(8))
+    }
+
+    /// Keep editorial order after selecting the strongest facts. Unique slots for
+    /// quizzes replace the corresponding numerical answer so there is no spoiler.
     var slides: [Slide] {
         guard report.empty == nil else { return [] }
-        var slides: [Slide] = [.cover, .time]
-        if hasTitleCounts && (movies > 0 || episodes > 0) { slides.append(.format) }
-        if !genres.isEmpty { slides.append(.genres) }
-        if movie != nil { slides.append(.rewatch) }
-        if activePeak != nil || startPeak != nil || highlights?.peakWeekday != nil { slides.append(.rhythm) }
-        if series != nil { slides.append(.marathon) }
-        else if highlights?.busyDay != nil { slides.append(.doubleBill) }
-        if requestCount != nil { slides.append(.requests) }
-        if report.recordedSessions >= 3 && (movies > 0 || episodes > 0 || movie != nil || series != nil) {
-            slides.append(.persona)
+        var entries: [(slide: Slide, score: Int)] = []
+        func add(_ slide: Slide, _ score: Int) { entries.append((slide, score)) }
+        let more = spotlight
+        let rich = more != nil && report.recordedSessions >= 5
+        if more?.firstMovie != nil { add(.firstMovie, 84) }
+        add(rich && quiz(.quizTime) != nil ? .quizTime : .time, 120)
+        if hasTitleCounts && (movies > 0 || episodes > 0) {
+            add(rich && quiz(.quizMovies) != nil ? .quizMovies : .format, 119)
         }
-        slides.append(.finale)
-        return slides
+        if !genres.isEmpty { add(.genres, genres.count == 1 ? 46 : 77) }
+        if let person = more?.director, person.titles >= 2 { add(.director, 57 + min(10, person.titles) * 3) }
+        if let movie, movie.count > 1 || movie.id != more?.firstMovie?.id {
+            add(.rewatch, report.rewatch != nil ? 94 : (movie.count >= 2 ? 72 : 28))
+        }
+        if let person = more?.actor, person.titles >= 2 { add(.actor, 56 + min(15, person.titles) * 2) }
+        if let more {
+            if more.days.filter({ $0 != 0 }).count >= 3 { add(.calendar, 79) }
+            if more.totalStarts >= 5 && more.nightStarts >= 2 {
+                let fraction = Double(more.nightStarts) / Double(more.totalStarts)
+                add(.night, 49 + Int(fraction * 45))
+            }
+            if more.streak >= 3 { add(.streak, 68 + min(22, more.streak)) }
+        }
+        if activePeak != nil || startPeak != nil || highlights?.peakWeekday != nil { add(.rhythm, 61) }
+        if more != nil, let show = highlights?.series, show.count > 1 {
+            add(.series, 61 + min(31, show.count))
+        }
+        if report.marathon != nil || (series != nil && more == nil) { add(.marathon, 93) }
+        else if highlights?.busyDay != nil && (more != nil || series == nil) { add(.doubleBill, 52) }
+        if let more, more.ratings > 0 || more.reviews > 0 { add(.critic, more.reviews > 0 ? 91 : 78) }
+        if requestCount != nil || reserveRequests { add(.requests, 104) }
+        if report.recordedSessions >= 3 && (movies > 0 || episodes > 0 || movie != nil || series != nil) { add(.persona, 110) }
+        let best = entries.indices.sorted {
+            let lhs = entries[$0].score, rhs = entries[$1].score
+            return lhs == rhs ? $0 < $1 : lhs > rhs
+        }.prefix(13).sorted()
+        var selected = best.map { entries[$0].slide }
+        // Keep a few ordinary cards between the two questions. The counts
+        // are revealed in place so the progress indicator never shifts.
+        if selected.count >= 6, selected.contains(.quizTime), let second = selected.firstIndex(of: .quizMovies) {
+            selected.remove(at: second)
+            selected.insert(.quizMovies, at: max(4, (selected.count + 1) / 2))
+        }
+        return [.cover] + selected + [.finale]
+    }
+
+    struct Quiz {
+        let prompt: String
+        let unit: String
+        let answer: Int
+        let options: [Int]
+    }
+
+    func quiz(_ slide: Slide) -> Quiz? {
+        let ru = Locale.current.language.languageCode?.identifier == "ru"
+        let prompt: String, unit: String, value: Int
+        switch slide {
+        case .quizTime:
+            guard let durationMs, durationMs >= 3 * 3_600_000 else { return nil }
+            prompt = ru ? "Примерно сколько часов вы провели у экрана?" : "About how many hours did you watch?"
+            unit = ru ? "ч" : "h"
+            value = Int((Double(durationMs) / 3_600_000).rounded(.toNearestOrEven))
+        case .quizMovies:
+            guard hasTitleCounts, max(movies, episodes) >= 3 else { return nil }
+            if movies >= 3 {
+                prompt = ru ? "Сколько разных фильмов вы включали?" : "How many different movies did you start?"
+                value = movies
+            } else {
+                prompt = ru ? "Сколько разных серий вы включали?" : "How many different episodes did you start?"
+                value = episodes
+            }
+            unit = ""
+        default: return nil
+        }
+        guard value < Int.max / 2 else { return nil }
+        let step = max(1, value / 5)
+        let offset = (value % 3 + report.year + (slide == .quizTime ? 1 : 0)) % 3
+        let choices = (0..<3).map { value + ($0 - offset) * step }
+        return Quiz(prompt: prompt, unit: unit, answer: value, options: choices)
     }
 
     enum Persona { case encore, serial, explorer, cinephile, curator, debut }
 
     var persona: Persona {
-        if report.rewatch != nil { return .encore }
-        if report.marathon != nil || episodes > movies { return .serial }
-        if let requestCount, requestCount >= 5 { return .curator }
-        if genres.count >= 3 { return .explorer }
-        if movies > 1 || (highlights?.movie?.count ?? 0) > 1 { return .cinephile }
-        return .debut
+        let sample = Double(max(1, movies + episodes))
+        var ranks = [(Persona, Double)]()
+        if let replay = report.rewatch {
+            ranks.append((.encore, min(1.0, Double(replay.count) / 5) * 0.65 + 0.35 * min(1, Double(replay.count) / Double(max(1, movies)))))
+        }
+        if episodes > 0 || report.marathon != nil {
+            ranks.append((.serial, Double(episodes) / sample * 0.72 + min(0.28, Double(report.marathon?.count ?? 0) / 25)))
+        }
+        if let count = requestCount, count >= 5 {
+            ranks.append((.curator, 0.26 + min(0.62, Double(count) / max(30, sample))))
+        }
+        if genres.count >= 3, let first = genres.first, let last = genres.last {
+            ranks.append((.explorer, 0.35 + 0.4 * Double(last.titles) / Double(max(1, first.titles))))
+        }
+        if movies > 1 || (highlights?.movie?.count ?? 0) > 1 { ranks.append((.cinephile, Double(movies) / sample * 0.7)) }
+        return ranks.max { $0.1 < $1.1 }?.0 ?? .debut
     }
 }

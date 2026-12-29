@@ -14,4 +14,10 @@ extension ServerSession {
     func detailUserID(appState: AppState) -> String? {
         isActive ? appState.activeUser?.id : userID
     }
+
+    @MainActor
+    func detailProfile(appState: AppState) -> ProfileRef? {
+        guard let serverID = server?.id, let userID = detailUserID(appState: appState) else { return nil }
+        return ProfileRef(serverID: serverID, userID: userID)
+    }
 }

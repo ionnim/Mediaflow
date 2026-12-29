@@ -3,11 +3,38 @@ import Testing
 
 @Suite("Player controls layout")
 struct PlayerControlsLayoutTests {
+    @Test("A profile without the three switches gets only Details, preserving its other choices")
+    func newTransportDefaults() {
+        let stored = #"{"transport":[{"control":"speed","visible":false}]}"#
+        let original = PlayerControlsLayout.decoded(stored)
+        #expect(original.isVisible(.details, in: .transport))
+        #expect(!original.isVisible(.speed, in: .transport))
+        #expect(!original.isVisible(.musicRecognition, in: .transport))
+        #expect(!original.isVisible(.playbackHaptics, in: .transport))
+    }
+
+    @Test("The former separate switches migrate once and the main list takes precedence")
+    func migrateAdditionalControls() {
+        let stored = #"{"transport":[{"control":"audio","visible":true},{"control":"speed","visible":false}],"additional":[{"control":"details","visible":false},{"control":"musicRecognition","visible":true},{"control":"playbackHaptics","visible":true},{"control":"speed","visible":true}]}"#
+        var layout = PlayerControlsLayout.decoded(stored)
+        #expect(layout.visibleControls(in: .transport).first == .audio)
+        #expect(!layout.isVisible(.speed, in: .transport))
+        #expect(!layout.isVisible(.details, in: .transport))
+        #expect(layout.isVisible(.musicRecognition, in: .transport))
+        #expect(layout.isVisible(.playbackHaptics, in: .transport))
+        layout.move(.musicRecognition, toVisibleIndex: 0, in: .transport)
+        #expect(!layout.encoded().contains("additional"))
+        #expect(PlayerControlsLayout.decoded(layout.encoded()) == layout)
+        #expect(layout.restoringDefaults() == .defaults())
+        let both = #"{"transport":[{"control":"details","visible":false}],"additional":[{"control":"details","visible":true}]}"#
+        #expect(!PlayerControlsLayout.decoded(both).isVisible(.details, in: .transport))
+    }
+
     @Test("defaults are the order the player shipped with, stats following the old switch")
     func defaults() {
         let off = PlayerControlsLayout.defaults()
         #expect(off.visibleControls(in: .transport)
-                == [.restart, .episodes, .chapters, .audio, .subtitles, .quality, .speed, .picture, .upscaling, .pip])
+                == [.restart, .details, .episodes, .chapters, .audio, .subtitles, .quality, .speed, .picture, .upscaling, .pip])
         #expect(off.visibleControls(in: .live) == [.audio, .subtitles, .picture, .upscaling, .pip, .multiview])
         #expect(off.entries(in: .transport).last == .init(control: .stats, isVisible: false))
         let on = PlayerControlsLayout.defaults(showsStats: true)
@@ -21,8 +48,8 @@ struct PlayerControlsLayoutTests {
     func toggleVisibility() {
         var layout = PlayerControlsLayout.defaults()
         layout.setVisible(false, .restart, in: .transport)
-        #expect(layout.visibleControls(in: .transport).first == .episodes)
-        #expect(layout.entries(in: .transport).filter { !$0.isVisible }.map(\.control) == [.restart, .stats])
+        #expect(layout.visibleControls(in: .transport).first == .details)
+        #expect(layout.entries(in: .transport).filter { !$0.isVisible }.map(\.control) == [.restart, .musicRecognition, .playbackHaptics, .stats])
         layout.setVisible(true, .restart, in: .transport)
         #expect(layout.visibleControls(in: .transport).last == .restart)
         #expect(layout.isVisible(.restart, in: .transport))
@@ -40,7 +67,7 @@ struct PlayerControlsLayoutTests {
     func move() {
         var layout = PlayerControlsLayout.defaults()
         layout.move(.subtitles, toVisibleIndex: 0, in: .transport)
-        #expect(Array(layout.visibleControls(in: .transport).prefix(3)) == [.subtitles, .restart, .episodes])
+        #expect(Array(layout.visibleControls(in: .transport).prefix(4)) == [.subtitles, .restart, .details, .episodes])
         layout.move(.subtitles, toVisibleIndex: 99, in: .transport)
         #expect(layout.visibleControls(in: .transport).last == .subtitles)
         layout.move(.stats, toVisibleIndex: 0, in: .transport)

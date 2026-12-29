@@ -5,6 +5,7 @@ struct StatisticsLibraryFolder: Identifiable {
     let itemID: String
     let collectionType: String?
     var id: String { itemID }
+    var isMusic: Bool { StatisticsMediaScope.excludes(collectionType) }
 }
 
 struct StatisticsLibraryRow: Identifiable {
@@ -22,7 +23,7 @@ struct StatisticsLibraryRow: Identifiable {
         switch LibraryType(rawValue: type) ?? .unknown {
         case .movies: String(localized: "search.mobile.movies")
         case .tvshows: String(localized: "search.mobile.shows")
-        case .music: String(localized: "tab.music")
+        case .music: ""
         case .books: String(localized: "stats.library.type.books", defaultValue: "Books")
         case .homevideos: String(localized: "stats.library.type.homeVideos", defaultValue: "Home videos")
         case .boxsets: String(localized: "home.collections")
@@ -50,6 +51,15 @@ struct StatisticsLibrarySnapshot {
     let recent: [JellyfinItem]
     let complete: Bool
     let fetchedAt: Date
+
+    // Cheap full-profile counts are requested only when the detailed file scan hit its cap.
+    struct VideoTotals {
+        let movies: Int
+        let episodes: Int
+        let series: Int
+    }
+    var videoTotals: VideoTotals?
+    var otherItems: Int { max(0, logicalItems - movies - episodes) }
 }
 
 /// A snapshot of catalog metadata, never disk usage or historical inventory. Files shared by
@@ -72,8 +82,10 @@ struct StatisticsLibraryAccumulator {
     private var additions: [String: Int] = [:]
 
     mutating func add(folder: StatisticsLibraryFolder, items incoming: [JellyfinItem], total: Int, complete: Bool) {
+        guard !folder.isMusic else { return }
         let previousBytes = bytes, previousVersions = versions, previousUnknown = unknown
-        for item in incoming where !item.isVirtual && itemIDs.insert(item.id).inserted {
+        let visible = incoming.filter { !StatisticsMediaScope.excludes($0.type.rawValue) }
+        for item in visible where !item.isVirtual && itemIDs.insert(item.id).inserted {
             items.append(item)
             if item.type == .episode, let series = item.seriesId { seriesIDs.insert(series) }
             for genre in Set(item.displayGenres) { genres[genre, default: 0] += 1 }
@@ -108,15 +120,21 @@ struct StatisticsLibraryAccumulator {
                     } else { quality = "—" }
                     resolutions[quality, default: 0] += 1
                     video[v.codec?.uppercased() ?? "—", default: 0] += 1
+                } else {
+                    resolutions["—", default: 0] += 1
+                    video["—", default: 0] += 1
                 }
                 if let a {
                     audio[a.codec?.uppercased() ?? "—", default: 0] += 1
                     channels[a.channels.map(String.init) ?? "—", default: 0] += 1
+                } else {
+                    audio["—", default: 0] += 1
+                    channels["—", default: 0] += 1
                 }
             }
         }
         rows.append(StatisticsLibraryRow(id: folder.id, name: folder.name, type: folder.collectionType ?? "—",
-            totalItems: total, scannedItems: incoming.count, knownBytes: bytes - previousBytes,
+            totalItems: max(0, total - (incoming.count - visible.count)), scannedItems: visible.count, knownBytes: bytes - previousBytes,
             unknownSizes: unknown - previousUnknown, versions: versions - previousVersions, complete: complete))
     }
 
@@ -134,4 +152,68 @@ struct StatisticsLibraryAccumulator {
         values.map { GenreCount(name: $0.key, count: $0.value) }
             .sorted { $0.count == $1.count ? $0.name < $1.name : $0.count > $1.count }
     }
+}
+
+/// Audio tracks on a video are still part of the stream and quality reports.
+enum StatisticsMediaScope {
+    nonisolated static func excludes(_ kind: String?) -> Bool {
+        switch kind?.lowercased() {
+        case "music", "audio", "musicalbum", "musicartist", "musicvideo", "musicvideos", "musicgenre": true
+        default: false
+        }
+    }
+}
+
+nonisolated struct StatisticsCoverageReport: Decodable, Equatable {
+    struct Entry: Decodable, Equatable {
+        let kind: String
+        let denominator: Int
+        let completed: Int
+        let inProgress: Int
+        let notStarted: Int
+        let unknown: Int
+
+        var valid: Bool {
+            guard denominator >= 0, completed >= 0, completed <= denominator,
+                  inProgress >= 0, inProgress <= denominator - completed,
+                  notStarted >= 0, notStarted <= denominator - completed - inProgress else { return false }
+            return unknown == denominator - completed - inProgress - notStarted
+        }
+
+        var counts: WatchCoverageCounts {
+            WatchCoverageCounts(completed: completed, inProgress: inProgress, notStarted: notStarted, unknown: unknown)
+        }
+    }
+
+    let status: String
+    let progressSource: String?
+    let capturedUtcMs: Int64?
+    let capped: Bool?
+    let coverage: [Entry]?
+    let episodesWithoutSeries: Int?
+
+    func validated(admin: Bool) throws -> Self? {
+        if status == "noDetailedSnapshot" { return nil }
+        guard status == "available", capturedUtcMs != nil, capped != nil,
+              progressSource == (admin ? "jellyfinEnabledProfiles" : "jellyfinCurrentUserData"),
+              let coverage, coverage.map(\.kind).sorted() == ["Movie", "Series"],
+              coverage.allSatisfy(\.valid) else { throw StatisticsServiceError.invalidReport }
+        return self
+    }
+}
+
+nonisolated struct StatisticsViewerCoverage: Identifiable {
+    let user: JellyfinUser
+    let played: Int?
+    let total: Int?
+    var id: String { user.id }
+    var fraction: Double? {
+        guard let played, let total, total > 0, (0...total).contains(played) else { return nil }
+        return Double(played) / Double(total)
+    }
+}
+
+enum StatisticsCoverageData {
+    case report(StatisticsCoverageReport)
+    case scan(WatchLibraryCoverage)
 }

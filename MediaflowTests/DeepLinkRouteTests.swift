@@ -10,6 +10,39 @@ struct DeepLinkRouteTests {
     /// A real Jellyfin item id: the shelf only ever emits GUIDs, so that is what the parser accepts.
     private static let itemID = "0f9b1c2d3e4f5061728394a5b6c7d8e9"
 
+    @Test func continueWatchingIntentWaitsForRestoreAndDoesNotCrossProfiles() async throws {
+        let app = AppState()
+        let previous = IntentBridge.appState
+        IntentBridge.appState = app
+        defer { IntentBridge.appState = previous }
+        _ = try await ContinueWatchingIntent().perform()
+        let pending = try #require(app.pendingSharedTitle)
+        #expect(pending.destination == .continueWatching)
+        #expect(pending.destination.startsPlayback && pending.profile == nil)
+        #expect(!pending.masksPreviousPage && app.pendingItemLink == nil)
+        #expect(app.requestPlayerDismissal == 1)
+        _ = try await ContinueWatchingIntent().perform()
+        #expect(app.pendingSharedTitle?.id == pending.id)
+        #expect(app.requestPlayerDismissal == 1)
+
+        let server = JellyfinServer(id: "test", name: "Test", url: try #require(URL(string: "https://example.invalid")), version: "12")
+        func signIn(_ id: String) {
+            app.setAuthenticated(server: server, user: JellyfinUser(id: id, name: "Viewer", serverID: server.id,
+                                                                     hasPassword: nil, primaryImageTag: nil, policy: nil))
+        }
+        signIn("one")
+        #expect(app.pendingSharedTitle?.profile == ProfileRef(serverID: server.id, userID: "one"))
+        signIn("two")
+        #expect(app.pendingDeepLink == nil)
+        #expect(app.openDeepLink(.continueWatching))
+        app.logout()
+        #expect(app.pendingDeepLink == nil)
+        for text in ["mediaflow://continueWatching", "mediaflow://widget/latest"] {
+            let url = try #require(URL(string: text))
+            #expect(DeepLinkRequest.Destination.parse(url) == nil)
+        }
+    }
+
     @Test("an item link opens detail without playing")
     func itemLink() {
         let route = DeepLinkRoute.parse(URL(string: "mediaflow://item/\(Self.itemID)")!)

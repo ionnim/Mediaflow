@@ -32,6 +32,7 @@ struct SeerrStatusBadge: View {
 struct SeerrEffectiveRequestBadge: View {
     let request: SeerrRequest
     var usesSubtleStyle = false
+    var isCaption = false
 
     var body: some View {
         Label {
@@ -44,9 +45,9 @@ struct SeerrEffectiveRequestBadge: View {
                 .foregroundStyle(usesSubtleStyle ? color : .white)
         }
         .foregroundStyle(usesSubtleStyle ? Color.primary : .white)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 4)
-        .background(usesSubtleStyle ? color.opacity(0.14) : color, in: Capsule())
+        .padding(.horizontal, isCaption ? 0 : 10)
+        .padding(.vertical, isCaption ? 0 : 4)
+        .background(isCaption ? Color.clear : (usesSubtleStyle ? color.opacity(0.14) : color), in: Capsule())
     }
 
     private enum Effective {
@@ -69,7 +70,7 @@ struct SeerrEffectiveRequestBadge: View {
             default: return .removed
             }
         case .approved:
-            // Trust Seerr's status as-is. An empty Sonarr queue can't be told apart from legit waiting states (unaired episodes, unreleased movie, pending search) without history we don't keep, so ambiguous cases show "downloading" (matches Seerr's UI) until reconciliation or a manual clear.
+            // Approval by itself does not confirm that a download has started.
             switch request.media?.status {
             case .available: return .available
             case .partiallyAvailable: return .partiallyAvailable
@@ -77,12 +78,12 @@ struct SeerrEffectiveRequestBadge: View {
             case .pending: return .approved
             case .deleted: return .removed
             case .failed: return .failed
-            case .unknown, nil: return .processing
+            case .unknown, nil: return .approved
             }
         }
     }
 
-    private var text: String {
+    var text: String {
         switch effective {
         case .pending: return "catalog.requestStatus.pending"
         case .declined: return "catalog.requestStatus.declined"

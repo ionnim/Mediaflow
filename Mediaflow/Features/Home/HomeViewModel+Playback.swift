@@ -37,46 +37,32 @@ struct HomePlaybackBinding: Equatable {
     }
 }
 
-/// One coalescing window for all participants. A later edge cancels a read already
-/// on the wire, but cannot push the start of a pending window back indefinitely.
+@MainActor
 final class HomePlaybackMonitor {
-    private var waiting = false
-    private var work: Task<Void, Never>?
-    private var changes: [String: Set<String>] = [:]
+    private var queues: [String: UserDataRefreshQueue] = [:]
     private let vm: HomeViewModel
-    private let current: () -> Bool
+    private let current: @MainActor () -> Bool
 
-    init(_ vm: HomeViewModel, current: @escaping () -> Bool) {
+    init(_ vm: HomeViewModel, current: @escaping @MainActor () -> Bool) {
         self.vm = vm
         self.current = current
     }
 
     func submit(_ signal: JellyfinUserDataSocket.Signal, serverID: String) {
-        guard current() else { return }
-        if case .changed(let ids) = signal {
-            changes[serverID, default: []].formUnion(ids)
-        }
-        guard !waiting else { return }
-        work?.cancel()
-        waiting = true
-        work = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(250))
-            guard !Task.isCancelled, let self else { return }
-            waiting = false
-            guard current() else { return }
-            let complete = await vm.refreshPlaybackRows(changes: changes, current: current)
-            guard !Task.isCancelled, current() else { return }
-            if !complete {
-                // A notification can coincide with a transient HTTP failure or a local reload.
-                try? await Task.sleep(for: .seconds(2))
-                guard !Task.isCancelled, current() else { return }
-                _ = await vm.refreshPlaybackRows(changes: changes, current: current)
+        guard current(), vm.sources.contains(where: { $0.serverID == serverID }) else { return }
+        if queues[serverID] == nil {
+            queues[serverID] = UserDataRefreshQueue { [vm, current] ids in
+                guard current() else { return true }
+                return await vm.refreshPlaybackRows(changes: [serverID: ids], current: current)
             }
-            if !Task.isCancelled { changes.removeAll() }
         }
+        queues[serverID]?.submit(signal)
     }
 
-    func stop() { work?.cancel() }
+    func stop() {
+        for queue in queues.values { queue.stop() }
+        queues.removeAll()
+    }
 }
 
 extension HomeViewModel {
@@ -93,10 +79,9 @@ extension HomeViewModel {
         defer { monitor.stop() }
         await withTaskGroup(of: Void.self) { group in
             for (session, source) in zip(dependencies.sessionRegistry.participants, sources) {
-                let client = session.client
+                guard let key = UserDataBinding(session, dependencies) else { continue }
                 group.addTask {
-                    await JellyfinUserDataSocket.follow(client: client, userID: source.userID,
-                                                        current: current) { signal in
+                    await session.userDataFeed.follow(key, session: session, dependencies: dependencies) { signal in
                         monitor.submit(signal, serverID: source.serverID)
                     }
                 }
@@ -104,104 +89,153 @@ extension HomeViewModel {
         }
     }
 
-    /// The normal freshness gate still owns full reloads. A socket attach also
-    /// covers short gaps inside that gate's 60s window, including the first handshake.
+    func resetPlaybackResponses() {
+        playbackReads.removeAll()
+        playbackWrites.removeAll()
+        playbackRows.removeAll()
+        #if os(iOS) || os(tvOS)
+        playbackHistory.removeAll()
+        #endif
+    }
+
+    func mergedPlaybackRow(_ slices: [HomeRowData], type: HomeRowType) -> HomeRowData {
+        if type == .continueWatching, mergesNextUp { return HomeMerger.combinedPlayback(slices) }
+        let items = HomeMerger.merge(slices.map(\.items), type: type, mergedContinueWatching: mergesNextUp)
+        return HomeRowData(type: type, items: items, serverID: slices.count == 1 ? slices.first?.serverID : nil,
+                           nextEpisodes: type == .nextUp ? HomeMerger.nextEpisodes(in: slices) : nil)
+    }
+
+    /// Fall back to the painted slice only until that source has answered once.
+    /// The unmerged responses retain lower-ranked copies and Next Up dates.
+    func installPlaybackRows(_ responses: [HomeRowData]) -> Bool {
+        guard let first = responses.first else { return false }
+        let id = first.id
+        for response in responses {
+            guard let server = response.serverID else { continue }
+            playbackRows[id, default: [:]][server] = response
+        }
+        let previous = rows.first { $0.id == id }
+        let slices = sources.compactMap { source -> HomeRowData? in
+            if var slice = playbackRows[id]?[source.serverID] {
+                slice.items = DroppedSeriesStore.filter(slice.items, serverID: source.serverID, scope: homeScope)
+                return slice
+            }
+            guard let previous else { return nil }
+            let items = previous.items.filter { ($0.serverID ?? serverID) == source.serverID }
+            return HomeRowData(type: first.type, items: items, serverID: source.serverID, nextEpisodes: previous.nextEpisodes)
+        }
+        let row = mergedPlaybackRow(slices, type: first.type)
+        if row.items.isEmpty {
+            guard previous != nil else { return false }
+            rows.removeAll { $0.id == id }
+        } else if let index = rows.firstIndex(where: { $0.id == id }) {
+            guard rows[index].items != row.items || rows[index].nextEpisodes != row.nextEpisodes else { return false }
+            rows[index] = row
+        } else {
+            rows.append(row)
+        }
+        return true
+    }
+
+    /// An empty dictionary is an explicit catch-up of every participant. An empty
+    /// set for one server is just that server's handshake or fallback read.
     @discardableResult
-    func refreshPlaybackRows(changes: [String: Set<String>] = [:], current: () -> Bool = { true }) async -> Bool {
-        let plan = playbackPlan
-        guard !plan.isEmpty, !isHidden, !Task.isCancelled, current() else { return false }
+    func refreshPlaybackRows(changes: [String: Set<String>] = [:],
+                             current: @escaping @MainActor () -> Bool = { true }) async -> Bool {
+        let targets = sources.filter { changes.isEmpty || changes[$0.serverID] != nil }
+        guard !targets.isEmpty, !playbackPlan.isEmpty, !isHidden, !Task.isCancelled, current() else { return false }
+        return await withTaskGroup(of: Bool.self) { group in
+            for source in targets {
+                let ids = changes[source.serverID] ?? []
+                group.addTask { await self.refreshPlayback(source, ids: ids, current: current) }
+            }
+            var success = true
+            for await result in group where !result { success = false }
+            return success
+        }
+    }
+
+    private func refreshPlayback(_ source: HomeSource, ids: Set<String>, current: @MainActor () -> Bool) async -> Bool {
+        guard current(), !isHidden, !Task.isCancelled else { return false }
+        let origin = source.serverID
         let generation = loadGeneration
         playbackRead += 1
         let read = playbackRead
+        playbackReads[origin] = read
+        func valid() -> Bool {
+            !Task.isCancelled && !isHidden && current() && generation == loadGeneration && playbackReads[origin] == read
+        }
         var succeeded = true
         var changed = false
-        // A reconnect has no item list. Include old tiles so copies of items that
-        // disappeared during the gap can be cleared on the other shelves too.
-        var unresolved = changes
-        for item in rows.filter({ $0.type.isPlaybackRow }).flatMap(\.items) {
-            unresolved[item.serverID ?? serverID, default: []].insert(JellyfinUserDataMessage.normalized(item.id))
+        var unresolved = ids
+        for item in rows.filter({ $0.type.isPlaybackRow }).flatMap(\.items) where (item.serverID ?? serverID) == origin {
+            unresolved.insert(JellyfinUserDataMessage.normalized(item.id))
         }
         let started = ContinuousClock.now
+        let deadline = secondaryDeadline
         await withTaskGroup(of: RowResult.self) { group in
-            for entry in plan {
-                group.addTask { await self.fetch(entry, keepMissingSources: true) }
+            for entry in playbackPlan {
+                group.addTask {
+                    let result = await SourceFanOut.collect([source], deadline: deadline, limitActive: true) { source in
+                        try await self.loadRow(config: entry.config, source: source)
+                    }
+                    if case .failed(unauthorized: true) = result.first { return .unauthorizedSource }
+                    guard case .value(let row?) = result.first else { return .empty }
+                    return .playback([row])
+                }
             }
             #if os(iOS) || os(tvOS)
             if surface == .mobileHome && mobileHomeOptions.contains(where: {
                 $0.section == .recentlyWatched && $0.isEnabled
             }) {
                 group.addTask {
-                    guard let watched = await self.loadRecentlyWatched(live: true) else { return .empty }
-                    return .recentlyWatched(watched)
+                    let response = await self.historyResponses(source: source, live: true)
+                    return response.isEmpty ? .empty : .recentlyWatched(response)
                 }
             }
             #endif
             for await result in group {
-                guard !Task.isCancelled, !isHidden, current(), read == playbackRead,
-                      generation == loadGeneration else {
-                    succeeded = false
-                    group.cancelAll()
-                    return
-                }
-                if case .empty = result {
-                    succeeded = false
-                    continue
-                }
-                noteHomeResponse()
+                guard valid() else { group.cancelAll(); return }
                 switch result {
-                case .media(let row):
-                    playbackWrites[row.id] = read
+                case .playback(let responses):
+                    guard let row = responses.first else { continue }
+                    noteHomeResponse()
+                    playbackWrites[row.id, default: [:]][origin] = read
                     for item in row.items where item.userData != nil {
-                        unresolved[item.serverID ?? serverID]?.remove(JellyfinUserDataMessage.normalized(item.id))
+                        unresolved.remove(JellyfinUserDataMessage.normalized(item.id))
                     }
-                    if let index = rows.firstIndex(where: { $0.id == row.id }) {
-                        if rows[index].items != row.items || rows[index].nextEpisodes != row.nextEpisodes {
-                            rows[index] = row
-                            changed = true
-                        }
-                    } else {
-                        rows.append(row)
-                        changed = true
-                    }
+                    changed = installPlaybackRows(responses) || changed
                     changed = patchRelatedCards(row.items) || changed
-                case .emptied(let id, _):
-                    playbackWrites[id] = read
-                    if rows.contains(where: { $0.id == id }) {
-                        rows.removeAll { $0.id == id }
-                        changed = true
-                    }
                 #if os(iOS) || os(tvOS)
-                case .recentlyWatched(let items):
-                    playbackWrites[Self.watchedCacheKey] = read
-                    if recentlyWatched != items {
-                        recentlyWatched = items
-                        FilterCache.shared.setHomeFilterItems(items, filterKey: Self.watchedCacheKey, identity: feedIdentity)
-                    }
+                case .recentlyWatched(let answers):
+                    playbackWrites[Self.watchedCacheKey, default: [:]][origin] = read
+                    installHistory(answers)
                 #endif
+                case .unauthorizedSource:
+                    if !source.isActive { onUnauthorized?(origin) }
+                    succeeded = false
                 default: succeeded = false
                 }
             }
         }
-        guard !Task.isCancelled, !isHidden, current(), read == playbackRead,
-              generation == loadGeneration else { return false }
-        // Completed or manually cleared items no longer have an Items/Resume DTO.
-        // Re-read only the copies that are actually painted elsewhere on Home.
-        for source in sources {
-            guard let ids = unresolved[source.serverID], !ids.isEmpty else { continue }
-            let related = relatedIDs(source: source, changed: ids)
-            guard !related.isEmpty else { continue }
-            var query = ItemQuery(ids: Array(related), fields: JellyfinEndpoint.homeRowFields)
-            query.bypassesResponseCache = true
-            let result = try? await source.libraryService.getItems(userID: source.userID, query: query)
-            guard !Task.isCancelled, !isHidden, current(), read == playbackRead,
-                  generation == loadGeneration else { return false }
-            if let result {
-                changed = patchRelatedCards(result.items.map { $0.stamped(serverID: source.serverID) }) || changed
+        guard valid() else { return false }
+        let related = relatedIDs(source: source, changed: unresolved)
+        if !related.isEmpty {
+            let query = ItemQuery(ids: Array(related), fields: JellyfinEndpoint.homeRowFields, bypassesResponseCache: true)
+            let result = await Deadline.race(deadline) {
+                try? await source.libraryService.getItems(userID: source.userID, query: query)
+            }
+            guard valid() else { return false }
+            if let result = result ?? nil {
+                changed = patchRelatedCards(result.items.map { $0.stamped(serverID: origin) }) || changed
             } else {
                 succeeded = false
             }
         }
         if changed {
+            #if !os(tvOS)
+            NotificationCenter.default.post(name: .widgetQueueDidChange, object: nil)
+            #endif
             FilterCache.shared.setHomeFeed(rows, libraries: myMediaLibraries, identity: feedIdentity, key: feedKey)
             LogTap.shared.note("[HomeResume] updated in \(started.duration(to: .now))")
         }

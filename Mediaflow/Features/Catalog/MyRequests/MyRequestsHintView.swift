@@ -92,7 +92,7 @@ struct MyRequestsHintView: View {
             Button("common.ok", role: .cancel) {}
         }
         // A visit to either detail keeps the panel, its scroll position and unread state.
-        .detailCoverModal(item: $selectedDetail) { detail in
+        .detailCoverModal(item: $selectedDetail, swipeBack: { _ in true }) { detail in
             Group {
                 switch detail {
                 case .premiere(let premiere):
@@ -104,9 +104,6 @@ struct MyRequestsHintView: View {
                     DetailRouterView(item: item)
                 }
             }
-            #if os(iOS)
-            .dismissesCoverFromLeadingEdge { selectedDetail = nil }
-            #endif
         }
         #endif
     }

@@ -21,7 +21,6 @@ struct TitleDetailPage<Title: View, Actions: View, Metadata: View, Sections: Vie
     var synopsisIsPending = false
     var spoilerItem: JellyfinItem? = nil
     var personalRating: Double? = nil
-    var heroID: String? = nil
     var onMore: (() -> Void)? = nil
     @ViewBuilder let title: () -> Title
     @ViewBuilder let actions: () -> Actions
@@ -70,7 +69,6 @@ struct TitleDetailPage<Title: View, Actions: View, Metadata: View, Sections: Vie
                 VStack(alignment: .leading, spacing: 0) {
                     hero(width: geometry.size.width, topInset: geometry.safeAreaInsets.top,
                          viewportHeight: geometry.size.height)
-                        .id(heroID)
                     #if !os(tvOS)
                     Divider()
                     #endif
@@ -135,7 +133,10 @@ struct TitleDetailPage<Title: View, Actions: View, Metadata: View, Sections: Vie
             if phase != .active { heroTrailer?.stop() }
         }
         #endif
-        #if !os(iOS)
+        #if os(iOS)
+        .onAppear { InterfaceDiagnostics.shared.mark(.titleAppeared) }
+        .onDisappear { InterfaceDiagnostics.shared.mark(.titleDisappeared) }
+        #else
         .environment(\.colorScheme, .dark)
         #endif
     }
@@ -1243,26 +1244,121 @@ struct TitleDetailLocalRating: ViewModifier {
     }
 }
 
+/// Artwork is only used to build the local preview. The transferable is always one URL.
+struct TitleSharePreview {
+    let name: String
+    let poster: URL?
+    let year: String?
+    let genres: [String]
+    let duration: String?
+    let rating: Double?
+
+    func caption(for link: SharedTitleLink) -> String {
+        var facts = [link.episode?.label, link.seconds.map(Self.timestamp), year, genres.first, duration].compactMap { $0 }
+        if let rating, rating.isFinite, rating > 0 {
+            facts.append("★ " + rating.formatted(.number.precision(.fractionLength(1))))
+        }
+        let action = String(localized: link.episode != nil ? "share.title.openEpisode" :
+                                (link.kind == .movie ? "share.title.openMovie" : "share.title.openSeries"))
+        return [name, facts.joined(separator: " · "), "Mediaflow · " + action]
+            .filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+
+    static func timestamp(_ seconds: Int) -> String {
+        if seconds < 3600 { return String(format: "%02d:%02d", seconds / 60, seconds % 60) }
+        return String(format: "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
+    }
+}
+
 enum TitleDetailShare {
-    case title(SharedTitleLink?)
+    case title(SharedTitleLink?, TitleSharePreview, keepEdition: Bool = false)
+    case preparing
     case text(String)
 
-    init(item: JellyfinItem, serverID: String?, hasFullDetail: Bool, displayName: String) {
-        if SharedTitleLink.Kind(itemType: item.type) != nil {
-            let link = SharedTitleLink(item: item, serverID: serverID)
-            // Some browsing snapshots omit ProviderIds until the detail request settles.
-            self = .title(hasFullDetail || link?.providers.isEmpty == false ? link : nil)
-        } else {
+    init(item: JellyfinItem, serverID: String?, hasFullDetail: Bool, displayName: String,
+         poster: URL? = nil, episode: JellyfinItem? = nil, seconds: Int? = nil, version: String? = nil) {
+        guard SharedTitleLink.Kind(itemType: item.type) != nil else {
             self = .text(displayName)
+            return
         }
+        let hasEditions = VersionSelection.isOffered(for: item)
+        let link = SharedTitleLink(item: item, serverID: serverID, episode: episode, seconds: seconds,
+                                   version: hasEditions ? version : nil)
+        if !hasFullDetail && link == nil {
+            self = .preparing
+            return
+        }
+        let target = episode ?? item
+        let preview = TitleSharePreview(name: displayName, poster: poster,
+            year: item.productionYear.map(String.init), genres: item.displayGenres,
+            duration: target.runTimeTicks.flatMap { $0 > 0 ? $0.ticksToDurationDisplay : nil },
+            rating: target.communityRating ?? item.communityRating)
+        self = .title(link, preview, keepEdition: hasEditions)
+    }
+
+    init?(media: SeerrMedia, poster: URL?, name: String? = nil, year: String? = nil, genres: [String] = [],
+          duration: String? = nil, rating: Double? = nil, imdb: String? = nil, tvdb: Int? = nil) {
+        let kind: SharedTitleLink.Kind
+        switch media.mediaType {
+        case .movie: kind = .movie
+        case .tv: kind = .series
+        case .person, .unknown: return nil
+        }
+        guard let link = SharedTitleLink(kind: kind, providers: .init(tmdb: media.id, imdb: imdb, tvdb: tvdb)) else { return nil }
+        self = .title(link, TitleSharePreview(name: name ?? media.displayTitle, poster: poster, year: year ?? media.displayYear,
+                                              genres: genres, duration: duration, rating: rating ?? media.voteAverage))
     }
 
     #if os(tvOS)
     var televisionURL: URL? {
-        guard case .title(let title) = self else { return nil }
+        guard case .title(let title, _, _) = self else { return nil }
         return title?.url(host: nil)
     }
     #endif
+}
+
+/// The suggestion lives on this presentation only. The player's ordinary resume point
+/// remains untouched until the viewer explicitly accepts the proposed time.
+private struct SharedMomentPrompt: ViewModifier {
+    let seconds: Int?
+    let target: JellyfinItem?
+    let play: (Int) -> Void
+    @State private var asked = false
+    @State private var showing = false
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: target?.id, initial: true) { _, id in
+                guard !asked, id != nil, seconds != nil else { return }
+                asked = true
+                showing = true
+            }
+            .alert("share.moment.title", isPresented: $showing, presenting: seconds) { seconds in
+                if let target, Self.canStart(seconds, in: target) {
+                    Button(String(localized: "share.moment.play") + " " + TitleSharePreview.timestamp(seconds)) {
+                        play(seconds)
+                    }
+                }
+                Button("share.moment.keep", role: .cancel) {}
+            } message: { seconds in
+                if let target, Self.canStart(seconds, in: target) {
+                    Text("share.moment.prompt")
+                } else {
+                    Text("share.moment.outOfRange")
+                }
+            }
+    }
+
+    static func canStart(_ seconds: Int, in item: JellyfinItem) -> Bool {
+        guard let ticks = item.runTimeTicks, ticks > 0 else { return false }
+        return seconds >= 0 && seconds < 604_800 && Int64(seconds) * 10_000_000 < ticks
+    }
+}
+
+extension View {
+    func sharedMoment(_ seconds: Int?, target: JellyfinItem?, play: @escaping (Int) -> Void) -> some View {
+        modifier(SharedMomentPrompt(seconds: seconds, target: target, play: play))
+    }
 }
 
 #if os(tvOS)
@@ -1331,9 +1427,9 @@ struct TVLinkCodePanel: View {
 
 extension View {
     @ViewBuilder
-    func titleDetailChrome(share: TitleDetailShare? = nil) -> some View {
+    func titleDetailChrome(share: TitleDetailShare? = nil, takesPriorityOverScrolling: Bool = false) -> some View {
         #if os(iOS)
-        modifier(TitleDetailMobileChrome(share: share))
+        modifier(TitleDetailMobileChrome(share: share, takesPriorityOverScrolling: takesPriorityOverScrolling))
         #elseif os(macOS)
         toolbar {
             if let share {
@@ -1352,24 +1448,39 @@ extension View {
 }
 
 #if os(iOS) || os(macOS)
-private struct TitleDetailShareButton<Label: View>: View {
+struct TitleDetailShareButton<Label: View>: View {
     let share: TitleDetailShare
     @ViewBuilder let label: () -> Label
+    @State private var unavailable = false
+    @State private var artwork: (url: URL, image: PlatformImage)?
 
     var body: some View {
         Group {
             switch share {
-            case .title(let title):
-                if let url = title?.url() {
-                    ShareLink(item: url, label: label)
+            case .title(let title, let info, let keepEdition):
+                if let title, let url = title.shareURL(keepEdition: keepEdition) {
+                    let logo = Image("MediaflowSymbol")
+                    let cached = info.poster.flatMap { poster in
+                        artwork?.url == poster ? artwork?.image : ImageCache.shared.image(for: poster)
+                    }
+                    let image = cached.map { Image(platformImage: $0) } ?? logo
+                    ShareLink(item: url, preview: SharePreview(Text(verbatim: info.caption(for: title)),
+                                                              image: image, icon: logo), label: label)
+                        .task(id: info.poster) {
+                            guard let poster = info.poster, cached == nil else { return }
+                            let auth = ImageAuth.snapshot(DependencyContainer.shared.sessionRegistry)
+                            await ImageCache.prefetch([poster], auth: auth)
+                            guard !Task.isCancelled, let image = ImageCache.shared.image(for: poster) else { return }
+                            artwork = (poster, image)
+                        }
                 } else {
-                    Button(action: {}, label: label)
-                        .disabled(true)
-                        .accessibilityHint(Text("share.title.buttonUnavailable"))
-                        #if os(macOS)
-                        .help(Text("share.title.buttonUnavailable"))
-                        #endif
+                    Button(action: { unavailable = true }, label: label)
+                        .alert("share.title.failed", isPresented: $unavailable) {
+                            Button("common.ok", role: .cancel) {}
+                        } message: { Text("share.title.buttonUnavailable") }
                 }
+            case .preparing:
+                ProgressView().accessibilityLabel(Text("share.title.preparing"))
             case .text(let title):
                 ShareLink(item: title, label: label)
             }
@@ -1377,11 +1488,113 @@ private struct TitleDetailShareButton<Label: View>: View {
         .accessibilityIdentifier("title-detail.share")
     }
 }
+
+struct CatalogShareAction: View {
+    let media: SeerrMedia
+    let poster: URL?
+
+    var body: some View {
+        if let share = TitleDetailShare(media: media, poster: poster) {
+            TitleDetailShareButton(share: share) {
+                Label("detail.title.share", systemImage: "square.and.arrow.up")
+            }
+        }
+    }
+}
+
 #endif
+
+/// A slim episode DTO carries the episode's provider IDs, never the parent's.
+/// Resolve the parent through this player's own session, even on a combined shelf.
+struct PlaybackShareAction: View {
+    let model: PlayerViewModel
+    @State private var parent: JellyfinItem?
+    #if os(tvOS)
+    @State private var code: URL?
+    @State private var preparing = true
+    #endif
+
+    var body: some View {
+        let item = model.item
+        let server = item.serverID ?? model.streamingProgress?.profile.serverID ?? model.localDownload?.manifest.originServerID
+        #if os(tvOS)
+        // Freeze both the episode and the playhead before waiting for series metadata.
+        Group {
+            if let code {
+                TVLinkCodePanel(url: code, title: "share.moment.action", message: "share.title.scan") {
+                    model.presentsSharedMoment = false
+                }
+            } else if preparing {
+                ProgressView("share.title.preparing")
+            } else {
+                Text("share.title.buttonUnavailable")
+                Button("common.done") { model.presentsSharedMoment = false }
+            }
+        }
+        .task {
+            let position = Int(max(0, model.currentPositionTicks) / 10_000_000)
+            let version = model.mediaSourceID
+            await loadParent(item: item, server: server)
+            guard !Task.isCancelled else { return }
+            if let title = title(for: item, server: server) {
+                code = TitleDetailShare(item: title, serverID: server, hasFullDetail: true,
+                    displayName: title.name, episode: item.type == .episode ? item : nil,
+                    seconds: position, version: version).televisionURL
+            }
+            preparing = false
+        }
+        #else
+        Group {
+            if !model.isLiveSession, !model.isPlayingPreroll, model.libraryChannel == nil,
+               let title = title(for: item, server: server) {
+                let position = Int(max(0, model.currentPositionTicks) / 10_000_000)
+                let poster = DependencyContainer.shared.jellyfinImageService.posterURL(for: title)
+                let share = TitleDetailShare(item: title, serverID: server, hasFullDetail: true,
+                    displayName: title.name, poster: poster, episode: item.type == .episode ? item : nil,
+                    seconds: position, version: model.mediaSourceID)
+                TitleDetailShareButton(share: share) {
+                    Label("share.moment.action", systemImage: "square.and.arrow.up")
+                        .labelStyle(.iconOnly)
+                        #if os(iOS)
+                        .font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                        #endif
+                }
+                #if os(macOS)
+                .buttonStyle(.glass).foregroundStyle(.primary).help("share.moment.action")
+                #else
+                .buttonStyle(.plain)
+                #endif
+                .accessibilityIdentifier("player.share-moment")
+            }
+        }
+        .task(id: item.originKey) { await loadParent(item: item, server: server) }
+        #endif
+    }
+
+    private func loadParent(item: JellyfinItem, server: String?) async {
+        parent = nil
+        guard item.type == .episode, let seriesID = item.seriesId, let service = model.itemService,
+              var series = try? await service.getItemDetail(userID: model.userID, itemID: seriesID),
+              !Task.isCancelled, series.id == seriesID, series.type == .series else { return }
+        series.serverID = server
+        parent = series
+    }
+
+    private func title(for item: JellyfinItem, server: String?) -> JellyfinItem? {
+        if item.type == .movie { return item }
+        guard item.type == .episode, let id = item.seriesId,
+              SharedTitleLink.Episode(item: item, seriesID: id) != nil else { return nil }
+        if let parent, parent.id == id, parent.serverID == server { return parent }
+        guard server != nil else { return nil }
+        return JellyfinItem(seriesStub: id, name: item.seriesName ?? "")
+    }
+}
 
 #if os(iOS)
 private struct TitleDetailMobileChrome: ViewModifier {
     let share: TitleDetailShare?
+    let takesPriorityOverScrolling: Bool
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.detailCoverStack) private var coverStack
@@ -1392,7 +1605,7 @@ private struct TitleDetailMobileChrome: ViewModifier {
             .navigationBarTitleDisplayMode(.inline)
             .navigationBarBackButtonHidden()
             .hidesToolbarBackground()
-            .restoresEdgeSwipeBack()
+            .restoresEdgeSwipeBack(takesPriorityOverScrolling: takesPriorityOverScrolling)
             .toolbar {
                 if coverStack?.isPushed != false {
                     ToolbarItem(placement: .topBarLeading) {

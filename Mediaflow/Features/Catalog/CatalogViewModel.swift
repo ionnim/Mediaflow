@@ -35,9 +35,21 @@ final class CatalogViewModel {
     private var myRequestsUserID: Int?
     private var myRequestsGeneration = 0
     var hasMoreMyRequests: Bool { myRequestsSkip < myRequestsTotal }
+    var hasRequestPosters: Bool { myRequests.contains { $0.catalogMedia != nil } }
 
-    // MARK: - Admin requests (Phase B)
-    /// Via `allRequests(filter:)`; visible only when the SeerrUser has MANAGE_REQUESTS or ADMIN.
+    // MARK: - All requests
+    // The catalog owns one scope for the lifetime of a Seerr session. Only an administrator
+    // may use the global endpoint, even if the account has MANAGE_REQUESTS.
+    enum RequestAccess: Equatable {
+        case unavailable, personal(Int), administrator
+
+        init(_ user: SeerrUser?) {
+            guard let user, user.id > 0 else { self = .unavailable; return }
+            self = user.isAdmin ? .administrator : .personal(user.id)
+        }
+    }
+
+    let requestAccess: RequestAccess
     var allRequests: [SeerrRequest] = []
     var allRequestsFilter: SeerrRequestFilter = .pending
     /// Per-filter total for chip badges; fetched in parallel on load + after each mutation, no full reload.
@@ -84,7 +96,6 @@ final class CatalogViewModel {
     private let mediaService: SeerrMediaServiceProtocol
     /// Scope for the cached discover pages. Seerr's data is TMDB-shaped, but its session is per Jellyfin identity, so the pages belong to one profile like the Home tiles do. nil leaves them uncached.
     private let cacheIdentity: CacheIdentity?
-    private let requiresRequesterMatch: Bool
 
     #if os(iOS) || os(tvOS)
     func mobileProviders(isStudio: Bool) -> [CatalogProvider] {
@@ -96,6 +107,11 @@ final class CatalogViewModel {
 
     #if os(iOS) || os(tvOS)
     var mobileSections: [CatalogBrowseSection: [SeerrMedia]] = [:]
+
+    // A missing page is still loading. Keep a confirmed empty page hidden even during a refresh.
+    func showsUpcomingRow(_ section: CatalogBrowseSection) -> Bool {
+        mobileSections[section]?.isEmpty != true || upcomingLoadFailures.contains(section)
+    }
     #endif
     private static let upcomingSections: [CatalogBrowseSection] = [.upcomingMovies, .upcomingTV]
     private var upcomingFirstPageLoads: [CatalogBrowseSection: Task<SeerrDiscoverResult, Error>] = [:]
@@ -113,13 +129,14 @@ final class CatalogViewModel {
         requestService: SeerrRequestServiceProtocol,
         mediaService: SeerrMediaServiceProtocol,
         cacheIdentity: CacheIdentity? = nil,
-        requiresRequesterMatch: Bool = false
+        requestAccess: RequestAccess = .unavailable
     ) {
         self.discoverService = discoverService
         self.requestService = requestService
         self.mediaService = mediaService
         self.cacheIdentity = cacheIdentity
-        self.requiresRequesterMatch = requiresRequesterMatch
+        self.requestAccess = requestAccess
+        if case .personal = requestAccess { allRequestsFilter = .all }
     }
 
     // MARK: - Request enrichment
@@ -127,8 +144,8 @@ final class CatalogViewModel {
     func title(for request: SeerrRequest) -> String? {
         guard let tmdbID = request.media?.tmdbId else { return nil }
         switch request.type {
-        case .movie:  return requestMovieDetails[tmdbID]?.title
-        case .tv:     return requestTVDetails[tmdbID]?.name
+        case .movie:  return requestMovieDetails[tmdbID]?.title ?? requestMovieDetails[tmdbID]?.originalTitle
+        case .tv:     return requestTVDetails[tmdbID]?.name ?? requestTVDetails[tmdbID]?.originalName
         case .person, .unknown: return nil
         }
     }
@@ -140,6 +157,19 @@ final class CatalogViewModel {
         case .tv:     return requestTVDetails[tmdbID]?.displayYear
         case .person, .unknown: return nil
         }
+    }
+
+    func delivery(for request: SeerrRequest) -> SeerrDelivery? {
+        guard request.isOpen, let media = request.media, let id = media.tmdbId,
+              media.status != .available || request.is4k == true else { return nil }
+        let movie = request.type == .movie ? requestMovieDetails[id] : nil
+        let series = request.type == .tv ? requestTVDetails[id] : nil
+        let info = movie?.mediaInfo ?? series?.mediaInfo
+        let downloads = request.is4k == true
+            ? media.downloadStatus4k ?? info?.downloadStatus4k
+            : media.downloadStatus ?? info?.downloadStatus
+        return SeerrDelivery.next(request.type, seasons: request.seasons?.map(\.seasonNumber), downloads: downloads,
+                                  movie: movie, series: series)
     }
 
     func posterURL(for request: SeerrRequest, using imageURLs: SeerrImageURL) -> URL? {
@@ -178,28 +208,11 @@ final class CatalogViewModel {
         }
         async let genres: Void = loadGenres()
         async let upcoming: Void = refreshUpcomingSections()
-        await withTaskGroup(of: (CatalogBrowseSection, Result<SeerrDiscoverResult, Error>).self) { group in
+        // Keep the section with its request. In optimized builds the task group's
+        // (section, Result) tuple could report every completed page as trending.
+        await withTaskGroup(of: Void.self) { group in
             for section in sections {
-                group.addTask { [discoverService] in
-                    do {
-                        return (section, .success(try await discoverService.browse(section, page: 1)))
-                    } catch {
-                        return (section, .failure(error))
-                    }
-                }
-            }
-            for await (section, result) in group where !Task.isCancelled {
-                switch result {
-                case .success(let page):
-                    let items = Self.distinctTitles(page.results)
-                    mobileSections[section] = items
-                    if let cacheIdentity {
-                        FilterCache.shared.setCatalogPage(items, totalPages: page.totalPages,
-                            filterKey: CatalogFilter.browse(section).cacheKey, identity: cacheIdentity)
-                    }
-                case .failure(let error):
-                    if section == .trending { errorMessage = ErrorText.user(for: error) }
-                }
+                group.addTask { await self.loadMobileSection(section) }
             }
         }
         _ = await (genres, upcoming)
@@ -212,6 +225,22 @@ final class CatalogViewModel {
         // of a device's regional streaming rights. Keep their thumbnails in
         // the same cache as the directory's TV results.
         await loadProviderBackdrops(usesTVNetworks: true)
+    }
+
+    private func loadMobileSection(_ section: CatalogBrowseSection) async {
+        do {
+            let page = try await discoverService.browse(section, page: 1)
+            guard !Task.isCancelled else { return }
+            let items = Self.distinctTitles(page.results)
+            mobileSections[section] = items
+            if let cacheIdentity {
+                FilterCache.shared.setCatalogPage(items, totalPages: page.totalPages,
+                    filterKey: CatalogFilter.browse(section).cacheKey, identity: cacheIdentity)
+            }
+        } catch {
+            guard !Task.isCancelled, section == .trending else { return }
+            errorMessage = ErrorText.user(for: error)
+        }
     }
     #endif
 
@@ -656,16 +685,33 @@ final class CatalogViewModel {
     }
 
     private func ownRequests(in requests: [SeerrRequest], userID: Int) -> [SeerrRequest] {
-        requiresRequesterMatch ? requests.filter { $0.requestedBy?.id == userID } : requests
+        requests.filter { $0.requestedBy?.id == userID }
     }
 
-    private func enrichRequestMetadata(for requests: [SeerrRequest]) async {
+    func delivery(for entry: SeerrQueueSnapshot.Entry) -> SeerrDelivery? {
+        guard !entry.attention else { return nil }
+        let movie = entry.mediaType == .movie ? requestMovieDetails[entry.mediaId] : nil
+        let series = entry.mediaType == .tv ? requestTVDetails[entry.mediaId] : nil
+        return SeerrDelivery.next(entry.mediaType, seasons: entry.seasons,
+                                  downloads: (movie?.mediaInfo ?? series?.mediaInfo)?.downloadStatus,
+                                  movie: movie, series: series)
+    }
+
+    func loadQueueDetails(_ rows: [SeerrQueueSnapshot.Entry]) async {
+        await enrichTitles(rows.filter { !$0.attention }.map { .stub(tmdbID: $0.mediaId, mediaType: $0.mediaType) })
+    }
+
+    func enrichRequestMetadata(for requests: [SeerrRequest]) async {
+        await enrichTitles(requests.compactMap(\.catalogMedia))
+    }
+
+    private func enrichTitles(_ titles: [SeerrMedia]) async {
         // Dedupe not-yet-enriched tmdbIDs, then fetch details in parallel; row bodies read through the dicts and update as entries land.
         var movieIDs = Set<Int>()
         var tvIDs = Set<Int>()
-        for request in requests {
-            guard let tmdbID = request.media?.tmdbId else { continue }
-            switch request.type {
+        for item in titles {
+            let tmdbID = item.id
+            switch item.mediaType {
             case .movie:
                 if requestMovieDetails[tmdbID] == nil { movieIDs.insert(tmdbID) }
             case .tv:
@@ -680,6 +726,7 @@ final class CatalogViewModel {
                 group.addTask { [weak self] in
                     guard let detail = try? await self?.mediaService.movieDetail(tmdbID: id) else { return }
                     await MainActor.run {
+                        guard !Task.isCancelled else { return }
                         self?.requestMovieDetails[id] = detail
                     }
                 }
@@ -688,6 +735,7 @@ final class CatalogViewModel {
                 group.addTask { [weak self] in
                     guard let detail = try? await self?.mediaService.tvDetail(tmdbID: id) else { return }
                     await MainActor.run {
+                        guard !Task.isCancelled else { return }
                         self?.requestTVDetails[id] = detail
                     }
                 }
@@ -738,7 +786,7 @@ final class CatalogViewModel {
     }
 
     func loadAllRequests() async {
-        guard !Task.isCancelled else { return }
+        guard requestAccess != .unavailable, !Task.isCancelled else { return }
         // Supersede via generation, not an `!isLoadingAllRequests` guard: a chip tap during the initial load otherwise no-op'd the new filter and the in-flight response self-dropped, leaving an empty list.
         allRequestsGeneration &+= 1
         let generation = allRequestsGeneration
@@ -791,9 +839,24 @@ final class CatalogViewModel {
             try Task.checkCancellation()
             let skip = allRequestsSkip
             let revision = adminRevision
-            let result = try await requestService.allRequests(
-                filter: server, take: allRequestsPageSize, skip: skip
-            )
+            let result: SeerrRequestsResult
+            let matches: [SeerrRequest]
+            switch requestAccess {
+            case .unavailable:
+                return
+            case .personal(let userID):
+                result = try await requestService.myRequests(
+                    userID: userID, take: allRequestsPageSize, skip: skip, sort: .added
+                )
+                // Some servers ignore requestedBy. Filter before metadata lookups and
+                // count the raw page for pagination, including rows without a verified owner.
+                matches = ownRequests(in: result.results, userID: userID).filter { filterMatches($0, filter: filter) }
+            case .administrator:
+                result = try await requestService.allRequests(
+                    filter: server, take: allRequestsPageSize, skip: skip
+                )
+                matches = applyClientFilter(result.results, for: filter)
+            }
             guard generation == allRequestsGeneration, !Task.isCancelled else { return }
             if isLoadingMoreAllRequests && pendingAdminChanges > 0 {
                 deferredAdminPage = true
@@ -811,7 +874,7 @@ final class CatalogViewModel {
                 }
             }
             allRequestsError = nil
-            let additions = applyClientFilter(result.results, for: filter).filter { seen.insert($0.id).inserted }
+            let additions = matches.filter { seen.insert($0.id).inserted }
             allRequestsSkip += result.results.count
             allRequestsTotal = result.results.isEmpty ? allRequestsSkip : result.pageInfo.results
             if !additions.isEmpty {
@@ -831,6 +894,7 @@ final class CatalogViewModel {
 
     /// Per-filter `pageInfo.results` counts via `take=0` (no array transferred) for the chip badges; failures keep existing values (stale over blanked).
     func refreshAllRequestsCounts() async {
+        guard requestAccess == .administrator else { return }
         // No `declined` count: Jellyseerr has no server-side declined filter, so a take=0 count query
         // is unreliable. The chip shows no number rather than a wrong one (deriving it would mean
         // scanning the whole `all` list client-side).
@@ -860,6 +924,7 @@ final class CatalogViewModel {
     }
 
     func deleteRequest(_ request: SeerrRequest) async {
+        guard requestAccess == .administrator else { return }
         // Optimistic remove; restore on failure so the user can retry.
         guard deletionInRawPage[request.id] == nil else { return }
         pendingAdminChanges += 1
@@ -919,6 +984,7 @@ final class CatalogViewModel {
     }
 
     func updateRequest(_ request: SeerrRequest, body: SeerrRequestUpdateBody) async -> SeerrRequest? {
+        guard requestAccess == .administrator else { return nil }
         do {
             let updated = try await requestService.updateRequest(
                 requestID: request.id,
@@ -945,6 +1011,7 @@ final class CatalogViewModel {
         outcome: AdminRequestOutcome,
         action: @escaping () async throws -> SeerrRequest
     ) async {
+        guard requestAccess == .administrator else { return }
         pendingAdminChanges += 1
         var changed = false
         do {

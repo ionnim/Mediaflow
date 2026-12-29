@@ -12,6 +12,14 @@ import UIKit
 
 @MainActor
 struct FirstRunOnboardingTests {
+    @Test func releaseNotesShowEachMediaflowVersionOnce() throws {
+        let versions = Changelog.entries.map(\.version)
+        let latest = try #require(Changelog.latest)
+        #expect(versions.first == latest.version)
+        #expect(versions.last == "0.9.0")
+        #expect(Set(versions).count == versions.count)
+    }
+
     private let alice = ProfileKey(serverID: "server", userID: "alice")
     private let bob = ProfileKey(serverID: "server", userID: "bob")
 

@@ -6,6 +6,7 @@ build/
 # (XcodeGen) and committed; only per-user state is ignored.
 *.xcodeproj/xcuserdata/
 *.xcodeproj/project.xcworkspace/xcuserdata/
+/Mediaflow-iOS.xcworkspace/
 
 # Shared schemes, generated from the `schemes:` block in project.yml and carrying
 # nothing of their own. Not committed, because Xcode rewrites a scheme whenever it

@@ -49,10 +49,22 @@ struct TabOrderTests {
         #expect(TabOrder.arrange(bar, by: ["search", "catalog"]) == [.home, .liveTV, .search, .catalog, .settings])
     }
 
+    @Test func aSyncedAudioPinCannotOpenAnEmptyGrid() {
+        let defaults = scratch("oldPins")
+        let prefs = AppearancePreferences(store: defaults)
+        let pins = ["music", "movies"].map { kind in
+            PinnedLibraryTab(library: JellyfinLibrary(id: kind, name: kind, collectionType: kind, imageTags: nil))
+        }
+        prefs.setPinnedLibraryTabs(pins)
+        let restored = AppearancePreferences(store: defaults)
+        #expect(restored.visibleLibraryPins == [pins[1]])
+        #expect(restored.pinnedLibraryTabs == pins)
+    }
+
     @Test("keys for tabs that are not on screen are ignored")
     func absentKeysIgnored() {
         let bar: [ShellTab] = [.home, .catalog, .search, .settings]
-        let order = ["podcasts", "search", "liveTV", "library:other|x", "catalog"]
+        let order = ["music", "podcasts", "search", "liveTV", "library:other|x", "catalog"]
         #expect(TabOrder.arrange(bar, by: order) == [.home, .search, .catalog, .settings])
     }
 

@@ -184,7 +184,7 @@ final class JellyfinLibraryService: JellyfinLibraryServiceProtocol {
         var body: (any Encodable & Sendable)? { Payload(text: text) }
     }
 
-    func assistantQueryVector(_ query: String, for profile: ProfileKey) async throws -> [Float]? {
+    func assistantQueryVector(_ query: String, for profile: ProfileKey, matching encoder: String) async throws -> [Float]? {
         let text = query.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         guard !text.isEmpty, text.utf16.count <= 512 else { return nil }
         let scope = try assistantIndexScope(for: profile)
@@ -196,8 +196,10 @@ final class JellyfinLibraryService: JellyfinLibraryServiceProtocol {
         let result = try await client.request(endpoint: AssistantQuery(text: text), responseType: AssistantQuery.Reply.self,
                                               sessionIsCurrent: live)
         guard live() else { throw CancellationError() }
-        guard result.sha256 == MobileAssistantServerIndex.modelDigest,
-              let vector = MobileAssistantServerIndex.vectorValues(result.vector) else { throw APIError.invalidResponse }
+        guard let vector = MobileAssistantServerIndex.vectorValues(result.vector, digest: result.sha256)
+        else { throw APIError.invalidResponse }
+        // A server upgrade can precede the background refresh of this profile's local snapshot.
+        guard result.sha256 == encoder else { return nil }
         return vector
     }
 
@@ -228,14 +230,14 @@ final class JellyfinLibraryService: JellyfinLibraryServiceProtocol {
                     guard live() else { throw CancellationError() }
                     guard page.compatible else { return nil }
                     if page.unchanged == true {
-                        guard after == nil, let snapshot, page.matches(profile), page.revision == snapshot.revision,
+                        guard after == nil, let snapshot, page.matches(profile), page.revision == snapshot.revision, page.sha256 == snapshot.digest,
                               page.validation == snapshot.validation, page.next == nil, page.rows.isEmpty
                         else { throw APIError.invalidResponse }
                         return snapshot
                     }
                     var reusable: [String: Data] = [:]
                     if tryReuse, let cached {
-                        if cached.revision == page.revision && page.rows.allSatisfy({ covered.contains($0.item.id) }) {
+                        if cached.digest == page.sha256 && cached.revision == page.revision && page.rows.allSatisfy({ covered.contains($0.item.id) }) {
                             reusable = cached.vectorData
                         } else {
                             // New permissions can expose titles within an otherwise unchanged generation.

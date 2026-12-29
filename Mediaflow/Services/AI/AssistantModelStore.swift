@@ -13,7 +13,14 @@ nonisolated struct AssistantModelFile: Sendable {
     static var catalog: [AssistantModel: Self] {
         Dictionary(uniqueKeysWithValues: AssistantModel.allCases.map { model in
             let asset = model.asset
-            return (model, .init(url: asset.downloadURL, name: asset.filename, bytes: asset.bytes, sha256: asset.sha256))
+            // The two Gemma releases have the same upstream filename. Keep the
+            // verified earlier download visible and removable independently.
+            let name = switch model {
+            case .gemmaLite: "\(asset.sha256).litertlm"
+            case .harrier: "harrier-oss-v1-270m-q8_0.gguf" // cleanup of pre-server downloads only
+            default: asset.filename
+            }
+            return (model, .init(url: asset.downloadURL, name: name, bytes: asset.bytes, sha256: asset.sha256))
         })
     }
 }
@@ -79,21 +86,34 @@ final class AssistantModelStore {
     }
 
     private(set) var selected: AssistantModel?
-    private var queryProfiles: Set<String>
-    func allowsServerQuery(for profile: ProfileKey) -> Bool {
-        #if os(tvOS)
-        // The TV uses its Jellyfin server's semantic search when that server supplies an index.
-        true
-        #else
-        queryProfiles.contains(profile.storageScope)
-        #endif
+    var installedModels: [AssistantModel] {
+        AssistantModel.allCases.filter { installedURL(for: $0) != nil }
     }
 
-    func setServerQuery(_ enabled: Bool, for profile: ProfileKey) {
-        if enabled { queryProfiles.insert(profile.storageScope) }
-        else { queryProfiles.remove(profile.storageScope) }
-        defaults.set(queryProfiles.sorted(), forKey: Self.queryProfilesKey)
-        revision = UUID()
+    var installedBytes: Int64 {
+        installedModels.reduce(0) { $0 + (files[$1]?.bytes ?? 0) }
+    }
+
+    // A nil selection is a persistent mode, even while a downloaded model is in use.
+    private var recentSelections: [AssistantModel] = []
+
+    var isAutomatic: Bool { selected.map(isSelected) != true }
+
+    var effectiveModel: AssistantModel? {
+        preferredModel { MobileMovieRecommendations.hasMemory(for: $0) }
+    }
+
+    func preferredModel(canRun: (AssistantModel) -> Bool) -> AssistantModel? {
+        if let selected, isSelected(selected) { return selected }
+        return recentSelections.first { model in
+            model.hasRuntime && installedURL(for: model) != nil && canRun(model)
+        }
+    }
+
+    private func remember(_ model: AssistantModel) {
+        recentSelections.removeAll { $0 == model }
+        recentSelections.insert(model, at: 0)
+        defaults.set(recentSelections.map(\.rawValue), forKey: Self.recencyKey)
     }
 
     private(set) var revision = UUID()
@@ -133,7 +153,7 @@ final class AssistantModelStore {
     #endif
 
     private static let selectionKey = "assistant.localModel.selection"
-    private static let queryProfilesKey = "assistant.serverQuery.profiles"
+    private static let recencyKey = "assistant.localModel.recency"
     private static let searchDiagnosticsKey = "assistant.search.diagnostics"
     private static let attemptsKey = "assistant.localModel.transfers"
     private static let receiptsKey = "assistant.localModel.verified"
@@ -143,7 +163,6 @@ final class AssistantModelStore {
         self.directory = directory
         self.defaults = defaults
         self.files = files.filter { $0.key != .harrier }
-        self.queryProfiles = Set(defaults.stringArray(forKey: Self.queryProfilesKey) ?? [])
         #if os(iOS)
         self.showsDownloadActivity = showsDownloadActivity
         #endif
@@ -157,6 +176,11 @@ final class AssistantModelStore {
         session = URLSession(configuration: configuration, delegate: transfer, delegateQueue: nil)
 
         receipts = defaults.dictionary(forKey: Self.receiptsKey) as? [String: String] ?? [:]
+        if let legacy = files[.gemmaLiteLegacy], receipts[AssistantModel.gemmaLite.rawValue] == legacy.sha256 {
+            receipts[AssistantModel.gemmaLiteLegacy.rawValue] = legacy.sha256
+            receipts[AssistantModel.gemmaLite.rawValue] = nil
+            defaults.set(receipts, forKey: Self.receiptsKey)
+        }
         // Retire only the former index model and its transfer. Restored URLSession
         // tasks without a matching attempt are cancelled by restoreDownloads().
         defaults.removeObject(forKey: "assistant.libraryIndex.selection")
@@ -168,20 +192,29 @@ final class AssistantModelStore {
             }
         }
         for (model, file) in self.files {
+            if !AssistantModel.recommendationModels.contains(model) {
+                try? FileManager.default.removeItem(at: resumeURL(for: model))
+            }
             if receipts[model.rawValue] == file.sha256, Self.length(of: fileURL(for: file)) == file.bytes {
                 statuses[model] = .installed
             }
         }
+        let savedOrder = defaults.stringArray(forKey: Self.recencyKey) ?? []
+        for model in savedOrder.compactMap(AssistantModel.init(rawValue:)) + AssistantModel.recommendationModels
+        where AssistantModel.recommendationModels.contains(model) && !recentSelections.contains(model) {
+            recentSelections.append(model)
+        }
         if let key = defaults.string(forKey: Self.selectionKey), let model = AssistantModel(rawValue: key),
-           model != .harrier, model.hasRuntime,
+           AssistantModel.recommendationModels.contains(model), model.hasRuntime,
            status(of: model) == .installed {
             selected = model
+            if savedOrder.first != model.rawValue { remember(model) }
         } else {
             defaults.removeObject(forKey: Self.selectionKey)
         }
         for (key, value) in defaults.dictionary(forKey: Self.attemptsKey) as? [String: String] ?? [:] {
             guard let model = AssistantModel(rawValue: key), let attempt = UUID(uuidString: value) else { continue }
-            if model == .harrier {
+            if !AssistantModel.recommendationModels.contains(model) {
                 let tag = AssistantTransferTag(model: model, attempt: attempt)
                 try? FileManager.default.removeItem(at: tag.stagingURL(in: directory))
                 continue
@@ -191,6 +224,7 @@ final class AssistantModelStore {
             statuses[model] = .downloading(.init())
         }
 
+        saveAttempts()
         eventTask = Task { [weak self] in
             for await event in transfer.events {
                 guard let self else { break }
@@ -220,21 +254,22 @@ final class AssistantModelStore {
     }
 
     func select(_ model: AssistantModel?) {
-        if let model, model == .harrier || !model.hasRuntime || installedURL(for: model) == nil { return }
+        if let model, !AssistantModel.recommendationModels.contains(model) || !model.hasRuntime || installedURL(for: model) == nil { return }
         guard model != selected else { return }
         selected = model
+        if let model { remember(model) }
         defaults.set(model?.rawValue, forKey: Self.selectionKey)
         revision = UUID()
     }
 
     func isSelected(_ model: AssistantModel) -> Bool {
-        guard model.hasRuntime, status(of: model) == .installed else { return false }
+        guard model.hasRuntime, installedURL(for: model) != nil else { return false }
         return selected == model
     }
 
     func download(_ model: AssistantModel, from client: JellyfinClient, viewerID: String,
                   isCurrent: @escaping @MainActor () -> Bool) async {
-        guard files[model] != nil else { return }
+        guard AssistantModel.recommendationModels.contains(model), model.hasRuntime, files[model] != nil else { return }
         guard let token = client.accessToken, let address = client.baseURL else {
             if isCurrent() { download(model) }
             return
@@ -260,7 +295,7 @@ final class AssistantModelStore {
     }
 
     func download(_ model: AssistantModel, mirror: URLRequest? = nil, scope: String? = nil) {
-        guard model.hasRuntime, let file = files[model] else { return }
+        guard AssistantModel.recommendationModels.contains(model), model.hasRuntime, let file = files[model] else { return }
         switch status(of: model) {
         case .available, .failed: break
         default: return
@@ -413,7 +448,7 @@ final class AssistantModelStore {
                 defaults.set(receipts, forKey: Self.receiptsKey)
                 try? FileManager.default.removeItem(at: resumeURL(for: tag.model))
                 finish(tag, status: .installed)
-                if selected == tag.model { revision = UUID() }
+                if selected == tag.model { revision = UUID() } else { select(tag.model) }
             } catch {
                 finish(tag, status: .failed(.storage))
             }

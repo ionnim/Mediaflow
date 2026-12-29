@@ -1,7 +1,10 @@
 import Foundation
 
 public enum AssistantModel: String, CaseIterable, Codable, Identifiable, Sendable {
-    case qwen, vikhr, empero, bonsai, gemmaLite, gemmaGGUF, ministral, embedding, harrier
+    case qwen, vikhr, empero, bonsai, gemmaLite, gemmaLiteLegacy, gemmaGGUF, ministral, embedding, harrier
+
+    // Keep retired IDs decodable so earlier downloads can still be removed in Storage.
+    public static let recommendationModels: [Self] = [.qwen, .bonsai, .gemmaLite, .ministral]
 
     public var id: String { rawValue }
 
@@ -52,6 +55,11 @@ public enum AssistantModel: String, CaseIterable, Codable, Identifiable, Sendabl
         case .gemmaLite:
             .init(name: "Gemma 4 E2B-it", format: "LiteRT-LM", backend: .liteRT,
                   repository: "litert-community/gemma-4-E2B-it-litert-lm", filename: "gemma-4-E2B-it.litertlm",
+                  revision: "c6a1202a829ddd234650c1adaebfa7215c935c8b", bytes: 2_481_831_936,
+                  sha256: "3bbd6af6e175fec302cf1a0ebbbf13a0dd15a446215e20abec980042d9f27415")
+        case .gemmaLiteLegacy:
+            .init(name: "Gemma 4 E2B-it", format: "LiteRT-LM · 2.59 GB", backend: .liteRT,
+                  repository: "litert-community/gemma-4-E2B-it-litert-lm", filename: "gemma-4-E2B-it.litertlm",
                   revision: "2e12bfd869b2962984f97a1f2a26807316d534cc", bytes: 2_588_147_712,
                   sha256: "181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c")
         case .gemmaGGUF:
@@ -70,10 +78,10 @@ public enum AssistantModel: String, CaseIterable, Codable, Identifiable, Sendabl
                   revision: "9be6e8b90982095dc05c2bd162e4b954ee4dbac7", bytes: 164_626_432,
                   sha256: "2d079ee2f6f066b1f368e8d7c819f55214eaef1d0513b312321901f30ab286fb")
         case .harrier:
-            .init(name: "Microsoft Harrier 270M", format: "GGUF · Q8_0", backend: .libraryIndex,
-                  repository: "sonalect/harrier-oss-v1-270m-GGUF", filename: "harrier-oss-v1-270m-q8_0.gguf",
-                  revision: "61ef596dcd326bf442e6838fb958d9a9112f29ed", bytes: 299_746_688,
-                  sha256: "8f568596ed2ca5a089fad916fc6c331c81df6b1a685319d2fb46dd693249fb8a")
+            .init(name: "Microsoft Harrier 0.6B", format: "GGUF · F16", backend: .libraryIndex,
+                  repository: "mradermacher/harrier-oss-v1-0.6b-GGUF", filename: "harrier-oss-v1-0.6b.f16.gguf",
+                  revision: "d79decec1ab9442e969e79804515b9c31683d30e", bytes: 1_198_183_680,
+                  sha256: "f3af313d8f58b59f282bdf7299a6ad738efdcb0644e7a98ee6deb106336e717a")
         }
     }
 }

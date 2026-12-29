@@ -150,23 +150,27 @@ struct MetadataEditorSheet: View {
 
             HStack(spacing: isCompact ? 12 : 24) {
                 Button("common.cancel", systemImage: "xmark") { dismiss() }
-                    .buttonStyle(.glass)
-                    .tint(.primary)
-                    .disabled(model.isSaving)
-                GlassActionButton(
-                    title: "common.save",
-                    systemImage: "checkmark",
-                    isProminent: true,
-                    isLoading: model.isSaving,
-                    action: {
-                        Task {
-                            let changed = model.hasChanges
-                            guard await model.save() else { return }
-                            if changed { finish(.saved) } else { dismiss() }
+                Button {
+                    Task {
+                        let changed = model.hasChanges
+                        guard await model.save() else { return }
+                        if changed { finish(.saved) } else { dismiss() }
+                    }
+                } label: {
+                    Label {
+                        Text("common.save")
+                    } icon: {
+                        if model.isSaving {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: "checkmark")
                         }
                     }
-                )
+                }
             }
+            .buttonStyle(.glass)
+            .tint(.primary)
+            .disabled(model.isSaving)
         }
     }
 

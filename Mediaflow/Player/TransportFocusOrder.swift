@@ -2,6 +2,14 @@ import AetherEngine
 import Foundation
 
 extension PlayerViewModel {
+    var showsMusicRecognitionButton: Bool {
+        !isPlayingPreroll && !isLiveSession && preferences.playerControls.isVisible(.musicRecognition, in: .transport)
+    }
+
+    var showsDetailsButton: Bool {
+        !isPlayingPreroll && preferences.playerControls.isVisible(.details, in: .transport)
+    }
+
     #if !os(macOS)
     var canShowSkipButtons: Bool {
         libraryPlayback == nil && scrubReferenceDuration > 0
@@ -111,8 +119,9 @@ extension PlayerViewModel {
         #if os(tvOS)
         if isPlayingPreroll { return [] }
         #endif
+        let controls = preferences.playerControls.visibleControls(in: .transport)
         let order = Self.transportFocusOrder(
-            controls: preferences.playerControls.visibleControls(in: .transport),
+            controls: controls,
             hasSkippableSegment: activeSkipSegment != nil,
             hasNextEpisodePrompt: showNextEpisodeOverlay && nextEpisode != nil,
             episodeCount: seasonEpisodes.count,
@@ -123,7 +132,16 @@ extension PlayerViewModel {
             offersUpscaleToggle: upscaleToggleState != nil,
             isPiPAvailable: isPiPAvailable)
         #if os(tvOS)
-        return [.detailsButton, .musicButton] + order
+        let leading: [ControlsFocus] = controls.compactMap {
+            switch $0 {
+            case .details where showsDetailsButton: .detailsButton
+            case .musicRecognition where showsMusicRecognitionButton: .musicButton
+            default: nil
+            }
+        }
+        let shareable = !isLiveSession && libraryChannel == nil && !item.isVirtual &&
+            (item.type == .movie || item.seriesId.flatMap { SharedTitleLink.Episode(item: item, seriesID: $0) } != nil)
+        return leading + order + (shareable ? [.shareMomentButton] : [])
         #else
         return order
         #endif
@@ -139,6 +157,6 @@ extension PlayerViewModel {
             offersUpscaleToggle: upscaleToggleState != nil,
             isPiPAvailable: isPiPAvailable,
             offersMultiview: offersMultiview,
-            offersDetails: true)
+            offersDetails: showsDetailsButton)
     }
 }

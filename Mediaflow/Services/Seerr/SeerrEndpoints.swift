@@ -33,7 +33,7 @@ enum SeerrEndpoint: APIEndpoint {
     /// GET /api/v1/collection/{id}: a TMDB movie collection plus its parts, each with the same mediaInfo the discover rows carry.
     case collection(collectionID: Int)
     case tvSeasonDetail(tmdbID: Int, seasonNumber: Int)
-    case personDetail(tmdbID: Int)
+    case personDetail(tmdbID: Int, language: String?)
     case personCombinedCredits(tmdbID: Int)
     case movieRecommendations(tmdbID: Int, page: Int)
     case movieSimilar(tmdbID: Int, page: Int)
@@ -98,7 +98,7 @@ enum SeerrEndpoint: APIEndpoint {
         case .tvDetail(let id): "/api/v1/tv/\(id)"
         case .collection(let id): "/api/v1/collection/\(id)"
         case .tvSeasonDetail(let id, let n): "/api/v1/tv/\(id)/season/\(n)"
-        case .personDetail(let id): "/api/v1/person/\(id)"
+        case .personDetail(let id, _): "/api/v1/person/\(id)"
         case .personCombinedCredits(let id): "/api/v1/person/\(id)/combined_credits"
         case .movieRecommendations(let id, _): "/api/v1/movie/\(id)/recommendations"
         case .movieSimilar(let id, _): "/api/v1/movie/\(id)/similar"
@@ -191,6 +191,9 @@ enum SeerrEndpoint: APIEndpoint {
                 URLQueryItem(name: "page", value: String(page)),
             ]
 
+        case .personDetail(_, let language):
+            return language.map { [URLQueryItem(name: "language", value: $0)] }
+
         case .myRequests(let userID, let take, let skip, let sort, _):
             return [
                 URLQueryItem(name: "take", value: String(take)),
@@ -250,7 +253,7 @@ enum SeerrEndpoint: APIEndpoint {
 
     var bypassesResponseCache: Bool {
         switch self {
-        case .publicSettings: true
+        case .authMe, .allRequests, .publicSettings, .sonarrDetails, .radarrDetails: true
         case .myRequests(_, _, _, _, let fresh): fresh
         case .discoverUpcomingMovies(let page, _), .discoverUpcomingTV(let page): page == 1
         case .discoverMovies(let page, let date), .discoverTV(let page, let date): page == 1 && date != nil

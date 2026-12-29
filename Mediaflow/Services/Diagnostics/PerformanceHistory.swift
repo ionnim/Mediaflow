@@ -2,7 +2,8 @@ import Foundation
 
 /// Device scoped. Keep frequent local measurements from rewriting or evicting daily reports.
 actor PerformanceHistory {
-    static let shared = PerformanceHistory(directory: URL.cachesDirectory.appending(path: "MediaflowPerformance"))
+    static let defaultDirectory = URL.cachesDirectory.appending(path: "MediaflowPerformance")
+    static let shared = PerformanceHistory(directory: defaultDirectory)
     static let retention: TimeInterval = 14 * 86400
 
     private struct Entry: Codable, Sendable {

@@ -5,6 +5,7 @@ import Foundation
 /// can hide them by accident.
 enum PlayerControl: String, CaseIterable, Codable, Sendable {
     case restart, episodes, chapters, audio, subtitles, quality, speed, picture, upscaling, pip, multiview, stats
+    case musicRecognition, playbackHaptics, details
     case rotationLock, childLock, airPlay
     case brightnessSwipe, volumeSwipe
 }
@@ -17,7 +18,9 @@ enum PlayerControlGroup: String, CaseIterable, Codable, Sendable {
     /// The order the player shipped with before the configurator existed.
     var defaultControls: [PlayerControl] {
         switch self {
-        case .transport: [.restart, .episodes, .chapters, .audio, .subtitles, .quality, .speed, .picture, .upscaling, .pip, .stats]
+        case .transport:
+            [.restart, .details, .episodes, .chapters, .musicRecognition, .audio, .subtitles,
+             .playbackHaptics, .quality, .speed, .picture, .upscaling, .pip, .stats]
         case .live:
             #if os(tvOS)
             [.audio, .subtitles, .picture, .upscaling, .pip, .multiview, .stats]
@@ -29,7 +32,6 @@ enum PlayerControlGroup: String, CaseIterable, Codable, Sendable {
         }
     }
 
-    /// Two gestures on opposite screen edges have no order to arrange.
     var isReorderable: Bool { self != .gestures }
 }
 
@@ -46,10 +48,9 @@ struct PlayerControlsLayout: Equatable, Sendable {
     /// Stats was a switch of its own before it joined the list, off by default; `showsStats` carries
     /// that switch over so nobody loses or gains the chip on update.
     static func defaults(showsStats: Bool = false) -> PlayerControlsLayout {
+        var hidden: Set<PlayerControl> = [.musicRecognition, .playbackHaptics]
         #if os(iOS)
-        let hidden: Set<PlayerControl> = [.picture, .rotationLock, .childLock, .brightnessSwipe, .volumeSwipe]
-        #else
-        let hidden: Set<PlayerControl> = []
+        hidden.formUnion([.picture, .rotationLock, .childLock, .brightnessSwipe, .volumeSwipe])
         #endif
         var groups: [PlayerControlGroup: [Entry]] = [:]
         for group in PlayerControlGroup.allCases {
@@ -135,10 +136,7 @@ struct PlayerControlsLayout: Equatable, Sendable {
         }
         var groups: [PlayerControlGroup: [Entry]] = [:]
         for group in PlayerControlGroup.allCases {
-            guard let stored = raw[group.rawValue] else {
-                groups[group] = fallback.groups[group]
-                continue
-            }
+            let stored = raw[group.rawValue] ?? []
             let allowed = Set(group.defaultControls)
             var list: [Entry] = []
             for item in stored {
@@ -146,8 +144,17 @@ struct PlayerControlsLayout: Equatable, Sendable {
                       !list.contains(where: { $0.control == control }) else { continue }
                 list.append(Entry(control: control, isVisible: item.visible))
             }
-            for entry in fallback.groups[group] ?? [] where !list.contains(where: { $0.control == entry.control }) {
-                list.append(entry)
+            for var entry in fallback.groups[group] ?? [] where !list.contains(where: { $0.control == entry.control }) {
+                // Older profiles kept these switches separately. A saved transport entry wins.
+                if group == .transport, [.details, .musicRecognition, .playbackHaptics].contains(entry.control),
+                   let old = raw["additional"]?.first(where: { $0.control == entry.control.rawValue }) {
+                    entry.isVisible = old.visible
+                }
+                if entry.control == .details, let index = list.firstIndex(where: { $0.control == .episodes || $0.control == .chapters }) {
+                    list.insert(entry, at: index)
+                } else {
+                    list.append(entry)
+                }
             }
             groups[group] = list
         }

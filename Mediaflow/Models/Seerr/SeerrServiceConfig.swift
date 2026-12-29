@@ -20,7 +20,7 @@ nonisolated struct SeerrServiceDetails: Codable, Sendable {
     let rootFolders: [SeerrRootFolder]
     let languageProfiles: [SeerrLanguageProfile]?
     /// Sonarr/Radarr tag list (forwarded from `/api/v3/tag`) for attaching tag ids to the download.
-    let tags: [SeerrTag]?
+    var tags: [SeerrTag]?
 }
 
 struct SeerrTag: Codable, Sendable, Identifiable, Equatable, Hashable {

@@ -73,9 +73,11 @@ extension DependencyContainer {
 
         // The bridges MediaflowApp keys on a value change: one that already held its default does
         // not fire, and the extension would read the wiped group domain against the app's value.
+        #if os(tvOS)
+        TopShelfEnabled.trailers = profileSettings.device.showCarouselTrailers
         TopShelfEnabled.write(profileSettings.device.showTopShelfRow)
-        TopShelfArtwork.write(rawValue: profileSettings.device.topShelfImage.rawValue)
         TopShelfRefresher.invalidate()
+        #endif
 
         sessionNote("reset: done.")
     }

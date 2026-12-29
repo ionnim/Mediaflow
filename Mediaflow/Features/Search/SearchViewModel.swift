@@ -94,6 +94,7 @@ final class SearchViewModel {
     /// How long a secondary server gets before a search leaves it out.
     var secondaryDeadline: Duration = .seconds(4)
     private var searchTask: Task<Void, Never>?
+    var openSharedTitle: ((SharedTitleLink) -> Void)?
 
     /// Monotonic in-flight search ID; only the run still matching `currentSearchID` may publish. `Task.isCancelled` alone is insufficient since network helpers swallow cancellation into `[]`, which would wipe a newer search's results.
     private var currentSearchID: UInt64 = 0
@@ -114,7 +115,9 @@ final class SearchViewModel {
         waitingForCatalog = false
 
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count >= 2 else {
+        let link = SharedTitleLink.pasted(trimmed)
+        let isAddress = trimmed.contains("://")
+        guard trimmed.count >= 2, !isAddress else {
             // Bump the ID so in-flight tasks can't write; the cleared state owns the newest "search".
             currentSearchID &+= 1
             jellyfinResults = []
@@ -123,6 +126,12 @@ final class SearchViewModel {
             selectedResultsTab = nil
             waitingForResults = false
             errorMessage = nil
+            if let link, let openSharedTitle {
+                query = ""
+                openSharedTitle(link)
+            } else if isAddress {
+                errorMessage = String(localized: "share.title.invalid")
+            }
             return
         }
 

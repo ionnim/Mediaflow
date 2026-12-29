@@ -23,13 +23,6 @@ extension View {
         }
     }
 
-    /// Full-screen detail covers have no previous page in their NavigationStack.
-    /// Only the root uses this gesture. Deeper pages still own their native back swipe.
-    func dismissesCoverFromLeadingEdge(_ close: @escaping () -> Void) -> some View {
-        background(alignment: .leading) {
-            PageEdgeBack(closeCover: close).frame(width: 0, height: 0)
-        }
-    }
 }
 
 private struct NavigationEdgeBack: UIViewControllerRepresentable {
@@ -112,18 +105,15 @@ private struct NavigationEdgeBack: UIViewControllerRepresentable {
 
 private struct PageEdgeBack: UIViewControllerRepresentable {
     @Environment(\.dismiss) private var dismiss
-    var closeCover: (() -> Void)? = nil
 
     func makeUIViewController(context: Context) -> Controller { Controller() }
 
     func updateUIViewController(_ controller: Controller, context: Context) {
-        controller.isCoverRoot = closeCover != nil
-        controller.goBack = closeCover ?? { dismiss() }
+        controller.goBack = { dismiss() }
     }
 
     final class Controller: UIViewController, UIGestureRecognizerDelegate {
         var goBack: (() -> Void)?
-        var isCoverRoot = false
         private lazy var swipe = UIPanGestureRecognizer(target: self, action: #selector(handleSwipe(_:)))
         private weak var page: UIViewController?
 
@@ -150,10 +140,6 @@ private struct PageEdgeBack: UIViewControllerRepresentable {
             let start = swipe.location(in: window).x - movement.x
             let velocity = swipe.velocity(in: window)
             guard velocity.x > abs(velocity.y) else { return false }
-            if isCoverRoot {
-                let edge = page.view.convert(page.view.bounds, to: window).minX
-                return navigationController.viewControllers.count == 1 && (edge...edge + 24).contains(start)
-            }
             guard navigationController.viewControllers.count > 1 else { return false }
             let bar = navigationController.navigationBar
             let barLeading = max(bar.safeAreaInsets.left, bar.layoutMargins.left - 10)

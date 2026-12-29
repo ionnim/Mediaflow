@@ -879,6 +879,7 @@ struct MobileRankedPosterRow<Cards: View>: View {
             .padding(.horizontal, metrics.rowInset)
         }
         .scrollIndicators(.hidden)
+        .scrollClipDisabled()
         .onScrollVisibilityChange(threshold: 0.1) { isInViewport = $0 }
         #endif
     }
@@ -1384,7 +1385,7 @@ struct MobileHomeAssistant: View {
         return MobileAssistantDiagnostics(
             batch: isCurrentProfile ? search.result : nil, isExpanded: $showsDiagnostics, resetFeedback: reset,
             metrics: isCurrentProfile ? search.metrics : nil, searching: isCurrentProfile && search.searching,
-            selectedModel: AssistantModelStore.shared.selected
+            selectedModel: AssistantModelStore.shared.effectiveModel
         )
     }
 
@@ -1563,6 +1564,10 @@ struct MobileAssistantViewingRequestSheet: View {
                                 details = String(value.prefix(AssistantViewingRequest.textLimit))
                             }
                         }
+                    Text("home.mobile.assistant.viewing.serverNotice")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                     if !moods.isEmpty || !details.isEmpty {
                         Button("home.mobile.assistant.viewing.clear") {
                             moods.removeAll()
@@ -1776,8 +1781,14 @@ struct MobileAssistantDiagnostics: View {
 
     @ViewBuilder private func diagnosticValues(_ data: AssistantRunMetrics.Snapshot?, usesHarrier: Bool) -> some View {
         LabeledContent("home.mobile.assistant.diagnostics.model") {
-            Text(verbatim: batch?.model.provider.name ?? selectedModel?.asset.name ?? MobileMovieRecommendations.Engine.automatic.provider.name)
+            Text(verbatim: batch?.model.provider.name ?? selectedModel?.asset.name ?? MobileMovieRecommendations.AppleReadiness.current.fallbackProvider.name)
                 .multilineTextAlignment(.trailing)
+        }
+        if let search = batch?.textSearch {
+            LabeledContent("home.mobile.assistant.diagnostics.textSearch") {
+                Text(search == .semantic ? "home.mobile.assistant.diagnostics.semantic" : "home.mobile.assistant.diagnostics.local")
+                    .multilineTextAlignment(.trailing)
+            }
         }
         if let data, let backend = data.rankingBackend {
             LabeledContent("home.mobile.assistant.diagnostics.engine", value: backend)
@@ -1917,9 +1928,13 @@ struct MobileHomeMediaPage: View {
     @Environment(\.dependencies) private var dependencies
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var expandedItems: [JellyfinItem]?
+    @State private var favoriteRemovals = FavoriteRemovals()
     @State private var finishedLoading = false
     @State private var selectedItem: JellyfinItem?
     @State private var playItem: JellyfinItem?
+    #if os(iOS)
+    @State private var resumeLaunch: HomeResumeLaunch?
+    #endif
     @State private var playFromBeginning = false
     @State private var query = ""
 
@@ -1950,10 +1965,22 @@ struct MobileHomeMediaPage: View {
 
     private var displayTitle: Text { verbatimTitle.map { Text(verbatim: $0) } ?? Text(section.title) }
 
+    private var showsFavorites: Bool {
+        section == .row(.favorites) || section == .row(.favoriteEpisodes)
+    }
+
     var body: some View {
-        let shownItems = expandedItems ?? items
-        let isLoading = shownItems.isEmpty && loadItems != nil && !finishedLoading
+        let allItems = expandedItems ?? items
+        let shownItems = showsFavorites && !favoriteRemovals.isEmpty
+            ? allItems.filter { !favoriteRemovals.contains($0, defaultServer: appState.activeServer?.id) }
+            : allItems
+        let isLoading = allItems.isEmpty && loadItems != nil && !finishedLoading
         let showsMediaList = section == .row(.continueWatching) || section == .recentlyWatched
+        #if os(iOS)
+        let playSource: PlayMediaItemAction.Source = section == .row(.continueWatching) ? .resumeList : .page
+        #else
+        let playSource: PlayMediaItemAction.Source = .page
+        #endif
         Group {
             if isLoading {
                 if showsMediaList {
@@ -1980,7 +2007,19 @@ struct MobileHomeMediaPage: View {
             }
         }
         .mobileLoadingTransition(isLoading)
-        .environment(\.playMediaItem, PlayMediaItemAction { item, fromBeginning in
+        .onReceive(NotificationCenter.default.publisher(for: .favoritePreviewDidChange)) { note in
+            guard showsFavorites, let change = note.object as? FavoriteChange else { return }
+            favoriteRemovals.apply(change, sessions: dependencies.sessionRegistry)
+        }
+        .environment(\.playMediaItem, PlayMediaItemAction(source: playSource) { item, fromBeginning in
+            #if os(iOS)
+            if playSource == .resumeList, HomeResumeLaunch.canStart(item) {
+                guard let target = (expandedItems ?? items).first(where: { $0.originKey == item.originKey }) else { return }
+                resumeLaunch = HomeResumeLaunch(target, fromBeginning: fromBeginning,
+                                               appState: appState, dependencies: dependencies)
+                return
+            }
+            #endif
             playFromBeginning = fromBeginning
             playItem = item
         })
@@ -1996,6 +2035,7 @@ struct MobileHomeMediaPage: View {
             }
         }
         #else
+        .homeResumePlayer(resumeLaunch)
         .detailCover(item: $selectedItem) { DetailRouterView(item: $0) }
         .detailCover(item: $playItem) { item in
             HomePlaybackDestination {
@@ -2176,7 +2216,6 @@ struct MobileHomeArtworkGrid<Content: View>: View {
     var emptyContent: AnyView? = nil
     var footer: AnyView? = nil
     var banner: AnyView? = nil
-    var queueHeader: AnyView? = nil
     var isLoading = false
     @ViewBuilder let content: (CGSize) -> Content
 
@@ -2209,7 +2248,6 @@ struct MobileHomeArtworkGrid<Content: View>: View {
                     banner.padding(.horizontal, metrics.rowInset)
                 }
                 #endif
-                queueHeader?.padding(.horizontal, metrics.rowInset)
                 Group {
                     if isLoading {
                         MobileLoadingGrid(style: style, columns: columns, spacing: spacing)
@@ -2240,6 +2278,8 @@ struct MobileHomeRequestsGrid: View {
     var searchFocus: FocusState<Bool>.Binding? = nil
     let onSelect: (SeerrRequest) -> Void
     @Environment(\.dependencies) private var dependencies
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var query = ""
 
     var body: some View {
@@ -2253,34 +2293,46 @@ struct MobileHomeRequestsGrid: View {
         } else {
             $query
         }
-        MobileHomeArtworkGrid(title: title, style: .poster, search: field,
-                              emptyQuery: state == nil && requests.isEmpty && !search.isEmpty ? search : nil, action: action,
-                              searchFocus: searchFocus,
-                              emptyContent: requests.isEmpty ? results.map { AnyView($0.emptyState) } : nil,
-                              footer: state?.narrowsResults == true ? results.map { AnyView($0.paginationControl) } : nil,
-                              queueHeader: dependencies.seerrQueue.hasContent ? AnyView(SeerrQueueBlock()) : nil,
-                              isLoading: viewModel.myRequests.isEmpty && viewModel.isLoadingRequests) { size in
-            ForEach(Array(requests.enumerated()), id: \.element.id) { index, request in
-                if let id = request.media?.tmdbId {
-                    let title = viewModel.title(for: request) ?? String(localized: "catalog.request.loadingTitle")
-                    let media = SeerrMedia.stub(tmdbID: id, mediaType: request.type, title: title)
-                    FocusableCard(action: { onSelect(request) }, exposesButtonSemantics: true) { focused in
-                        SeerrMediaCard(
-                            media: media, isFocused: focused,
+        let metrics = LayoutMetrics.current(sizeClass)
+        let queue = dependencies.seerrQueue
+        let loading = viewModel.myRequests.isEmpty && viewModel.isLoadingRequests
+        let minimum = metrics.listPosterSize.width * (dynamicTypeSize.isAccessibilitySize ? 6 : 4.25)
+        let columns = [GridItem(.adaptive(minimum: minimum), spacing: metrics.itemSpacing)]
+        MobileBrowsePage(title: title, search: field, action: action, searchFocus: searchFocus) {
+            if queue.hasContent {
+                SeerrQueueBlock(viewModel: viewModel).padding(.horizontal, metrics.rowInset)
+            }
+            if loading {
+                MobileLoadingRows().padding(.horizontal, metrics.rowInset)
+            } else if requests.isEmpty {
+                if let results {
+                    results.emptyState
+                } else if !search.isEmpty {
+                    ContentUnavailableView.search(text: search)
+                }
+            } else {
+                if queue.hasContent {
+                    Text("queue.history").font(.title3.bold())
+                        .accessibilityAddTraits(.isHeader)
+                        .padding(.horizontal, metrics.rowInset)
+                }
+                LazyVGrid(columns: columns, spacing: metrics.rowVerticalPadding) {
+                    ForEach(Array(requests.enumerated()), id: \.element.id) { index, request in
+                        SeerrRequestRow(
+                            request: request, title: viewModel.title(for: request), year: viewModel.year(for: request),
                             posterURL: viewModel.posterURL(for: request, using: dependencies.seerrImageURLs),
-                            presentation: .imageOnly, artworkWidth: size.width
-                        )
-                        #if os(tvOS)
-                        .overlay(alignment: .bottomLeading) { SeerrEffectiveRequestBadge(request: request).padding(10) }
-                        #endif
-                    }
-                    .onAppear {
-                        if !(state?.narrowsResults ?? !search.isEmpty), index >= requests.count - 5 {
-                            Task { await viewModel.loadMoreMyRequests() }
+                            delivery: viewModel.delivery(for: request)
+                        ) { onSelect(request) }
+                        .onAppear {
+                            if !(state?.narrowsResults ?? !search.isEmpty), index >= requests.count - 5 {
+                                Task { await viewModel.loadMoreMyRequests() }
+                            }
                         }
                     }
                 }
+                .padding(.horizontal, metrics.rowInset)
             }
+            if state?.narrowsResults == true, let results { results.paginationControl }
         }
     }
 }
@@ -2353,8 +2405,7 @@ struct MobileHomeRequestsPage: View {
             let model = CatalogViewModel(
                 discoverService: dependencies.seerrDiscoverService,
                 requestService: dependencies.seerrRequestService,
-                mediaService: dependencies.seerrMediaService,
-                requiresRequesterMatch: true
+                mediaService: dependencies.seerrMediaService
             )
             viewModel = model
             await model.loadMyRequests(userID: userID)

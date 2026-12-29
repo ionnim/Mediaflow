@@ -2,38 +2,59 @@
 // BGTaskScheduler does not exist on macOS, where a Mac app that is not frontmost keeps running.
 import Foundation
 import BackgroundTasks
+import OSLog
 
-/// One BGAppRefreshTask registration, shared by the pending-approval poll and the my-requests poll.
+/// Keep registration and submission off actor-isolated callbacks.
 /// `nonisolated`: BGTaskScheduler calls the launch and expiration handlers on its own queue, and
 /// MainActor-isolated closures would trap in the runtime executor check there (TestFlight crash
 /// 2026-07-10). The handler hops to the main actor itself.
 nonisolated struct BackgroundRefreshTask: Sendable {
     let identifier: String
-    /// iOS throttles refresh anyway; ask for no sooner than ~30 min.
     var earliestInterval: TimeInterval = 30 * 60
 
-    /// `handle` runs on the main actor and returns whether the chain should keep rescheduling.
+    private static let submissions = DispatchQueue(label: "Mediaflow.refresh", qos: .utility)
+
+    /// A standalone poll can reschedule itself. The iOS coordinator schedules the next
+    /// request up front, even if the current pass later runs out of time.
     func register(handle: @escaping @MainActor @Sendable () async -> Bool) {
-        let task = self
+        registerOperation {
+            if await handle() { schedule() }
+            return !Task.isCancelled
+        }
+    }
+
+    func registerOperation(_ operation: @escaping @MainActor @Sendable () async -> Bool) {
         BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: nil) { bgTask in
             nonisolated(unsafe) let bgTask = bgTask
             let work = Task { @MainActor in
-                let keepGoing = await handle()
-                if keepGoing { task.schedule() }
-                bgTask.setTaskCompleted(success: true)
+                let finished = await operation()
+                bgTask.setTaskCompleted(success: finished && !Task.isCancelled)
             }
             bgTask.expirationHandler = { work.cancel() }
         }
     }
 
+    private static func report(_ error: Error?) {
+        guard let error else { return }
+        Logger(subsystem: AppBrand.bundleIdentifier, category: "Refresh")
+            .error("Background refresh submission failed (code \((error as NSError).code))")
+    }
+
     func schedule() {
-        let request = BGAppRefreshTaskRequest(identifier: identifier)
-        request.earliestBeginDate = Date(timeIntervalSinceNow: earliestInterval)
-        try? BGTaskScheduler.shared.submit(request)
+        Self.submissions.async {
+            let request = BGAppRefreshTaskRequest(identifier: identifier)
+            request.earliestBeginDate = Date(timeIntervalSinceNow: earliestInterval)
+            if #available(iOS 27, tvOS 27, *) {
+                BGTaskScheduler.shared.submitTaskRequest(request) { Self.report($0) }
+            } else {
+                do { try BGTaskScheduler.shared.submit(request) }
+                catch { Self.report(error) }
+            }
+        }
     }
 
     func cancel() {
-        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: identifier)
+        Self.submissions.async { BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: identifier) }
     }
 
     /// A cold background launch restores the session (and the Seerr connection) on its own schedule,

@@ -8,7 +8,12 @@ final class AppState {
 
     var isAuthenticated = false {
         didSet {
-            if oldValue && !isAuthenticated && self === Self.shared { PerformanceIntervals.shared.cancelAll() }
+            if oldValue && !isAuthenticated && self === Self.shared {
+                #if !os(tvOS)
+                WidgetAccess.shared.clear()
+                #endif
+                PerformanceIntervals.shared.cancelAll()
+            }
         }
     }
     var activeServer: JellyfinServer?
@@ -57,11 +62,13 @@ final class AppState {
     var requestedLibraryDownloads: UUID?
     #endif
 
-    /// Flipped by ContinueWatchingIntent. AppRouter fetches the latest Resume item, then queues its detail page.
-    var requestContinueWatching: Bool = false
-
     /// upstream #81: a screen asks the tab root to switch tabs (the unreachable screen's "Go to Downloads"). TabRootView consumes and clears it.
     var requestedTab: AppTab?
+    #if !os(tvOS)
+    /// A widget shortcut opens the root, even if its tab was left on a pushed detail.
+    var widgetTabRoots: [AppTab: UUID] = [:]
+    var spotlightSearch: (id: UUID, profile: ProfileRef, query: String)?
+    #endif
 
     /// iOS: the profile badge asks the router for the profile picker. AppRouter consumes and clears it.
     var requestProfilePicker = false
@@ -119,10 +126,7 @@ final class AppState {
     /// Read by more than Home, and that is the point (upstream #122). The session learns three things
     /// from the server exactly once, at launch, so a launch that happened while the server was
     /// unreachable never learned them at all: who the token resolves to (profile name, avatar,
-    /// permissions), whether Seerr is connected, and which optional tabs this server offers. Before
-    /// this signal reached them, coming back onto the network reloaded Home and left the profile
-    /// picture blank, Seerr claiming it was never set up, and the Live TV and Music tabs missing
-    /// until the app was force-quit. Measured on both paths, 2026-09-05.
+    /// permissions), Seerr connectivity and the active profile’s Live TV sources.
     var requestContentReload: Int = 0
 
     /// True while the fresh-install launch gate is waiting on the first iCloud fetch; SplashView surfaces a status line.
@@ -135,8 +139,14 @@ final class AppState {
     func setAuthenticated(server: JellyfinServer, user: JellyfinUser) {
         let target = ProfileKey(serverID: server.id, userID: user.id)
         if self === Self.shared, isAuthenticated, profileKey != target {
+            #if !os(tvOS)
+            WidgetAccess.shared.clear()
+            #endif
             PerformanceIntervals.shared.sessionChanged(to: target)
         }
+        #if !os(tvOS)
+        if spotlightSearch?.profile != ProfileRef(serverID: server.id, userID: user.id) { spotlightSearch = nil }
+        #endif
         if var request = pendingSharedTitle {
             let profile = ProfileRef(serverID: server.id, userID: user.id)
             if let previous = request.profile, previous != profile {
@@ -188,11 +198,22 @@ final class AppState {
     }
 
     func logout() {
+        #if !os(tvOS)
+        spotlightSearch = nil
+        #endif
         if pendingSharedTitle?.profile != nil { pendingDeepLink = nil }
         activeServer = nil
         activeUser = nil
         isAuthenticated = false
         disconnectSeerr()
+    }
+
+    /// External actions supersede the current player, including a launch waiting for a presenter.
+    func openExternalDestination(_ destination: DeepLinkRequest.Destination) {
+        let masksPreviousPage = if case .item = destination { true } else { false }
+        guard openDeepLink(destination, masksPreviousPage: masksPreviousPage) else { return }
+        PlayerModalDismisser.dismissActive(logPrefix: "[MediaflowApp]")
+        requestPlayerDismissal &+= 1
     }
 
     @discardableResult
@@ -226,6 +247,9 @@ final class AppState {
     }
 
     func disconnectSeerr() {
+        #if !os(tvOS)
+        if activeSeerrUser != nil && self === Self.shared { WidgetAccess.shared.clear() }
+        #endif
         seerrPublicSettings = nil
         activeSeerrServer = nil
         activeSeerrUser = nil

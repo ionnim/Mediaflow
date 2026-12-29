@@ -145,6 +145,9 @@ nonisolated struct PerformanceExport: Encodable, Sendable {
     let systemReporting: String?
     let supportedDiagnostics: [PerformanceReport.Kind]
     let reports: [PerformanceReport]
+    #if os(iOS)
+    var interfaceHistory: [InterfaceTrace]?
+    #endif
 
     init(reports: [PerformanceReport], platform: PerformanceReport.Platform, now: Date = Date()) {
         self.platform = platform

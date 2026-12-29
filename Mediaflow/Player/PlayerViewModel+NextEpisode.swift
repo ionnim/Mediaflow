@@ -227,7 +227,7 @@ extension PlayerViewModel {
         cancellables.removeAll()
 
         // Close the session asynchronously so a slow server cannot stall the switch (DrHurt #12).
-        makeServerSessionClose(positionTicks: completionAwarePositionTicks, refreshesShelf: false)()
+        makeServerSessionClose(positionTicks: completionAwarePositionTicks)()
 
         #if os(iOS) || os(tvOS)
         // A queue advances in place, without going through stopPlayback for this item.
@@ -307,6 +307,8 @@ extension PlayerViewModel {
         lastPlaybackTimeForNextEpisode = 0
         hasReportedStart = false
         hasStartedPlaying = false
+        videoPauseRequested = false
+        videoRecoveryAttempts = VideoRecoveryAttempts()
         // The carry belongs to the file it was taken from (audit final review FR-PLR-2).
         pendingSessionCarry = nil
         showControls = false
@@ -431,7 +433,7 @@ extension PlayerViewModel {
         cancellables.removeAll()
 
         // Close the session asynchronously so a slow server cannot stall the switch (DrHurt #12).
-        makeServerSessionClose(positionTicks: completionAwarePositionTicks, refreshesShelf: false)()
+        makeServerSessionClose(positionTicks: completionAwarePositionTicks)()
 
         // No player.stop() (mirrors playNextEpisode): engine.load(newURL) reloads in place so AVKit's Now-Playing session survives the seam (issue #15).
         resetSessionState(.itemSwitch(to: target))

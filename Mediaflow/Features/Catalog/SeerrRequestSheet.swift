@@ -16,6 +16,7 @@ struct SeerrRequestSheet: View {
     let draft: SeerrRequestDraft
     let title: String
     let subtitle: String?
+    var posterPath: String? = nil
     /// Resolved by the page, which owns the Jellyfin ground-truth reconcile that turns a stale
     /// Seerr "available" into `.deleted`.
     let status: (Int) -> SeerrMediaStatus?
@@ -25,7 +26,6 @@ struct SeerrRequestSheet: View {
     @Environment(\.dependencies) private var dependencies
     @Environment(\.appState) private var appState
     @FocusState private var submitIsFocused: Bool
-    @State private var releaseMessage: String?
 
     private var queue: SeerrRequestQueue { dependencies.seerrQueue }
     private var count: Int { draft.mediaType == .tv ? draft.selectedSeasons.count : 1 }
@@ -54,18 +54,25 @@ struct SeerrRequestSheet: View {
             title: Text(verbatim: title),
             subtitle: subtitle.map { Text(verbatim: $0) },
             error: draft.error,
-            prefersLargeSheet: draft.mediaType == .tv,
+            prefersLargeSheet: draft.mediaType == .tv || draft.movieReleaseWarning != nil,
             isSubmitting: draft.isSubmitting,
             onCancel: onCancel
         ) {
             if duplicate { Text("queue.duplicate").font(.callout) }
+            if let warning = draft.movieReleaseWarning {
+                Label { Text(verbatim: warning) } icon: {
+                    Image(systemName: "calendar.badge.clock").foregroundStyle(.orange)
+                }
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+            }
             seasonSection
             QueueForecast(queue: queue, type: draft.mediaType, count: duplicate ? 0 : count, seasons: draft.seasonsPayload)
-            SeerrRequestOptionsForm(options: draft.options)
+            SeerrRequestOptionsForm(options: draft.options, mediaType: draft.mediaType)
             if queue.snapshot != nil {
                 Button("queue.stage", systemImage: "plus.circle") {
                     guard canConfirm else { return }
-                    queue.stage(draft.selection, title: title)
+                    queue.stage(draft.selection, title: title, posterPath: posterPath, year: subtitle)
                     onCancel()
                 }
                 .tint(.primary)
@@ -94,17 +101,6 @@ struct SeerrRequestSheet: View {
         }
         .task {
             await draft.checkSeasonReleases(service: dependencies.seerrMediaService, status: status)
-            if !Task.isCancelled, let number = draft.preferredSeason {
-                releaseMessage = draft.seasonReleases[number]?.requestBlock.map { ErrorText.user(for: $0) }
-            }
-        }
-        .alert("catalog.request.release.title", isPresented: Binding(
-            get: { releaseMessage != nil },
-            set: { if !$0 { releaseMessage = nil } }
-        )) {
-            Button("common.ok", role: .cancel) {}
-        } message: {
-            if let releaseMessage { Text(verbatim: releaseMessage) }
         }
     }
 
@@ -136,21 +132,13 @@ struct SeerrRequestSheet: View {
                     ForEach(draft.seasons) { season in
                         let number = season.seasonNumber
                         let release = draft.seasonReleases[number] ?? .unconfirmed
-                        let block = release.requestBlock
                         SeerrSeasonRow(
                             title: SeerrSeasonRow.seasonTitle(number),
                             status: status(number),
                             isOn: draft.isSelected(number),
-                            isLocked: block != nil || excluded.contains(number),
+                            isLocked: excluded.contains(number),
                             note: excluded.contains(number) ? QueueText.text(queued.contains { $0.seasons?.contains(number) == true } ? "title" : "picked") : seasonNote(release),
-                            toggle: {
-                                guard !excluded.contains(number) else { return }
-                                if let block {
-                                    releaseMessage = ErrorText.user(for: block)
-                                } else {
-                                    draft.toggle(number)
-                                }
-                            }
+                            toggle: { draft.toggle(number) }
                         )
                     }
                 }
@@ -164,8 +152,12 @@ struct SeerrRequestSheet: View {
             return String(localized: "catalog.request.seasonRelease.airing \(finale.formatted(date: .long, time: .omitted))")
         case .airing(nil):
             return String(localized: "catalog.request.seasonRelease.airingUnknownFinale")
-        default:
-            return release.requestBlock.map { ErrorText.user(for: $0) }
+        case .notStarted(let date):
+            return String(localized: "catalog.request.seasonRelease.upcoming \(date.formatted(date: .long, time: .omitted))")
+        case .unconfirmed:
+            return String(localized: "catalog.request.seasonRelease.unconfirmed")
+        case .complete:
+            return nil
         }
     }
 
@@ -192,7 +184,7 @@ struct SeerrRequestSheet: View {
         Task {
             draft.options.setRequester(appState.activeSeerrUser)
             guard canConfirm else { return }
-            if let result = await draft.confirm(queue: queue, service: dependencies.seerrRequestService) {
+            if let result = await draft.confirm(queue: queue, service: dependencies.seerrRequestService, title: title) {
                 onSubmitted(result)
             }
         }

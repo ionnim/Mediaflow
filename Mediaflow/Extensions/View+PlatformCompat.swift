@@ -61,11 +61,6 @@ extension View {
         #endif
     }
 
-    /// Inset the scroll content beneath a floating iPhone header so rows can travel behind it.
-    func scrollsUnderShellChrome() -> some View {
-        modifier(ScrollsUnderShellChrome())
-    }
-
     @ViewBuilder
     func themedNavigationDestination() -> some View {
         #if os(iOS)
@@ -243,19 +238,6 @@ extension View {
         #endif
     }
 
-    /// Hides the navigation bar on a screen that draws its own header.
-    ///
-    /// A Mac `NavigationStack` puts its controls in the window's toolbar, which is the window's and
-    /// not this screen's to hide, so there is nothing here to take away.
-    @ViewBuilder
-    func hidesNavigationBar() -> some View {
-        #if os(macOS)
-        self
-        #else
-        navigationBarHidden(true)
-        #endif
-    }
-
     /// Keeps the navigation title on one line with the bar's controls.
     ///
     /// A Mac window title has no large form to shrink from, and tvOS draws no navigation bar at
@@ -384,20 +366,6 @@ extension EnvironmentValues {
     var shellPaysLeadingInset: Bool {
         get { self[ShellPaysLeadingInsetKey.self] }
         set { self[ShellPaysLeadingInsetKey.self] = newValue }
-    }
-}
-
-private struct ScrollsUnderShellChrome: ViewModifier {
-    func body(content: Content) -> some View {
-        #if os(iOS)
-        content
-            .safeAreaBar(edge: .top) {
-                Color.clear.frame(height: TabRootView.profileChromeHeight)
-            }
-            .scrollEdgeEffectStyle(.soft, for: .top)
-        #else
-        content
-        #endif
     }
 }
 

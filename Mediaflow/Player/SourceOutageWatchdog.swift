@@ -68,8 +68,103 @@ struct SourceOutageTracker: Equatable {
     }
 }
 
-/// Runs `SourceOutageTracker` against the live session: watches the engine's phase, probes the Jellyfin
-/// server while the reader is stalled, and calls `onOutage` once the server is confirmed gone.
+/// A stalled reader can be minutes ahead of the visible frame. Only count probes against
+/// the waiting budget when the viewer actually needs data. Never restart a moving clock.
+struct VideoOutage {
+    enum Decision: Equatable { case wait, reopen, offerRetry }
+    static let offlineLimit = 20
+    private(set) var terminal = false
+    private var lastPosition: Double?
+    private var missed = 0
+    private var ready = 0
+    private var sawDisconnect = false
+
+    mutating func itemFailed() {
+        terminal = true
+    }
+
+    /// Software playback's synchronizer can keep ticking after the last packet.
+    /// Reserve one clock sample at the frontier, only during a confirmed read stall.
+    func needsClockHold(position: Double, bufferedThrough: Double) -> Bool {
+        !terminal && position.isFinite && position > 0 && bufferedThrough.isFinite &&
+            bufferedThrough > 0 && bufferedThrough - position <= 0.25
+    }
+
+    // Both AVPlayer paths can lose a segment despite a healthy Jellyfin endpoint.
+    // Loopback can still list a resident range after the OS purges a temporary file.
+    static func monitorsSegments(route: VideoRoute, transcode: Bool) -> Bool {
+        transcode || route == .loopback
+    }
+
+    mutating func record(answered: Bool, position: Double, ahead: Double,
+                         paused: Bool, buffering: Bool, segmented: Bool) -> Decision {
+        let advancing = lastPosition.map { position > $0 + 0.01 } ?? false
+        lastPosition = position
+        if !answered { sawDisconnect = true }
+        if terminal && answered { return .reopen }
+        if paused || (!terminal && (advancing || (!buffering && ahead.isFinite && ahead > 0))) {
+            missed = 0
+            ready = 0
+            return .wait
+        }
+        if !answered {
+            ready = 0
+            missed += 1
+            return missed >= Self.offlineLimit ? .offerRetry : .wait
+        }
+        missed = 0
+        ready += 1
+        // Give the reader time to reconnect. A lost segment or an expired playlist
+        // may strand AVPlayer even when no probe caught the interruption.
+        if (sawDisconnect && ready >= 3) || (segmented && ready >= 5) { return .reopen }
+        return .wait
+    }
+
+    static func canReopen(_ info: PlaybackErrorInfo?, transcode: Bool) -> Bool {
+        guard let info else { return false }
+        if info.kind == .vodSourceFailed { return true }
+        if info.kind == .sourceRefused, let status = info.underlyingCode {
+            return (500...599).contains(status)
+        }
+        guard transcode, info.kind == .nativeItemFailed else { return false }
+        // AVPlayer can report a failed segment without an underlying NSError.
+        if info.underlyingDomain == NSURLErrorDomain {
+            return [NSURLErrorTimedOut, NSURLErrorNetworkConnectionLost, NSURLErrorCannotConnectToHost,
+                    NSURLErrorCannotFindHost, NSURLErrorNotConnectedToInternet, NSURLErrorDNSLookupFailed]
+                .contains(info.underlyingCode ?? 0)
+        }
+        return true
+    }
+
+    static func canRetryLoad(_ error: Error) -> Bool {
+        switch error as? APIError {
+        case .timeout, .networkError, .serverUnreachable: true
+        case .httpError(let code, _): (500...599).contains(code)
+        default: false
+        }
+    }
+}
+
+/// Repeated failures of a newly negotiated stream should eventually return control
+/// to the viewer. Re-arm after actual playback, never just because load() returned.
+struct VideoRecoveryAttempts {
+    private var attempts = 0
+    private var anchor: Double = 0
+    var canReopen: Bool { attempts < 2 }
+    var isRecovering: Bool { attempts > 0 }
+
+    mutating func reopened(at position: Double) {
+        attempts += 1
+        anchor = position
+    }
+
+    mutating func advanced(to position: Double) {
+        if attempts > 0 && position >= anchor + 15 { self = Self() }
+    }
+}
+
+/// Probe while stalled. An established video has its own recovery policy. Other
+/// sessions, including live tuners, keep the original three-failure verdict.
 ///
 /// The probe arrives as a closure rather than a service dependency so the player stays testable and so the
 /// caller decides which base URL counts as "the server" (the active route, which is the one the stream
@@ -88,23 +183,24 @@ final class SourceOutageWatchdog {
     private let interval: TimeInterval
     private let probe: @Sendable () async -> Bool
     private let onOutage: @MainActor () -> Void
+    private let onVideoProbe: @MainActor (Bool) -> Void
+    private var watchingVideo = false
 
     init(interval: TimeInterval = SourceOutageWatchdog.probeInterval,
          probe: @escaping @Sendable () async -> Bool,
+         onVideoProbe: @escaping @MainActor (Bool) -> Void,
          onOutage: @escaping @MainActor () -> Void) {
         self.interval = interval
         self.probe = probe
+        self.onVideoProbe = onVideoProbe
         self.onOutage = onOutage
     }
 
     deinit { loop?.cancel() }
 
-    func phaseChanged(to phase: PlaybackPhase) {
-        if case .stalled = phase {
-            tracker.setStalled(true)
-        } else {
-            tracker.setStalled(false)
-        }
+    func monitor(stalled: Bool, recoveringVideo: Bool) {
+        watchingVideo = recoveringVideo
+        tracker.setStalled(stalled || recoveringVideo)
         syncLoop()
     }
 
@@ -142,6 +238,11 @@ final class SourceOutageWatchdog {
             try? await Task.sleep(for: .seconds(interval))
             guard !Task.isCancelled, tracker.wantsProbe else { break }
             let answered = await probe()
+            guard !Task.isCancelled, self.generation == generation, tracker.wantsProbe else { break }
+            if watchingVideo {
+                onVideoProbe(answered)
+                continue
+            }
             // The tracker discards a result whose stall is already over; the request outlives the axis it
             // was asked about often enough (2s timeout against a 3s cadence) to matter.
             if tracker.recordProbe(succeeded: answered) {

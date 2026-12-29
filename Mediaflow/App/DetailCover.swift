@@ -27,9 +27,10 @@ extension View {
     func detailCoverModal<Item: Identifiable, Content: View>(
         item: Binding<Item?>,
         onDismiss: (() -> Void)? = nil,
+        swipeBack: @escaping (Item) -> Bool = { _ in false },
         @ViewBuilder content: @escaping (Item) -> Content
     ) -> some View {
-        modifier(DetailCoverPresenter(item: item, onDismiss: onDismiss, coverContent: content))
+        modifier(DetailCoverPresenter(item: item, onDismiss: onDismiss, swipeBack: swipeBack, coverContent: content))
     }
 
     /// For a screen that is sometimes a cover's page and sometimes straight in a tab's stack (a
@@ -136,39 +137,69 @@ private struct DetailPushPresenter<Item: Identifiable, Destination: View>: ViewM
 }
 #endif
 
-/// Presents one detail cover, and owns its claim on the fullscreen music player.
-///
-/// The claim is released from the item binding here rather than from the cover's own lifecycle: a
-/// cover cannot tell being closed from being covered by the player it just put up, and this side
-/// can (upstream #140, see NowPlayingPresentation).
+/// Presents one detail cover using the platform navigation style.
 private struct DetailCoverPresenter<Item: Identifiable, CoverContent: View>: ViewModifier {
-    #if !os(tvOS)
-    @Environment(\.dependencies) private var dependencies
-    @State private var nowPlayingHost = NowPlayingPresentation.HostToken()
-    #endif
     @Binding var item: Item?
     let onDismiss: (() -> Void)?
+    let swipeBack: (Item) -> Bool
     @ViewBuilder let coverContent: (Item) -> CoverContent
+
+    @ViewBuilder
+    private func cover(for value: Item) -> some View {
+        #if os(iOS)
+        if swipeBack(value) {
+            LinkedTitleHost(dismiss: { item = nil }, content: coverContent(value))
+                .presentationBackground(.clear)
+        } else {
+            DetailCoverHost(dismiss: { item = nil }) { coverContent(value) }
+        }
+        #else
+        DetailCoverHost(dismiss: { item = nil }) { coverContent(value) }
+        #endif
+    }
 
     func body(content: Content) -> some View {
         content
             .fullScreenCoverCompat(item: $item, onDismiss: onDismiss) { value in
-                DetailCoverHost(dismiss: { item = nil }) {
-                    coverContent(value)
-                }
-                #if !os(tvOS)
-                .nowPlayingCoverHost(nowPlayingHost)
-                #endif
+                cover(for: value)
             }
-            #if !os(tvOS)
-            .onChange(of: item == nil) { _, coverIsGone in
-                if coverIsGone {
-                    dependencies.musicPlaybackCoordinator.nowPlayingPresentation.popHost(nowPlayingHost)
-                }
-            }
-            #endif
     }
 }
+
+#if os(iOS)
+/// Links originate outside the tab stack or above a notification sheet. Keep
+/// their presenter visible behind a native, cancellable navigation pop.
+private struct LinkedTitleHost<Content: View>: View {
+    private enum Route: Hashable { case title }
+
+    let dismiss: () -> Void
+    let content: Content
+    @State private var stack = DetailCoverStack()
+    // Install the initial route once, as part of the stack's initial layout.
+    @State private var path = NavigationPath([Route.title])
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            Color.clear
+                .containerBackground(.clear, for: .navigation)
+                .toolbar(.hidden, for: .navigationBar)
+                .navigationDestination(for: Route.self) { _ in
+                    content
+                        .themedStaticBackground()
+                        .detailCoverPush()
+                }
+        }
+        .environment(\.detailCoverStack, stack)
+        .onChange(of: path.isEmpty) { _, isEmpty in
+            guard isEmpty else { return }
+            // The navigation controller has already animated back.
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { dismiss() }
+        }
+    }
+}
+#endif
 
 /// One cover's NavigationStack plus the close button that belongs to it.
 ///

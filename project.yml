@@ -20,8 +20,8 @@ configFiles:
   Release: SupportingFiles/Mediaflow-Sharing.xcconfig
 settings:
   base:
-    MARKETING_VERSION: "0.9.0"
-    CURRENT_PROJECT_VERSION: "17"
+    MARKETING_VERSION: "0.9.1"
+    CURRENT_PROJECT_VERSION: "18"
     SWIFT_VERSION: "6.0"
     # Xcode's project template sets this, XcodeGen does not, so without it the build-setting
     # default (NO) applies and Xcode keeps offering to "fix" it in the UI, which would only
@@ -206,6 +206,9 @@ targets:
       Release: SupportingFiles/Mediaflow-iOS-Release.xcconfig
     sources:
       - path: MediaflowDownloadActivity
+      - path: MediaflowWidgets
+      - path: Mediaflow/Assets.xcassets
+      - path: Mediaflow/Features/Widgets/Shared
       - path: Mediaflow/Platforms/iOS/DownloadActivityAttributes.swift
     settings:
       base:
@@ -214,6 +217,8 @@ targets:
         SKIP_INSTALL: YES
         ENABLE_DEBUG_DYLIB: NO
         GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_ENTITLEMENTS: SupportingFiles/MediaflowWidgets-iOS.entitlements
+        MEDIAFLOW_WIDGET_HOST: "$(MEDIAFLOW_SIGNED_BUNDLE_ID)"
         INFOPLIST_FILE: SupportingFiles/MediaflowDownloadActivity-Info.plist
         INFOPLIST_KEY_CFBundleDisplayName: Mediaflow
         PRODUCT_BUNDLE_IDENTIFIER: "$(MEDIAFLOW_SIGNED_BUNDLE_ID).DownloadActivity"
@@ -221,6 +226,7 @@ targets:
         Debug: &downloadActivityLocalSigning
           DEVELOPMENT_TEAM: "$(MEDIAFLOW_IOS_DEVELOPMENT_TEAM)"
           PRODUCT_BUNDLE_IDENTIFIER: com.ionnim.mediaflow.DownloadActivity
+          MEDIAFLOW_WIDGET_HOST: com.ionnim.mediaflow
         Testing: *downloadActivityLocalSigning
   Mediaflow-macOS:
     type: application
@@ -266,6 +272,39 @@ targets:
       - sdk: ShazamKit.framework
       - package: AetherEngine
       - package: SwiftAssRenderer
+      - target: MediaflowWidgets-macOS
+        embed: true
+        codeSign: true
+  MediaflowWidgets-macOS:
+    type: app-extension
+    platform: macOS
+    productName: MediaflowWidgets
+    sources:
+      - path: MediaflowWidgets
+      - path: Mediaflow/Assets.xcassets
+      - path: Mediaflow/Features/Widgets/Shared
+    settings:
+      base:
+        PRODUCT_NAME: MediaflowWidgets
+        PRODUCT_BUNDLE_IDENTIFIER: "$(MEDIAFLOW_WIDGET_HOST).Widgets"
+        MEDIAFLOW_WIDGET_HOST: "$(MEDIAFLOW_SIGNED_BUNDLE_ID)"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_FILE: SupportingFiles/MediaflowDownloadActivity-Info.plist
+        INFOPLIST_KEY_CFBundleDisplayName: Mediaflow
+        CODE_SIGN_ENTITLEMENTS: SupportingFiles/MediaflowWidgets-macOS.entitlements
+        REGISTER_APP_GROUPS: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+        ENABLE_HARDENED_RUNTIME: YES
+        ENABLE_DEBUG_DYLIB: NO
+      configs:
+        Debug:
+          MEDIAFLOW_WIDGET_HOST: com.ionnim.mediaflow
+          CODE_SIGN_ENTITLEMENTS: "$(MEDIAFLOW_MACOS_LOCAL_WIDGET_ENTITLEMENTS)"
+          CODE_SIGN_IDENTITY: "$(MEDIAFLOW_MACOS_LOCAL_SIGN_IDENTITY)"
+          CODE_SIGN_STYLE: "$(MEDIAFLOW_MACOS_LOCAL_SIGN_STYLE)"
+          DEVELOPMENT_TEAM: "$(MEDIAFLOW_MACOS_LOCAL_TEAM)"
+          REGISTER_APP_GROUPS: NO
   MediaflowTopShelf:
     type: com.apple.product-type.tv-app-extension
     platform: tvOS

@@ -8,25 +8,47 @@ enum MobileBrowse {
 }
 
 #if os(iOS) || os(tvOS)
+extension EnvironmentValues {
+    @Entry var shimmersLoadingArtwork = false
+}
+
 struct MobileLoadingArtwork: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.shellPageIsShown) private var isShown
+    @Environment(\.shimmersLoadingArtwork) private var shimmersLoadingArtwork
 
     var body: some View {
         let artwork = Rectangle().fill(Color.primary.opacity(0.13))
         Group {
-            if !reduceMotion && isShown && scenePhase == .active {
+            if reduceMotion || !isShown || scenePhase != .active {
+                artwork.opacity(0.62)
+            } else if shimmersLoadingArtwork {
+                // A shared time base keeps the sweep steady as the grid mounts and recycles tiles.
+                TimelineView(.animation(minimumInterval: 1.0 / 24)) { context in
+                    shimmer(at: context.date)
+                }
+            } else {
                 artwork.phaseAnimator([false, true]) { tile, highlight in
                     tile.opacity(highlight ? 1 : 0.62)
                 } animation: { _ in
                     .easeInOut(duration: 0.92)
                 }
-            } else {
-                artwork.opacity(0.62)
             }
         }
         .accessibilityHidden(true)
+    }
+
+    private func shimmer(at date: Date) -> some View {
+        let duration = 1.6
+        let phase = date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: duration) / duration
+        let center = -0.4 + 1.8 * phase
+        let base = Color.primary.opacity(0.08)
+        return Rectangle().fill(LinearGradient(
+            colors: [base, Color.primary.opacity(0.21), base],
+            startPoint: UnitPoint(x: center - 0.34, y: 0.5),
+            endPoint: UnitPoint(x: center + 0.34, y: 0.5)
+        ))
     }
 }
 
@@ -113,17 +135,16 @@ struct MobileBrowsePage<Content: View>: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.pageBackground) private var pageBackground
     @Environment(\.horizontalSizeClass) private var sizeClass
-    #if os(iOS)
-    @Environment(\.tabBarPlacement) private var tabBarPlacement
-    #endif
 
     var body: some View {
         let inset = LayoutMetrics.current(sizeClass).rowInset
         GeometryReader { geometry in
             let scroll = ScrollView {
                 VStack(alignment: .leading, spacing: pageSpacing) {
-                    MobileBrowseHeader(title: title, action: action)
-                        .padding(.horizontal, inset)
+                    if !MobileBrowseHeader.usesToolbar {
+                        MobileBrowseHeader(title: title, action: action)
+                            .padding(.horizontal, inset)
+                    }
 
                     if let search {
                         MobileBrowseSearchField(text: search, prompt: "tab.search", focus: searchFocus)
@@ -148,8 +169,7 @@ struct MobileBrowsePage<Content: View>: View {
         }
         .background { pageBackground.ignoresSafeArea() }
         #if os(iOS)
-        .toolbar(.hidden, for: .navigationBar)
-        .restoresEdgeSwipeBack()
+        .mobileBrowseNavigation(title: title, action: action)
         #else
         .hidesNavigationBarChrome()
         #endif
@@ -168,34 +188,100 @@ struct MobileBrowsePage<Content: View>: View {
         #if os(tvOS)
         20
         #else
-        // The floating iPad tabs can cover a long heading. Keep the extra
-        // space inside the scroll content so it leaves with the heading.
-        let floatingTabs: CGFloat = tabBarPlacement == .topBar ? 44 : 0
-        return safeArea + floatingTabs + 8
+        safeArea + 8
         #endif
     }
 }
 
+#if os(iOS)
+/// Keep the native back button and sheet title. Only a shared top tab bar
+/// needs the title beside the back button to avoid a second navigation row.
+struct MobileInlineTitle: ViewModifier {
+    let title: Text
+    @Environment(\.tabBarPlacement) private var tabBarPlacement
+
+    func body(content: Content) -> some View {
+        if MobileBrowseHeader.usesToolbar && tabBarPlacement == .topBar {
+            content
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        MobileBrowseHeader.barTitle(title)
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+                }
+        } else {
+            content.navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+        }
+    }
+}
+
+extension View {
+    /// Share the system bar with the iPad tabs. The system also handles the
+    /// sidebar toggle, window resizing and the scroll view's top safe area.
+    @ViewBuilder
+    func mobileBrowseNavigation(title: Text, action: MobileBrowseAction? = nil) -> some View {
+        if MobileBrowseHeader.usesToolbar {
+            self
+                .toolbar(.visible, for: .navigationBar)
+                .navigationBarTitleDisplayMode(.inline)
+                .navigationBarBackButtonHidden()
+                .hidesToolbarBackground()
+                .restoresEdgeSwipeBack()
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        MobileBrowseHeader(title: title)
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+                    if let action {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            action
+                        }
+                        .sharedBackgroundVisibility(.hidden)
+                    }
+                }
+        } else {
+            self.toolbar(.hidden, for: .navigationBar)
+                .restoresEdgeSwipeBack()
+        }
+    }
+}
+#endif
+
 struct MobileBrowseHeader: View {
+    static var usesToolbar: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .pad
+        #else
+        false
+        #endif
+    }
+
     let title: Text
     var action: MobileBrowseAction? = nil
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         HStack(spacing: 12) {
-            button("chevron.backward", label: "common.back") { dismiss() }
-            title.font(titleFont).accessibilityAddTraits(.isHeader)
-            Spacer(minLength: 0)
-            switch action {
-            case .button(let title, let symbol, let perform):
-                button(symbol, label: title, perform: perform)
-            case .control(let view):
-                view
-            case nil:
-                EmptyView()
+            MobileBrowseAction(title: "common.back", symbol: "chevron.backward") { dismiss() }
+            if Self.usesToolbar {
+                Self.barTitle(title)
+            } else {
+                title.font(titleFont).accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+                action
             }
         }
         .focusSectionCompat()
+    }
+
+    static func barTitle(_ title: Text) -> some View {
+        title.font(.headline)
+            .foregroundStyle(.primary)
+            .lineLimit(2)
+            .minimumScaleFactor(0.8)
+            .frame(minWidth: 120, idealWidth: 190, maxWidth: 210, alignment: .leading)
+            .accessibilityAddTraits(.isHeader)
     }
 
     private var titleFont: Font {
@@ -205,35 +291,39 @@ struct MobileBrowseHeader: View {
         .title2.bold()
         #endif
     }
-
-    @ViewBuilder
-    private func button(_ symbol: String, label: LocalizedStringKey, perform: @escaping () -> Void) -> some View {
-        #if os(tvOS)
-        Button(action: perform) {
-            Image(systemName: symbol)
-                .font(.headline)
-                .tvIconButtonFace(diameter: 62)
-        }
-        .tvIconButtonStyle()
-        .accessibilityLabel(Text(label))
-        #else
-        Button(action: perform) {
-            Image(systemName: symbol).font(.headline)
-                .frame(width: 44, height: 44)
-                .glassEffect(.regular.interactive(), in: .circle)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(Text(label))
-        #endif
-    }
 }
 
-enum MobileBrowseAction {
+enum MobileBrowseAction: View {
     case button(title: LocalizedStringKey, symbol: String, perform: () -> Void)
     case control(AnyView)
 
     init(title: LocalizedStringKey, symbol: String, perform: @escaping () -> Void) {
         self = .button(title: title, symbol: symbol, perform: perform)
+    }
+
+    var body: some View {
+        switch self {
+        case .control(let view):
+            view
+        case .button(let label, let symbol, let perform):
+            #if os(tvOS)
+            Button(action: perform) {
+                Image(systemName: symbol)
+                    .font(.headline)
+                    .tvIconButtonFace(diameter: 62)
+            }
+            .tvIconButtonStyle()
+            .accessibilityLabel(Text(label))
+            #else
+            Button(action: perform) {
+                Image(systemName: symbol).font(.headline)
+                    .frame(width: 44, height: 44)
+                    .glassEffect(.regular.interactive(), in: .circle)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text(label))
+            #endif
+        }
     }
 }
 

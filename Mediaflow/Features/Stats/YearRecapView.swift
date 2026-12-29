@@ -22,6 +22,10 @@ struct YearRecapView: View {
     @State private var year: Int
     @State private var slide: YearRecapReport.Slide = .cover
     @State private var retry = 0
+    @State private var answers: [YearRecapReport.Slide: Int] = [:]
+    @State private var reserveRequests = false
+    @State private var ticketWasShown = false
+    @State private var answerPulse = 0
     @State private var isClosing = false
     @State private var initialReport: YearRecapReport?
     private let onClose: (() -> Void)?
@@ -45,7 +49,7 @@ struct YearRecapView: View {
         let isCurrent = isSessionCurrent() && (model.requests.map {
             ownsRequests(serverID: $0.serverID, userID: $0.userID, generation: $0.sessionGeneration)
         } ?? true)
-        let isActive = !isClosing && isCurrent && scenePhase == .active
+        let isActive = !isClosing && isCurrent && scenePhase != .background
         let key = LoadKey(year: year, retry: retry, active: isActive)
         Group {
             if isActive {
@@ -67,14 +71,19 @@ struct YearRecapView: View {
             if !current { close() }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active { clear() }
+            if phase == .background { clear() }
         }
         .onChange(of: appState.pendingDeepLink?.id) { _, incoming in
             if incoming != nil { close() }
         }
         .onDisappear { clear() }
+        #if os(iOS)
+        .sensoryFeedback(.selection, trigger: slide) { _, _ in !reduceMotion }
+        .sensoryFeedback(.success, trigger: answerPulse) { _, _ in !reduceMotion }
+        #endif
         .task(id: key) {
             guard key.active else { return }
+            reserveRequests = dependencies.myRequestsSeerrUserID != nil && dependencies.seerrClient.sessionCookie != nil
             let prepared = initialReport
             initialReport = nil
             await model.refresh(year: key.year, initialReport: prepared) { report in
@@ -92,21 +101,31 @@ struct YearRecapView: View {
 
     private func loadRequests(for report: YearRecapReport) async -> YearRecapRequests? {
         let client = dependencies.seerrClient
-        guard let userID = dependencies.myRequestsSeerrUserID, let serverID = client.serverID else { return nil }
+        guard let profile = appState.profileKey, let userID = dependencies.myRequestsSeerrUserID,
+              let serverID = client.serverID else { return nil }
         let generation = client.sessionGeneration
         let current: @MainActor () -> Bool = {
-            !Task.isCancelled && isSessionCurrent() && ownsRequests(serverID: serverID, userID: userID, generation: generation)
+            !Task.isCancelled && isSessionCurrent() && profile == appState.profileKey && ownsRequests(serverID: serverID, userID: userID, generation: generation)
         }
-        guard current(), let count = try? await dependencies.seerrRequestService.yearRecapRequestCount(
+        guard current() else { return nil }
+        let span = PerformanceIntervals.shared.begin(.recapRequests)
+        defer { if span.isOpen { span.finish(current() ? .failed : .cancelled) } }
+        guard let values = try? await dependencies.seerrRequestService.yearRecapSummary(
             userID: userID, from: YearRecapCalendar.date(report.fromUtcMs), until: YearRecapCalendar.date(report.untilUtcMs),
-            sessionIsCurrent: current
+            profile: profile, sessionIsCurrent: current
         ), current() else { return nil }
-        return YearRecapRequests(serverID: serverID, userID: userID, sessionGeneration: generation, count: count)
+        let watched = values.count > 0 && values.matches.count == values.count
+            ? await model.matches(values.matches, report: report) : nil
+        guard current() else { return nil }
+        span.finish(.success)
+        return YearRecapRequests(serverID: serverID, userID: userID, sessionGeneration: generation, count: values.count,
+                                 available: values.known ? values.available : nil, watched: watched)
     }
 
     private func presentation(_ state: YearRecapViewModel.State, requestCount: Int?) -> some View {
         let report: YearRecapReport? = if case .report(let snapshot) = state { snapshot } else { nil }
-        let story = report.map { YearRecapStory($0, highlights: model.highlights, requestCount: requestCount) }
+        let story = report.map { YearRecapStory($0, highlights: model.highlights, requestCount: requestCount,
+            availableCount: model.requests?.available, watchedCount: model.requests?.watched, reserveRequests: reserveRequests) }
         let preview = model.preparing.flatMap { $0.year == year ? YearRecapStory($0) : nil }
         let slides = story?.slides ?? []
         let step = slides.firstIndex(of: slide) ?? 0
@@ -132,10 +151,23 @@ struct YearRecapView: View {
         }
         .background {
             if let currentSlide {
-                YearRecapBackdrop(slide: currentSlide).ignoresSafeArea()
+                YearRecapBackdrop(slide: currentSlide, tint: posterTint(story, currentSlide)).ignoresSafeArea()
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.65), value: currentSlide)
             } else if state == .loading {
                 YearRecapBackdrop(slide: .cover).ignoresSafeArea()
             }
+        }
+        .task(id: report?.fromUtcMs) {
+            // At most two downloads at once. The first pair can paint the cover
+            // while subsequent visible feature posters are warming up.
+            guard let story else { return }
+            let queue = story.artworkQueue
+            async let artwork: Void = model.loadArtwork(after: queue.first)
+            for title in queue.dropFirst() {
+                guard !Task.isCancelled else { return }
+                _ = await model.poster(for: title)
+            }
+            await artwork
         }
         .defaultFocus($slideFocused, true)
         .onChange(of: preview != nil || currentSlide != nil, initial: true) { _, visible in
@@ -148,6 +180,7 @@ struct YearRecapView: View {
         }
         .onChange(of: currentSlide) { _, next in
             if let next { slide = next }
+            if next == .requests && requestCount == nil { ticketWasShown = true }
         }
     }
 
@@ -240,10 +273,52 @@ struct YearRecapView: View {
         #endif
     }
 
+    private func posterTint(_ story: YearRecapStory?, _ slide: YearRecapReport.Slide) -> Color? {
+        guard let story else { return nil }
+        let title: YearRecapReport.Title?
+        switch slide {
+        case .cover, .firstMovie: title = story.spotlight?.firstMovie ?? story.posterTitles.first
+        case .rewatch: title = story.movie
+        case .series: title = story.highlights?.series
+        case .marathon: title = story.series
+        default: return nil
+        }
+        return title.flatMap { model.tints[$0.id] }
+    }
+
     private func slideLayout(story: YearRecapStory, current: YearRecapReport.Slide, size: CGSize) -> some View {
         let wide = size.width > size.height && size.width >= 560
         let height = max(1, size.height - 32)
-        return YearRecapSlideView(story: story, slide: current, wide: wide, height: height, poster: model.poster(for:))
+        let content = current == .requests && ticketWasShown
+            ? YearRecapStory(story.report, highlights: story.highlights) : story
+        return Group {
+            if current == .finale {
+                YearRecapFinale(story: story, posters: model.posters, genrePosterIDs: model.genrePosterIDs,
+                                wide: wide, height: height)
+            } else if let quiz = story.quiz(current), answers[current] == nil {
+                RecapQuizView(quiz: quiz, wide: wide, height: height) { answer in
+                    if answer == quiz.answer { answerPulse += 1 }
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.32)) { answers[current] = answer }
+                    slideFocused = true
+                }
+            } else {
+                let reveal: YearRecapReport.Slide = current == .quizTime ? .time : current == .quizMovies ? .format : current
+                VStack(spacing: 8) {
+                    if let choice = answers[current], let quiz = story.quiz(current) {
+                        let correct = choice == quiz.answer
+                        let ru = Locale.current.language.languageCode == "ru"
+                        let reaction = correct ? (ru ? "Угадали!" : "You got it!") : (ru ? "Правильный ответ" : "The answer")
+                        Label("\(reaction)  \(quiz.answer.formatted()) \(quiz.unit)", systemImage: correct ? "checkmark.seal.fill" : "sparkles")
+                            .font(.headline).padding(.horizontal, 16).padding(.vertical, 8)
+                            .background(.thinMaterial, in: Capsule())
+                            .accessibilityAddTraits(.isHeader)
+                    }
+                    YearRecapSlideView(story: content, slide: reveal, wide: wide,
+                        height: height - (answers[current] == nil ? 0 : 64), poster: model.poster(for:), posters: model.posters,
+                        actorPortrait: model.actorPortrait)
+                }
+            }
+        }
             .id(current)
             .transition(.opacity)
             .padding(.horizontal, horizontalInset)
@@ -254,9 +329,10 @@ struct YearRecapView: View {
     private func slideSurface(story: YearRecapStory, current: YearRecapReport.Slide, step: Int,
                               slides: [YearRecapReport.Slide], size: CGSize) -> some View {
         let turn = { (delta: Int) in navigate(delta, step: step, slides: slides) }
+        let asking = story.quiz(current) != nil && answers[current] == nil
         return slideLayout(story: story, current: current, size: size)
             .contentShape(Rectangle())
-            .focusable()
+            .focusable(!asking)
             .focused($slideFocused)
             .focusEffectDisabled()
             #if os(tvOS)
@@ -264,17 +340,18 @@ struct YearRecapView: View {
                 if direction == .left { turn(-1) }
                 if direction == .right { turn(1) }
             }
-            .onTapGesture { turn(1) }
+            .onTapGesture { if !asking { turn(1) } }
             #else
             .onKeyPress(.leftArrow) { turn(-1); return .handled }
             .onKeyPress(.rightArrow) { turn(1); return .handled }
-            .gesture(
+            .simultaneousGesture(
                 DragGesture(minimumDistance: 16).exclusively(before: SpatialTapGesture())
                     .onEnded { value in
                         switch value {
                         case .first(let drag):
                             if let delta = YearRecapNavigation.swipe(drag.translation) { turn(delta) }
                         case .second(let tap):
+                            guard !asking, current != .finale || tap.location.y < size.height - 96 else { return }
                             turn(YearRecapNavigation.tap(x: tap.location.x, width: size.width))
                         }
                     }
@@ -362,6 +439,63 @@ struct YearRecapView: View {
 
     private func clear() {
         model.clear()
+        answers.removeAll()
+        ticketWasShown = false
+        reserveRequests = false
         initialReport = nil
+    }
+}
+
+struct RecapQuizView: View {
+    let quiz: YearRecapStory.Quiz
+    let wide: Bool
+    let height: CGFloat
+    let answer: (Int) -> Void
+    @Environment(\.locale) private var locale
+
+    var body: some View {
+        let layout = wide ? AnyLayout(HStackLayout(spacing: 36)) : AnyLayout(VStackLayout(spacing: 24))
+        layout {
+            VStack(spacing: 14) {
+                let size = max(50, min(160, height * 0.22))
+                ZStack(alignment: .bottomTrailing) {
+                    YearRecapProp(object: quiz.unit.isEmpty ? .television : .reel)
+                        .frame(width: size, height: size)
+                        .rotationEffect(.degrees(-9))
+                    Text(verbatim: "?")
+                        .font(.system(size: size * 0.29, weight: .black, design: .rounded))
+                        .foregroundStyle(.black)
+                        .frame(width: size * 0.43, height: size * 0.43)
+                        .background(Color(red: 1, green: 0.91, blue: 0.49), in: Circle())
+                        .shadow(color: .black.opacity(0.23), radius: 5, y: 3)
+                        .rotationEffect(.degrees(11))
+                }
+                .accessibilityHidden(true)
+                Text(locale.language.languageCode == "ru" ? "УГАДАЙТЕ РЕЗУЛЬТАТ" : "TAKE A GUESS")
+                    .font(.caption.bold()).tracking(2)
+                Text(verbatim: quiz.prompt)
+                    .font(.system(.largeTitle, design: .rounded, weight: .black))
+                    .minimumScaleFactor(0.7).multilineTextAlignment(.center)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            .frame(maxWidth: .infinity)
+            VStack(spacing: wide ? 10 : 14) {
+                ForEach(quiz.options, id: \.self) { value in
+                    Button { answer(value) } label: {
+                        Text(verbatim: quiz.unit.isEmpty ? value.formatted() : "\(value.formatted()) \(quiz.unit)")
+                            .font(.title2.bold().monospacedDigit())
+                            .frame(maxWidth: .infinity, minHeight: max(42, min(80, height * 0.1)))
+                    }
+                    .buttonStyle(.glass)
+                    .foregroundStyle(.primary)
+                    .accessibilityIdentifier("statistics.recap.guess.\(value)")
+                }
+            }
+            .frame(maxWidth: 420)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .visualEffect { view, geometry in
+            view.scaleEffect(min(1, height / max(1, geometry.size.height)))
+        }
     }
 }

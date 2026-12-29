@@ -14,7 +14,7 @@ final class HarrierMovieEmbedding {
         LlamaMovieRanking.prepareBackend()
         let metal = LlamaMovieRanking.usesMetal(execution)
         guard let model = LlamaMovieRanking.loadModel(file: file, metal: metal) else { throw Failure.model }
-        guard let vocabulary = llama_model_get_vocab(model), llama_model_n_embd_out(model) == 640 else {
+        guard let vocabulary = llama_model_get_vocab(model), llama_model_n_embd_out(model) == 1024 else {
             llama_model_free(model)
             throw Failure.model
         }

@@ -21,6 +21,17 @@ struct TabVisibilityTests {
         #expect(AppTab.settings.isHideable == false)
     }
 
+    @Test func legacyMusicTabDoesNotHideAnotherTab() {
+        let store = defaults("oldTabs")
+        store.set(["music", "catalog"], forKey: "appearance.hiddenTabs")
+        let prefs = AppearancePreferences(store: store)
+        #expect(prefs.hiddenTabs == [.catalog])
+        #expect(!prefs.isTabHidden(.liveTV))
+        prefs.applySyncedHiddenTabs(["search", "music"])
+        #expect(prefs.hiddenTabs == [.search])
+        #expect(!prefs.isTabHidden(.catalog))
+    }
+
     @Test("nothing is hidden by default")
     func defaultValue() {
         let prefs = AppearancePreferences(store: defaults("defaults"))
@@ -32,12 +43,12 @@ struct TabVisibilityTests {
     func writeThrough() {
         let store = defaults("persist")
         let prefs = AppearancePreferences(store: store)
-        prefs.setHiddenTabs([.catalog, .music])
+        prefs.setHiddenTabs([.catalog, .liveTV])
         prefs.setHiddenTabs([.catalog])
 
         let reloaded = AppearancePreferences(store: store)
         #expect(reloaded.isTabHidden(.catalog))
-        #expect(!reloaded.isTabHidden(.music))
+        #expect(!reloaded.isTabHidden(.liveTV))
     }
 
     @Test("Home and Settings cannot be hidden, neither by the setter nor by a stored value")
@@ -57,8 +68,8 @@ struct TabVisibilityTests {
     @Test("setHiddenTabs replaces the whole set and drops the non-hideable tabs")
     func setHiddenTabsFilters() {
         let prefs = AppearancePreferences(store: defaults("setAll"))
-        prefs.setHiddenTabs([.catalog, .home, .settings, .music])
-        #expect(prefs.hiddenTabs == [.catalog, .music])
+        prefs.setHiddenTabs([.catalog, .home, .settings, .liveTV])
+        #expect(prefs.hiddenTabs == [.catalog, .liveTV])
     }
 
     /// Writing live changed the tab set under the open settings screen, and rebuilding the

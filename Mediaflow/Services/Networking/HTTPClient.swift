@@ -1,5 +1,25 @@
 import Foundation
 
+/// Opt-in for queues that can honor the server's backoff without blocking the caller.
+nonisolated protocol ReportsRetryAfter {}
+nonisolated struct HTTPRateLimit: Error, Sendable {
+    let delay: TimeInterval
+
+    init?(_ value: String?) {
+        guard let value else { return nil }
+        if let seconds = Int(value), seconds >= 0 {
+            delay = min(86400, Double(seconds))
+        } else {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = TimeZone(secondsFromGMT: 0)
+            formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+            guard let date = formatter.date(from: value) else { return nil }
+            delay = min(86400, max(0, date.timeIntervalSinceNow))
+        }
+    }
+}
+
 protocol HTTPClientProtocol: Sendable {
     func request<T: Decodable & Sendable>(
         baseURL: URL,
@@ -220,6 +240,8 @@ final class HTTPClient: HTTPClientProtocol, @unchecked Sendable {
             if httpResponse.statusCode == 401 {
                 throw APIError.unauthorized(message: APIError.extractErrorMessage(from: data))
             }
+            if httpResponse.statusCode == 429, endpoint is any ReportsRetryAfter,
+               let limit = HTTPRateLimit(httpResponse.value(forHTTPHeaderField: "Retry-After")) { throw limit }
             throw APIError.httpError(statusCode: httpResponse.statusCode, data: data)
         }
     }

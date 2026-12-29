@@ -12,17 +12,8 @@ struct ChangelogListView: View {
             .onExitCommandCompat { dismiss() }
     }
 
-    @ViewBuilder
     private func versionTitle(_ entry: ChangelogEntry) -> some View {
-        if entry.isArchived {
-            Label {
-                Text("Version \(entry.version)")
-            } icon: {
-                Image(systemName: "archivebox")
-            }
-        } else {
-            Text(verbatim: "\(AppBrand.name) \(entry.version)")
-        }
+        Text(verbatim: "\(AppBrand.name) \(entry.version)")
     }
 
     @ViewBuilder

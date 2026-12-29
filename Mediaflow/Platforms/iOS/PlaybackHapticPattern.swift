@@ -4,23 +4,82 @@ nonisolated enum PlaybackHapticMix {
     static let attack = 0.022
     static let release = 0.135
 
+    /// Compress the less prominent foreground sound only while another
+    /// command overlaps it. Preserve contrast for spatially separated hits.
+    static func foregroundGain(_ event: PlaybackHapticEvent, overlapping: [PlaybackHapticEvent]) -> Float {
+        guard !event.isBed, !event.isRoadTexture else { return 1 }
+        var masking: Float = 0
+        for other in overlapping where !other.isBed && !other.isRoadTexture && !other.isContinuation {
+            guard other.priority > event.priority ||
+                    (other.priority == event.priority && other.intensity >= event.intensity) else { continue }
+            let distance = abs((event.pan ?? 0) - (other.pan ?? 0))
+            let similar = other.kind.onset == event.kind.onset
+            let weight: Float = event.isBurst && other.isLowBody ? 0.14
+                : event.isContinuation ? 0.62 : (similar ? 0.46 : 0.30)
+            let spatial: Float = distance > 0.70 ? 0.55 : 1
+            masking = max(masking, weight * spatial * other.intensity)
+        }
+        return max(0.40, 1 - masking)
+    }
+
+    /// Keep a blast's low body under a salvo. A transient at the same instant
+    /// belongs to the shot only. Shape the rumble between its actual taps,
+    /// including when the burst was queued after the blast was classified.
+    static func lowBody(_ event: PlaybackHapticEvent, accents: [PlaybackHapticEvent],
+                        rate: Double) -> PlaybackHapticEvent {
+        guard event.isLowBody, case .contour(let wave) = event.shape else { return event }
+        let speed = max(0.5, rate)
+        let shots = accents.flatMap { other -> [Double] in
+            guard other.isBurst, case .strikes(let taps) = other.shape else { return [] }
+            let start = other.sourceTime - event.sourceTime
+            guard start + other.lastCrackOffset >= -0.06 * speed, start <= wave.duration + 0.04 * speed else { return [] }
+            return taps.map { start + $0.offset }
+        }
+        guard !shots.isEmpty else { return event }
+        let taps = wave.taps.filter { tap in !shots.contains { abs($0 - tap.offset) < 0.043 * speed } }
+        let step = wave.duration / Double(max(1, wave.levels.count - 1))
+        let body = wave.levels.enumerated().map { index, level in
+            let t = step * Double(index)
+            let gain = shots.reduce(1.0) { gain, onset in
+                let delta = (t - onset) / speed
+                return min(gain, 0.38 + 0.62 * abs(delta) / (delta < 0 ? 0.024 : 0.058))
+            }
+            return level * Float(gain)
+        }
+        let mixed = PlaybackHapticEvent.Contour(texture: wave.texture, isContinuation: wave.isContinuation,
+            duration: wave.duration, levels: body, sharpness: wave.sharpness, taps: taps)
+        return PlaybackHapticEvent(sourceTime: event.sourceTime, kind: event.kind, intensity: event.intensity,
+                                   shape: .contour(mixed), pan: event.pan, isCompactBlast: event.isCompactBlast)
+    }
+
     /// Duck only the road taps that would mask an attack. Preserve their original
     /// offsets and restore the road over the next 90 ms, including between attacks.
     static func roadTexture(_ road: PlaybackHapticEvent, accents: [PlaybackHapticEvent],
-                            rate: Double) -> PlaybackHapticEvent {
+                            rate: Double) -> PlaybackHapticEvent? {
         guard road.isRoadTexture, case .strikes(let taps) = road.shape else { return road }
         let speed = max(0.5, rate)
+        var shots = [Double]()
         let attacks: [Double] = accents.flatMap { accent -> [Double] in
             guard !accent.isRoadTexture, !accent.isBed, !accent.isContinuation else { return [] }
             let start = (accent.sourceTime - road.sourceTime) / speed
             guard start >= -PlaybackHapticEvent.maximumPatternDuration - 0.09,
                   start <= (taps.last?.offset ?? 0) / speed + 0.04 else { return [] }
             if case .strikes(let strikes) = accent.shape {
+                if accent.isBurst {
+                    shots += strikes.map { accent.sourceTime - road.sourceTime + $0.offset }
+                }
                 return strikes.map { start + $0.offset / speed }
             }
             return [start]
         }
         guard !attacks.isEmpty else { return road }
+        // Adjacent classifier windows may report the same salvo as road
+        // texture. Reject only a full duplicate, within two 5 ms source
+        // frames, after all pending and playing bursts are known.
+        if taps.count >= 3, shots.count >= taps.count,
+           taps.allSatisfy({ tap in shots.contains { abs($0 - tap.offset) <= 0.010_001 } }) {
+            return nil
+        }
         let values = taps.map { tap in
             let time = tap.offset / speed
             let gain = attacks.reduce(1.0) { previous, attack in
@@ -28,7 +87,8 @@ nonisolated enum PlaybackHapticMix {
                 let distance = delta < 0 ? -delta / 0.04 : delta / 0.09
                 return min(previous, 0.22 + 0.78 * distance)
             }
-            return PlaybackHapticEvent.Shape.Strike(offset: tap.offset, level: tap.level * Float(gain))
+            return PlaybackHapticEvent.Shape.Strike(offset: tap.offset, level: tap.level * Float(gain),
+                                                    sharpness: tap.sharpness)
         }
         return PlaybackHapticEvent(sourceTime: road.sourceTime, kind: road.kind, intensity: road.intensity,
                                    shape: .strikes(values), pan: road.pan)
@@ -39,8 +99,17 @@ nonisolated enum PlaybackHapticMix {
         let hold: Double
         let minimumGain: Float
 
-        init?(event: PlaybackHapticEvent, start: Double, rate: Double) {
-            guard !event.isBed, event.priority > 0 else { return nil }
+        init?(event: PlaybackHapticEvent, start: Double, rate: Double, bed: PlaybackHapticEvent? = nil) {
+            if case .engineBed(let duration, let levels, _) = event.shape {
+                guard let bed, bed.isBed, bed.kind != event.kind,
+                      let peak = levels.max(), peak > 0.10 else { return nil }
+                self.start = start
+                hold = duration / max(0.5, rate)
+                // Reserve a little extra space for the rotor's pulsed texture.
+                minimumGain = 1 - min(0.28, peak * (bed.isRotor ? 0.14 : 0.24))
+                return
+            }
+            guard event.priority > 0 else { return nil }
             let weight = event.intensity + (event.kind.priority == 2 ? 0.07 : 0)
             guard weight >= 0.56 else { return nil }
             self.start = start
@@ -168,13 +237,27 @@ nonisolated enum PlaybackHapticPattern {
                 if event.kind == .crack {
                     let sustained = strikes.count >= 3
                     let gain: Float = sustained ? 0.9 : 1
-                    let shots = strikes.map { pulse($0.level * gain, sharpness: 0.98, at: $0.offset) }
-                    if sustained, let last = strikes.last {
+                    let shots = strikes.map {
+                        pulse($0.level * gain, sharpness: $0.sharpness ?? (0.82 + 0.16 * $0.level), at: $0.offset)
+                    }
+                    let colours = strikes.compactMap(\.sharpness)
+                    let weight = colours.isEmpty ? 0 : min(1, max(0, (0.93 - colours.reduce(0, +) / Float(colours.count)) / 0.34))
+                    if let last = strikes.last, sustained || weight > (strikes.count == 2 ? 0.36 : 0.66) {
                         let duration = last.offset + PlaybackHapticEvent.crackRelease * speed
-                        let releaseStart = last.offset / duration
+                        // Keep the recoil quiet between measured onsets so a
+                        // continuous player never turns a salvo into a buzz.
+                        var recoil = [(position: Double, level: Float)]()
+                        for (i, shot) in strikes.enumerated() {
+                            if i > 0 {
+                                let previous = strikes[i - 1]
+                                let valley = previous.offset + (shot.offset - previous.offset) * 0.62
+                                recoil.append((valley / duration, 0.36))
+                            }
+                            recoil.append((shot.offset / duration, 1))
+                        }
+                        recoil.append((1, 0))
                         return try rumble(duration, sharpness: 0.30,
-                                          levels: [(0, 0.92), (0.12, 1), (releaseStart, 0.92), (1, 0)],
-                                          gain: 0.20, attack: shots)
+                                          levels: recoil, gain: colours.isEmpty ? 0.18 : 0.15 + 0.10 * weight, attack: shots)
                     }
                     return try CHHapticPattern(events: shots, parameters: [])
                 }
@@ -184,7 +267,7 @@ nonisolated enum PlaybackHapticPattern {
                 default: 0.72
                 }
                 let taps = strikes.map {
-                    pulse($0.level, sharpness: sharpness, at: $0.offset)
+                    pulse($0.level, sharpness: $0.sharpness ?? sharpness, at: $0.offset)
                 }
                 return try CHHapticPattern(events: taps, parameters: [])
             }

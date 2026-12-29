@@ -1,6 +1,60 @@
 import Foundation
 import Observation
 
+/// Catalog seasons are picker entries only. Never pass a TMDB ID to
+/// Jellyfin's playback, download, or season management endpoints.
+enum SeriesSeasonChoice: Identifiable {
+    enum ID: Hashable {
+        case library(String)
+        case catalog(Int)
+    }
+
+    case library(JellyfinItem)
+    case catalog(SeerrSeason)
+
+    var id: ID {
+        switch self {
+        case .library(let season): .library(season.id)
+        case .catalog(let season): .catalog(season.seasonNumber)
+        }
+    }
+
+    var name: String {
+        switch self {
+        case .library(let season): season.name
+        case .catalog(let season): String(localized: "detail.title.season \(season.seasonNumber)")
+        }
+    }
+
+    var number: Int? {
+        switch self {
+        case .library(let season): season.indexNumber
+        case .catalog(let season): season.seasonNumber
+        }
+    }
+
+    var missing: SeerrSeason? {
+        if case .catalog(let season) = self { return season }
+        return nil
+    }
+
+    static func merge(_ library: [JellyfinItem], catalog: [SeerrSeason]) -> [Self] {
+        var seen = Set<Int>()
+        let numbered = catalog.filter { $0.seasonNumber > 0 && seen.insert($0.seasonNumber).inserted }
+        guard !numbered.isEmpty else { return library.map(Self.library) }
+        let local = library.filter { season in
+            guard let n = season.indexNumber, seen.contains(n) else { return true }
+            // Jellyfin sometimes includes empty or virtual season folders.
+            return !season.isVirtual && season.childCount != 0
+        }
+        let available = Set(local.compactMap(\.indexNumber))
+        let missing = numbered.filter { !available.contains($0.seasonNumber) }
+        guard !missing.isEmpty else { return local.map(Self.library) }
+        return (local.map(Self.library) + missing.map(Self.catalog))
+            .sorted { ($0.number ?? .max) < ($1.number ?? .max) }
+    }
+}
+
 @Observable
 final class DetailViewModel {
     var item: JellyfinItem
@@ -14,6 +68,8 @@ final class DetailViewModel {
     /// describes the old state and must not overwrite the optimistic value (audit DET-207).
     private var favoriteWrites = 0
     private var playedWrites = 0
+    @ObservationIgnored private var playbackRevision = 0
+    @ObservationIgnored private var playbackMutations = 0
     private var isWritingFavorite = false
     private var queuedFavorite: Bool?
     private var queuedPlayed: Bool?
@@ -32,6 +88,27 @@ final class DetailViewModel {
     var isLoadingEpisodes = false
     /// Season list still loading (no tabs yet); drives the skeleton season bar + episode row so the structure paints at the snapshot deadline instead of a blank gap on a slow CDN.
     var isLoadingSeasons = false
+    private(set) var hasLoadedSeasons = false
+    private(set) var catalogSeries: SeerrTVDetail?
+    private var requestedSeasonNumbers: Set<Int> = []
+
+    func missingSeasonStatus(_ number: Int) -> SeerrMediaStatus? {
+        let status = SeerrSeasonStatusResolver.status(seasonNumber: number, mediaInfo: catalogSeries?.mediaInfo)
+        if requestedSeasonNumbers.contains(number) { return .pending }
+        // Like Catalog, trust Jellyfin if Seerr still thinks a removed season is available.
+        if status == .available || status == .partiallyAvailable { return .deleted }
+        return status
+    }
+
+    func didRequestSeason(_ number: Int) async {
+        guard let id = catalogSeries?.id, let ratingsService else { return }
+        requestedSeasonNumbers.insert(number)
+        guard let detail = try? await ratingsService.tvDetail(tmdbID: id),
+              detail.id == id, catalogSeries?.id == id else { return }
+        catalogSeries = detail
+        let status = SeerrSeasonStatusResolver.status(seasonNumber: number, mediaInfo: detail.mediaInfo)
+        if status == .pending || status == .processing { requestedSeasonNumbers.remove(number) }
+    }
     var collectionItems: [JellyfinItem] = []
     var containingCollections: [JellyfinItem] = []
     @ObservationIgnored private var collectionsMovieID: String?
@@ -109,6 +186,7 @@ final class DetailViewModel {
     private let ratingsService: SeerrMediaServiceProtocol?
     private let fetchExternalScores: Bool
     private let userID: String
+    private let sourceServerID: String?
     /// Episode the detail was opened from (vs the series tile); loadSeasons lands on its season instead of running next-up logic.
     private let initialEpisode: JellyfinItem?
     /// In-flight season-prefetch task, cancelled on deinit so a disappearing view doesn't keep self alive.
@@ -141,6 +219,7 @@ final class DetailViewModel {
         streamingQuality: @escaping @MainActor () -> StreamingQuality = { .original }
     ) {
         self.streamingQuality = streamingQuality
+        self.sourceServerID = item.serverID
         self.item = item
         self.isFavorite = item.userData?.isFavorite ?? false
         self.isPlayed = item.userData?.played ?? false
@@ -289,7 +368,9 @@ final class DetailViewModel {
                 return (detail.voteAverage, detail.originalLanguage,
                         TechFacts.MovieFinances(budget: detail.budget, revenue: detail.revenue))
             case .tv:
-                guard let detail = try? await ratingsService.tvDetail(tmdbID: tmdbID) else { return nil }
+                guard let detail = try? await ratingsService.tvDetail(tmdbID: tmdbID),
+                      detail.id == tmdbID else { return nil }
+                self.catalogSeries = detail
                 return (detail.voteAverage, detail.originalLanguage, nil)
             case .person, .unknown: return nil
             }
@@ -353,6 +434,7 @@ final class DetailViewModel {
             prefetchPlaybackInfo(for: initialEpisode.id)
             if let seasonsResponse = await seasonsTask.value {
                 seasons = seasonsResponse.items
+                hasLoadedSeasons = true
             }
             startSeasonPrefetch()
             return
@@ -385,6 +467,7 @@ final class DetailViewModel {
         let seasonsResponse = await seasonsTask.value
         if let seasonsResponse {
             seasons = seasonsResponse.items
+            hasLoadedSeasons = true
         }
 
         // Let the early-episodes task settle before the no-next-up fallback.
@@ -453,9 +536,9 @@ final class DetailViewModel {
             }
             await MainActor.run {
                 episodeDetailCache.removeAll()
-                if let next = nextUp?.items.first {
-                    nextUpEpisode = next
-                    currentEpisodeID = next.id
+                if let nextUp {
+                    nextUpEpisode = nextUp.items.first
+                    currentEpisodeID = nextUpEpisode?.id
                 }
                 if let seasonEpisodes {
                     episodesCache[seasonEpisodes.seasonID] = seasonEpisodes.items
@@ -510,6 +593,7 @@ final class DetailViewModel {
     /// Patch in-memory resume position for `itemID` straight from the playback-stop payload (issue #24). Deterministic counterpart to refreshResumePosition(): patches playbackPositionTicks on every in-memory copy rather than racing the server commit / ETag cache (re-fetch left the movie button stale ~10% and the episode button stale every time). Patches all holders (movie, next-up/current episode, loaded list, cached). @MainActor + synchronous so the @Observable mutation reliably re-renders.
     @MainActor
     func applyPlaybackPosition(itemID: String, ticks: Int64) {
+        playbackRevision += 1
         func patch(_ candidate: inout JellyfinItem) {
             guard candidate.id == itemID else { return }
             candidate.setResumePosition(ticks)
@@ -547,6 +631,9 @@ final class DetailViewModel {
         if let seriesID, item.type == .series, seriesID != item.id {
             return await beforeRefresh()
         }
+        playbackRevision += 1
+        playbackMutations += 1
+        defer { playbackMutations -= 1 }
         func patch() {
             if let itemID, let ticks { applyPlaybackPosition(itemID: itemID, ticks: ticks) }
             patchView()
@@ -691,8 +778,14 @@ final class DetailViewModel {
     /// Full episode detail (MediaStreams/MediaSources) for an episode opened into episode mode; the slim list lacks it. Cached per episode, falls back to the slim item on fetch failure.
     func enrichedEpisode(for episode: JellyfinItem) async -> JellyfinItem {
         if let cached = episodeDetailCache[episode.id] { return cached }
-        guard let detail = try? await itemService.getItemDetail(userID: userID, itemID: episode.id) else {
-            return episode
+        let revision = playbackRevision
+        let response = try? await itemService.getItemDetail(userID: userID, itemID: episode.id)
+        var detail = response ?? episode
+        if revision != playbackRevision || response == nil {
+            if let fresh = episodes.first(where: { $0.id == episode.id }) ?? episodeDetailCache[episode.id] {
+                detail.userData = fresh.userData
+            }
+            return detail
         }
         episodeDetailCache[episode.id] = detail
         return detail
@@ -773,16 +866,23 @@ final class DetailViewModel {
         }
     }
 
+    private func favoriteChange(_ target: JellyfinItem, _ value: Bool) -> FavoriteChange {
+        FavoriteChange(itemID: target.id, serverID: target.serverID ?? sourceServerID,
+                       userID: userID, isFavorite: value)
+    }
+
     func toggleFavorite() async {
         // A press while a write is out is not lost: the heart flips now and the last wanted value
         // goes out when the running write ends (audit review R-DET-6).
         if isWritingFavorite {
             isFavorite.toggle()
             queuedFavorite = isFavorite
+            favoriteChange(item, isFavorite).preview()
             return
         }
         var confirmed = isFavorite
         isFavorite.toggle()
+        favoriteChange(item, isFavorite).preview()
         var target = isFavorite
         isWritingFavorite = true
         defer { isWritingFavorite = false }
@@ -791,10 +891,11 @@ final class DetailViewModel {
             do {
                 try await itemService.setFavorite(userID: userID, itemID: item.id, isFavorite: target)
                 confirmed = target
-                NotificationCenter.default.post(name: .homeFavoritesDidChange, object: nil)
+                favoriteChange(item, target).commit()
             } catch {
                 queuedFavorite = nil
                 isFavorite = confirmed
+                favoriteChange(item, confirmed).preview()
                 return
             }
             guard let next = queuedFavorite else { return }
@@ -884,13 +985,16 @@ final class DetailViewModel {
     func setEpisodeFavorite(_ episode: JellyfinItem, isFavorite: Bool) async {
         let oldValue = favoriteOverrides[episode.id]
         favoriteOverrides[episode.id] = isFavorite
+        let change = favoriteChange(episode, isFavorite)
+        change.preview()
 
         do {
             try await itemService.setFavorite(
                 userID: userID, itemID: episode.id, isFavorite: isFavorite)
-            NotificationCenter.default.post(name: .homeFavoritesDidChange, object: nil)
+            change.commit()
         } catch {
             favoriteOverrides[episode.id] = oldValue
+            favoriteChange(episode, oldValue ?? episode.userData?.isFavorite ?? false).preview()
         }
     }
 
@@ -933,9 +1037,6 @@ final class DetailViewModel {
                 confirmed = target
                 confirmedOverride = target
                 NotificationCenter.default.post(name: .homePlayedDidChange, object: nil)
-                // Marking watched drops the item out of Resume and advances Next Up, so both
-                // shelf sections are stale.
-                TopShelfRefresher.invalidate()
             } catch {
                 queuedPlayed = nil
                 isPlayed = confirmed
@@ -951,15 +1052,15 @@ final class DetailViewModel {
 
     /// Toggle a single episode. `isPlayed` is the desired new state.
     func setEpisodePlayed(_ episode: JellyfinItem, isPlayed: Bool) async {
+        playbackRevision += 1
+        playbackMutations += 1
+        defer { playbackMutations -= 1 }
         let oldValue = playedOverrides[episode.id]
         playedOverrides[episode.id] = isPlayed
 
         do {
             try await itemService.setPlayed(userID: userID, itemID: episode.id, isPlayed: isPlayed)
             NotificationCenter.default.post(name: .homePlayedDidChange, object: nil)
-            // Marking watched drops the item out of Resume and advances Next Up, so both
-            // shelf sections are stale.
-            TopShelfRefresher.invalidate()
         } catch {
             playedOverrides[episode.id] = oldValue
         }
@@ -967,6 +1068,9 @@ final class DetailViewModel {
 
     /// Toggle a whole season. The server cascades to children; we also flip the override for every loaded episode of that season so badges update live.
     func setSeasonPlayed(seasonID: String, isPlayed: Bool) async {
+        playbackRevision += 1
+        playbackMutations += 1
+        defer { playbackMutations -= 1 }
         var affected = Set((episodesCache[seasonID] ?? []).map(\.id))
         if selectedSeasonID == seasonID {
             affected.formUnion(episodes.map(\.id))
@@ -980,9 +1084,6 @@ final class DetailViewModel {
         do {
             try await itemService.setPlayed(userID: userID, itemID: seasonID, isPlayed: isPlayed)
             NotificationCenter.default.post(name: .homePlayedDidChange, object: nil)
-            // Marking watched drops the item out of Resume and advances Next Up, so both
-            // shelf sections are stale.
-            TopShelfRefresher.invalidate()
         } catch {
             for (id, old) in previous where playedOverrides[id] == isPlayed { playedOverrides[id] = old }
         }
@@ -1040,5 +1141,94 @@ final class DetailViewModel {
 
     func backdropURL(for item: JellyfinItem, maxWidth: Int = ImageWidth.fullBleed) -> URL? {
         imageService.backdropURL(for: item, maxWidth: maxWidth)
+    }
+}
+
+extension DetailViewModel {
+    @MainActor
+    func acceptsPlayback(_ binding: UserDataBinding) -> Bool {
+        binding.userID == userID && (sourceServerID == nil || binding.serverID == sourceServerID)
+    }
+
+    /// Keep a full detail DTO (versions, people and tracks) intact. Only the server's
+    /// user state and the series play target should change under an open page.
+    @MainActor
+    func refreshVisiblePlayback(ids: Set<String>, selectedID: String? = nil,
+                                current: () -> Bool, updateSelection: (String, UserItemData) -> Void = { _, _ in }) async -> Bool {
+        guard current(), !Task.isCancelled, !isWritingPlayed, playbackMutations == 0 else { return false }
+        let title = item.id
+        let isSeries = item.type == .series
+        let normalized = JellyfinUserDataMessage.normalized
+        if !isSeries, !ids.isEmpty, !ids.contains(normalized(title)) { return true }
+        let revision = playbackRevision
+        let played = playedWrites
+        let favorites = favoriteWrites
+        let season = selectedSeasonID
+        func valid() -> Bool {
+            !Task.isCancelled && current() && item.id == title && selectedSeasonID == season &&
+                playedWrites == played && !isWritingPlayed && playbackMutations == 0 && playbackRevision == revision
+        }
+        if !isSeries {
+            guard let service = itemService as? UserItemDataServing,
+                  let data = try? await service.userData(itemID: title, userID: userID), valid() else { return false }
+            if item.userData != data { item.userData = data }
+            applyFetchedUserState(item, favoriteWrites: favorites, playedWrites: played)
+            playbackRevision += 1
+            return true
+        }
+        guard let libraryService else { return false }
+        let known = [title, selectedID, nextUpEpisode?.id].compactMap { $0 } + seasons.map(\.id) + episodes.map(\.id)
+        // New episodes may belong to a different season. Resolve unknown ids in one
+        // small request, so unrelated movies do not trigger a complete season read.
+        if !ids.isEmpty, ids.count <= 64, ids.isDisjoint(with: known.map(normalized)) {
+            let query = ItemQuery(ids: Array(ids), enableTotalRecordCount: false, enableImages: false,
+                                  fields: "", bypassesResponseCache: true)
+            guard let changed = try? await libraryService.getItems(userID: userID, query: query), valid() else { return false }
+            if !changed.items.isEmpty && !changed.items.contains(where: { $0.seriesId == title }) { return true }
+        }
+        let next = Task { try? await libraryService.getNextUp(userID: userID, seriesID: title, limit: 1) }
+        defer { next.cancel() }
+        var values: [String: UserItemData] = [:]
+        let targets = Array(Set(known))
+        for start in stride(from: 0, to: targets.count, by: 64) {
+            let query = ItemQuery(ids: Array(targets.dropFirst(start).prefix(64)), enableTotalRecordCount: false,
+                                  enableUserData: true, enableImages: false, fields: "", bypassesResponseCache: true)
+            guard let result = try? await libraryService.getItems(userID: userID, query: query), valid() else { return false }
+            for candidate in result.items { values[candidate.id] = candidate.userData }
+        }
+        let nextResponse = await next.value
+        guard valid() else { return false }
+        if let target = nextResponse?.items.first, let data = target.userData { values[target.id] = data }
+        func refreshed(_ old: JellyfinItem) -> JellyfinItem {
+            guard let data = values[old.id], old.userData != data else { return old }
+            var copy = old
+            copy.userData = data
+            return copy
+        }
+        if let data = values[title] {
+            if item.userData != data { item.userData = data }
+            applyFetchedUserState(item, favoriteWrites: favorites, playedWrites: played)
+        }
+        for key in values.keys where playedOverrides[key] != nil { playedOverrides[key] = nil }
+        let updatedSeasons = seasons.map(refreshed)
+        if updatedSeasons != seasons { seasons = updatedSeasons }
+        let updatedEpisodes = episodes.map(refreshed)
+        if updatedEpisodes != episodes { episodes = updatedEpisodes }
+        // Keep the selected season, invalidate off-screen snapshots that would put
+        // stale marks back when the viewer changes tabs.
+        prefetchTask?.cancel()
+        episodesCache.removeAll()
+        if let season, !episodes.isEmpty { episodesCache[season] = episodes }
+        episodeDetailCache = episodeDetailCache.filter { values[$0.key] != nil }.mapValues(refreshed)
+        if let nextResponse {
+            let candidate = nextResponse.items.first
+            if nextUpEpisode != candidate { nextUpEpisode = candidate }
+            if currentEpisodeID != candidate?.id { currentEpisodeID = candidate?.id }
+        } else {
+            nextUpEpisode = nextUpEpisode.map(refreshed)
+        }
+        if let selectedID, let data = values[selectedID] { updateSelection(selectedID, data) }
+        playbackRevision += 1
+        return nextResponse != nil && !values.isEmpty
     }
 }

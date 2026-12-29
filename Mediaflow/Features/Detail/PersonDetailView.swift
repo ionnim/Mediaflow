@@ -7,25 +7,7 @@ import UIKit
 /// A filmography tap routes to Jellyfin detail when the library owns the title, else to Seerr
 /// detail to request it. Without Seerr the page keeps its Jellyfin half (upstream #57).
 struct PersonDetailView: View {
-    /// TMDB id when the caller already knows it (Seerr cast); nil for Jellyfin cast, where the view
-    /// model translates `jellyfinPersonID` first and the wait sits behind this view's own spinner.
-    let personID: Int?
-    let jellyfinPersonID: String?
-    /// Shown in the header until the detail fetch lands; pass "" if unknown.
-    let personName: String
-    /// TMDB id of the title the tap came from. Only used to tell two same-named TMDB people apart
-    /// when the person has to be resolved by name (upstream #143).
-    let sourceTMDBID: Int?
-    private let jellyfinImageTag: String?
-
-    init(personID: Int?, jellyfinPersonID: String? = nil, personName: String, sourceTMDBID: Int? = nil,
-         jellyfinImageTag: String? = nil) {
-        self.personID = personID
-        self.jellyfinPersonID = jellyfinPersonID
-        self.personName = personName
-        self.sourceTMDBID = sourceTMDBID
-        self.jellyfinImageTag = jellyfinImageTag
-    }
+    let route: PersonRoute
 
     @Environment(\.appState) private var appState
     @Environment(\.dependencies) private var dependencies
@@ -82,14 +64,14 @@ struct PersonDetailView: View {
     #endif
 
     private var metrics: LayoutMetrics { LayoutMetrics.current(hSizeClass) }
-    // On TV wait for a stable focus target. Elsewhere the live Jellyfin header
-    // and its own titles are useful while the catalog is still resolving credits.
+    // On TV wait for a stable focus target. Elsewhere the header, biography and local titles
+    // can appear while the catalog is still resolving credits.
     private var canShowContent: Bool {
         guard let viewModel else { return false }
         #if os(tvOS)
-        return !viewModel.isLoading
+        return !viewModel.isLoading || (viewModel.profile != nil && !viewModel.library.isEmpty)
         #else
-        return !viewModel.isLoading || viewModel.profile != nil
+        return !viewModel.isLoading || viewModel.profile != nil || viewModel.biography != nil || !viewModel.library.isEmpty
         #endif
     }
 
@@ -136,7 +118,7 @@ struct PersonDetailView: View {
         #endif
         #if os(iOS)
         .sheet(isPresented: $showsBiography) {
-            if let biography = viewModel?.profile?.biography {
+            if let biography = viewModel?.biography {
                 PersonBiographySheet(biography: biography)
             }
         }
@@ -175,7 +157,7 @@ struct PersonDetailView: View {
                                 .padding(.top, 24)
                         } else {
                             VStack(alignment: .leading, spacing: 24) {
-                                if let biography = viewModel.profile?.biography, !biography.isEmpty {
+                                if let biography = viewModel.biography {
                                     biographyPreview(biography)
                                 }
                                 librarySections(viewModel.library)
@@ -191,7 +173,7 @@ struct PersonDetailView: View {
             .scrollEdgeEffectHidden(true, for: .top)
             .ignoresSafeArea(.container, edges: .top)
             .overlay(alignment: .topLeading) {
-                if coverStack?.isPushed != false {
+                if !usesTabletLayout && coverStack?.isPushed != false {
                     mobileCircle("chevron.backward", font: .title3.weight(.medium)) { dismiss() }
                         .accessibilityLabel(Text("common.back"))
                         .padding(.leading, contentInset)
@@ -200,25 +182,36 @@ struct PersonDetailView: View {
             }
         }
         .background { pageBackground.ignoresSafeArea() }
-        .toolbar(.hidden, for: .navigationBar)
-        .restoresEdgeSwipeBack(takesPriorityOverScrolling: true)
+        .modifier(PersonNavigation(usesToolbar: usesTabletLayout))
         .accessibilityAction(.escape) { dismiss() }
     }
 
+    private struct PersonNavigation: ViewModifier {
+        let usesToolbar: Bool
+
+        func body(content: Content) -> some View {
+            if usesToolbar {
+                content.titleDetailChrome(takesPriorityOverScrolling: true)
+            } else {
+                content.toolbar(.hidden, for: .navigationBar)
+                    .restoresEdgeSwipeBack(takesPriorityOverScrolling: true)
+            }
+        }
+    }
+
     private func tabletHeader(width: CGFloat, topInset: CGFloat) -> some View {
-        let profile = viewModel?.profile
         let diameter = min(200, width * 0.38)
         return VStack(spacing: 16) {
-            circularPortrait(profile, diameter: diameter, imageWidth: ImageWidth.fullBleed)
+            circularPortrait(diameter: diameter, imageWidth: ImageWidth.fullBleed)
                 .accessibilityHidden(true)
             HStack(spacing: 14) {
-                mobileName(profile)
+                mobileName
                     .multilineTextAlignment(.center)
-                mobileFavorite(profile)
+                mobileFavorite
             }
         }
         .padding(.horizontal, contentInset)
-        .padding(.top, topInset + 80)
+        .padding(.top, topInset + 16)
         .padding(.bottom, 12)
         .frame(maxWidth: .infinity)
     }
@@ -226,13 +219,12 @@ struct PersonDetailView: View {
     private func mobileHeader(width: CGFloat, topInset: CGFloat) -> some View {
         let portrait = hSizeClass == .compact && vSizeClass != .compact
         let height = portrait ? width * 1.48 : min(450, width * 0.53)
-        let profile = viewModel?.profile
         let heroBackground = colorScheme == .dark ? pageBackground : Color(white: 0.12)
 
         return HStack(alignment: .center, spacing: 14) {
-            mobileName(profile)
+            mobileName
                 .foregroundStyle(.white)
-            mobileFavorite(profile)
+            mobileFavorite
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, contentInset)
@@ -242,12 +234,7 @@ struct PersonDetailView: View {
         .background {
             GeometryReader { geometry in
                 let artworkWidth = portrait ? width : min(width * 0.58, geometry.size.height)
-                let catalogPortrait = catalogPhotoURL(profile)
-                let libraryPortrait = libraryPhotoURL(profile, maxWidth: ImageWidth.fullBleed)
-                AsyncCachedImage(
-                    url: catalogPortrait ?? libraryPortrait,
-                    fallbackURL: catalogPortrait != nil ? libraryPortrait : nil
-                ) { image in
+                portraitArtwork(maxWidth: ImageWidth.fullBleed) { image in
                     image.resizable().scaledToFill()
                         .frame(width: artworkWidth, height: geometry.size.height, alignment: .top)
                         .clipped()
@@ -276,8 +263,8 @@ struct PersonDetailView: View {
         }
     }
 
-    private func mobileName(_ profile: PersonProfile?) -> some View {
-        Text(verbatim: displayName(profile))
+    private var mobileName: some View {
+        headingLabel
             .font(.largeTitle.bold())
             .lineLimit(2)
             .minimumScaleFactor(0.75)
@@ -285,16 +272,16 @@ struct PersonDetailView: View {
             .accessibilityIdentifier("person-detail.heading")
     }
 
-    @ViewBuilder
-    private func mobileFavorite(_ profile: PersonProfile?) -> some View {
-        if let viewModel, !viewModel.isLoading, profile?.jellyfinPersonID != nil {
-            mobileCircle(viewModel.isFavorite ? "heart.fill" : "heart") {
-                Task { await viewModel.toggleFavorite() }
-            }
-            .disabled(viewModel.isUpdatingFavorite)
-            .accessibilityLabel(Text(viewModel.isFavorite ? "detail.unfavorite" : "detail.favorite"))
-            .accessibilityIdentifier("person-detail.favorite")
+    private var mobileFavorite: some View {
+        mobileCircle(favoriteSymbol) {
+            Task { await viewModel?.toggleFavorite() }
         }
+        .frame(width: 44, height: 44)
+        .disabled(!canToggleFavorite)
+        .opacity(showsFavorite ? 1 : 0)
+        .accessibilityHidden(!showsFavorite)
+        .accessibilityLabel(Text(favoriteLabel))
+        .accessibilityIdentifier("person-detail.favorite")
     }
 
     @ViewBuilder
@@ -337,97 +324,83 @@ struct PersonDetailView: View {
         .padding(.horizontal, contentInset)
     }
     #else
-    @ViewBuilder
     private var desktopPage: some View {
-        if let viewModel, canShowContent {
-            if let errorMessage = viewModel.errorMessage {
-                errorState(message: errorMessage)
-            } else {
-                loadedContent(viewModel)
-            }
-        } else {
-            // The name is all this view knows before the fetches land, and showing it makes the
-            // push read as "this person is opening" rather than as a blank screen.
-            VStack(spacing: 20) {
-                Text(personName)
-                    .font(.title3)
-                    .foregroundStyle(.secondary)
-                #if os(tvOS)
-                ProgressView()
-                    .focusableSurface()
-                    .onExitCommand { dismiss() }
-                #endif
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-    }
-
-    private func loadedContent(_ viewModel: PersonDetailViewModel) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 32) {
-                VStack(alignment: .leading, spacing: 32) {
-                    header(viewModel.profile)
-
-                    if let bio = viewModel.profile?.biography, !bio.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("person.biography")
-                                .font(.title3)
-                                .fontWeight(.semibold)
-                            #if os(tvOS)
-                            ExpandableTextBox(text: bio, showsMaterialBackground: false)
-                                .accessibilityIdentifier("person-detail.biography")
-                            #else
-                            ExpandableTextBox(text: bio)
-                            #endif
-                        }
+                header(viewModel?.profile)
+                    .padding(.horizontal, contentInset)
+                if let viewModel, canShowContent {
+                    if let error = viewModel.errorMessage {
+                        errorState(message: error)
+                    } else {
+                        desktopSections(viewModel)
                     }
-                }
-                .padding(.horizontal, contentInset)
-
-                // Outside the padded column: the rows carry the same inset themselves, so a
-                // focused card can grow into the margin instead of being clipped by it.
-                librarySections(viewModel.library)
-
-                filmographyContent(viewModel)
-                #if os(tvOS)
-                if viewModel.library.isEmpty, viewModel.filmography.isEmpty,
-                   viewModel.profile?.jellyfinPersonID == nil, viewModel.profile?.biography?.isEmpty != false {
-                    // A catalog-only person can arrive without a bio or any credits.
-                    // Give Menu a focus target so it pops this page.
-                    Button("common.back") { dismiss() }
-                        .buttonStyle(.glass)
-                        .tint(.primary)
+                } else {
+                    #if os(tvOS)
+                    ProgressView()
+                        .focusableSurface()
+                        .onExitCommand { dismiss() }
                         .frame(maxWidth: .infinity)
+                    #endif
                 }
-                #endif
             }
             .padding(.vertical, hSizeClass == .compact ? 24 : 60)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
+    @ViewBuilder
+    private func desktopSections(_ viewModel: PersonDetailViewModel) -> some View {
+        if let bio = viewModel.biography {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("person.biography")
+                    .font(.title3)
+                    .fontWeight(.semibold)
+                #if os(tvOS)
+                ExpandableTextBox(text: bio, showsMaterialBackground: false)
+                    .accessibilityIdentifier("person-detail.biography")
+                #else
+                ExpandableTextBox(text: bio)
+                #endif
+            }
+            .padding(.horizontal, contentInset)
+        }
+        librarySections(viewModel.library)
+        filmographyContent(viewModel)
+        #if os(tvOS)
+        if viewModel.library.isEmpty, viewModel.filmography.isEmpty,
+           viewModel.biography == nil, !showsFavorite {
+            Button("common.back") { dismiss() }
+                .buttonStyle(.glass)
+                .tint(.primary)
+                .frame(maxWidth: .infinity)
+        }
+        #endif
+    }
+
     private func header(_ profile: PersonProfile?) -> some View {
         #if os(tvOS)
         VStack(spacing: 18) {
-            circularPortrait(profile, diameter: 220, imageWidth: ImageWidth.fullBleed)
+            circularPortrait(diameter: 220, imageWidth: ImageWidth.fullBleed)
                 .accessibilityHidden(true)
             HStack(spacing: 22) {
-                Text(verbatim: displayName(profile))
+                headingLabel
                     .font(.largeTitle.bold())
                     .lineLimit(2)
                     .minimumScaleFactor(0.75)
                     .multilineTextAlignment(.center)
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("person-detail.heading")
-                if let viewModel, profile?.jellyfinPersonID != nil {
-                    Button { Task { await viewModel.toggleFavorite() } } label: {
-                        TitleDetailCircle(symbol: viewModel.isFavorite ? "heart.fill" : "heart")
-                    }
-                    .tvIconButtonStyle()
-                    .accessibilityLabel(Text(viewModel.isFavorite ? "detail.unfavorite" : "detail.favorite"))
-                    .accessibilityAddTraits(viewModel.isFavorite ? .isSelected : [])
-                    .accessibilityIdentifier("person-detail.favorite")
+                Button { Task { await viewModel?.toggleFavorite() } } label: {
+                    TitleDetailCircle(symbol: favoriteSymbol)
                 }
+                .tvIconButtonStyle()
+                .disabled(!canToggleFavorite)
+                .opacity(showsFavorite ? 1 : 0)
+                .accessibilityHidden(!showsFavorite)
+                .accessibilityLabel(Text(favoriteLabel))
+                .accessibilityAddTraits(viewModel?.isFavorite == true ? .isSelected : [])
+                .accessibilityIdentifier("person-detail.favorite")
             }
             if let dept = profile?.knownForDepartment, !dept.isEmpty {
                 Text(verbatim: dept).font(.subheadline).foregroundStyle(.secondary)
@@ -437,10 +410,10 @@ struct PersonDetailView: View {
         .focusSection()
         #else
         let photoSide: CGFloat = hSizeClass == .compact ? 140 : 200
-        let photo = circularPortrait(profile, diameter: photoSide)
+        let photo = circularPortrait(diameter: photoSide)
 
         let nameBlock = VStack(alignment: .leading, spacing: 8) {
-            Text(displayName(profile))
+            headingLabel
                 .font(.largeTitle)
                 .fontWeight(.bold)
             if let dept = profile?.knownForDepartment, !dept.isEmpty {
@@ -724,21 +697,36 @@ struct PersonDetailView: View {
 
     // MARK: - Derived
 
-    private func displayName(_ profile: PersonProfile?) -> String {
-        profile?.name ?? (personName.isEmpty ? " " : personName)
+    private var headingName: String? {
+        viewModel?.headingName ?? route.confirmedName ?? (PersonName.usesRussian ? nil : route.name)
     }
 
-    private func circularPortrait(_ profile: PersonProfile?, diameter: CGFloat,
-                                  imageWidth: Int = ImageWidth.avatar) -> some View {
-        let catalogPortrait = catalogPhotoURL(profile)
-        let libraryPortrait = libraryPhotoURL(profile, maxWidth: imageWidth)
-        return AsyncCachedImage(url: catalogPortrait ?? libraryPortrait,
-                                fallbackURL: catalogPortrait != nil ? libraryPortrait : nil) { image in
+    private var headingLabel: some View {
+        let name = headingName
+        let placeholder = route.name.isEmpty ? " " : route.name
+        return Text(verbatim: name ?? placeholder)
+            .redacted(reason: name == nil ? .placeholder : [])
+            .accessibilityHidden(name == nil)
+    }
+
+    private var showsFavorite: Bool {
+        sessionUserID != nil && (viewModel?.canFavorite == true
+            || (route.jellyfinPersonID != nil && viewModel?.isLoading != false))
+    }
+
+    private var canToggleFavorite: Bool {
+        showsFavorite && viewModel?.canFavorite == true && viewModel?.isUpdatingFavorite == false
+    }
+    private var favoriteSymbol: String { viewModel?.isFavorite == true ? "heart.fill" : "heart" }
+    private var favoriteLabel: LocalizedStringKey { viewModel?.isFavorite == true ? "detail.unfavorite" : "detail.favorite" }
+
+    private func circularPortrait(diameter: CGFloat, imageWidth: Int = ImageWidth.avatar) -> some View {
+        portraitArtwork(maxWidth: imageWidth) { image in
             image.resizable().scaledToFill()
         } placeholder: {
             ZStack {
                 Circle().fill(.ultraThinMaterial)
-                Text(initials(profile))
+                Text(headingName?.profileInitials ?? "")
                     .font(.largeTitle.weight(.semibold))
                     .foregroundStyle(.secondary)
             }
@@ -747,17 +735,31 @@ struct PersonDetailView: View {
         .clipShape(Circle())
     }
 
-    private func catalogPhotoURL(_ profile: PersonProfile?) -> URL? {
-        dependencies.seerrImageURLs.profile(path: profile?.tmdbProfilePath, size: .h632)
+    private var displayedPortrait: PersonPortrait? {
+        if case .jellyfin = route.portrait { return route.portrait }
+        return viewModel?.portrait
     }
 
-    private func libraryPhotoURL(_ profile: PersonProfile?, maxWidth: Int = ImageWidth.avatar) -> URL? {
-        let initialID = jellyfinImageTag?.isEmpty == false ? jellyfinPersonID : nil
-        guard let id = profile?.jellyfinPhotoID ?? initialID else { return nil }
-        let tag = profile?.jellyfinImageTag ?? (id == initialID ? jellyfinImageTag : nil)
-        return dependencies.jellyfinImageService.personImageURL(
-            personID: id, tag: tag, maxWidth: maxWidth, serverID: session.server?.id
+    private func portraitArtwork<Content: View, Placeholder: View>(
+        maxWidth: Int, @ViewBuilder content: @escaping (Image) -> Content,
+        @ViewBuilder placeholder: @escaping () -> Placeholder
+    ) -> some View {
+        let portrait = displayedPortrait
+        let previewURL = portrait.flatMap { $0 == route.portrait ? route.portraitPreviewURL : nil }
+        let url = portrait?.imageURL(
+            jellyfin: dependencies.jellyfinImageService, serverID: session.server?.id,
+            maxWidth: maxWidth, seerr: dependencies.seerrImageURLs, profileSize: .h632
         )
+        return AsyncCachedImage(url: url, fallbackURL: url == previewURL ? nil : previewURL) { image in
+            content(image)
+        } placeholder: {
+            // The thumbnail can fill the first frame while the same portrait loads at full size.
+            if let previewURL, let image = ImageCache.shared.image(for: previewURL) {
+                content(Image(platformImage: image))
+            } else {
+                placeholder()
+            }
+        }
     }
 
     private func posterURL(_ item: JellyfinItem) -> URL? {
@@ -771,14 +773,15 @@ struct PersonDetailView: View {
         return dependencies.jellyfinImageService.posterURL(for: sourced)
     }
 
-    private func initials(_ profile: PersonProfile?) -> String { displayName(profile).profileInitials }
-
     // MARK: - Actions
 
     private func bootstrap() async {
         // Pushing a library title can cancel the first task while the filmography
         // is loading. Let the page finish when it appears again.
-        guard viewModel?.isLoading != false else { return }
+        if let viewModel {
+            if viewModel.isLoading || viewModel.isResolvingPortrait || viewModel.isResolvingBiography { await reload() }
+            return
+        }
         let vm = PersonDetailViewModel(
             itemService: session.itemService,
             mediaService: dependencies.seerrMediaService,
@@ -788,16 +791,25 @@ struct PersonDetailView: View {
             userID: sessionUserID,
             serverID: session.server?.id ?? ""
         )
+        #if !os(tvOS)
+        if let profile = session.detailProfile(appState: appState) {
+            vm.spotlightName = { [spotlight = dependencies.spotlight] person in
+                await spotlight.russianName(for: person, profile: profile)
+            }
+        }
+        #endif
         viewModel = vm
         await reload()
     }
 
     private func reload() async {
         await viewModel?.load(
-            tmdbID: personID,
-            jellyfinPersonID: jellyfinPersonID,
-            name: personName,
-            sourceTMDBID: sourceTMDBID
+            tmdbID: route.tmdbID,
+            jellyfinPersonID: route.jellyfinPersonID,
+            name: route.name,
+            confirmedName: route.confirmedName,
+            sourceTMDBID: route.sourceTMDBID,
+            sourcePortrait: route.portrait
         )
     }
 

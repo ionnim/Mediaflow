@@ -17,7 +17,6 @@ struct WatchStats: Sendable, Equatable {
     var estimatedSeconds: Int64
     var topGenres: [GenreCount]
     var mostRewatched: [JellyfinItem]
-    var recentlyWatched: [JellyfinItem]
     /// How many items the scan actually summed (for the "based on N" note).
     var scannedItemCount: Int
     /// True when the scan hit its hard cap before reaching the end.
@@ -50,12 +49,18 @@ struct WatchTimeEstimate {
     }
 }
 
-struct WatchCoverageCounts: Equatable {
+nonisolated struct WatchCoverageCounts: Equatable, Sendable {
     var completed = 0
     var inProgress = 0
     var notStarted = 0
     var unknown = 0
     var total: Int { completed + inProgress + notStarted + unknown }
+
+    func combining(_ other: Self) -> Self? {
+        guard !total.addingReportingOverflow(other.total).overflow else { return nil }
+        return .init(completed: completed + other.completed, inProgress: inProgress + other.inProgress,
+                     notStarted: notStarted + other.notStarted, unknown: unknown + other.unknown)
+    }
 
     mutating func add(_ item: JellyfinItem) {
         guard let data = item.userData, let played = data.played else { unknown += 1; return }

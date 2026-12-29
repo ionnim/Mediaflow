@@ -53,8 +53,12 @@ struct DeepLinkRequest: Identifiable {
     enum Destination: Equatable {
         case item(DeepLinkRoute)
         case sharedTitle(SharedTitleLink)
+        /// App Intent only. External URLs must still carry a valid widget owner.
+        case continueWatching
         #if !os(tvOS)
         case spotlight(SpotlightRoute)
+        case spotlightSearch(String)
+        case widget(ShelfLink)
         #endif
         #if os(iOS)
         case libraryDownloads
@@ -65,12 +69,32 @@ struct DeepLinkRequest: Identifiable {
             #if !os(tvOS)
             if case .spotlight = self { return true }
             #endif
+            return isWidgetOrCommand
+        }
+
+        var isWidgetOrCommand: Bool {
+            if case .continueWatching = self { return true }
+            #if !os(tvOS)
+            if case .widget = self { return true }
+            if case .spotlightSearch = self { return true }
+            #endif
+            return false
+        }
+
+        var startsPlayback: Bool {
+            if case .continueWatching = self { return true }
+            #if !os(tvOS)
+            if case .widget(let link) = self { return link.startsPlayback }
+            #endif
             return false
         }
 
         static func parse(_ url: URL) -> Self? {
             #if os(iOS)
             if url == DownloadActivityAttributes.downloadsURL { return .libraryDownloads }
+            #endif
+            #if !os(tvOS)
+            if let link = ShelfLink(url) { return .widget(link) }
             #endif
             if let title = SharedTitleLink.parse(url) { return .sharedTitle(title) }
             return DeepLinkRoute.parse(url).map(Self.item)
@@ -86,19 +110,31 @@ struct DeepLinkRequest: Identifiable {
 /// Keep the destination and playback intent together. Catalog links never start playback.
 enum DeepLinkPresentation: Identifiable {
     case library(JellyfinItem, autoPlay: Bool, isCurrent: (() -> Bool)? = nil)
+    case shared(SharedTitleResolver.Match, seconds: Int?)
     case catalog(SeerrMedia, isCurrent: () -> Bool)
+    #if !os(tvOS)
+    case widget(WidgetDestination, isCurrent: () -> Bool)
+    #endif
 
     var id: String {
         switch self {
+        case .shared(let match, let seconds): "shared-\(match.item.originKey)-\(seconds ?? -1)"
         case .library(let item, let autoPlay, _): "\(item.originKey)-\(autoPlay)"
+        #if !os(tvOS)
+        case .widget: "widget-page"
+        #endif
         case .catalog(let media, _): "catalog-\(media.stableKey)"
         }
     }
 
     var isAvailable: Bool {
         switch self {
+        case .shared(let match, _): match.isCurrent()
         case .library(_, _, let isCurrent): isCurrent?() ?? true
         case .catalog(_, let isCurrent): isCurrent()
+        #if !os(tvOS)
+        case .widget(_, let isCurrent): isCurrent()
+        #endif
         }
     }
 }

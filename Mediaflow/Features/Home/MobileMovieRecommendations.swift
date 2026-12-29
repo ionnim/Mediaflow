@@ -49,6 +49,36 @@ struct MobileMovieRecommendations {
         let reaction: AssistantReaction
     }
 
+    enum AppleReadiness: Equatable {
+        case ready, unsupportedDevice, disabled, preparing, unsupportedLanguage, unavailable
+
+        static var current: Self {
+            #if os(iOS)
+            let model = SystemLanguageModel.default
+            return status(for: model.availability, supportsPrompt: model.supportsLocale(Locale(identifier: "en-US")))
+            #else
+            return .unsupportedDevice
+            #endif
+        }
+
+        #if os(iOS)
+        static func status(for availability: SystemLanguageModel.Availability, supportsPrompt: @autoclosure () -> Bool) -> Self {
+            switch availability {
+            case .available: return supportsPrompt() ? .ready : .unsupportedLanguage
+            case .unavailable(let reason):
+                switch reason {
+                case .deviceNotEligible: return .unsupportedDevice
+                case .appleIntelligenceNotEnabled: return .disabled
+                case .modelNotReady: return .preparing
+                @unknown default: return .unavailable
+                }
+            }
+        }
+        #endif
+
+        var fallbackProvider: ModelProvider { self == .ready ? .apple : .metadata }
+    }
+
     enum Engine {
         case automatic
         case local(AssistantModel, URL?)
@@ -137,10 +167,13 @@ struct MobileMovieRecommendations {
         let model: ModelReport
         let elapsed: Duration
         let usedHarrier: Bool
+        let textSearch: TextSearch?
+        enum TextSearch: Sendable { case semantic, local }
         let importedMoodCount: Int
 
         init(candidates: [JellyfinItem], jellyfinIDs: Set<String>, model: ModelReport, elapsed: Duration,
-             usedHarrier: Bool = false, verified: [JellyfinItem]? = nil, importedMoodCount: Int = 0) {
+             usedHarrier: Bool = false, verified: [JellyfinItem]? = nil, importedMoodCount: Int = 0,
+             textSearch: TextSearch? = nil) {
             items = Array(MobileMovieRecommendations.prioritize(model.selection, in: candidates)
                 .compactMap { item in
                     if let verified { return verified.first { $0.id == item.id } }
@@ -151,6 +184,7 @@ struct MobileMovieRecommendations {
             self.model = model
             self.elapsed = elapsed
             self.usedHarrier = usedHarrier
+            self.textSearch = textSearch
             self.importedMoodCount = importedMoodCount
         }
 
@@ -206,7 +240,28 @@ struct MobileMovieRecommendations {
                                reviewNotes: reviewNotes, modelProfile: modelProfile)
     }
 
-    func load(preparedProfile: Task<PreparedProfile, Error>, engine: Engine = .automatic, allowServerQuery: Bool = false,
+    static func queryVector(for request: AssistantViewingRequest, hasIndex: Bool,
+                            fetch: (String) async throws -> [Float]?) async throws -> [Float] {
+        guard hasIndex, !request.text.isEmpty else { return [] }
+        let terms = request.searchTerms
+        guard !terms.retrievalText.isEmpty else { return [] }
+        try Task.checkCancellation()
+        do {
+            let vector = try await fetch(terms.retrievalText) ?? []
+            try Task.checkCancellation()
+            return terms.excludesOnly ? vector.map { -$0 } : vector
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as APIError where error.isUnauthorized {
+            throw error
+        } catch {
+            try Task.checkCancellation()
+            LogTap.shared.note("[HomeAssistant] Server query unavailable, using local text matches")
+            return []
+        }
+    }
+
+    func load(preparedProfile: Task<PreparedProfile, Error>, engine: Engine = .automatic,
               jellyfinRecommendations: [JellyfinItem] = [], feedback: [Feedback] = [],
               alreadyShown: [JellyfinItem] = [], execution: AssistantExecution = .accelerated,
               metrics: AssistantRunMetrics? = nil, viewingRequest: AssistantViewingRequest = .init()) async throws -> Batch {
@@ -242,19 +297,9 @@ struct MobileMovieRecommendations {
 
         let shortlistStart = metrics?.begin(.shortlist)
         let actorPreferences = Self.actorPreferences(signals, favorites: preferences.favoriteActors)
-        let query = viewingRequest.searchTerms.retrievalText
-        var queryVector: [Float] = []
-        if allowServerQuery, !vectors.isEmpty, !query.isEmpty, let service = library as? JellyfinLibraryService {
-            do {
-                queryVector = try await service.assistantQueryVector(query, for: profile) ?? []
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch let error as APIError where error.isUnauthorized {
-                throw error
-            } catch {
-                try Task.checkCancellation()
-                LogTap.shared.note("[HomeAssistant] Server query unavailable, using local text matches")
-            }
+        let queryVector = try await Self.queryVector(for: viewingRequest, hasIndex: !vectors.isEmpty) { query in
+            guard let remote else { return nil }
+            return try await (library as? JellyfinLibraryService)?.assistantQueryVector(query, for: profile, matching: remote.digest)
         }
         let plan = Self.candidatePool(catalogue, signals: signals, watched: preferences.watched + seen,
                                       feedback: currentFeedback, suggestedIDs: recommendedIDs,
@@ -279,7 +324,8 @@ struct MobileMovieRecommendations {
         }
         let batch = Batch(candidates: plan.movies, jellyfinIDs: recommendedIDs, model: report,
                           elapsed: start.duration(to: .now), usedHarrier: !vectors.isEmpty, verified: verified,
-                          importedMoodCount: importedMoodCount)
+                          importedMoodCount: importedMoodCount,
+                          textSearch: viewingRequest.text.isEmpty ? nil : (queryVector.isEmpty ? .local : .semantic))
         let source = report.selection == nil ? "metadata" : report.provider.logName
         let fallback = if case .fallback(let reason) = report.outcome { ", reason=\(reason.rawValue)" } else { "" }
         LogTap.shared.note("[HomeAssistant] \(source), candidates=\(batch.candidateCount), modelInput=\(report.input?.candidates ?? 0), cards=\(batch.items.count), moodLabels=\(batch.importedMoodCount), elapsedMs=\(batch.elapsedMilliseconds)\(fallback)")
@@ -783,7 +829,7 @@ struct MobileMovieRecommendations {
             guard hasSignals else { return .init(provider: provider, outcome: .fallback(.noSignals)) }
             #if os(iOS)
             let model = SystemLanguageModel.default
-            guard model.availability == .available, model.supportsLocale(Locale(identifier: "en-US")) else {
+            guard AppleReadiness.current == .ready else {
                 return .init(provider: provider, outcome: .fallback(.appleUnavailable))
             }
             metrics.ranking(backend: "Apple Intelligence · Foundation Models", context: model.contextSize)
@@ -907,6 +953,15 @@ struct MobileMovieRecommendations {
 /// A live, profile-bound snapshot. Server metadata and vectors are published only after the last page validates.
 nonisolated struct MobileAssistantServerIndex: Codable, Sendable {
     static let modelDigest = AssistantModel.harrier.asset.sha256
+    static let legacyDigest = "8f568596ed2ca5a089fad916fc6c331c81df6b1a685319d2fb46dd693249fb8a"
+
+    static func dimensions(for digest: String) -> Int? {
+        switch digest {
+        case modelDigest: 1024
+        case legacyDigest: 640
+        default: nil
+        }
+    }
     nonisolated struct Scope: Hashable, Sendable {
         let profile: ProfileKey
         let authorization: Data
@@ -958,8 +1013,8 @@ nonisolated struct MobileAssistantServerIndex: Codable, Sendable {
         var validation: String? = nil
         var unchanged: Bool? = nil
         var compatible: Bool {
-            schema == 1 && moodSchema == 2 && model == "harrier" && sha256 == MobileAssistantServerIndex.modelDigest
-                && dimensions == 640 && normalization == "movie-text-v1/eos-last-causal/l2-f32le"
+            schema == 1 && moodSchema == 2 && model == "harrier" && MobileAssistantServerIndex.dimensions(for: sha256) == dimensions
+                && normalization == "movie-text-v1/eos-last-causal/l2-f32le"
         }
 
         func matches(_ profile: ProfileKey) -> Bool {
@@ -977,11 +1032,14 @@ nonisolated struct MobileAssistantServerIndex: Codable, Sendable {
     private(set) var moods: [String: [AssistantMovieMood]] = [:]
     private(set) var vectorData: [String: Data] = [:]
 
-    var vectors: [String: [Float]] { vectorData.compactMapValues(Self.vectorValues) }
+    // Older persisted snapshots predate encoder tracking and used the 270M model.
+    private(set) var encoder: String?
+    var digest: String { encoder ?? Self.legacyDigest }
+    var vectors: [String: [Float]] { vectorData.compactMapValues { Self.vectorValues($0, digest: digest) } }
 
-    static func vectorValues(_ data: Data) -> [Float]? {
-        guard data.count == 640 * MemoryLayout<Float>.size else { return nil }
-        var values = [Float](repeating: 0, count: 640)
+    static func vectorValues(_ data: Data, digest: String = modelDigest) -> [Float]? {
+        guard let count = dimensions(for: digest), data.count == count * MemoryLayout<Float>.size else { return nil }
+        var values = [Float](repeating: 0, count: count)
         _ = values.withUnsafeMutableBytes { data.copyBytes(to: $0) }
         let norm = values.reduce(0.0) { $0 + Double($1) * Double($1) }
         return (0.995...1.005).contains(norm) ? values : nil
@@ -989,7 +1047,8 @@ nonisolated struct MobileAssistantServerIndex: Codable, Sendable {
 
     mutating func append(_ page: Page, profile: ProfileKey, after: String?, reusable: [String: Data] = [:]) throws {
         guard page.matches(profile), page.unchanged != true,
-              !page.revision.isEmpty, revision == nil || revision == page.revision, page.rows.count <= 128,
+              !page.revision.isEmpty, revision == nil || (revision == page.revision && digest == page.sha256),
+              page.rows.count <= 128,
               page.next == nil || (!page.rows.isEmpty && page.next == page.rows.last?.item.id)
         else { throw APIError.invalidResponse }
         var previous = after ?? ""
@@ -1005,14 +1064,16 @@ nonisolated struct MobileAssistantServerIndex: Codable, Sendable {
             items.append(item)
             if !labels.isEmpty { moods[id] = labels }
             if let data = row.vector {
-                guard Self.vectorValues(data) != nil else { throw APIError.invalidResponse }
+                guard Self.vectorValues(data, digest: page.sha256) != nil else { throw APIError.invalidResponse }
                 vectorData[id] = data
             } else if let value = reusable[id] {
+                guard value.count == page.dimensions * MemoryLayout<Float>.size else { throw APIError.invalidResponse }
                 vectorData[id] = value
             }
         }
         if revision == nil { validation = page.validation?.count == 64 ? page.validation : nil }
         else if validation != page.validation { validation = nil }
+        encoder = page.sha256
         revision = page.revision
     }
 }
@@ -1465,7 +1526,7 @@ final class MobileAssistantSearch {
         let models = AssistantModelStore.shared
         synchronize(profile: profile, modelRevision: models.revision)
         guard request == nil else { return }
-        let request = Request(load: load, acceptsBackgroundCPU: models.selected != nil, viewingRequest: viewingRequest)
+        let request = Request(load: load, acceptsBackgroundCPU: models.effectiveModel != nil, viewingRequest: viewingRequest)
         self.request = request
         let metrics = AssistantRunMetrics(measuresResources: models.showsSearchDiagnostics)
         self.metrics = metrics
@@ -1606,7 +1667,7 @@ extension DependencyContainer {
     func maintainMovieAssistant(for profile: ProfileKey) async {
         while !Task.isCancelled, let (identity, recommendations) = try? movieAssistantContext(for: profile) {
             let models = AssistantModelStore.shared
-            let rankingModel: (AssistantModel, URL)? = if let model = models.selected, model.supportsProfileCache,
+            let rankingModel: (AssistantModel, URL)? = if let model = models.effectiveModel, model.supportsProfileCache,
                 MobileMovieRecommendations.hasMemory(for: model), let file = models.installedURL(for: model) {
                 (model, file)
             } else { nil }
@@ -1630,13 +1691,12 @@ extension DependencyContainer {
         let (identity, recommendations) = try movieAssistantContext(for: profile)
         let models = AssistantModelStore.shared
         let revision = models.revision
-        let engine: MobileMovieRecommendations.Engine = models.selected.map {
+        let engine: MobileMovieRecommendations.Engine = models.effectiveModel.map {
             .local($0, models.installedURL(for: $0))
         } ?? .automatic
         let preferences = mobileAssistantPreparation.preferences(for: identity,
             load: assistantPreferences(identity, recommendations))
         let results = try await recommendations.load(preparedProfile: preferences, engine: engine,
-                                                      allowServerQuery: models.allowsServerQuery(for: profile),
                                                       jellyfinRecommendations: jellyfinRecommendations, feedback: feedback,
                                                       alreadyShown: alreadyShown, execution: execution, metrics: metrics, viewingRequest: viewingRequest)
         guard isCurrentAssistantSession(identity), models.revision == revision else {

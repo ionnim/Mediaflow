@@ -81,9 +81,6 @@ private struct AdminLibraryEditor: View {
         }
         if kind == "movies" { rows.append(.init("AutomaticallyAddToCollection", "Group movies into collections")) }
         if kind == "homevideos" { rows.append(.init("EnablePhotos", "Include photos")) }
-        if kind == "music" {
-            rows += [.init("EnableLUFSScan", "Analyze audio loudness"), .init("SaveLyricsWithMedia", "Save lyrics alongside media")]
-        }
         if ["movies", "tvshows", "musicvideos", "homevideos", "mixed"].contains(kind) {
             rows += [
                 .init("EnableChapterImageExtraction", "Extract chapter images"),
@@ -118,7 +115,7 @@ private struct AdminLibraryEditor: View {
                     }
                 } else {
                     Picker(adminText("Content type"), selection: $kind) {
-                        ForEach(["movies","tvshows","music","musicvideos","homevideos","books","mixed"], id: \.self) {
+                        ForEach(["movies","tvshows","musicvideos","homevideos","books","mixed"], id: \.self) {
                             Text(adminText($0)).tag($0)
                         }
                     }

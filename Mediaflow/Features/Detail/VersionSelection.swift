@@ -46,6 +46,21 @@ struct VersionSelection: Equatable {
         return sources.ordered(order).first?.id
     }
 
+    #if os(iOS)
+    /// A resume card omits file metadata. PlaybackInfo already carries the same
+    /// versions, so apply the profile order there without loading a detail page.
+    func preferredSourceID(in info: PlaybackInfoResponse) -> String? {
+        guard info.mediaSources.count > 1 else { return nil }
+        switch order {
+        case .server: return info.mediaSources.first?.id
+        case .quality:
+            return info.mediaSources.max {
+                MediaSource.qualityRank(for: $0.mediaStreams) < MediaSource.qualityRank(for: $1.mediaStreams)
+            }?.id
+        }
+    }
+    #endif
+
     /// The source the page describes, which is by construction the one Play starts.
     func resolvedSource(for item: JellyfinItem) -> MediaSource? {
         item.effectiveMediaSource(id: preferredSourceID(for: item))

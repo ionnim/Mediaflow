@@ -87,7 +87,7 @@ extension PlayerViewModel {
         return items
     }
 
-    /// Now-Playing title line. Episodes: "S2, E5 · Title", with series on the second line via artist/subtitle items (music convention: title = piece, artist = owner; issue #15 follow-up). Movies keep their plain title.
+    /// Show the series below the episode title. Movies keep their plain title.
     private var nowPlayingTitle: String {
         guard item.type == .episode else { return item.name }
         let label = EpisodeMetadataFormatter.label(season: item.parentIndexNumber,
@@ -137,8 +137,7 @@ extension PlayerViewModel {
         return m
     }
 
-    /// Sized like the music screen's cover (`ImageWidth.cover`), the other producer of system
-    /// Now Playing artwork, so one item cannot be fetched at two widths for the same slot.
+    /// Artwork for system playback controls.
     private func primaryImageURL() -> URL? {
         guard let base = playbackService.baseURL?.absoluteString else { return nil }
         // Series poster (Primary) for episodes when the Appearance setting prefers it: a portrait poster fills the square CC artwork slot better than the episode's landscape still.

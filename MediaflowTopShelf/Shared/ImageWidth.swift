@@ -42,11 +42,10 @@
 nonisolated enum ImageWidth {
 
     /// Thumbnail-sized art: the list rows on collection, playlist and Watch Stats
-    /// (`LayoutMetrics.listPosterSize`, 140pt on tvOS), the player's episode and chapter dropdown
-    /// (120x68pt), the Now Playing card's 64pt cover.
+    /// and the player’s episode and chapter menus.
     static let thumbnail = 320
 
-    /// `MediaCard` in `.poster` and `.square`: browse rows, library and music grids, search results.
+    /// Posters and square cards in browse rows, libraries and search results.
     static let card = 640
 
     /// Everything 16:9 that fills a card's width: `MediaCard.landscape`, the genre, library and
@@ -55,10 +54,7 @@ nonisolated enum ImageWidth {
     /// 2:3 image in a 16:9 slot is scaled by the slot's WIDTH.
     static let wideCard = 960
 
-    /// The music cover where it is the subject: Now Playing (440pt on tvOS), the album header, and
-    /// the artwork handed to `MPNowPlayingInfoCenter`. Now Playing's blurred background asks for this
-    /// too, so the screen pulls one image instead of two; at a blur radius of 80 the source
-    /// resolution is not observable anyway.
+    /// Playback artwork for the player overlay and MPNowPlayingInfoCenter.
     static let cover = 960
 
     /// Profile pictures (`LayoutMetrics.profileCardSize`, 180pt on tvOS) and the person page's
@@ -75,27 +71,4 @@ nonisolated enum ImageWidth {
     /// Past `fullBleed` on purpose: a 1920 source passes through unresized, and the 3840 ones TMDB
     /// carries for newer titles stop being upscaled 1.5x.
     static let tallHero = 2880
-
-    /// Top Shelf cell art, download AND decode. The shelf is not one of our tiers, tvOS fixes the
-    /// cell, so the size comes from the screen: on tvOS 26 two cells and a bit fill the 1920pt row,
-    /// which puts one at around 800pt, or 1600px at the 2x the TV renders. That is twice the 404pt
-    /// Apple documents for a sectioned `.hdtv` cell, and the earlier 1280 here came from the
-    /// documented figure rather than from the screen.
-    ///
-    /// One number, not a download plus a lower decode cap. Decoding under the cell hands the shelf
-    /// an image to upscale, which is what made a burned-in cell visibly softer than its remote
-    /// neighbour and put two resolutions in one row (upstream #128). The cost lands in the
-    /// extension's memory: a 1600x900 bitmap is 5.8MB, and the compositing pass holds two of them
-    /// at once, which is why it stays serial.
-    static let topShelfCell = 1600
-
-    /// What the shelf ASKS THE SERVER FOR, which is not what it draws. Jellyfin hands the stored
-    /// file over unresized when the requested width is not below the source, `format=Jpg` and
-    /// `quality` included, and resizes only above it. Measured against 10.10 on one 1920x1080
-    /// still: 196KB in 23ms passed through, against 604KB in 280ms for a 1600px resize of the same
-    /// picture, which is more bytes on the wire AND a Skia decode-resize-encode per image for a
-    /// result with fewer pixels. So the request is a safety cap against an oversized original
-    /// rather than a size we want, and the downscale to `topShelfCell` happens in our own decode,
-    /// where ImageIO does it without ever building the full bitmap.
-    static let topShelfSource = fullBleed
 }

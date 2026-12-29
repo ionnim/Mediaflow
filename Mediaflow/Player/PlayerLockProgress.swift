@@ -6,7 +6,7 @@ import Foundation
 /// disables all touch input; a full hold of `holdDuration` releases it.
 enum PlayerLockProgress {
     /// Default hold length to release the lock, in seconds.
-    static let holdDuration: Double = 2.0
+    static let holdDuration: Double = 1.0
 
     /// Fraction of the required hold completed, clamped to 0...1. `duration` must be > 0.
     static func fraction(elapsed: Double, duration: Double) -> Double {

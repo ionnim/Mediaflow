@@ -7,6 +7,53 @@ import Testing
 @MainActor
 struct WatchlistTests {
     #if os(iOS) || os(tvOS)
+    @Test func removingOneCardKeepsTheFilteredGridAndProtectsANewSave() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let (container, app) = try premiereFixture(defaults: defaults)
+        let owner = try #require(app.profileKey)
+        let title = try catalogTitle(type: .movie, tmdbID: 42)
+        let other = try catalogTitle(type: .tv, tmdbID: 42)
+        try container.setWatchlisted(true, title: title, for: owner)
+        try container.setWatchlisted(true, title: other, for: owner)
+        func lookup(_ revision: Int = 0) throws -> WatchlistView.LookupRequest {
+            let state = try container.watchlistStore.state(for: owner)
+            return .init(entries: state.changes.filter { $0.title != nil }, revision: revision)
+        }
+        let original = try lookup()
+        let id = try #require(original.entries.first { $0.title == title }?.id)
+        let removed = try container.removeWatchlistEntries([id], for: owner)
+        #expect(removed == 1)
+        let remaining = try lookup()
+        #expect(remaining.entries.compactMap(\.title) == [other])
+        #expect(original.covers(remaining))
+        #expect(try !original.covers(lookup(1)))
+        try container.setWatchlisted(true, title: title, for: owner)
+        #expect(try container.removeWatchlistEntries([id], for: owner) == 0)
+        #expect(try !original.covers(lookup()))
+    }
+
+    @Test func favoriteRemovalIsScopedAndReversible() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let (container, app) = try premiereFixture(defaults: defaults)
+        let profile = try #require(app.profileKey)
+        let movie = JellyfinItem(id: "movie", name: "Film", type: .movie)
+        var removed = FavoriteRemovals()
+        func change(_ user: String, _ favorite: Bool) -> FavoriteChange {
+            FavoriteChange(itemID: movie.id, serverID: profile.serverID, userID: user, isFavorite: favorite)
+        }
+        removed.apply(change("other", false), sessions: container.sessionRegistry)
+        #expect(removed.isEmpty)
+        removed.apply(change(profile.userID, false), sessions: container.sessionRegistry)
+        #expect(removed.contains(movie, defaultServer: profile.serverID))
+        #expect(!removed.contains(movie.stamped(serverID: "other"), defaultServer: profile.serverID))
+        removed.apply(change(profile.userID, true), sessions: container.sessionRegistry)
+        #expect(removed.isEmpty)
+    }
+
     @Test func foregroundImportsCoalesceOnlyWhileRunningOrAfterSuccessForTheSameAccount() {
         let a = WatchlistRequestAccount(profile: profile, serverID: "seerr", userID: 1)
         let b = WatchlistRequestAccount(profile: profile, serverID: "seerr", userID: 2)
@@ -310,6 +357,33 @@ struct WatchlistTests {
         }
         #expect(!inbox.isSaved(event, in: state) && inbox.savedInSeerr(event))
     }
+
+    #if os(iOS)
+    @Test func widgetChecksSavedTitlesInOneBatchAndKeepsOnlyExactMatches() async throws {
+        let suite = "watchlist.batch.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let (container, app) = try premiereFixture(defaults: defaults)
+        let viewer = try #require(app.profileKey)
+        let other = ProfileKey(serverID: viewer.serverID, userID: "other")
+        var state = WatchlistState()
+        for i in 1...8 {
+            let item = JellyfinItem(id: "widget-\(i)", name: "Фильм \(i)", type: .movie)
+            let title = try #require(WatchlistTitle(item: item, profile: viewer, tmdbID: i))
+            state.setSaved(true, title: title, at: Date(timeIntervalSince1970: Double(i)))
+        }
+        PremiereFixtureHTTP.batches.withLock { $0.removeAll() }
+        let matches = await container.savedLibraryMatches(state.changes, for: viewer, query: WidgetSession.watchlistQuery)
+        let items = state.changes.compactMap { matches[$0.id]?.item }
+        #expect(items.map(\.id) == ["widget-8", "widget-1"])
+        #expect(items.first?.imageTags?.primary == "cover")
+        let foreign = await container.savedLibraryMatches(state.changes, for: other, query: WidgetSession.watchlistQuery)
+        #expect(foreign.isEmpty)
+        let batches = PremiereFixtureHTTP.batches.withLock { $0 }
+        #expect(batches.count == 1)
+        #expect(Set(batches.first ?? []) == Set((1...8).map { "widget-\($0)" }))
+    }
+    #endif
 
     @Test func catalogOnlySavesOpenWithoutAPreliminaryLibrarySearch() async throws {
         let suite = "watchlist.routes.\(UUID())"
@@ -761,6 +835,7 @@ private func premiereFixture(defaults: UserDefaults) throws -> (DependencyContai
 
 private nonisolated final class PremiereFixtureHTTP: URLProtocol, @unchecked Sendable {
     private static let log = Mutex<[String]>([])
+    static let batches = Mutex<[[String]]>([])
     static var writes: [String] { log.withLock { $0 } }
     static func reset() { log.withLock { $0 = [] } }
 
@@ -773,6 +848,18 @@ private nonisolated final class PremiereFixtureHTTP: URLProtocol, @unchecked Sen
         let body: String
         switch url.path {
         case "/Users/viewer/Items", "/Items":
+            if let ids = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
+                .first(where: { $0.name.lowercased() == "ids" })?.value, ids.contains("widget-") {
+                Self.batches.withLock { $0.append(ids.components(separatedBy: ",")) }
+                body = """
+                {"Items":[{"Id":"widget-1","Type":"Movie","Name":"First","ProviderIds":{"Tmdb":"1"}},
+                          {"Id":"widget-2","Type":"Movie","Name":"Replaced","ProviderIds":{"Tmdb":"92"}},
+                          {"Id":"widget-3","Type":"Series","Name":"Wrong type"},
+                          {"Id":"widget-8","Type":"Movie","Name":"Last","ImageTags":{"Primary":"cover"}}],
+                 "TotalRecordCount":4}
+                """
+                break
+            }
             body = #"{"Items":[{"Id":"fav","Type":"Series","Name":"Маяк","UserData":{"IsFavorite":true},"ProviderIds":{"Tmdb":"43"}}],"TotalRecordCount":1}"#
         case "/Users/viewer/Items/show":
             body = #"{"Id":"show","Type":"Series","Name":"Северное сияние","ProviderIds":{"Tmdb":"42"}}"#

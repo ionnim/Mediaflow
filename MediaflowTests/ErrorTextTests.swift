@@ -64,7 +64,7 @@ struct ErrorTextTests {
             (StatisticsLiveCommandError.forbidden, String(localized: "stats.live.commandDenied")),
             (KinopoiskImportError.busy, String(localized: "settings.kinopoisk.busy")),
             (SharedTitleResolver.Failure.signInRequired, String(localized: "error.unauthorized")),
-            (SeerrRequestError.seasonReleaseUnconfirmed, String(localized: "catalog.request.seasonRelease.unconfirmed")),
+            (SeerrRequestError.noSeasonSelected, String(localized: "catalog.request.seasonRelease.selectSeason")),
             (UserProvisioningError.denied, String(localized: "userProvisioning.error.denied"))
         ]
         for (error, expected) in cases {

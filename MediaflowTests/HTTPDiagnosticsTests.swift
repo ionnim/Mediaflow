@@ -16,7 +16,7 @@ struct HTTPDiagnosticsTests {
         init?(intValue: Int) { self.init(index: intValue) }
     }
 
-    private let url = URL(string: "https://media.example.com/Users/u1/Items?IncludeItemTypes=MusicAlbum&Recursive=true")!
+    private let url = URL(string: "https://media.example.com/Users/u1/Items?IncludeItemTypes=Movie&Recursive=true")!
 
     @Test func aStatusLineCarriesTheCodeAndTheServerText() {
         let line = HTTPDiagnostics.status(
@@ -27,7 +27,7 @@ struct HTTPDiagnosticsTests {
         )
 
         #expect(line.hasPrefix("[http] GET "))
-        #expect(line.contains("IncludeItemTypes=MusicAlbum"))
+        #expect(line.contains("IncludeItemTypes=Movie"))
         #expect(line.contains("-> 400: Fields is invalid"))
     }
 

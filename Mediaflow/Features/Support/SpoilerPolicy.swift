@@ -155,21 +155,3 @@ nonisolated struct SpoilerPolicy: Sendable, Equatable {
         return unplayed < total
     }
 }
-
-extension SpoilerPolicy {
-    /// What the Top Shelf extension needs of this policy, this profile's rules and reveals only.
-    /// Off unless the title switch is on, so the mirror stays empty for everyone else.
-    var topShelfTitleVeil: TopShelfTitleVeil {
-        guard hideEpisodeTitles else { return .off }
-        let userPrefix = "\(userID)|"
-        let rules = Dictionary(uniqueKeysWithValues: seriesOverrides.compactMap { key, veils in
-            key.hasPrefix(userPrefix) ? (String(key.dropFirst(userPrefix.count)), veils) : nil
-        })
-        let revealed = Set(revealedKeys.compactMap { key in
-            key.hasPrefix(userPrefix) ? String(key.dropFirst(userPrefix.count)) : nil
-        })
-        return TopShelfTitleVeil(hidesByDefault: seriesDefaultIsHidden,
-                                 seriesRules: rules,
-                                 revealedItemIDs: revealed)
-    }
-}

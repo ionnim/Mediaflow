@@ -55,6 +55,20 @@ struct DevicePreferencesSplitTests {
         #expect(DevicePreferences(store: defaults).showCarouselTrailers)
     }
 
+    @Test func legacyPlaybackRecordPreservesVideoAndThemePreferences() throws {
+        let settings = PlaybackPreferences(store: scratch("legacyPlayback"))
+        settings.playThemeSongs = true
+        settings.autoSkipIntro = true
+        let record = ProfilePlaybackPayload(collecting: settings, stamp: .distantPast)
+        let encoded = try JSONEncoder().encode(record)
+        var object = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        #expect(object["musicNormalization"] == nil)
+        object["musicNormalization"] = "album"
+        let legacy = try JSONSerialization.data(withJSONObject: object)
+        let decoded = try JSONDecoder().decode(ProfilePlaybackPayload.self, from: legacy)
+        #expect(decoded == record)
+    }
+
     @Test func twoProfilesDoNotShareTheirOwnValues() {
         let defaults = scratch("isolation")
         let device = DevicePreferences(store: defaults)
@@ -138,40 +152,6 @@ struct DevicePreferencesSplitTests {
         #expect(alice.bitstreamPassthrough == .off)
     }
 
-    @Test func musicResolvesHeightsLosslessAndHeadphonesAtEachLoad() {
-        let defaults = scratch("musicAudio")
-        let container = DependencyContainer(keychainService: InMemoryKeychain(), defaults: defaults)
-        let prefs = container.playbackPreferences
-        let music = container.musicPlaybackCoordinator
-        #expect(prefs.audioBridgeMode == .lossless)
-        prefs.heightChannelLayout = .l714
-        prefs.speakerLayout = .headphones
-        let headphones = music.musicLoadOptions(normalizationGainDB: -4, sourceChannels: 8)
-        #expect(headphones.audioOnly)
-        #expect(headphones.audioBridgeMode == .lossless)
-        #expect(headphones.objectAudioRendering == .render(.l714))
-        #expect(headphones.audioShaping.binaural)
-        #expect(headphones.preferredDecodePath == .software)
-        let unknown = music.musicLoadOptions(normalizationGainDB: nil, sourceChannels: nil)
-        #expect(unknown.preferredDecodePath == .software)
-        let stereo = music.musicLoadOptions(normalizationGainDB: nil, sourceChannels: 2)
-        #expect(stereo.preferredDecodePath == .automatic)
-        #expect(!stereo.audioShaping.isActive)
-        #expect(headphones.normalizationGainDB == -4)
-        #expect(DevicePreferences(store: defaults).speakerLayout == .headphones)
-
-        prefs.heightChannelLayout = nil
-        prefs.preferLosslessAudioBridge = false
-        prefs.speakerLayout = .auto
-        let arc = music.musicLoadOptions(normalizationGainDB: nil, sourceChannels: 6)
-        #expect(arc.preferredDecodePath == .automatic)
-        #expect(arc.audioBridgeMode == .surroundCompat)
-        #expect(arc.objectAudioRendering == .off)
-        #expect(!arc.audioShaping.isActive)
-        #expect(arc.normalizationGainDB == nil)
-        #expect(!DevicePreferences(store: defaults).preferLosslessAudioBridge)
-    }
-
     @Test func diagnosticsModeMigratesTheOldSwitchAndIsSharedAcrossProfiles() {
         let defaults = scratch("diagnostics")
         #expect(DevicePreferences(store: defaults).engineDiagnosticsMode == .nerds)
@@ -241,7 +221,6 @@ struct DevicePreferencesSplitTests {
         device.deinterlaceDecomb.toggle()
         device.carouselEnergySaving.toggle()
         device.showTopShelfRow.toggle()
-        device.topShelfImage = other(device.topShelfImage)
         device.speakerLayout = other(device.speakerLayout)
         device.dialogueBoost = other(device.dialogueBoost)
         device.nightMode = other(device.nightMode)
@@ -252,7 +231,8 @@ struct DevicePreferencesSplitTests {
 
         let names = Set(Mirror(reflecting: device).children.compactMap(\.label)
             .filter { $0.hasPrefix("_") && $0 != "_$observationRegistrar" }.map { String($0.dropFirst()) })
-        #expect(names.count == 31)
+        #expect(names.count == 30)
+        #expect(!names.contains("topShelfImage"))
 
         defaults.removePersistentDomain(forName: suite)
         device.reloadFromStore()

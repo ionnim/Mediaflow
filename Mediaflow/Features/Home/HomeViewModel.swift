@@ -347,7 +347,13 @@ final class HomeViewModel {
     }
     @ObservationIgnored var pendingPositions: [PositionKey: Int64] = [:]
     @ObservationIgnored var playbackRead = 0
-    @ObservationIgnored var playbackWrites: [String: Int] = [:]
+    @ObservationIgnored var playbackReads: [String: Int] = [:]
+    @ObservationIgnored var playbackWrites: [String: [String: Int]] = [:]
+    // Keep each response before deduplication and truncation, including an authoritative empty list.
+    @ObservationIgnored var playbackRows: [String: [String: HomeRowData]] = [:]
+    #if os(iOS) || os(tvOS)
+    @ObservationIgnored var playbackHistory: [String: [CompletedTitle]] = [:]
+    #endif
     @ObservationIgnored var episodeHistoryReads: [EpisodeHistoryRead: Task<[String: String], Error>] = [:]
 
     private func applyPendingPositions() {
@@ -373,6 +379,15 @@ final class HomeViewModel {
     func applyPlaybackPosition(itemID: String, ticks: Int64, from origin: String? = nil) {
         playbackRead += 1
         let key = PositionKey(serverID: origin ?? serverID, itemID: itemID)
+        playbackReads[key.serverID] = playbackRead
+        for entry in playbackPlan {
+            playbackWrites[entry.id, default: [:]][key.serverID] = playbackRead
+        }
+        for id in playbackRows.keys {
+            if let index = playbackRows[id]?[key.serverID]?.items.firstIndex(where: { $0.id == key.itemID }) {
+                playbackRows[id]?[key.serverID]?.items[index].setResumePosition(ticks)
+            }
+        }
         // A position still queued for a reload that was skipped must not outlive a newer one (audit FR-BRW-4).
         if pendingPositions[key] != nil { pendingPositions[key] = ticks }
         patchPosition(key, ticks: ticks, afterReload: false)
@@ -400,9 +415,11 @@ final class HomeViewModel {
     /// Outcome of one entry in Home's fan-out.
     enum RowResult: Sendable {
         case media(HomeRowData)
+        case playback([HomeRowData])
+        case unauthorizedSource
         case tag(HomeTagRowData)
         #if os(iOS) || os(tvOS)
-        case recentlyWatched([JellyfinItem])
+        case recentlyWatched([String: [CompletedTitle]])
         case recommendedMovies([JellyfinItem])
         #endif
         /// Fetch succeeded and returned nothing: the row has to go, else it keeps showing what it held before (unfavoriting the last item left the stale card on screen until relaunch).
@@ -484,28 +501,15 @@ final class HomeViewModel {
 
     /// Runs one planned row's fetch. Both scheduling sites go through it so the row added after
     /// reconciliation gets identical work to the ones planned up front.
-    func fetch(_ entry: RowFetch, keepMissingSources: Bool = false) async -> RowResult {
+    func fetch(_ entry: RowFetch) async -> RowResult {
         if entry.isTag {
             if let tagRow = await loadTagRow(type: entry.type) {
                 return tagRow.tags.isEmpty ? .emptied(id: entry.id, isTag: true) : .tag(tagRow)
             }
         } else {
-            var rows = await fetchAcrossSources(entry.config, live: keepMissingSources)
+            let rows = await fetchAcrossSources(entry.config)
             guard let first = rows.first else { return .empty }
-            if keepMissingSources, rows.count < sources.count {
-                let previous = self.rows.first { $0.id == entry.id }
-                let responses = rows
-                rows = sources.compactMap { source in
-                    if let response = responses.first(where: { $0.serverID == source.serverID }) { return response }
-                    let retained = previous?.items.filter { ($0.serverID ?? serverID) == source.serverID } ?? []
-                    return retained.isEmpty ? nil : HomeRowData(type: entry.type, items: retained,
-                                                               serverID: source.serverID, nextEpisodes: previous?.nextEpisodes)
-                }
-            }
-            if entry.type == .continueWatching, mergesNextUp {
-                let merged = HomeMerger.combinedPlayback(rows)
-                return merged.items.isEmpty ? .emptied(id: entry.id, isTag: false) : .media(merged)
-            }
+            if entry.type.isPlaybackRow { return .playback(rows) }
             let items = HomeMerger.merge(
                 rows.map(\.items),
                 type: entry.type,
@@ -605,7 +609,7 @@ final class HomeViewModel {
                 let enabled = Set(mobileHomeOptions.lazy.filter(\.isEnabled).map(\.section))
                 if enabled.contains(.recentlyWatched) {
                     group.addTask { [weak self] in
-                        guard let watched = await self?.loadRecentlyWatched() else { return .empty }
+                        guard let watched = await self?.historyResponses(), !watched.isEmpty else { return .empty }
                         return .recentlyWatched(watched)
                     }
                 }
@@ -624,8 +628,17 @@ final class HomeViewModel {
                     return
                 }
                 switch result {
+                case .playback(let responses):
+                    guard let id = responses.first?.id, plannedIDs.contains(id), !Task.isCancelled else { continue }
+                    let accepted = responses.filter { response in
+                        guard let server = response.serverID else { return false }
+                        return playbackWrites[id]?[server] == writesAtStart[id]?[server]
+                    }
+                    if !accepted.isEmpty {
+                        _ = installPlaybackRows(accepted)
+                        serverAnswered()
+                    }
                 case .media(let row):
-                    guard playbackWrites[row.id] == writesAtStart[row.id] else { continue }
                     guard plannedIDs.contains(row.id) else { continue }
                     if let idx = rows.firstIndex(where: { $0.id == row.id }) {
                         rows[idx] = row
@@ -643,10 +656,11 @@ final class HomeViewModel {
                     }
                     serverAnswered()
                 #if os(iOS) || os(tvOS)
-                case .recentlyWatched(let items):
-                    guard playbackWrites[Self.watchedCacheKey] == writesAtStart[Self.watchedCacheKey] else { continue }
-                    recentlyWatched = items
-                    FilterCache.shared.setHomeFilterItems(items, filterKey: Self.watchedCacheKey, identity: feedIdentity)
+                case .recentlyWatched(let responses):
+                    guard !Task.isCancelled else { continue }
+                    installHistory(responses.filter {
+                        playbackWrites[Self.watchedCacheKey]?[$0.key] == writesAtStart[Self.watchedCacheKey]?[$0.key]
+                    })
                     serverAnswered()
                 case .recommendedMovies(let items):
                     recommendedMovies = items
@@ -657,7 +671,6 @@ final class HomeViewModel {
                     if !items.isEmpty { serverAnswered() }
                 #endif
                 case .emptied(let id, let isTag):
-                    guard playbackWrites[id] == writesAtStart[id] else { continue }
                     if isTag {
                         tagRows.removeAll { $0.id == id }
                     } else {
@@ -666,7 +679,7 @@ final class HomeViewModel {
                     // Counts as a result: the server answered, so this is not the total-failure case
                     // below. A server whose every row is legitimately empty must not read as offline.
                     serverAnswered()
-                case .empty:
+                case .empty, .unauthorizedSource:
                     break
                 case .libraries(let libraries, let complete):
                     guard let libraries else {
@@ -882,7 +895,7 @@ final class HomeViewModel {
         if mergesNextUp != merged {
             // Reads started in the previous layout must not put its rows back on screen.
             if loadGeneration > 0 { loadGeneration += 1 }
-            playbackRead += 1
+            resetPlaybackResponses()
             rows = HomeRowData.playbackLayout(rows, merged: merged)
             mergesNextUp = merged
         }

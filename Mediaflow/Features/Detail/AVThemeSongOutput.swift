@@ -26,6 +26,11 @@ final class AVThemeSongOutput: ThemeSongOutput {
         #endif
     }
 
+    // A presentation-scoped player can disappear before its fade-out finishes.
+    isolated deinit {
+        if let loopObserver { NotificationCenter.default.removeObserver(loopObserver) }
+    }
+
     func play(_ target: ThemeSongTarget) {
         currentSongID = target.songID
         fade?.cancel()

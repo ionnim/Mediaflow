@@ -5,38 +5,52 @@ import SwiftUI
 struct AssistantModelSettingsView: View {
     @State private var models = AssistantModelStore.shared
 
-    #if os(iOS)
-    @Environment(\.appState) private var appState
-    @ViewBuilder private var serverQueryToggle: some View {
-        if let profile = appState.profileKey {
-            Toggle("settings.assistant.index.query", isOn: Binding(
-                get: { models.allowsServerQuery(for: profile) },
-                set: { models.setServerQuery($0, for: profile) }
-            ))
-            .accessibilityIdentifier("assistant.index.query")
+    private var appleStatus: LocalizedStringKey {
+        switch MobileMovieRecommendations.AppleReadiness.current {
+        case .ready: "settings.assistant.apple.ready"
+        case .disabled: "settings.assistant.apple.disabled"
+        case .preparing: "settings.assistant.apple.preparing"
+        case .unsupportedDevice: "settings.assistant.apple.unsupported"
+        case .unsupportedLanguage: "settings.assistant.apple.language"
+        case .unavailable: "settings.assistant.apple.unavailable"
         }
     }
 
-    #endif
+    private var activeModel: some View {
+        LabeledContent("settings.assistant.current") {
+            if let model = models.effectiveModel {
+                VStack(alignment: .trailing, spacing: 3) {
+                    Text(verbatim: model.asset.name)
+                    Text(verbatim: model.asset.format).font(.footnote)
+                }
+                .foregroundStyle(.secondary)
+            } else {
+                Text(verbatim: MobileMovieRecommendations.AppleReadiness.current.fallbackProvider.name)
+            }
+        }
+        .multilineTextAlignment(.trailing)
+        .accessibilityIdentifier("assistant.models.active")
+    }
 
     var body: some View {
         @Bindable var models = models
         #if os(tvOS)
         TVSettingsPage(title: Text("settings.assistant.title")) {
             TVSettingsGroup("settings.tv.assistant.selection") {
-                if let selected = models.selected, models.isSelected(selected) {
-                    LabeledContent("settings.assistant.current", value: selected.asset.name)
-                        .assistantModelRow()
-                }
+                activeModel.assistantModelRow()
                 choice("settings.assistant.automatic", icon: "film",
-                       selected: models.selected.map(models.isSelected) != true,
+                       selected: models.isAutomatic,
                        identifier: "assistant.models.automatic") { models.select(nil) }
                 Toggle("home.mobile.assistant.diagnostics.title", isOn: $models.showsSearchDiagnostics)
                     .toggleStyle(TVSettingsSwitchStyle())
                     .accessibilityIdentifier("assistant.search.diagnostics")
             }
+            Text("settings.tv.assistant.automatic.description")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 22)
             TVSettingsGroup("settings.assistant.models") {
-                ForEach(AssistantModel.allCases.filter { $0 != .harrier }) { modelLink($0) }
+                ForEach(AssistantModel.recommendationModels) { modelLink($0) }
             }
             Text("settings.tv.assistant.storage")
                 .font(.caption)
@@ -47,32 +61,31 @@ struct AssistantModelSettingsView: View {
         #else
         MobileSettingsForm(title: "settings.assistant.title") {
             Section {
-                if let selected = models.selected {
-                    LabeledContent("settings.assistant.current") {
-                        VStack(alignment: .trailing, spacing: 3) {
-                            Text(verbatim: selected.asset.name)
-                            Text(verbatim: selected.asset.format)
-                                .font(.footnote)
-                        }
-                        .foregroundStyle(.secondary)
-                    }
-                    .mobileSettingsRow()
-                }
+                activeModel.mobileSettingsRow()
                 Button {
                     models.select(nil)
                 } label: {
                     HStack {
                         Label("settings.assistant.automatic", systemImage: "sparkles")
                         Spacer()
-                        if models.selected == nil {
+                        if models.isAutomatic {
                             Image(systemName: "checkmark")
                                 .foregroundStyle(.green)
                                 .accessibilityHidden(true)
                         }
                     }
                 }
-                .accessibilityAddTraits(models.selected == nil ? .isSelected : [])
+                .accessibilityAddTraits(models.isAutomatic ? .isSelected : [])
                 .accessibilityIdentifier("assistant.models.automatic")
+                .mobileSettingsRow()
+                LabeledContent {
+                    Text(appleStatus)
+                        .multilineTextAlignment(.trailing)
+                        .foregroundStyle(.secondary)
+                } label: {
+                    Text(verbatim: "Apple Intelligence")
+                }
+                .accessibilityIdentifier("assistant.apple.readiness")
                 .mobileSettingsRow()
             } footer: {
                 Text("settings.assistant.automatic.description")
@@ -83,10 +96,12 @@ struct AssistantModelSettingsView: View {
                     .tint(.green)
                     .accessibilityIdentifier("assistant.search.diagnostics")
                     .mobileSettingsRow()
+            } footer: {
+                Text("settings.assistant.diagnostics.description")
             }
 
             Section {
-                ForEach(AssistantModel.allCases.filter { $0 != .harrier }) { model in
+                ForEach(AssistantModel.recommendationModels) { model in
                     modelLink(model)
                 }
             } header: {
@@ -94,15 +109,6 @@ struct AssistantModelSettingsView: View {
             } footer: {
                 Text("settings.assistant.models.description")
             }
-
-            Section {
-                serverQueryToggle.tint(.green).mobileSettingsRow()
-            } header: {
-                Text("settings.assistant.index.title")
-            } footer: {
-                Text("settings.assistant.index.description")
-            }
-
         }
         #endif
     }
@@ -182,7 +188,7 @@ private struct AssistantModelRow: View {
         case .vikhr: Image("AssistantLogoVikhr")
         case .empero: Image("AssistantLogoEmpero")
         case .bonsai: Image("AssistantLogoBonsai")
-        case .gemmaLite, .gemmaGGUF, .embedding: Image("AssistantLogoGoogle")
+        case .gemmaLite, .gemmaLiteLegacy, .gemmaGGUF, .embedding: Image("AssistantLogoGoogle")
         case .ministral: Image("AssistantLogoMinistral")
         case .harrier: Image(systemName: "square.grid.2x2.fill")
         }
@@ -196,20 +202,8 @@ private struct AssistantModelDetail: View {
     let model: AssistantModel
     let models: AssistantModelStore
     @State private var confirmsRemoval = false
-    @State private var removalFailed = false
-
     var body: some View {
-        content
-            .confirmationDialog("settings.assistant.delete.title", isPresented: $confirmsRemoval, titleVisibility: .visible) {
-                Button("settings.assistant.delete", role: .destructive) {
-                    do { try models.remove(model) } catch { removalFailed = true }
-                }
-            } message: {
-                Text("settings.assistant.delete.description")
-            }
-            .alert("settings.assistant.delete.failed", isPresented: $removalFailed) {
-                Button("common.ok", role: .cancel) {}
-            }
+        content.modifier(AssistantRemoval(model: model, models: models, confirmsRemoval: $confirmsRemoval))
     }
 
     @ViewBuilder private var content: some View {
@@ -292,6 +286,72 @@ private struct AssistantModelDetail: View {
     }
 }
 
+private struct AssistantRemoval: ViewModifier {
+    let model: AssistantModel
+    let models: AssistantModelStore
+    @Binding var confirmsRemoval: Bool
+    @State private var removalFailed = false
+
+    func body(content: Content) -> some View {
+        content
+            .confirmationDialog("settings.assistant.delete.title", isPresented: $confirmsRemoval, titleVisibility: .visible) {
+                Button("settings.assistant.delete", role: .destructive) {
+                    do { try models.remove(model) } catch { removalFailed = true }
+                }
+            } message: {
+                Text(verbatim: model.asset.name + " · " + model.asset.format)
+                Text(AssistantModel.recommendationModels.contains(model)
+                     ? "settings.assistant.delete.description" : "settings.assistant.retired.delete")
+            }
+            .alert("settings.assistant.delete.failed", isPresented: $removalFailed) {
+                Button("common.ok", role: .cancel) {}
+            }
+    }
+}
+
+struct InstalledAssistantModelRows: View {
+    var models = AssistantModelStore.shared
+
+    var body: some View {
+        let installed = models.installedModels
+        if installed.isEmpty {
+            Text("settings.assistant.storage.empty")
+                .foregroundStyle(.secondary)
+                .assistantModelRow()
+                .assistantModelAction()
+        } else {
+            LabeledContent("settings.assistant.storage.total", value: assistantModelSize(models.installedBytes))
+                .assistantModelRow()
+                .assistantModelAction()
+            ForEach(installed) { model in
+                RemovalRow(model: model, models: models)
+            }
+        }
+    }
+
+    private struct RemovalRow: View {
+        let model: AssistantModel
+        let models: AssistantModelStore
+        @State private var confirmsRemoval = false
+
+        var body: some View {
+            Button {
+                confirmsRemoval = true
+            } label: {
+                HStack(spacing: 12) {
+                    AssistantModelRow(model: model, models: models)
+                    Image(systemName: "trash")
+                        .accessibilityLabel("settings.assistant.delete")
+                }
+                .assistantModelRow()
+            }
+            .assistantModelAction()
+            .accessibilityIdentifier("assistant.storage.delete.\(model.rawValue)")
+            .modifier(AssistantRemoval(model: model, models: models, confirmsRemoval: $confirmsRemoval))
+        }
+    }
+}
+
 private struct AssistantModelStatusView: View {
     let model: AssistantModel
     let models: AssistantModelStore
@@ -315,7 +375,9 @@ private struct AssistantModelStatusView: View {
             case .verifying:
                 Label("settings.assistant.verifying", systemImage: "checkmark.shield")
             case .installed:
-                if models.isSelected(model) {
+                if !AssistantModel.recommendationModels.contains(model) {
+                    Text("settings.assistant.retired")
+                } else if models.effectiveModel == model {
                     Label("settings.assistant.selected", systemImage: "checkmark.circle.fill")
                         .foregroundStyle(.green)
                 } else {

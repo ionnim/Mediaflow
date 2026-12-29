@@ -95,4 +95,43 @@ struct CastMemberMergeTests {
         #expect(merged.count == 1)
         #expect(merged[0].imageURL?.absoluteString == "https://example.invalid/p.jpg")
     }
+
+    @Test func catalogCastCanUseTheRussianDirectoryWithOnlyItsTmdbID() async throws {
+        let lookup = try #require(CastMember.NameLookup(names: ["Tom Cruise"], people: [], catalogID: 500, russian: true))
+        #expect(await lookup.resolve() == "Том Круз")
+
+        let mismatch = PersonProviderIDs(tmdbID: 500, imdbID: "nm0005458")
+        #expect(await PersonRussianNames.preferred(people: [], catalog: mismatch) == nil)
+    }
+
+    @Test func libraryCastUsesVerifiedNamesWithoutChangingTheNavigationTarget() async throws {
+        let person = LibraryPerson(id: "actor", name: "Jason Statham", originalName: nil, birthDate: nil,
+                                   providers: ["Tmdb": "976", "Imdb": "nm0005458"], imageTag: nil)
+        let lookup = try #require(CastMember.NameLookup(names: person.names, people: [person], russian: true))
+        let actor = CastMember(id: person.id, name: "Ясон Статхам", role: "Actor", imageURL: nil,
+                               personID: 976, jellyfinPersonID: person.id, nameLookup: lookup)
+        let merged = try #require([actor, member("actor", "Jason Statham", "Producer")].mergingDuplicatePeople().first)
+
+        #expect(await merged.nameLookup?.resolve() == "Джейсон Стейтем")
+        #expect(merged.role == "Actor, Producer")
+        let route = PersonRoute(member: merged)
+        #expect(route.tmdbID == 976)
+        #expect(route.jellyfinPersonID == person.id)
+        #expect(route.name == actor.name)
+    }
+
+    @Test func libraryCastCanUseASpellingVerifiedBySpotlight() async throws {
+        let person = LibraryPerson(id: "actor", name: "Tom Cruise", originalName: nil, birthDate: nil,
+                                   providers: ["Tmdb": "500"], imageTag: nil)
+        let lookup = try #require(CastMember.NameLookup(names: person.names, people: [person], russian: true))
+
+        #expect(await lookup.resolve() == nil)
+        #expect(await lookup.resolve(spotlightName: { $0 == person ? "Том Круз" : nil }) == "Том Круз")
+    }
+
+    @Test func castKeepsAnExistingRussianNameAndSkipsTheLookupInOtherLanguages() {
+        #expect(CastMember.NameLookup(names: ["Том Круз", "Tom Cruise"], people: [], catalogID: 500, russian: true) == nil)
+        #expect(CastMember.NameLookup(names: ["Tom Cruise"], people: [], catalogID: 500, russian: false) == nil)
+        #expect(CastMember.NameLookup(names: ["Tom Cruise"], people: [], russian: true) == nil)
+    }
 }

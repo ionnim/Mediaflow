@@ -29,7 +29,7 @@ struct PlayerLockProgressTests {
         #expect(PlayerLockProgress.isComplete(1.0) == true)
     }
 
-    @Test func defaultHoldDurationIsTwoSeconds() {
-        #expect(PlayerLockProgress.holdDuration == 2.0)
+    @Test func defaultHoldDurationIsOneSecond() {
+        #expect(PlayerLockProgress.holdDuration == 1.0)
     }
 }

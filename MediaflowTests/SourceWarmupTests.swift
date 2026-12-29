@@ -37,7 +37,6 @@ struct PlaybackStreamSelectionTests {
         func getSeasons(seriesID: String, userID: String) async throws -> [JellyfinItem] { [] }
         func getEpisodes(seriesID: String, seasonID: String, userID: String) async throws -> [JellyfinItem] { [] }
         func getEpisodeSegments(itemID: String) async throws -> EpisodeSegments { throw NotUsed() }
-        func buildAudioStreamURL(itemID: String, mediaSourceID: String, container: String?, isStatic: Bool) -> URL? { nil }
         func buildSubtitleURL(itemID: String, mediaSourceID: String, streamIndex: Int, format: String) -> URL? { nil }
         func buildChapterImageURL(itemID: String, chapterIndex: Int, imageTag: String, maxWidth: Int) -> URL? { nil }
         func buildTrickplayTileURL(itemID: String, width: Int, tileIndex: Int) -> URL? { nil }

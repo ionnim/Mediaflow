@@ -94,7 +94,12 @@ struct DownloadsView: View {
         .themedRootBackground()
         .drivesShellBar()
         // The list (including its valid empty state) is built synchronously above. Disk usage is a footer.
-        .onAppear { PerformanceIntervals.shared.finish(.downloads, .success) }
+        .onAppear {
+            #if os(iOS)
+            InterfaceDiagnostics.shared.mark(.downloads)
+            #endif
+            PerformanceIntervals.shared.finish(.downloads, .success)
+        }
         .task(id: UsageKey(profile: store.activeProfile, states: store.items.mapValues { $0.manifest.state })) {
             await measureUsage()
         }

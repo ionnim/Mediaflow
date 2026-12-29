@@ -3,14 +3,15 @@ import SwiftUI
 struct WatchStatsView: View {
     let statistics: StatisticsViewModel
     let isSessionCurrent: @MainActor () -> Bool
+    let openSession: (StatisticsHistorySelection) -> Void
     @Environment(\.appState) private var appState
     @Environment(\.dependencies) private var dependencies
-    @Environment(\.horizontalSizeClass) private var hSizeClass
 
     @State private var viewModel: WatchStatsViewModel?
     @State private var selectedItem: JellyfinItem?
     @State private var loadedProfile: ProfileRef?
     @State private var showRecap = false
+    @State private var showAllRewatched = false
 
     private var profile: ProfileRef? {
         guard let server = appState.activeServer, let user = appState.activeUser else { return nil }
@@ -18,7 +19,7 @@ struct WatchStatsView: View {
     }
 
     var body: some View {
-        page
+        VStack(alignment: .leading, spacing: 24) { content }
         .detailDestination(item: $selectedItem) { item in
             DetailRouterView(item: item)
         }
@@ -61,49 +62,18 @@ struct WatchStatsView: View {
     }
 
     @ViewBuilder
-    private var page: some View {
-        #if os(iOS)
-        MobileSettingsForm(title: "settings.stats.title") {
-            content
-        }
-        #elseif os(tvOS)
-        TVSettingsPage(title: Text("settings.stats.title")) { content }
-        #else
-        ScrollView {
-            VStack(alignment: .leading, spacing: 40) {
-                Text("stats.title")
-                    .font(.title2)
-                    .fontWeight(.bold)
-                    .frame(maxWidth: .infinity)
-                content
-            }
-            .screenContentInset()
-        }
-        #endif
-    }
-
-    @ViewBuilder
     private var content: some View {
-        #if os(iOS)
-        Section { recapEntry.mobileSettingsRow() }
-        Section { StatisticsObservedHistoryView(model: statistics, personal: true).mobileSettingsRow() }
-        #else
         recapEntry
-        StatisticsObservedHistoryView(model: statistics, personal: true)
-        #endif
+        StatisticsObservedHistoryView(model: statistics, personal: true, openSession: openSession)
         if loadedProfile == profile, let vm = viewModel, let stats = vm.stats {
             statsContent(vm: vm, stats: stats)
         } else if let message = viewModel?.errorMessage {
             errorState(message: message)
-            #if os(iOS)
-                .mobileSettingsRow()
-            #endif
         } else {
             loadingState
-            #if os(iOS)
-                .mobileSettingsRow()
-            #endif
         }
+        StatisticsPersonalSourceNotice(traffic: statistics.personalTraffic, trafficFailed: statistics.personalTrafficFailed,
+                                       statistics: statistics)
     }
 
     private var recapEntry: some View {
@@ -149,139 +119,68 @@ struct WatchStatsView: View {
                     .monospacedDigit()
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 400)
+        .frame(maxWidth: .infinity, minHeight: 180)
     }
 
     private var emptyState: some View {
-        VStack(spacing: 16) {
-            Image(systemName: "chart.bar.xaxis")
-                .font(.system(size: 60))
-                .foregroundStyle(.tertiary)
-            Text("stats.empty")
-                .font(.title3)
-                .foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, minHeight: 400)
+        StatisticsNotice(text: String(localized: "stats.empty"), symbol: "chart.bar.xaxis")
     }
 
     private func errorState(message: String) -> some View {
-        VStack(spacing: 20) {
-            Text(message)
-                .font(.body)
-                .foregroundStyle(.secondary)
-            Button("stats.error.retry") {
-                Task { await viewModel?.loadStats() }
-            }
-            .buttonStyle(SettingsTileButtonStyle())
+        VStack(spacing: 16) {
+            StatisticsNotice(text: message, symbol: "exclamationmark.triangle")
+            Button("stats.error.retry") { Task { await viewModel?.loadStats() } }
+                .buttonStyle(.glass)
+                .foregroundStyle(.primary)
         }
-        .frame(maxWidth: .infinity, minHeight: 400)
     }
 
     // MARK: - Content
 
     @ViewBuilder
     private func statsContent(vm: WatchStatsViewModel, stats: WatchStats) -> some View {
-        #if os(iOS)
-        if stats.isEmpty { Section { emptyState.mobileSettingsRow() } }
-        Section {
-            watchTimeHeadline(stats).mobileSettingsRow()
-            countGrid(stats).mobileSettingsRow()
-        }
-        Section { StatisticsPersonalCoverageView(model: vm).mobileSettingsRow() }
-        if !stats.topGenres.isEmpty {
-            Section { topGenres(stats).mobileSettingsRow() }
-        }
-        if !stats.mostRewatched.isEmpty {
-            Section {
-                itemRail(title: "stats.mostRewatched", items: stats.mostRewatched, vm: vm)
-                    .mobileSettingsRow()
+        if stats.isEmpty { emptyState }
+        StatisticsPanel(title: String(localized: "stats.watchTime.estimated"), symbol: "clock", tint: .blue) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 12) { timeValues(stats) }
+                VStack(alignment: .leading, spacing: 4) { timeValues(stats) }
             }
-        }
-        if !stats.recentlyWatched.isEmpty {
-            Section {
-                itemRail(title: "stats.recentlyWatched", items: stats.recentlyWatched, vm: vm)
-                    .mobileSettingsRow()
-            }
-        }
-        Section { StatisticsPersonalSourceNotice(traffic: statistics.personalTraffic, trafficFailed: statistics.personalTrafficFailed,
-                                                 statistics: statistics).mobileSettingsRow() }
-        #else
-        VStack(alignment: .leading, spacing: 48) {
-            if stats.isEmpty { emptyState }
-            watchTimeHeadline(stats)
-            countGrid(stats)
-            StatisticsPersonalCoverageView(model: vm)
-            if !stats.topGenres.isEmpty { topGenres(stats) }
-            if !stats.mostRewatched.isEmpty {
-                itemRail(title: "stats.mostRewatched", items: stats.mostRewatched, vm: vm)
-            }
-            if !stats.recentlyWatched.isEmpty {
-                itemRail(title: "stats.recentlyWatched", items: stats.recentlyWatched, vm: vm)
-            }
-            StatisticsPersonalSourceNotice(traffic: statistics.personalTraffic, trafficFailed: statistics.personalTrafficFailed,
-                                           statistics: statistics)
-        }
-        #endif
-    }
-
-    private func watchTimeHeadline(_ stats: WatchStats) -> some View {
-        VStack(spacing: 8) {
-            Text("stats.watchTime.estimated").font(.subheadline).foregroundStyle(.secondary)
-            Text("stats.watchTime.value \(stats.estimatedHours)")
-                .font(.system(size: hSizeClass == .compact ? 30 : 48, weight: .bold, design: .rounded))
-                .monospacedDigit()
-            Text("stats.watchTime.days \(stats.estimatedDays.formatted(.number.precision(.fractionLength(1))))")
-                .font(.title3)
-                .foregroundStyle(.secondary)
-            Text("stats.watchTime.approxNote")
-                .font(.caption)
-                .foregroundStyle(.tertiary)
-                .multilineTextAlignment(.center)
+            Text("stats.watchTime.approxNote").font(.footnote).foregroundStyle(.secondary)
             if stats.scanCapped {
-                Text("stats.scanCapped \(stats.scannedItemCount)")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                Text("stats.scanCapped \(stats.scannedItemCount)").font(.caption).foregroundStyle(.secondary)
             }
             if stats.missingRuntimeItems > 0 {
                 Text("stats.watchTime.missingRuntime \(stats.missingRuntimeItems)")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
-        .frame(maxWidth: .infinity)
-    }
-
-    private func countGrid(_ stats: WatchStats) -> some View {
-        let columns = Array(repeating: GridItem(.flexible()), count: hSizeClass == .compact ? 2 : 4)
         let completion = (stats.completionRate * 100).formatted(.number.precision(.fractionLength(0)))
-        return LazyVGrid(columns: columns, spacing: 16) {
-            StatTile(icon: "film", value: "\(stats.moviesWatched) / \(stats.totalMovies)", label: "stats.movies", tint: .violet)
-            StatTile(icon: "tv", value: "\(stats.episodesWatched) / \(stats.totalEpisodes)", label: "stats.episodes", tint: .blue)
-            StatTile(icon: "rectangle.stack", value: "\(stats.seriesStarted)", label: "stats.seriesStarted", tint: .pink)
-            StatTile(icon: "checkmark.seal", value: "\(completion)%", label: "stats.completion", tint: .mint)
-        }
-    }
-
-    private func topGenres(_ stats: WatchStats) -> some View {
-        return VStack(alignment: .leading, spacing: 16) {
-            Text("stats.topGenres")
-                .font(.title3).fontWeight(.semibold)
-            StatisticsDistribution(values: stats.topGenres, tint: .violet)
-        }
-    }
-
-    private func itemRail(title: LocalizedStringKey, items: [JellyfinItem], vm: WatchStatsViewModel) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text(title)
-                .font(.title3).fontWeight(.semibold)
-            VStack(spacing: 12) {
-                ForEach(items) { item in
-                    CollectionItemRow(
-                        item: item,
-                        imageURL: vm.imageService.posterURL(for: item, maxWidth: ImageWidth.thumbnail),
-                        onSelect: { selectedItem = item }
-                    )
-                }
+        StatisticsMetricGrid(metrics: [
+            .init(title: String(localized: "stats.movies"), value: "\(stats.moviesWatched) / \(stats.totalMovies)", symbol: "film"),
+            .init(title: String(localized: "stats.episodes"), value: "\(stats.episodesWatched) / \(stats.totalEpisodes)", symbol: "tv", tint: .blue),
+            .init(title: String(localized: "stats.seriesStarted"), value: stats.seriesStarted.formatted(), symbol: "rectangle.stack", tint: .pink),
+            .init(title: String(localized: "stats.completion"), value: "\(completion)%", symbol: "checkmark.seal", tint: .mint)
+        ])
+        StatisticsLibraryCoverageView(model: statistics, personalSource: vm)
+        if !stats.topGenres.isEmpty {
+            StatisticsPanel(title: String(localized: "stats.topGenres"), symbol: "tag") {
+                StatisticsDistribution(values: stats.topGenres, tint: .violet)
             }
         }
+        if !stats.mostRewatched.isEmpty {
+            StatisticsPanel(title: String(localized: "stats.mostRewatched"), symbol: "repeat", tint: .pink) {
+                let items = stats.mostRewatched
+                StatisticsCatalogRows(items: showAllRewatched ? items : Array(items.prefix(StatisticsShowMore.previewCount)),
+                                      imageService: vm.imageService) { selectedItem = $0 }
+                if items.count > StatisticsShowMore.previewCount { StatisticsShowMore(expanded: $showAllRewatched) }
+            }
+        }
+    }
+
+    @ViewBuilder private func timeValues(_ stats: WatchStats) -> some View {
+        Text("stats.watchTime.value \(stats.estimatedHours)")
+            .font(.system(.title, design: .rounded, weight: .bold)).monospacedDigit()
+        Text("stats.watchTime.days \(stats.estimatedDays.formatted(.number.precision(.fractionLength(1))))")
+            .font(.subheadline).foregroundStyle(.secondary)
     }
 }

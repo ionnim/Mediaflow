@@ -1,5 +1,6 @@
 import AetherEngine
 import AVKit
+import AVFoundation
 import Foundation
 import QuartzCore
 import SwiftUI
@@ -7,13 +8,130 @@ import Testing
 import UIKit
 @testable import Mediaflow
 
-/// Hosted iOS integration tests for ownership and UIKit placement. No media is loaded: `.continuing`
-/// uses an existing idle engine; the standalone case throws from mocked PlaybackInfo before load.
+/// Hosted iOS integration tests for ownership and UIKit placement. Direct resume and
+/// both decode paths use the bundled sample. Other cases use an idle engine or mocked PlaybackInfo.
 /// Actual automatic PiP and frame/audio continuity remain physical-device checks.
 @MainActor
 @Suite("Mobile player coordinator", .serialized)
 struct MobilePlayerCoordinatorTests {
     private let coordinator = MobilePlayerCoordinator.shared
+
+    @Test("Resting a finger on the timeline does not seek or interrupt playback")
+    func timelineRequiresHorizontalMovement() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanUp() }
+        let model = try fixture.makeSession().model
+        model.isLoading = false
+        model.isPlaying = true
+        model.progress = 0.4
+        var drag = PlayerTimelineDrag()
+        for offset in [CGSize.zero, CGSize(width: 2, height: 0), CGSize(width: 9, height: 18)] {
+            drag.update(model, translation: offset, width: 300)
+            #expect(!model.isScrubbing)
+            drag.finish(model, commit: true)
+            #expect(model.progress == 0.4 && model.isPlaying)
+        }
+    }
+
+    @Test("The scrub anchor survives clock updates, rail resizing and direction changes")
+    func timelineRelativeSeek() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanUp() }
+        let model = try fixture.makeSession().model
+        model.isLoading = false
+        model.progress = 0.5
+        var drag = PlayerTimelineDrag()
+        drag.update(model, translation: .zero, width: 400)
+        model.progress = 0.51
+        drag.update(model, translation: CGSize(width: 100, height: 2), width: 400)
+        #expect(model.isScrubbing && model.displayedProgress == 0.75)
+        #expect(model.progress == 0.51)
+        drag.update(model, translation: CGSize(width: 0, height: 4), width: 380)
+        #expect(model.displayedProgress == 0.5)
+        drag.update(model, translation: CGSize(width: -100, height: 4), width: 380)
+        #expect(model.displayedProgress == 0.25)
+        drag.finish(model, commit: true)
+        #expect(!model.isScrubbing && !model.isPlaying && model.progress == 0.25)
+        drag.update(model, translation: CGSize(width: -200, height: 0), width: 400)
+        #expect(model.displayedProgress == 0)
+        drag.update(model, translation: CGSize(width: 350, height: 0), width: 400)
+        #expect(model.displayedProgress == 1)
+        drag.finish(model, commit: false)
+        #expect(!model.isScrubbing && model.progress == 0.25)
+    }
+
+    @Test("A live drag starts on the rail and stays inside the recorded range")
+    func liveTimelineDrag() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanUp() }
+        let model = try fixture.makeSession(live: true).model
+        model.isLoading = false
+        var drag = PlayerTimelineDrag()
+        drag.update(model, translation: CGSize(width: -40, height: 0), width: 400)
+        #expect(!model.isScrubbing)
+        model.liveSeekableRange = 0...(model.liveDVRWindowSeconds * 0.5)
+        model.behindLiveSeconds = model.liveDVRWindowSeconds * 0.25
+        let start = model.liveDisplayedProgress
+        drag.update(model, translation: CGSize(width: -40, height: 0), width: 400)
+        #expect(abs(model.liveDisplayedProgress - (start - 0.1)) < 0.001)
+        drag.update(model, translation: CGSize(width: -350, height: 0), width: 400)
+        #expect(abs(model.liveDisplayedProgress - model.liveRail.availableFrom) < 0.001)
+        drag.update(model, translation: CGSize(width: 340, height: 0), width: 400)
+        #expect(abs(model.liveDisplayedProgress - model.liveRail.liveEdge) < 0.001)
+        drag.finish(model, commit: false)
+        #expect(!model.isScrubbing)
+    }
+
+    @Test("Only release proximity monitoring enabled for the call")
+    func callProximityOwnership() {
+        final class TestDevice: UIDevice {
+            var enabled = false
+            override var isProximityMonitoringEnabled: Bool {
+                get { enabled }
+                set { enabled = newValue }
+            }
+        }
+        let device = TestDevice()
+        let monitor = PhoneCallProximity()
+        monitor.updateMonitoring(inCall: false, device: device)
+        #expect(!device.enabled)
+        monitor.updateMonitoring(inCall: true, device: device)
+        monitor.updateMonitoring(inCall: true, device: device)
+        #expect(device.enabled)
+        monitor.updateMonitoring(inCall: false, device: device)
+        #expect(!device.enabled)
+        device.enabled = true
+        monitor.updateMonitoring(inCall: true, device: device)
+        monitor.updateMonitoring(inCall: false, device: device)
+        #expect(device.enabled)
+    }
+
+    @Test("Extra buttons follow the profile in both orientations without changing haptic playback")
+    func optionalButtons() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanUp() }
+        let model = try fixture.makeSession().model
+        let portrait = PlayerTouchControls(viewModel: model, onDismiss: {}, tintColor: .white)
+        let landscape = PlayerTouchControls(viewModel: model, onDismiss: {}, tintColor: .white, isLandscape: true)
+        let prefs = model.preferences
+        let initialHaptics = prefs.device.playbackHapticsEnabled
+        #expect(model.showsDetailsButton && !model.showsMusicRecognitionButton)
+        #expect(!portrait.showsHaptics && !landscape.showsHaptics)
+        prefs.playerControls.setVisible(true, .musicRecognition, in: .transport)
+        prefs.playerControls.setVisible(true, .playbackHaptics, in: .transport)
+        #expect(portrait.showsHaptics == PlaybackHaptics.isPhone)
+        #expect(landscape.showsHaptics == PlaybackHaptics.isPhone)
+        prefs.playerControls.setVisible(false, .details, in: .transport)
+        #expect(!model.showsDetailsButton && model.showsMusicRecognitionButton)
+        prefs.playerControls.setVisible(false, .musicRecognition, in: .transport)
+        #expect(!model.showsMusicRecognitionButton)
+        prefs.playerControls.setVisible(false, .playbackHaptics, in: .transport)
+        #expect(!portrait.showsHaptics && !landscape.showsHaptics)
+        #expect(prefs.device.playbackHapticsEnabled == initialHaptics)
+        prefs.playerControls = prefs.playerControls.restoringDefaults()
+        #expect(model.showsDetailsButton && !model.showsMusicRecognitionButton)
+        #expect(!portrait.showsHaptics && !landscape.showsHaptics)
+    }
 
     @Test("The centre buttons apply separate intervals immediately and keep the controls available")
     func centerSkipButtons() throws {
@@ -126,6 +244,28 @@ struct MobilePlayerCoordinatorTests {
         #expect(!landscape.mediaOptions.contains(.quality))
     }
 
+    @Test("Music recognition moves into More only for portrait video")
+    func mobileMusicRecognitionPlacement() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanUp() }
+        let model = try fixture.makeSession().model
+        let portrait = PlayerTouchControls(viewModel: model, onDismiss: {}, tintColor: .white)
+        let landscape = PlayerTouchControls(viewModel: model, onDismiss: {}, tintColor: .white, isLandscape: true)
+
+        #expect(!portrait.moreOptions.contains(.musicRecognition))
+        model.preferences.playerControls.setVisible(true, .musicRecognition, in: .transport)
+        #expect(portrait.moreOptions.filter { $0 == .musicRecognition }.count == 1)
+        #expect(!landscape.mediaOptions.contains(.musicRecognition))
+        #expect(landscape.moreOptions.isEmpty)
+
+        model.isPlayingPreroll = true
+        #expect(!portrait.moreOptions.contains(.musicRecognition))
+        let live = try fixture.makeSession(live: true).model
+        live.preferences.playerControls.setVisible(true, .musicRecognition, in: .transport)
+        let liveControls = PlayerTouchControls(viewModel: live, onDismiss: {}, tintColor: .white)
+        #expect(!liveControls.moreOptions.contains(.musicRecognition))
+    }
+
     @Test("Portrait puts enabled stream diagnostics in More")
     func mobileDiagnosticsPlacement() throws {
         let fixture = try Fixture()
@@ -142,13 +282,150 @@ struct MobilePlayerCoordinatorTests {
         #expect(!portrait.moreOptions.contains(.stats))
     }
 
+    @Test("Continue Watching restores the profile and plays the local copy without a widget or detail page")
+    func commandResumesLocalCopy() async throws {
+        let fixture = try WidgetRefreshFixture(mode: "local-resume")
+        defer { fixture.clean() }
+        fixture.access.clear()
+        let app = fixture.app, dependencies = fixture.dependencies
+        let previous = IntentBridge.appState
+        IntentBridge.appState = app
+        do {
+            defer { IntentBridge.appState = previous }
+            _ = try await ContinueWatchingIntent().perform()
+        }
+        try fixture.signIn()
+        let request = try #require(app.pendingSharedTitle)
+        let result = try await request.resumePlayback(app: app, dependencies: dependencies,
+                                                     revision: dependencies.sessionRegistry.participantsRevision)
+        let launch = try #require(result)
+        app.completeDeepLink(request.id)
+        #expect(app.pendingDeepLink == nil && !fixture.access.hasBinding)
+        #expect(launch.item.id == "movie" && launch.item.userData?.playbackPositionTicks == 20_000_000)
+        dependencies.downloadStore.activate(app.profileKey)
+        try #require(dependencies.downloadStore.item(launch.item.id) == nil)
+        defer { try? dependencies.downloadStore.delete(itemID: launch.item.id) }
+        try await checkDirectResume(launch, app: app, dependencies: dependencies)
+    }
+
+    @Test("A direct resume plays the exact file and returns to the original page", arguments: ["Movie", "Episode"])
+    func directResumeSkipsDetail(type: String) async throws {
+        let suite = "DirectResume.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let dependencies = DependencyContainer(keychainService: InMemoryKeychain(), defaults: defaults)
+        let app = AppState()
+        let server = JellyfinServer(id: UUID().uuidString, name: "Test", url: try #require(URL(string: "https://example.invalid")), version: "12")
+        let store = dependencies.downloadStore
+        defer {
+            try? store.deleteServer(serverID: server.id)
+            defaults.removePersistentDomain(forName: suite)
+        }
+        dependencies.appState = app
+        dependencies.sessionRegistry.apply(active: (server, "viewer"), secondaries: [], baseURL: { $0.url })
+        app.setAuthenticated(server: server, user: JellyfinUser(id: "viewer", name: "Test", serverID: server.id,
+                                                               hasPassword: false, primaryImageTag: nil, policy: nil))
+        app.isLoading = false
+        store.activate(app.profileKey)
+        let episode = type == "Episode" ? #","SeriesId":"series","IndexNumber":2,"ParentIndexNumber":1"# : ""
+        let item = try JSONDecoder().decode(JellyfinItem.self, from: Data(
+            #"{"Id":"sample","Type":"\#(type)","Name":"Title","RunTimeTicks":80000000\#(episode)}"#.utf8))
+            .stamped(serverID: server.id)
+        let launch = try #require(HomeResumeLaunch(item, fromBeginning: false, appState: app, dependencies: dependencies))
+        try await checkDirectResume(launch, app: app, dependencies: dependencies)
+    }
+
+    private func checkDirectResume(_ launch: HomeResumeLaunch, app: AppState, dependencies: DependencyContainer) async throws {
+        let item = launch.item, store = dependencies.downloadStore
+        let sample = try #require(Bundle.main.url(forResource: "FirstRunAction", withExtension: "mp4"))
+        var manifest = DownloadManifest(itemID: item.id, seriesID: item.seriesId, seasonID: nil, quality: .original,
+                                        route: .original, mediaSourceID: "known-source", audioStreamIndex: nil,
+                                        playSessionID: nil, state: .complete, createdAt: .now)
+        manifest.mediaFileName = "media.mp4"
+        manifest.progress.positionTicks = 20_000_000
+        let copy = try store.create(manifest, snapshot: DownloadSnapshot(item: item, series: nil, season: nil,
+                                                                        source: Self.loadingSource()))
+        try FileManager.default.copyItem(at: sample, to: #require(copy.mediaURL))
+        let page = Color.black.homeResumePlayer(launch)
+            .environment(\.appState, app).environment(\.dependencies, dependencies)
+        let host = UIHostingController(rootView: page)
+        let navigation = UINavigationController(rootViewController: host)
+        let fixture = try Fixture(root: navigation)
+        defer { fixture.cleanUp() }
+
+        for _ in 0..<300 {
+            if coordinator.activePlayer?.viewModel.hasStartedPlaying == true && !launch.pending { break }
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        let player = try #require(coordinator.activePlayer)
+        #expect(!launch.pending)
+        #expect(player.viewModel.item.id == item.id && player.viewModel.item.type == item.type)
+        #expect(player.viewModel.isLocalSession)
+        #expect(player.viewModel.hasStartedPlaying)
+        #expect(player.viewModel.resumePositionTicks == 20_000_000)
+        #expect(navigation.viewControllers.count == 1 && navigation.topViewController === host)
+        #expect(navigation.presentedViewController == nil)
+        coordinator.minimize(player)
+        #expect(fixture.sourceWindow.isKeyWindow)
+        coordinator.expand(player)
+        #expect(coordinator.activePlayer === player)
+        coordinator.close()
+        host.rootView = page
+        try await Task.sleep(for: .milliseconds(160))
+        #expect(!coordinator.hasActiveSession && fixture.sourceWindow.isKeyWindow)
+        #expect(navigation.topViewController === host && navigation.presentedViewController == nil)
+    }
+
+    @Test("A superseded or revoked resume cannot open while a cover closes", arguments: [false, true])
+    func staleDirectResumeCannotLaunch(revoke: Bool) async throws {
+        let fixture = try Fixture()
+        let suite = "CancelledResume.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer {
+            fixture.cleanUp()
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let dependencies = DependencyContainer(keychainService: InMemoryKeychain(), defaults: defaults)
+        let app = AppState()
+        let server = JellyfinServer(id: "source", name: "Test", url: try #require(URL(string: "https://example.invalid")), version: "12")
+        dependencies.sessionRegistry.apply(active: (server, "viewer"), secondaries: [], baseURL: { $0.url })
+        app.setAuthenticated(server: server, user: JellyfinUser(id: "viewer", name: "Test", serverID: server.id,
+                                                               hasPassword: false, primaryImageTag: nil, policy: nil))
+        var allowed = true
+        let item = try JSONDecoder().decode(JellyfinItem.self, from: Data(#"{"Id":"id","Type":"Movie","Name":"Title"}"#.utf8))
+        let request = try #require(HomeResumeLaunch(item, fromBeginning: false, appState: app,
+                                                   dependencies: dependencies, authorized: { allowed }))
+        let root = try #require(fixture.sourceWindow.rootViewController)
+        let launcher = PlayerLauncherHostVC()
+        root.addChild(launcher)
+        root.view.addSubview(launcher.view)
+        launcher.didMove(toParent: root)
+        let cover = UIViewController()
+        await withCheckedContinuation { done in
+            root.present(cover, animated: false) { done.resume() }
+        }
+        #expect(root.presentedViewController === cover)
+        root.dismiss(animated: true)
+        var builds = 0
+        launcher.isLaunching = true
+        launcher.presentWhenContextIsFree(directResume: request.confirm) {
+            builds += 1
+            return UIViewController()
+        }
+        if revoke { allowed = false }
+        else { app.requestPlayerDismissal += 1 }
+        for _ in 0..<200 {
+            if !launcher.isLaunching || builds != 0 { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(builds == 0 && !launcher.isLaunching && !request.pending)
+        #expect(launcher.presentedPlayer == nil && root.presentedViewController == nil)
+    }
+
     @Test("Home autoplay mounts its detail page after the navigation transition")
     func homePlaybackAfterNavigation() async throws {
-        let fixture = try Fixture()
-        defer { fixture.cleanUp() }
         let navigation = UINavigationController(rootViewController: UIViewController())
-        fixture.sourceWindow.rootViewController = navigation
-        fixture.sourceWindow.layoutIfNeeded()
+        let fixture = try Fixture(root: navigation)
+        defer { fixture.cleanUp() }
 
         var appearedDuringPush: Bool?
         let destination = HomePlaybackDestination { [weak navigation] in
@@ -665,6 +942,331 @@ struct MobilePlayerCoordinatorTests {
         #expect(returned == rotated)
     }
 
+    @Test("Mini-player uses display aspect, adapts corners and retains its relative placement")
+    func adaptiveMiniGeometry() throws {
+        typealias Geometry = MobileMiniPlayerGeometry
+        #expect(Geometry.aspect(for: .zero) == nil)
+        #expect(Geometry.aspect(for: CGSize(width: CGFloat.infinity, height: 720)) == nil)
+        let area = CGRect(x: 12, y: 65, width: 900, height: 750)
+        let narrow = CGRect(x: 20, y: 20, width: 270, height: 300)
+        for video in [CGSize(width: 720, height: 540), CGSize(width: 1080, height: 1920),
+                      CGSize(width: 2390, height: 1000), CGSize(width: 1024, height: 576),
+                      CGSize(width: 800, height: 800)] {
+            let ratio = try #require(Geometry.aspect(for: video))
+            let start = Geometry.frame(nil, in: area, aspect: ratio)
+            let small = Geometry.scaled(start, by: 0.1, anchor: .zero, in: area)
+            let large = Geometry.scaled(start, by: 8, anchor: .zero, in: area)
+            #expect(Geometry.cornerRadius(for: small.size) < Geometry.cornerRadius(for: large.size))
+            let placement = Geometry.Placement(start, in: area)
+            let compact = placement.frame(in: narrow, aspect: ratio)
+            #expect(abs(compact.maxX - narrow.maxX) < 0.001)
+            #expect(placement.frame(in: area, aspect: ratio) == start)
+            for frame in [start, small, large, compact] {
+                #expect(abs(frame.width / frame.height - ratio) < 0.0001)
+                #expect(frame.width >= 100)
+                #expect(frame.height >= 72)
+            }
+        }
+        let video = CGRect(x: 0, y: 90, width: 240, height: 135)
+        let moved = Geometry.scaled(video, by: 1.5, anchor: CGPoint(x: 200, y: 100),
+                                    in: area, translation: CGPoint(x: 140, y: 0))
+        #expect(abs(moved.minX - 40) < 0.001)
+    }
+
+    @Test("iPad has a larger minimum video size, subject to the available space")
+    func minimumVideoSizeByDevice() {
+        typealias Geometry = MobileMiniPlayerGeometry
+        let area = CGRect(x: 12, y: 40, width: 800, height: 900)
+        let video = CGRect(x: 250, y: 320, width: 320, height: 180)
+        let center = CGPoint(x: video.midX, y: video.midY)
+        let phone = Geometry.scaled(video, by: 0.1, anchor: center, in: area, isPad: false)
+        let pad = Geometry.scaled(video, by: 0.1, anchor: center, in: area, isPad: true)
+        #expect(phone.size == CGSize(width: 160, height: 90))
+        #expect(pad.size == CGSize(width: 224, height: 126))
+        #expect(Geometry.frame(phone, in: area, isPad: true) == pad)
+        let portrait = Geometry.frame(phone, in: area, aspect: 9 / 16, isPad: true)
+        #expect(portrait.width == 160)
+        #expect(abs(portrait.width / portrait.height - 9 / 16) < 0.0001)
+        let wide = Geometry.frame(phone, in: area, aspect: 2.4, isPad: true)
+        #expect(abs(wide.height - 96) < 0.0001)
+
+        var saved = Geometry.Placement(video, in: area)
+        let compact = CGRect(x: 12, y: 40, width: 180, height: 260)
+        saved.moveHandle(to: compact.midY, in: compact)
+        let constrained = saved.frame(in: compact, aspect: 16 / 9, isPad: true)
+        #expect(compact.contains(constrained) && constrained.width == compact.width)
+        let restored = saved.frame(in: area, aspect: 16 / 9, isPad: true)
+        #expect(restored.midY == area.midY && restored.size == video.size)
+        let right = Geometry.Placement(constrained, in: compact, edge: .right)
+        #expect(right.frame(in: area, aspect: 16 / 9, isPad: true).maxX == area.maxX)
+    }
+
+    @Test("A flick decelerates to a bounded stop and only a deliberate side pull hides the picture")
+    func inertiaAndEdgeIntent() throws {
+        typealias Geometry = MobileMiniPlayerGeometry
+        let area = CGRect(x: 0, y: 0, width: 620, height: 460)
+        let card = CGRect(x: 180, y: 80, width: 240, height: 135)
+        #expect(Geometry.Glide(start: card, velocity: CGPoint(x: 45, y: 30)) == nil)
+        let flick = CGPoint(x: 1300, y: 0)
+        let glide = try #require(Geometry.Glide(start: card, velocity: flick))
+        let middle = glide.frame(after: Geometry.Glide.duration / 2, in: area)
+        let end = glide.frame(after: Geometry.Glide.duration, in: area)
+        #expect(end.minX > middle.minX && middle.minX > card.minX)
+        #expect(middle.minX - card.minX > end.minX - middle.minX)
+        #expect(end == glide.frame(after: 10, in: area))
+        #expect(end.minY == card.minY)
+        #expect(end.maxX < area.maxX)
+        let delta = CGPoint(x: 110, y: 20)
+        let edge = card.offsetBy(dx: 200, dy: 0)
+        let limited = try #require(Geometry.Glide(start: edge, velocity: flick))
+        #expect(limited.frame(after: 1, in: area) == edge)
+        #expect(Geometry.hidingEdge(card, in: area, translation: delta, velocity: flick) == nil)
+        #expect(Geometry.hidingEdge(edge, in: area, translation: delta, velocity: .zero) == nil)
+        #expect(Geometry.hidingEdge(edge, in: area, translation: delta, velocity: flick) == .right)
+        let beyond = card.offsetBy(dx: -275, dy: 0)
+        #expect(Geometry.hidingEdge(beyond, in: area, translation: CGPoint(x: -160, y: 0), velocity: .zero) == .left)
+        #expect(Geometry.hidingEdge(beyond, in: area, translation: CGPoint(x: -55, y: 120), velocity: .zero) == nil)
+    }
+
+    @Test("A moved tab keeps its height across PiP and a failed start and reopens the video there",
+          arguments: [false, true])
+    func hiddenMiniReturnsAtSameEdge(left: Bool) throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanUp() }
+        let session = try fixture.makeSession()
+        coordinator.present(session.host, in: fixture.scene)
+        coordinator.minimize(session.host)
+        let container = try #require(session.host.parent as? MobilePlayerContainer)
+        let window = try #require(session.host.view.window)
+        let viewport = try #require(session.host.view.superview)
+        let frame = viewport.frame
+        let dx = window.bounds.width * (left ? -1 : 1)
+        container.releaseMini(frame.offsetBy(dx: dx, dy: 0), translation: CGPoint(x: dx, y: 0), velocity: .zero)
+        let handle = try #require(container.view.subviews.compactMap { $0 as? UIButton }.first)
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        #expect(handle.bounds.size == (isPad ? CGSize(width: 52, height: 76) : CGSize(width: 44, height: 64)))
+        let before = handle.center
+        let dy = window.bounds.midY - before.y
+        let drift: CGFloat = left ? 56 : -56
+        container.dragHandle(.began, translation: .zero, velocity: .zero)
+        container.dragHandle(.changed, translation: CGPoint(x: 2, y: dy), velocity: .zero)
+        #expect(viewport.center == handle.center)
+        container.dragHandle(.ended, translation: CGPoint(x: drift, y: dy),
+                             velocity: CGPoint(x: drift * 12, y: 0))
+        let center = handle.center
+        #expect(center.x == before.x && abs(center.y - window.bounds.midY) < 0.001)
+        #expect(window.hitTest(before, with: nil) == nil)
+        #expect((center.x < window.bounds.midX) == left)
+        #expect(handle.alpha == 1)
+        #expect(viewport.accessibilityElementsHidden)
+        #expect(handle.frame.contains(viewport.frame))
+        #expect(viewport.bounds.size == frame.size)
+        #expect(window.hitTest(center, with: nil) != nil)
+        #expect(window.hitTest(CGPoint(x: frame.midX, y: frame.midY), with: nil) == nil)
+        #expect(!window.isKeyWindow)
+        for failure in [true, false] {
+            coordinator.pipWillStart(session.host)
+            if !failure {
+                coordinator.pipDidStart(session.host)
+                coordinator.restore(session.host) { ready in #expect(ready) }
+                #expect(handle.frame.contains(viewport.frame))
+            }
+            coordinator.pipDidStop(session.host, failed: failure)
+            #expect(coordinator.presentation.mode == .mini)
+            #expect(handle.center == center && handle.alpha == 1)
+            #expect(handle.frame.contains(viewport.frame))
+            #expect(viewport.bounds.size == frame.size)
+        }
+        handle.sendActions(for: .primaryActionTriggered)
+        #expect(handle.alpha == 0)
+        #expect(viewport.isUserInteractionEnabled)
+        #expect(!viewport.accessibilityElementsHidden)
+        #expect(viewport.transform.isIdentity)
+        #expect(window.bounds.contains(viewport.frame))
+        #expect(viewport.frame.size == frame.size)
+        #expect(abs(viewport.frame.midY - center.y) < 0.001)
+        #expect(coordinator.presentation.mode == .mini)
+        #expect(session.service.playbackInfoRequests == 0)
+        #expect(session.host.view.window === window)
+        coordinator.expand(session.host)
+        #expect(viewport.frame == window.bounds)
+    }
+
+    @Test("The tab reaches both ends and an inward pull opens the whole picture inside the safe area")
+    func pullMovedTab() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanUp() }
+        let session = try fixture.makeSession()
+        coordinator.present(session.host, in: fixture.scene)
+        UIView.performWithoutAnimation { coordinator.minimize(session.host) }
+        let container = try #require(session.host.parent as? MobilePlayerContainer)
+        let viewport = try #require(session.host.view.superview)
+        let area = container.view.safeAreaLayoutGuide.layoutFrame.insetBy(dx: 12, dy: 12)
+        let original = viewport.frame
+        let dx = area.width
+        container.releaseMini(original.offsetBy(dx: dx, dy: 0), translation: CGPoint(x: dx, y: 0), velocity: .zero)
+        let handle = try #require(container.view.subviews.compactMap { $0 as? UIButton }.first)
+        for dy in [-area.height, area.height] {
+            let delta = CGPoint(x: 0, y: dy)
+            container.dragHandle(.began, translation: delta, velocity: .zero)
+            container.dragHandle(.ended, translation: delta, velocity: .zero)
+            container.prepareForInlinePlayback()
+            #expect(dy < 0 ? handle.frame.minY == area.minY : handle.frame.maxY == area.maxY)
+            #expect(handle.frame.contains(viewport.frame))
+        }
+        let inward = CGPoint(x: -60, y: 1)
+        container.dragHandle(.began, translation: inward, velocity: .zero)
+        container.finishMiniInteraction()
+        container.dragHandle(.ended, translation: inward, velocity: .zero)
+        #expect(handle.alpha == 1 && handle.frame.contains(viewport.frame))
+        container.dragHandle(.began, translation: inward, velocity: .zero)
+        container.dragHandle(.ended, translation: inward, velocity: .zero)
+        #expect(handle.alpha == 0 && viewport.transform.isIdentity)
+        #expect(viewport.frame.size == original.size)
+        #expect(viewport.frame.maxY == area.maxY && viewport.frame.maxX == area.maxX)
+        #expect(coordinator.presentation.mode == .mini)
+        #expect(session.service.playbackInfoRequests == 0)
+    }
+
+    @Test("Local video keeps its clock, decode source and pause across mini, edge and PiP callbacks",
+          arguments: [PlaybackBackend.native, .software])
+    func playingMiniKeepsSource(backend: PlaybackBackend) async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanUp() }
+        let session = try fixture.makeSession()
+        let engine = session.engine
+        let sample = try #require(Bundle.main.url(forResource: "FirstRunAction", withExtension: "mp4"))
+        coordinator.present(session.host, in: fixture.scene)
+        coordinator.minimize(session.host)
+        // A simulator can route even H.264 to software. Use the engine's direct AVPlayer
+        // route with the local URL to exercise both renderers without a server or a global override.
+        var options = LoadOptions(autoplay: false)
+        options.nativeRemoteHLS = backend == .native
+        options.preferredDecodePath = backend == .software ? .software : .automatic
+        _ = try await engine.load(url: sample, options: options)
+        let generation = session.model.sessionGeneration
+        let source = engine.currentAVPlayer
+        let software = engine.softwarePiPSource
+        #expect(engine.playbackBackend == backend)
+        #expect((source != nil) == (backend == .native))
+        #expect((software != nil) == (backend == .software))
+        let viewport = try #require(session.host.view.superview)
+        let container = try #require(session.host.parent as? MobilePlayerContainer)
+        engine.play()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while engine.currentTime < 0.15 && .now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        let start = engine.currentTime
+        #expect(start > 0)
+        let video = session.model.videoSize
+        #expect(session.host.player === source)
+        #expect(abs(viewport.bounds.width / viewport.bounds.height - video.width / video.height) < 0.001)
+        let dx = container.view.bounds.width
+        container.releaseMini(viewport.frame.offsetBy(dx: dx, dy: 0), translation: CGPoint(x: dx, y: 0), velocity: .zero)
+        let handle = try #require(container.view.subviews.compactMap { $0 as? UIButton }.first)
+        let playingDeadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while engine.currentTime <= start && .now < playingDeadline { try await Task.sleep(for: .milliseconds(20)) }
+        if let software {
+            // The playback clock can keep running while an offscreen display layer stalls.
+            // Compare rendered frames once the hide animation has completed.
+            func frames() async -> Int? {
+                await withCheckedContinuation { result in
+                    software.layer.sampleBufferRenderer.loadVideoPerformanceMetrics { metrics in
+                        result.resume(returning: metrics.map { $0.totalNumberOfFrames - $0.numberOfDroppedFrames })
+                    }
+                }
+            }
+            try await Task.sleep(for: .milliseconds(500))
+            let first = await frames()
+            try await Task.sleep(for: .milliseconds(700))
+            if let first, let last = await frames() {
+                #expect(last > first)
+                print("[MiniPlayback] rendered frames while hidden=\(last - first)")
+            }
+        }
+        #expect(engine.currentTime > start)
+        #expect(engine.state == .playing)
+        coordinator.pipWillStart(session.host)
+        coordinator.pipDidStart(session.host)
+        coordinator.restore(session.host) { ready in #expect(ready) }
+        coordinator.pipDidStop(session.host)
+        #expect(handle.alpha == 1)
+        handle.sendActions(for: .primaryActionTriggered)
+        #expect(engine.state == .playing)
+        engine.pause()
+        let paused = engine.currentTime
+        coordinator.expand(session.host)
+        coordinator.minimize(session.host)
+        coordinator.pipWillStart(session.host)
+        coordinator.pipDidStart(session.host)
+        coordinator.sceneDidBecomeActive()
+        coordinator.pipDidStop(session.host)
+        #expect(engine.state == .paused)
+        #expect(abs(engine.currentTime - paused) < 0.05)
+        #expect(engine.currentAVPlayer === source)
+        #expect(engine.softwarePiPSource === software)
+        #expect(session.model.sessionGeneration == generation)
+        #expect(session.service.playbackInfoRequests == 0)
+        print("[MiniPlayback] backend=\(engine.playbackBackend) size=\(video) start=\(start) paused=\(paused) last=\(engine.currentTime) systemPiP=\(AVPictureInPictureController.isPictureInPictureSupported())")
+    }
+
+    @Test("Late portrait metadata reshapes an already minimized video and its mask")
+    func portraitVideoArrivesInMini() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanUp() }
+        let session = try fixture.makeSession()
+        coordinator.present(session.host, in: fixture.scene)
+        coordinator.minimize(session.host)
+        let viewport = try #require(session.host.view.superview)
+        let initialRadius = viewport.layer.cornerRadius
+        let url = try #require(Bundle.main.url(forResource: "MediaflowSplashiPadPortrait", withExtension: "mp4"))
+        var options = LoadOptions(autoplay: false)
+        options.nativeRemoteHLS = true
+        _ = try await session.engine.load(url: url, options: options)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(4))
+        while viewport.bounds.width >= viewport.bounds.height && .now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let size = session.model.videoSize
+        #expect(size.width > 0 && size.height > size.width)
+        #expect(abs(viewport.bounds.width / viewport.bounds.height - size.width / size.height) < 0.001)
+        #expect(viewport.layer.cornerRadius != initialRadius)
+        #expect((viewport.layer.mask as? CAShapeLayer)?.path?.boundingBox == viewport.bounds)
+        #expect(session.service.playbackInfoRequests == 0)
+    }
+
+    @Test("An interrupted glide cannot move a returned or expanded video")
+    func interruptGlideOnPiP() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanUp() }
+        let session = try fixture.makeSession()
+        coordinator.present(session.host, in: fixture.scene)
+        UIView.performWithoutAnimation { coordinator.minimize(session.host) }
+        let container = try #require(session.host.parent as? MobilePlayerContainer)
+        let viewport = try #require(session.host.view.superview)
+        let start = viewport.frame
+        container.releaseMini(start, translation: .zero, velocity: CGPoint(x: 0, y: -1100))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(1))
+        if !UIAccessibility.isReduceMotionEnabled {
+            while viewport.frame.minY >= start.minY && .now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(viewport.frame.minY < start.minY)
+        }
+        coordinator.pipWillStart(session.host)
+        let stopped = viewport.frame
+        coordinator.pipDidStart(session.host)
+        coordinator.sceneDidBecomeActive()
+        coordinator.pipDidStop(session.host)
+        try await Task.sleep(for: .milliseconds(380))
+        #expect(viewport.frame == stopped)
+        #expect(viewport.frame.size == start.size)
+        container.releaseMini(stopped, translation: .zero, velocity: CGPoint(x: 0, y: -1000))
+        coordinator.expand(session.host)
+        try await Task.sleep(for: .milliseconds(360))
+        #expect(viewport.frame == container.view.bounds)
+        #expect(session.service.playbackInfoRequests == 0)
+    }
+
     @Test("The app-owned viewport masks mini-player corners and owns its gesture recognizers")
     func viewportClipsVideoAndArbitratesGestures() throws {
         let fixture = try Fixture()
@@ -693,7 +1295,7 @@ struct MobilePlayerCoordinatorTests {
         #expect(gesturesEnabled)
         #expect(viewport.layer.masksToBounds)
         #expect(viewport.layer.cornerCurve == .continuous)
-        #expect(viewport.layer.cornerRadius == 16)
+        #expect(viewport.layer.cornerRadius == MobileMiniPlayerGeometry.cornerRadius(for: viewport.bounds.size))
         #expect(path.boundingBox == viewport.bounds)
         #expect(!path.contains(CGPoint(x: viewport.bounds.minX + 0.5, y: viewport.bounds.minY + 0.5)))
         #expect(path.contains(CGPoint(x: viewport.bounds.midX, y: viewport.bounds.minY + 0.5)))
@@ -739,7 +1341,7 @@ struct MobilePlayerCoordinatorTests {
         mask.add(maskAnimation, forKey: #keyPath(CAShapeLayer.path))
         let cornerAnimation = CABasicAnimation(keyPath: #keyPath(CALayer.cornerRadius))
         cornerAnimation.fromValue = 0
-        cornerAnimation.toValue = MobileMiniPlayerGeometry.cornerRadius
+        cornerAnimation.toValue = MobileMiniPlayerGeometry.cornerRadius(for: viewport.bounds.size)
         cornerAnimation.duration = 1
         viewport.layer.add(cornerAnimation, forKey: #keyPath(CALayer.cornerRadius))
 
@@ -834,20 +1436,20 @@ struct MobilePlayerCoordinatorTests {
         private let defaultsName = "MobilePlayerCoordinatorTests.\(UUID().uuidString)"
         private var sessions: [Session] = []
 
-        init() throws {
+        init(root: UIViewController = UIViewController()) throws {
             MobilePlayerCoordinator.shared.close()
             scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
                 .first { $0.session.role == .windowApplication })
             priorKeyWindow = scene.windows.first(where: \.isKeyWindow)
             sourceWindow = UIWindow(windowScene: scene)
-            sourceWindow.rootViewController = UIViewController()
+            sourceWindow.rootViewController = root
             sourceWindow.rootViewController?.view.backgroundColor = .black
             sourceWindow.makeKeyAndVisible()
             sourceWindow.layoutIfNeeded()
         }
 
         func makeSession(id: String = "movie", mode: PlayerPresentationMode = .continuing,
-                         holdsPlaybackInfo: Bool = false, withSource: Bool = false) throws -> Session {
+                         holdsPlaybackInfo: Bool = false, withSource: Bool = false, live: Bool = false) throws -> Session {
             let defaults = try #require(UserDefaults(suiteName: defaultsName))
             let service = NoPlaybackService(holdsPlaybackInfo: holdsPlaybackInfo)
             let engine = try AetherEngine()
@@ -856,7 +1458,7 @@ struct MobilePlayerCoordinatorTests {
                 from: Data("{\"Id\":\"\(id)\",\"Name\":\"Test\",\"Type\":\"Movie\",\"RunTimeTicks\":1000000000\(source)}".utf8))
             let model = PlayerViewModel(item: item, startFromBeginning: false,
                 playbackService: service, userID: "test", preferences: PlaybackPreferences(store: defaults),
-                engine: engine)
+                isLiveSession: live, engine: engine)
             let host = PlayerHostController(viewModel: model, theme: .default, mode: mode,
                 onDismiss: {})
             let session = Session(host: host, model: model, engine: engine, service: service)
@@ -957,7 +1559,6 @@ struct MobilePlayerCoordinatorTests {
         func getEpisodes(seriesID: String, seasonID: String, userID: String) async throws -> [JellyfinItem] { [] }
         func getEpisodeSegments(itemID: String) async throws -> EpisodeSegments { throw UnexpectedPlaybackRequest() }
         func buildStreamURL(itemID: String, mediaSourceID: String, container: String?, isStatic: Bool) -> URL? { nil }
-        func buildAudioStreamURL(itemID: String, mediaSourceID: String, container: String?, isStatic: Bool) -> URL? { nil }
         func buildSubtitleURL(itemID: String, mediaSourceID: String, streamIndex: Int, format: String) -> URL? { nil }
         func buildChapterImageURL(itemID: String, chapterIndex: Int, imageTag: String, maxWidth: Int) -> URL? { nil }
         func buildTrickplayTileURL(itemID: String, width: Int, tileIndex: Int) -> URL? { nil }

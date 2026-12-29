@@ -32,8 +32,7 @@ final class ServerSessionRegistry {
         libraryService: JellyfinLibraryServiceProtocol? = nil,
         itemService: JellyfinItemServiceProtocol? = nil,
         playbackService: JellyfinPlaybackServiceProtocol? = nil,
-        liveTvService: JellyfinLiveTvServiceProtocol? = nil,
-        musicService: JellyfinMusicServiceProtocol? = nil
+        liveTvService: JellyfinLiveTvServiceProtocol? = nil
     ) {
         self.httpClient = httpClient
         let activeLibraryService = libraryService ?? JellyfinLibraryService(client: activeClient)
@@ -43,7 +42,6 @@ final class ServerSessionRegistry {
             itemService: itemService ?? JellyfinItemService(client: activeClient),
             playbackService: playbackService ?? JellyfinPlaybackService(client: activeClient),
             liveTvService: liveTvService ?? JellyfinLiveTvService(client: activeClient),
-            musicService: musicService ?? JellyfinMusicService(client: activeClient, libraryService: activeLibraryService),
             isActive: true,
             server: nil,
             userID: ""

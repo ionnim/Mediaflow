@@ -68,6 +68,114 @@ struct PerformanceDiagnosticsTests {
         URL.temporaryDirectory.appending(path: "performance-test-\(UUID().uuidString)")
     }
 
+    #if os(iOS)
+    @Test func overlappingInterfaceOperationsHaveMatchingEndTimes() async throws {
+        let url = folder()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let diagnostics = InterfaceDiagnostics(journal: InterfaceJournal(directory: url))
+        let first = diagnostics.begin(.route)
+        let second = diagnostics.begin(.route)
+        second()
+        first()
+        diagnostics.mark(.background)
+        let snapshot = await diagnostics.journal.snapshot()
+        let events = try #require(snapshot.first).events.filter { $0.action == .route }
+        #expect(events.compactMap(\.operationID) == [1, 2, 2, 1])
+        #expect(events.prefix(2).allSatisfy { $0.elapsedMS == nil })
+        #expect(events.suffix(2).allSatisfy { ($0.elapsedMS ?? -1) >= 0 })
+    }
+
+    @Test func quietTurnsShareOneCheckAndSuspensionIsNotAHang() {
+        var window = InterfaceWatch.Window()
+        var delays: [Int] = []
+        for i in 0..<120 {
+            let start = UInt64(i) * 8_000_000
+            let scheduled = window.begin(start)
+            #expect(scheduled == (i == 0))
+            let duration = window.end(start + 1_000_000)
+            #expect(duration == nil)
+        }
+        let next = window.check(1_000_000_000) { delays.append($0) }
+        #expect(next == nil && delays.isEmpty)
+        let scheduled = window.begin(1_100_000_000)
+        #expect(scheduled)
+        window.suspend()
+        let afterResume = window.check(100_000_000_000) { delays.append($0) }
+        #expect(afterResume == nil && delays.isEmpty)
+    }
+
+    @Test func delayedTurnSharesDeadlineAndReportsOnceBeforeRecovery() {
+        var window = InterfaceWatch.Window()
+        var delays: [Int] = []
+        _ = window.begin(0)
+        _ = window.end(100_000)
+        let another = window.begin(900_000_000)
+        #expect(!another)
+        let next = window.check(1_000_000_000) { delays.append($0) }
+        #expect(next == 900_000_000 && delays.isEmpty)
+        let done = window.check(1_950_000_000) { delays.append($0) }
+        #expect(done == nil && delays == [1050])
+        let recovered = window.end(4_240_000_000)
+        #expect(recovered == 3340)
+        let duplicate = window.end(4_250_000_000)
+        #expect(duplicate == nil)
+    }
+
+    @Test func interfaceJournalCoalescesAndPreservesAnUnfinishedDelayAcrossLaunches() async throws {
+        let url = folder()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let file = url.appending(path: "interface.json")
+        let now = Date()
+        let first = InterfaceJournal(directory: url)
+        for _ in 0..<64 { first.record(.init(action: .home, time: now)) }
+        let burst = await first.snapshot()
+        #expect(burst.first?.events.count == 32)
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+        first.record(.init(action: .requests, time: now, operationID: 1))
+        first.record(.init(action: .mainLoopBusy, time: now, elapsedMS: 1023))
+        _ = await first.snapshot() // queue barrier only, not a flush
+        let saved = try Data(contentsOf: file)
+        #expect(saved.count <= 64 * 1024)
+        let next = InterfaceJournal(directory: url)
+        next.record(.init(action: .launch, time: now))
+        let history = await next.snapshot()
+        #expect(history.count == 2)
+        let trace = try #require(history.last?.lastDelay)
+        #expect(trace.count == 32)
+        #expect(trace.suffix(2).map(\.action) == [.requests, .mainLoopBusy])
+        #expect(trace.last?.elapsedMS == 1023)
+        var export = PerformanceExport(reports: [], platform: .iOS)
+        export.interfaceHistory = history
+        let text = String(decoding: try export.json(), as: UTF8.self)
+        #expect(text.contains("interfaceHistory") && text.contains("mainLoopBusy"))
+        #expect(!text.contains(url.path) && !text.contains("callStack"))
+        next.record(.init(action: .background, time: now))
+        _ = await next.snapshot()
+    }
+
+    @Test func interfaceHistoryBoundsSessionsExpiresAndRecoversAfterInvalidFile() async throws {
+        let url = folder()
+        defer { try? FileManager.default.removeItem(at: url) }
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        let file = url.appending(path: "interface.json")
+        try Data(#"[{"action":"TEST_ONLY"}]"#.utf8).write(to: file)
+        let now = Date()
+        for i in 0..<6 {
+            let journal = InterfaceJournal(directory: url)
+            let time = now.addingTimeInterval(Double(i))
+            journal.record(.init(action: .background, time: time))
+            let snapshot = await journal.snapshot(now: time)
+            #expect(snapshot.count == min(i + 1, 4))
+        }
+        let later = now.addingTimeInterval(PerformanceHistory.retention + 10)
+        let journal = InterfaceJournal(directory: url)
+        journal.record(.init(action: .background, time: later))
+        let history = await journal.snapshot(now: later)
+        #expect(history.count == 1)
+        #expect(!String(decoding: try Data(contentsOf: file), as: UTF8.self).contains("TEST_ONLY"))
+    }
+    #endif
+
     private func daily(_ second: Double) -> PerformanceReport {
         let start = Date(timeIntervalSinceReferenceDate: second)
         var record = PerformanceReport(source: .MetricManager, kind: .daily, start: start,

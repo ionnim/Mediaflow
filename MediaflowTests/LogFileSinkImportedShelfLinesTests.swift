@@ -31,14 +31,14 @@ struct LogFileSinkImportedShelfLinesTests {
         settle()
 
         LogTap.appendPreformattedLinesToFileSink([
-            "2026-01-01T00:00:00.000Z  [TopShelf ext/ResumeBar] one",
-            "2026-01-01T00:00:01.000Z  [TopShelf ext/ResumeBar] two",
+            "2026-01-01T00:00:00.000Z  [TopShelf ext/Releases] one",
+            "2026-01-01T00:00:01.000Z  [TopShelf ext/Releases] two",
         ])
         settle()
 
         let contents = readSink()
-        #expect(contents.contains("[TopShelf ext/ResumeBar] one"))
-        #expect(contents.contains("[TopShelf ext/ResumeBar] two"))
+        #expect(contents.contains("[TopShelf ext/Releases] one"))
+        #expect(contents.contains("[TopShelf ext/Releases] two"))
     }
 
     @Test("preformatted lines are dropped when the sink is off")
@@ -46,7 +46,7 @@ struct LogFileSinkImportedShelfLinesTests {
         LogTap.fileSinkEnabled = false
 
         LogTap.appendPreformattedLinesToFileSink([
-            "2026-01-01T00:00:00.000Z  [TopShelf ext/ResumeBar] should not persist",
+            "2026-01-01T00:00:00.000Z  [TopShelf ext/Releases] should not persist",
         ])
         settle()
 

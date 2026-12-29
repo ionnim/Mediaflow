@@ -263,6 +263,35 @@ struct MetadataEditingTests {
         #expect(http.written?["LockedFields"] == .array([.string("Name")]))
     }
 
+    @Test func renamingMovieOmitsReadOnlyTrickplayAndPreservesCurrentMetadata() async throws {
+        let http = MetadataHTTPStub()
+        http.item = try Self.jellyfinItem()
+        http.item["Id"] = .string("i")
+        http.item["Name"] = .string("White.Chicks")
+        http.item["OriginalTitle"] = .string("White Chicks")
+        http.item["ProductionYear"] = .number(2004)
+        http.item["PremiereDate"] = .string("2004-06-23T00:00:00.0000000Z")
+        let model = MetadataEditorModel(itemID: "i", kind: .movie, displayTitle: "White.Chicks",
+                                        backend: http.service(), userID: "u")
+        await model.load()
+        model.set(.title, "Белые цыпочки")
+
+        // Previews can finish generating while the editor is open.
+        http.item["Trickplay"] = .object(["source": .object(["320": .object([
+            "Width": .number(320), "Height": .number(180), "ThumbnailCount": .number(150)
+        ])])])
+        http.item["Overview"] = .string("Updated elsewhere")
+        let saved = await model.save()
+        #expect(saved)
+        #expect(http.isDirectWrite)
+        #expect(http.paths == ["/Users/u/Items/i", "/Users/u/Items/i", "/Items/i"])
+        var expected = http.item
+        expected["Trickplay"] = nil
+        expected["Name"] = .string("Белые цыпочки")
+        expected["LockedFields"] = .array([.string("Cast"), .string("Name")])
+        #expect(http.written == expected)
+    }
+
     @Test func saveStopsForAChangedProfileOrMismatchedItem() async {
         for switchesProfile in [false, true] {
             let http = MetadataHTTPStub()

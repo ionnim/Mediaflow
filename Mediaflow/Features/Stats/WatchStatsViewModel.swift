@@ -7,9 +7,6 @@ final class WatchStatsViewModel {
     var errorMessage: String?
     /// Items summed so far during the scan, surfaced as live progress.
     var progressCount = 0
-    var coverage: WatchLibraryCoverage?
-    var isLoadingCoverage = false
-    var coverageError = false
 
     let imageService: JellyfinImageService
 
@@ -40,8 +37,7 @@ final class WatchStatsViewModel {
             async let totalMovies = count(types: [.movie], playedOnly: false)
             async let playedEpisodes = count(types: [.episode], playedOnly: true)
             async let totalEpisodes = count(types: [.episode], playedOnly: false)
-            async let rewatched = fetchRail(sortBy: "PlayCount", rewatchedOnly: true)
-            async let recent = fetchRail(sortBy: "DatePlayed", rewatchedOnly: false)
+            async let rewatched = fetchRewatched()
 
             let scan = try await runScan(request: request)
 
@@ -54,7 +50,6 @@ final class WatchStatsViewModel {
                 estimatedSeconds: scan.seconds,
                 topGenres: scan.topGenres,
                 mostRewatched: try await rewatched,
-                recentlyWatched: try await recent,
                 scannedItemCount: scan.count,
                 scanCapped: scan.capped,
                 missingRuntimeItems: scan.missingRuntimeItems
@@ -70,40 +65,29 @@ final class WatchStatsViewModel {
         }
     }
 
-    // MARK: - Cheap count
-
-    func loadCoverage() async {
-        guard !isLoadingCoverage else { return }
-        isLoadingCoverage = true
-        coverageError = false
-        defer { isLoadingCoverage = false }
+    /// Only used when the server does not have a detailed snapshot for this profile.
+    func loadCoverage() async throws -> WatchLibraryCoverage {
         var accumulator = WatchCoverageAccumulator()
         var start = 0
-        do {
-            while true {
-                try Task.checkCancellation()
-                var query = ItemQuery(fields: "")
-                query.includeItemTypes = [.movie, .episode]
-                query.isMissing = false
-                query.isVirtualItem = false
-                query.sortBy = "SortName"
-                query.sortOrder = "Ascending"
-                query.startIndex = start
-                query.limit = min(pageSize, scanCap - start)
-                let page = try await libraryService.getItems(userID: userID, query: query)
-                try Task.checkCancellation()
-                accumulator.add(page.items)
-                start += page.items.count
-                let complete = start >= page.totalRecordCount
-                if complete || start >= scanCap || page.items.isEmpty {
-                    coverage = accumulator.snapshot(availableItems: page.totalRecordCount, complete: complete)
-                    return
-                }
+        while true {
+            try Task.checkCancellation()
+            let limit = min(pageSize, scanCap - start)
+            let query = ItemQuery(includeItemTypes: [.movie, .episode], sortBy: "SortName", sortOrder: "Ascending",
+                                  limit: limit, startIndex: start, enableTotalRecordCount: true, enableUserData: true,
+                                  enableImages: false, isMissing: false, isVirtualItem: false, fields: "")
+            let page = try await libraryService.getItems(userID: userID, query: query)
+            try Task.checkCancellation()
+            let batch = Array(page.items.prefix(limit))
+            accumulator.add(batch)
+            start += batch.count
+            let complete = start >= page.totalRecordCount && page.items.count <= limit
+            if complete || start >= scanCap || batch.isEmpty {
+                return accumulator.snapshot(availableItems: page.totalRecordCount, complete: complete)
             }
-        } catch is CancellationError { } catch {
-            if !Task.isCancelled { coverageError = true }
         }
     }
+
+    // MARK: - Cheap count
 
     private func count(types: [ItemType], playedOnly: Bool) async throws -> Int {
         var q = ItemQuery(fields: "")  // no per-item payload needed for a count
@@ -118,21 +102,17 @@ final class WatchStatsViewModel {
 
     // MARK: - Rails
 
-    private func fetchRail(sortBy: String, rewatchedOnly: Bool) async throws -> [JellyfinItem] {
+    private func fetchRewatched() async throws -> [JellyfinItem] {
         var q = ItemQuery(fields: JellyfinEndpoint.homeRowFields)
         q.includeItemTypes = [.movie, .episode]
         q.isMissing = false
         q.isVirtualItem = false
         q.filters = ["IsPlayed"]
-        q.sortBy = sortBy
+        q.sortBy = "PlayCount"
         q.sortOrder = "Descending"
         q.limit = 12
         let resp = try await libraryService.getItems(userID: userID, query: q)
-        if rewatchedOnly {
-            // Genuine rewatches only, so the rail isn't just "everything watched".
-            return resp.items.filter { ($0.userData?.playCount ?? 0) > 1 }
-        }
-        return resp.items.filter { $0.userData?.lastPlayedDate != nil || ($0.userData?.playCount ?? 0) > 0 }
+        return resp.items.filter { ($0.userData?.playCount ?? 0) > 1 }
     }
 
     // MARK: - Heavy scan

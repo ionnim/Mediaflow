@@ -22,14 +22,16 @@ struct CardMenuWillOpenAction: Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool { true }
 }
 
-/// Always equal: its one publisher (Home) routes into state storage that outlives every render, so
-/// a fresh closure per render changes nothing a reader needs to see.
+/// Rebuilding the same action need not invalidate a row. A nested resume action
+/// must, however, replace Home's inherited action that opens a detail page.
 struct PlayMediaItemAction: Equatable {
+    enum Source { case page, resumeRow, resumeList }
+    var source: Source = .page
     let perform: (JellyfinItem, _ fromBeginning: Bool) -> Void
 
     func callAsFunction(_ item: JellyfinItem, fromBeginning: Bool = false) { perform(item, fromBeginning) }
 
-    static func == (lhs: Self, rhs: Self) -> Bool { true }
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.source == rhs.source }
 }
 
 /// Always equal, for the same reason as `PlayMediaItemAction`. Also carries Remove All History,
@@ -104,6 +106,17 @@ struct MediaContextMenu: View {
     var body: some View {
         Button("detail.episode.showDetails", systemImage: "info.circle") { open(item) }
 
+        #if !os(tvOS)
+        if !item.isVirtual, SharedTitleLink.Kind(itemType: item.type) != nil {
+            let session = dependencies.sessionRegistry.session(for: item)
+            let share = TitleDetailShare(item: item, serverID: session.server?.id, hasFullDetail: true,
+                                         displayName: item.name, poster: dependencies.jellyfinImageService.posterURL(for: item))
+            TitleDetailShareButton(share: share) {
+                Label("detail.title.share", systemImage: "square.and.arrow.up")
+            }
+        }
+        #endif
+
         if item.type == .episode, let seriesID = item.seriesId {
             Button("contextMenu.goToShow", systemImage: "tv") {
                 var series = JellyfinItem(seriesStub: seriesID, name: item.seriesName ?? "")
@@ -171,10 +184,17 @@ struct MediaContextMenu: View {
 
     private func setFavorite(_ favorite: Bool) {
         let session = dependencies.sessionRegistry.session(for: item)
-        let itemID = item.id
+        let change = FavoriteChange(itemID: item.id, serverID: item.serverID ?? session.server?.id,
+                                    userID: session.userID, isFavorite: favorite)
+        change.preview()
         Task {
-            try? await session.itemService.setFavorite(userID: session.userID, itemID: itemID, isFavorite: favorite)
-            NotificationCenter.default.post(name: .homeFavoritesDidChange, object: nil)
+            do {
+                try await session.itemService.setFavorite(userID: change.userID, itemID: change.itemID, isFavorite: favorite)
+                change.commit()
+            } catch {
+                FavoriteChange(itemID: change.itemID, serverID: change.serverID,
+                               userID: change.userID, isFavorite: !favorite).preview()
+            }
         }
     }
 

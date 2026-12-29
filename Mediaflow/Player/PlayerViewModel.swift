@@ -19,10 +19,8 @@ final class PlayerViewModel {
     // MARK: - UI State
 
     var isLoading = true
-    /// The rebuild behind the spinner keeps the current picture mounted (an audio switch on the native
-    /// path, AetherEngine#711), so the spinner sits on a scrim over it instead of on black. Decided when
-    /// the spinner appears and left alone while it fades out, or the fade-out would run on black.
-    var spinnerKeepsPicture = false
+    /// Keep the last presentation through fade-out so the picture never flashes black on recovery.
+    private(set) var loadingBackdrop = PlayerLoadingIndicator.Backdrop.startup
     /// Set by an audio switch just before the engine raises `.loading`, read by the spinner it raises.
     private var rebuildKeepsPictureRequested = false
     /// True while the host is bringing a session up (fetching playback info, calling `player.load()`, or
@@ -55,6 +53,9 @@ final class PlayerViewModel {
     /// Localised error headline above `errorMessage` in the overlay.
     var errorTitle: String?
     var isPlaying = false
+    var playbackConflict: PlaybackConflict?
+    @ObservationIgnored var playbackPause: PlaybackPause?
+    @ObservationIgnored var resumeCheck: Task<Void, Never>?
     #if os(iOS)
     @ObservationIgnored var isTouchPickerOpen = false
     var playbackHapticStatus: PlaybackHapticStatus = .off
@@ -71,7 +72,7 @@ final class PlayerViewModel {
 
     var hapticPlaybackEnabled: Bool {
         #if DEBUG
-        if hapticSceneRun != nil { return true }
+        if let hapticSceneRun { return !hapticSceneRun.effectsOff }
         #endif
         return preferences.device.playbackHapticsEnabled
     }
@@ -133,6 +134,7 @@ final class PlayerViewModel {
         }
     }
     @ObservationIgnored var lastPlaybackTicks: Int64?
+    @ObservationIgnored var playbackUserRoute: PlaybackUserRoute?
     @ObservationIgnored var streamingProgress: (store: StreamingProgressStore, profile: ProfileKey)?
     @ObservationIgnored var lastStreamingPosition: StreamingProgressStore.Entry?
 
@@ -225,7 +227,7 @@ final class PlayerViewModel {
         var isCenterControl: Bool { self == .playPauseButton || centerSkipDirection != nil }
         #endif
         #if os(tvOS)
-        case detailsButton, musicButton
+        case detailsButton, musicButton, shareMomentButton
         #endif
         case restartButton
         case skipSegmentButton
@@ -320,6 +322,7 @@ final class PlayerViewModel {
 
     /// Playback speed choices; index 2 = 1.0x (matches native tvOS player's stepped set).
     static let speedOptions: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
+    private static let normalSpeedIndex = 2
 
     /// A track number alone cannot distinguish a temporary pick from the viewer selecting that
     /// same track. A manual choice (including Off) also wins over later audio-language changes.
@@ -358,7 +361,7 @@ final class PlayerViewModel {
         let rate = speedOptions[max(0, min(speedOptions.count - 1, speedIndex))]
         return rate == 1 ? nil : rate
     }
-    var activeSpeedIndex: Int = 2
+    var activeSpeedIndex = PlayerViewModel.normalSpeedIndex
 
     var visibleSpeedIndex: Int? {
         #if os(iOS)
@@ -789,6 +792,9 @@ final class PlayerViewModel {
     let player: AetherEngine
     @ObservationIgnored let playbackPCM = PlaybackPCM()
     var presentsMusic = false
+    #if os(tvOS)
+    var presentsSharedMoment = false
+    #endif
     @ObservationIgnored let measurements = PlaybackMeasurements()
     /// upstream #175: the shared-output role every live load on this engine declares. A promoted tile flips it to `.primary`.
     var sharedOutputRole: SharedOutputRole
@@ -891,10 +897,14 @@ final class PlayerViewModel {
                     signature = serverAudioIndex == audio.streamIndex ? audio.signature : nil
                 }
                 #endif
-                if let signature { trackMemory?.recordAudio(signature, for: key) }
+                if let signature {
+                    trackMemory?.recordAudio(signature, for: key)
+                    publishTrackChoice()
+                }
             }
             if pick.subtitle != nil, let subtitle {
                 trackMemory?.recordSubtitle(subtitle, for: key)
+                publishTrackChoice()
             }
         }
         launchTrackPickConsumed = true
@@ -917,6 +927,11 @@ final class PlayerViewModel {
     /// terminal error when it is not. See `SourceOutageWatchdog` for why the host answers this and the
     /// engine cannot.
     @ObservationIgnored private var outageWatchdog: SourceOutageWatchdog?
+    @ObservationIgnored private var outageChecksActive = true
+    @ObservationIgnored private var videoOutage: VideoOutage?
+    @ObservationIgnored var videoRecoveryAttempts = VideoRecoveryAttempts()
+    // AVPlayer can publish .paused before .error. Keep the viewer's intent separately.
+    @ObservationIgnored var videoPauseRequested = false
     /// Latched by the watchdog's verdict. Read by the live recovery paths: retuning a channel on a server
     /// that does not answer only burns tuners.
     @ObservationIgnored var serverConfirmedUnreachable = false
@@ -1045,7 +1060,12 @@ final class PlayerViewModel {
     /// lands on the next session (audit PCORE-R204). `isTearingDown` cannot say this: `startPlayback`
     /// resets it at entry.
     @ObservationIgnored private(set) var sessionGeneration = 0 {
-        willSet { if sessionGeneration != 0 { measurements.end(.cancelled) } }
+        willSet {
+            if sessionGeneration != 0 { measurements.end(.cancelled) }
+            videoOutage = nil
+            outageWatchdog?.reset()
+            updateConnectionNotice(stalled: false)
+        }
     }
     func advanceSessionGeneration() { sessionGeneration += 1 }
     /// Once-per-session gate for `stopPlayback()`: a Back reaches it twice (dismissPlayer, then
@@ -1585,11 +1605,6 @@ final class PlayerViewModel {
         sessionGeneration += 1
         isTearingDown = false
         didStopPlayback = false
-        // Music holds the same engine; it is told before the load, not left to infer it from a backend
-        // that a failing load never reaches (audit LTM-202). Tiles run on engines of their own.
-        if player === DependencyContainer.playerEngine {
-            DependencyContainer.shared.musicPlaybackCoordinator.yieldToVideo()
-        }
         applySubtitleOffsetReach()
         // Everything a previous attempt on this view model armed (a retry, an item recovery): its sinks
         // would double every handler, and a carried-over start flag would swallow this session's start.
@@ -1600,6 +1615,7 @@ final class PlayerViewModel {
         // An episode that auto-advances while the app sits in the background keeps the hold, or its
         // stop could overwrite what another client did meanwhile (R-SESSION-CLOSE-5).
         stopReportVetoed = false
+        clearPlaybackPause()
         #if os(iOS) || os(tvOS)
         if UIApplication.shared.applicationState != .background { progressReportsHeldForSuspension = false }
         #else
@@ -1708,7 +1724,11 @@ final class PlayerViewModel {
                 return
             }
 
-            await refreshStreamingPosition()
+            let tracks = Task { await restoreSharedTracks() }
+            await withTaskCancellationHandler {
+                await refreshStreamingPosition()
+                await tracks.value
+            } onCancel: { tracks.cancel() }
             try throwIfSuperseded(generation)
             // upstream #244: the server's pre-rolls play first, on this engine; the movie load below
             // then reloads it in place.
@@ -1901,6 +1921,7 @@ final class PlayerViewModel {
                     // detail page and pressing Resume plays it from disk. The engine ignores it on a
                     // transcode (nativeRemoteHLS) and drops it on any other load.
                     retainsSessionCacheAfterStop: shouldKeepSessionCache,
+                    autoplay: pendingSessionCarry?.wasPaused != true,
                     audioDelaySeconds: preferences.audioDelaySeconds,
                     audioShaping: preferences.audioShaping(),
                     deinterlaceDecomb: preferences.deinterlaceDecomb
@@ -1946,7 +1967,7 @@ final class PlayerViewModel {
             } else {
                 resolveInitialTracks(audioLanguage: heardAudioLanguage)
                 #if os(iOS)
-                if activeSpeedIndex != 2 { selectSpeed(index: activeSpeedIndex) }
+                if activeSpeedIndex != Self.normalSpeedIndex { selectSpeed(index: activeSpeedIndex) }
                 #endif
             }
             #if os(iOS)
@@ -1955,6 +1976,7 @@ final class PlayerViewModel {
             applyForcedSubtitleFallback()
 
             if stayPaused { player.pause() }
+            videoPauseRequested = stayPaused
             hostLoadActive = false
             isPlaying = !stayPaused
 
@@ -1996,6 +2018,17 @@ final class PlayerViewModel {
             LogTap.shared.note(
                 PlayerEngineErrorPresentation.logLine(for: engineInfo, engineMessage: error.localizedDescription)
             )
+            if canRecoverVideo, videoRecoveryAttempts.isRecovering,
+               VideoOutage.canRetryLoad(error) {
+                // The readiness endpoint can come back before PlaybackInfo. Keep the
+                // position from the failed session while the replacement has no clock.
+                if videoRecoveryAttempts.canReopen {
+                    waitForVideoSource()
+                    return
+                }
+                handleSourceOutage()
+                return
+            }
             if isLiveSession, (error as? PlayerEngineError)?.isLiveAudioRefusal == true {
                 // Refused before the engine was asked, so there is no classification to read and
                 // "the channel's source may be offline" would be a lie: it is on the air and we
@@ -2067,7 +2100,13 @@ final class PlayerViewModel {
             try throwIfSuperseded(generation)
         }
 
-        guard var source = info.mediaSources.first(where: { $0.id == pinnedSourceID })
+        #if os(iOS)
+        let selectedID = pinnedSourceID ?? (item.awaitsMediaDetail
+            ? VersionSelection(order: preferences.versionOrder).preferredSourceID(in: info) : nil)
+        #else
+        let selectedID = pinnedSourceID
+        #endif
+        guard var source = info.mediaSources.first(where: { $0.id == selectedID })
             ?? info.mediaSources.first else {
             throw PlayerEngineError.noSource
         }
@@ -2075,24 +2114,28 @@ final class PlayerViewModel {
         // by extracting every subtitle from the whole file first: a minute on a 15 GB remux, past
         // AVPlayer's patience (upstream #87). Mediaflow draws subtitles itself, so ask once more with
         // the source now known, which lets the request's "no subtitle" count.
-        if Self.serverBurnsInSubtitle(source.transcodingUrl) {
-            LogTap.shared.note("[Quality] server burns in a subtitle; asking again pinned to \(source.id)")
+        let restoredAudio = audioStreamIndex == nil && source.supportsDirectPlay != true
+            ? TrackSelectionMatcher.serverAudioIndex(entry: initialTrackEntry(), mediaStreams: source.mediaStreams ?? []) : nil
+        let requestedAudio = audioStreamIndex ?? restoredAudio
+        let needsAudio = restoredAudio != nil && source.supportsDirectStream != true &&
+            restoredAudio != (Self.transcodeAudioStreamIndex(source.transcodingUrl) ?? source.defaultAudioStreamIndex)
+        if Self.serverBurnsInSubtitle(source.transcodingUrl) || needsAudio {
             info = try await playbackService.getPlaybackInfo(
                 itemID: item.id, userID: userID, profile: profile,
-                mediaSourceID: source.id, audioStreamIndex: audioStreamIndex)
+                mediaSourceID: source.id, audioStreamIndex: requestedAudio)
             try throwIfSuperseded(generation)
-            guard let pinned = info.mediaSources.first else { throw PlayerEngineError.noSource }
+            guard let pinned = info.mediaSources.first(where: { $0.id == source.id }) else { throw PlayerEngineError.noSource }
             source = pinned
         }
         playSessionID = info.playSessionId
         mediaSourceID = source.id
         #if os(iOS)
-        let selectedAudio = source.id == pinnedSourceID ? audioStreamIndex : nil
+        let selectedAudio = source.id == pinnedSourceID ? requestedAudio : restoredAudio
         if source.defaultAudioStreamIndex == nil || (source.supportsDirectStream == true && source.supportsDirectPlay != true) {
             source.defaultAudioStreamIndex = selectedAudio ?? source.defaultAudioStreamIndex
         }
         #else
-        let selectedAudio: Int? = nil
+        let selectedAudio = restoredAudio
         #endif
         activePlaybackSource = source
 
@@ -2174,6 +2217,7 @@ final class PlayerViewModel {
         endDoubleSpeedHold()
         #endif
         didStopPlayback = true
+        resumeCheck?.cancel()
         sessionGeneration += 1
         // Latch teardown + cancel the in-flight launch (re-checked after every await in startPlayback;
         // cancel throws CancellationError out of player.load()) so a back-press-during-load can't resume
@@ -2250,10 +2294,10 @@ final class PlayerViewModel {
     /// The server half of ending a session: the stop report (only if a start went out) and the
     /// explicit encode kill. Captures every value now and dispatches when called, because
     /// `player.stop()` and the tuner release in between clear what the report needs.
-    func makeServerSessionClose(positionTicks finalTicks: Int64, reportsPosition: Bool = true,
-                                refreshesShelf: Bool = true) -> () -> Void {
+    func makeServerSessionClose(positionTicks finalTicks: Int64, reportsPosition: Bool = true) -> () -> Void {
         let isLibraryChannel = libraryChannel != nil
-        let writesProgress = reportsPosition && !isLibraryChannel
+        let pause = playbackPause
+        let writesProgress = reportsPosition && !isLibraryChannel && pause?.detected == nil
         if hasStartedPlaying, writesProgress {
             recordLocalProgress(positionTicks: finalTicks, played: hasReachedEndOfContent)
         }
@@ -2278,15 +2322,21 @@ final class PlayerViewModel {
         // No start went out (Back before PlaybackInfo answered, or a load that failed), so the server
         // has no session to close, and a stop here would write position 0 over the resume point.
         let sendsStopReport = hasReportedStart && (writesProgress || isLibraryChannel)
-        let saved = writesProgress && hasStartedPlaying
+        let saved = writesProgress && hasStartedPlaying && pause == nil
             ? saveStreamingPosition(ticks: finalTicks, sendingReport: sendsStopReport) : nil
         let seriesID = item.seriesId
         let serverID = item.serverID
         let reportUserID = userID
         let reportWork: @Sendable () async -> Void = {
-            if sendsStopReport {
+            let mayWrite: Bool
+            if sendsStopReport, let pause {
+                mayWrite = await pause.permitsStop()
+            } else {
+                mayWrite = sendsStopReport
+            }
+            if mayWrite {
                 await Self.deliverStop(stopReport, seriesID: seriesID, serverID: serverID, service: svc,
-                                       userID: reportUserID, refreshesShelf: refreshesShelf, saved: saved)
+                                       userID: reportUserID, saved: saved)
             }
             // Explicit transcode kill independent of the stop report: orphaned live transcodes write an
             // endlessly growing stream.ts and fill the server disk (DELETE /Videos/ActiveEncodings, no-op when idle).
@@ -2305,10 +2355,6 @@ final class PlayerViewModel {
         }
     }
 
-    /// Single owner of `isLoading` at runtime (AetherEngine#85): ORs the host-load flag with the engine's
-    /// `playbackPhase`. `.seeking` is left to the scrub UI. The live cold-transcode first `.playing` is
-    /// premature (a stall follows ~700ms later), so a would-be clear inside that window is held and a
-    /// delayed recompute settles it, preserving the old debounce without the former 15s heuristic.
     /// The engine holds the outgoing picture across an audio switch on both video paths (AetherEngine
     /// #711 follow-up, Dolby Vision included), so the spinner belongs on a scrim over it, not on black.
     private func markRebuildKeepsPicture() {
@@ -2317,6 +2363,7 @@ final class PlayerViewModel {
         rebuildKeepsPictureRequested = true
     }
 
+    /// Keep the live cold-transcode debounce across the first premature playing event (AetherEngine#85).
     func recomputeLoadingIndicator() {
         let wantsSpinner = PlayerLoadingIndicator.showsSpinner(hostLoadActive: hostLoadActive,
                                                                phase: player.playbackPhase,
@@ -2334,9 +2381,10 @@ final class PlayerViewModel {
             }
             return
         }
-        if hostLoadActive { rebuildKeepsPictureRequested = false }
-        if wantsSpinner && !isLoading {
-            spinnerKeepsPicture = rebuildKeepsPictureRequested
+        if wantsSpinner {
+            loadingBackdrop = PlayerLoadingIndicator.backdrop(
+                hostLoadActive: hostLoadActive, phase: player.playbackPhase,
+                current: isLoading ? loadingBackdrop : nil, rebuildKeepsPicture: rebuildKeepsPictureRequested)
             rebuildKeepsPictureRequested = false
         }
         #if os(iOS)
@@ -2371,10 +2419,30 @@ final class PlayerViewModel {
                 self.transcodeCodecMemory.record(server: self.playbackService.baseURL?.host(), deliveredCodec: codec)
             }
             .store(in: &cancellables)
+        let observedGeneration = sessionGeneration
+        // AetherEngine ignores forwardBufferSegments for nativeRemoteHLS. Its player
+        // can survive an item replacement, and the duration needed for Unlimited
+        // may only become known after AVPlayer has loaded the playlist.
+        let bufferDepth = preferences.networkBufferDepth
+        if activePlayMethod == .transcode, !isLiveSession, !isLocalSession,
+           libraryChannel == nil, !isPlayingPreroll, bufferDepth != .system {
+            player.$currentAVPlayerItem
+                .combineLatest(player.$duration.removeDuplicates())
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] item, _ in
+                    guard let self, let item, self.sessionGeneration == observedGeneration,
+                          !self.isTearingDown, self.player.videoRoute == .remoteBypass,
+                          self.player.currentAVPlayer?.currentItem === item,
+                          let seconds = bufferDepth.transcodeBufferSeconds(duration: self.effectiveDuration),
+                          item.preferredForwardBufferDuration != seconds else { return }
+                    item.preferredForwardBufferDuration = seconds
+                }
+                .store(in: &cancellables)
+        }
         player.$state
             .receive(on: DispatchQueue.main)
             .sink { [weak self] state in
-                guard let self else { return }
+                guard let self, self.sessionGeneration == observedGeneration, !self.isTearingDown else { return }
                 switch state {
                 case .playing:
                     // The system can resume playback from PiP or Control Center. Like the
@@ -2384,10 +2452,16 @@ final class PlayerViewModel {
                         self.retuneLibraryChannel()
                         return
                     }
+                    if self.playbackPause != nil, self.player.state == .playing, !self.progressReportsHeldForSuspension {
+                        self.player.pause()
+                        self.checkPausedPlayback()
+                        return
+                    }
                     self.noteEngineStateWhileHeld(state)
                     let firstPlay = !self.hasStartedPlaying
                     self.hasStartedPlaying = true
                     self.isPlaying = true
+                    self.videoPauseRequested = false
                     if firstPlay {
                         // Resolve the successor once the pipeline delivers frames, NOT lazily at the
                         // end window: a jump straight to the end never passes through that window, so
@@ -2413,6 +2487,7 @@ final class PlayerViewModel {
                 case .paused:
                     if self.libraryChannel != nil, self.hasStartedPlaying { self.libraryChannelWasPaused = true }
                     self.isPlaying = false
+                    if self.player.state == .paused { self.beginPlaybackPause() }
                     if self.libraryChannel != nil, self.hasReportedStart { self.reportProgressIfNeeded() }
                     self.resumePressPending = false
                     // upstream #93: this sink is the ONLY place that learns about every pause, including
@@ -2516,12 +2591,8 @@ final class PlayerViewModel {
                         // surfaces a friendly error once attempts are exhausted.
                         LogTap.shared.note("[Live] route=retune reason=engine_error_mid_session(\(msg))")
                         self.handleLiveSourceReset()
-                    } else {
-                        // Deliberately no replaced-item lookup here (tried and dropped, 2026-08-20): at the
-                        // moment a *arr upgrade swaps the file, the library has removed the old item and not
-                        // yet added the new one, so there is nothing to continue on, and a session that
-                        // keeps trying is a session that never says anything. A dead source mid-playback
-                        // gets the error screen; picking the title again is what recovers it.
+                    } else if !self.recoverFailedVideo(info) {
+                        // Only recover the same source. A removed item needs a fresh selection.
                         self.setEnginePlaybackError(message: msg, info: info)
                         self.showFollowingLibraryProgram()
                     }
@@ -2532,7 +2603,11 @@ final class PlayerViewModel {
         player.$playbackPhase
             .receive(on: DispatchQueue.main)
             .sink { [weak self] phase in
-                guard let self else { return }
+                guard let self, self.sessionGeneration == observedGeneration, !self.isTearingDown else { return }
+                #if os(iOS)
+                // A stall can stop the clock before the next tick.
+                self.checkLiveSpeedHold()
+                #endif
                 self.recomputeLoadingIndicator()
                 self.handlePhaseForOutage(phase)
             }
@@ -2586,8 +2661,22 @@ final class PlayerViewModel {
         player.clock.$currentTime
             .receive(on: DispatchQueue.main)
             .sink { [weak self] time in
-                guard let self else { return }
+                guard let self, self.sessionGeneration == observedGeneration, !self.isTearingDown else { return }
                 self.playbackTime = time
+                self.videoRecoveryAttempts.advanced(to: time)
+                if let outage = self.videoOutage, self.player.videoRoute == .software,
+                   case .stalled = self.player.playbackPhase, self.player.state == .playing,
+                   !self.videoPauseRequested, !self.isScrubbing, !self.player.isSeeking,
+                   outage.needsClockHold(position: time, bufferedThrough: self.player.bufferedPosition) {
+                    // The software clock can run past a starved demuxer. Freeze the resume
+                    // point before the next tick can be saved as watched progress.
+                    self.player.pause()
+                    self.waitForVideoSource()
+                    LogTap.shared.note("[Outage] held the software clock at the end of the buffer")
+                }
+                #if os(iOS)
+                self.checkLiveSpeedHold()
+                #endif
                 self.closeSkipBackSubtitlesIfReached(time: time)
                 // Backstop for the volume KVO, which needs an active audio session to fire and the
                 // native path deliberately does not activate one. A float read per tick, and only
@@ -2828,7 +2917,10 @@ final class PlayerViewModel {
         let userIntervened = userToggledDuringBackgroundReload
         isAwaitingBackgroundReload = false
         userToggledDuringBackgroundReload = false
-        if !userIntervened && holdPaused { player.pause() }
+        if !userIntervened && holdPaused {
+            videoPauseRequested = true
+            player.pause()
+        }
         showControlsTemporarily()
     }
 
@@ -2839,11 +2931,20 @@ final class PlayerViewModel {
         }
         if isAwaitingBackgroundReload { userToggledDuringBackgroundReload = true }
         let stateBeforePress = player.state
+        if videoOutage?.terminal == true {
+            videoPauseRequested.toggle()
+            hostLoadActive = !videoPauseRequested
+            showControls = true
+            return
+        }
+        if stateBeforePress == .paused, checkPausedPlayback() { return }
         player.togglePlayPause()
+        videoPauseRequested = player.state == .paused
         // `play()` publishes `.playing` synchronously, so a delivery that consumes the flag is already
         // queued; a press the engine ignored (seeking, ended, error) cannot leave it behind.
         resumePressPending = stateBeforePress != .playing && player.state == .playing
-        reportProgressIfNeeded()
+        if player.state == .paused { beginPlaybackPause() }
+        if playbackPause == nil { reportProgressIfNeeded() }
         showControls = true
         scheduleControlsHide()
     }
@@ -3135,12 +3236,79 @@ final class PlayerViewModel {
 
     /// Engine phase changed: drive the connection chip and arm / disarm the server probe.
     ///
-    /// `.stalled` is the reader's network axis, so it is the only phase that says "the source is not
-    /// delivering". Everything else means the reader is fine and whatever it was fighting is over.
+    /// Also watch AVPlayer waiting for its next segment. An expired remote playlist
+    /// or a missing loopback fragment does not necessarily stall the source reader.
     private func handlePhaseForOutage(_ phase: PlaybackPhase) {
         let stalled = PlayerLoadingIndicator.showsConnectionNotice(hostLoadActive: hostLoadActive, phase: phase)
         updateConnectionNotice(stalled: stalled)
-        outageWatchdogIfNeeded()?.phaseChanged(to: phase)
+        let waitingForSegments = phase == .rebuffering && monitorsVideoSegments
+        if videoOutage?.terminal != true {
+            if canRecoverVideo && errorMessage == nil && (stalled || waitingForSegments) {
+                if videoOutage == nil { videoOutage = VideoOutage() }
+            } else {
+                videoOutage = nil
+            }
+        }
+        outageWatchdogIfNeeded()?.monitor(stalled: stalled, recoveringVideo: videoOutage != nil)
+    }
+
+    private var monitorsVideoSegments: Bool {
+        VideoOutage.monitorsSegments(route: player.videoRoute, transcode: activePlayMethod == .transcode)
+    }
+
+    private var canRecoverVideo: Bool {
+        hasStartedPlaying && !isTearingDown && !isLiveSession && !isLocalSession &&
+            !isPlayingPreroll && libraryChannel == nil && playbackService.baseURL != nil
+    }
+
+    /// The backend has given up on this URL. A new PlaybackInfo is needed even if
+    /// the server is already back and still answers a health check.
+    private func recoverFailedVideo(_ info: PlaybackErrorInfo?) -> Bool {
+        guard canRecoverVideo, errorMessage == nil,
+              VideoOutage.canReopen(info, transcode: activePlayMethod == .transcode) else { return false }
+        if !videoRecoveryAttempts.canReopen {
+            outageResumeSeconds = currentPositionTicks.ticksToSeconds
+            canRetryAfterOutage = true
+            errorFocus = .initial(hasRetry: true)
+            return false
+        }
+        waitForVideoSource()
+        return true
+    }
+
+    private func waitForVideoSource() {
+        if videoOutage == nil { videoOutage = VideoOutage() }
+        videoOutage?.itemFailed()
+        outageResumeSeconds = currentPositionTicks.ticksToSeconds
+        if !progressReportsHeldForSuspension {
+            saveStreamingPosition(ticks: completionAwarePositionTicks, sendingReport: false)
+        }
+        hostLoadActive = !videoPauseRequested
+        isPlaying = false
+        outageWatchdogIfNeeded()?.monitor(stalled: false, recoveringVideo: true)
+    }
+
+    private func videoProbeCompleted(answered: Bool) {
+        guard canRecoverVideo, errorMessage == nil, !isAwaitingBackgroundReload,
+              !progressReportsHeldForSuspension, var outage = videoOutage else { return }
+        let position = player.currentTime
+        let paused = videoPauseRequested || (!outage.terminal && player.state == .paused)
+        let decision = outage.record(answered: answered, position: position,
+                                     ahead: player.bufferedPosition - position, paused: paused,
+                                     buffering: player.isBuffering, segmented: monitorsVideoSegments)
+        videoOutage = outage
+        switch decision {
+        case .wait: break
+        case .reopen where videoRecoveryAttempts.canReopen:
+            let seconds = outageResumeSeconds ?? currentPositionTicks.ticksToSeconds
+            videoRecoveryAttempts.reopened(at: seconds)
+            LogTap.shared.note("[Outage] reopening video at \(String(format: "%.1f", seconds))s")
+            reloadStream(quality: effectiveStreamingQuality, recoveringAt: seconds)
+        case .offerRetry, .reopen:
+            videoOutage = nil
+            outageWatchdog?.reset()
+            handleSourceOutage()
+        }
     }
 
     private func updateConnectionNotice(stalled: Bool) {
@@ -3166,8 +3334,10 @@ final class PlayerViewModel {
         guard let base = playbackService.baseURL else { return nil }
         let watchdog = SourceOutageWatchdog(
             probe: { await ServerProbe.jellyfin(base) },
+            onVideoProbe: { [weak self] answered in self?.videoProbeCompleted(answered: answered) },
             onOutage: { [weak self] in self?.handleSourceOutage() }
         )
+        watchdog.setActive(outageChecksActive)
         outageWatchdog = watchdog
         return watchdog
     }
@@ -3175,6 +3345,7 @@ final class PlayerViewModel {
     /// The app left / returned to the foreground. iOS keeps playing audio in the background on purpose
     /// (AetherEngine#127 grace, PiP), so a session the user cannot see must not be torn down over a probe.
     func setAppActive(_ active: Bool) {
+        outageChecksActive = active
         outageWatchdog?.setActive(active)
     }
 
@@ -3221,13 +3392,19 @@ final class PlayerViewModel {
     /// outage hit. The cached PlaybackInfo is dropped on purpose, a restarted server knows nothing about
     /// that play session.
     func retryAfterOutage() {
-        guard canRetryAfterOutage else { return }
+        guard canRetryAfterOutage, !isTearingDown else { return }
+        if canRecoverVideo, let seconds = outageResumeSeconds {
+            videoRecoveryAttempts = VideoRecoveryAttempts()
+            videoPauseRequested = false
+            reloadStream(quality: effectiveStreamingQuality, recoveringAt: seconds)
+            return
+        }
         if libraryChannel != nil {
             retuneLibraryChannel()
             return
         }
         #if os(tvOS)
-        if !isLiveSession && !serverConfirmedUnreachable {
+        if !isLiveSession && !serverConfirmedUnreachable && outageResumeSeconds == nil {
             guard !isTearingDown else { return }
             // A failed PlaybackInfo request opened no stream. Keep the original
             // start position, track picks and any pending carry exactly as given.
@@ -3349,13 +3526,16 @@ final class PlayerViewModel {
         reloadStream(quality: quality)
     }
 
-    private func reloadStream(quality: StreamingQuality) {
+    private func reloadStream(quality: StreamingQuality, recoveringAt recovery: Double? = nil) {
+        if recovery == nil { videoRecoveryAttempts = VideoRecoveryAttempts() }
         // A reload that has not started yet still holds the second the viewer was at; the clock
         // reads zero until the new session plays.
         // From the outage error the clock may already read zero; the outage kept where it hit.
-        let resumeAt = resumeOverrideSeconds ?? outageResumeSeconds ?? currentPositionTicks.ticksToSeconds
+        let resumeAt = recovery ?? resumeOverrideSeconds ?? outageResumeSeconds ?? currentPositionTicks.ticksToSeconds
         LogTap.shared.note("[Quality] \(effectiveStreamingQuality.rawValue) -> \(quality.rawValue) at \(String(format: "%.1f", resumeAt))s")
-        let closeServerSession = makeServerSessionClose(positionTicks: Int64(resumeAt * 10_000_000))
+        // A late stop for an expired session can overwrite the replacement's progress.
+        let closeServerSession = makeServerSessionClose(
+            positionTicks: Int64(resumeAt * 10_000_000), reportsPosition: recovery == nil)
         // The engine stop below zeroes its clock; sinks left armed would copy that into the transport
         // bar. startPlayback arms them again for the new session.
         cancellables.removeAll()
@@ -3396,6 +3576,10 @@ final class PlayerViewModel {
             #endif
         }
         // A switch picked from the outage error is a new session: nothing of the outage carries.
+        if recovery != nil {
+            pendingSessionCarry?.wasPaused = videoPauseRequested
+            hostLoadActive = true
+        }
         serverConfirmedUnreachable = false
         outageResumeSeconds = nil
         outageWatchdog?.reset()
@@ -3678,6 +3862,7 @@ final class PlayerViewModel {
     func restartFromBeginning() {
         // A pre-roll is not the movie: its restart would reset the movie's resume point (upstream #244).
         guard !isLiveSession, !isPlayingPreroll else { return }
+        clearPlaybackPause()
         // The session's resume point is 0 from here on: `currentPositionTicks` falls back to it while the
         // clock reads 0, and a Back during the restart's rebuffer must not store the old one (audit PCORE-205).
         resumePositionTicks = 0
@@ -3714,6 +3899,7 @@ final class PlayerViewModel {
         if userInitiated, let key = memoryScopeKey,
            let track = player.audioTracks.first(where: { $0.id == id }) {
             trackMemory?.recordAudio(TrackSelectionMatcher.audioSignature(track), for: key)
+            publishTrackChoice()
         }
         if case .retune(let streamIndex) = action {
             switchLiveAudioTrack(streamIndex: streamIndex)
@@ -3832,7 +4018,11 @@ final class PlayerViewModel {
     /// below into a no-op without a second flag to check.
     var memoryScopeKey: String? {
         guard preferences.rememberTrackSelections, trackMemory != nil, !isLiveSession else { return nil }
-        return TrackSelectionMemory.scopeKey(userID: userID, itemID: item.id, seriesID: item.seriesId)
+        let owner = playbackUserRoute?.profile.storageScope ?? localDownload.flatMap { copy -> String? in
+            guard let server = copy.manifest.originServerID, let user = copy.manifest.originUserID else { return nil }
+            return ProfileKey(serverID: server, userID: user).storageScope
+        } ?? userID
+        return TrackSelectionMemory.scopeKey(userID: owner, itemID: item.id, seriesID: item.seriesId)
     }
 
     /// upstream #46: a remembered pick for this movie or series beats both
@@ -3868,7 +4058,10 @@ final class PlayerViewModel {
 
     /// The remembered entry, with the detail page's pick laid over it while that pick is pending.
     private func initialTrackEntry() -> TrackMemoryEntry? {
-        let remembered = memoryScopeKey.flatMap { trackMemory?.entry(for: $0) }
+        let remembered = memoryScopeKey.flatMap { key in
+            trackMemory?.entry(for: key) ?? trackMemory?.entry(for: TrackSelectionMemory.scopeKey(
+                userID: userID, itemID: item.id, seriesID: item.seriesId))
+        }
         return pendingLaunchTrackPick.map { $0.overriding(remembered) } ?? remembered
     }
 
@@ -4347,9 +4540,11 @@ final class PlayerViewModel {
             if let id {
                 if let stream = subtitleStreams.first(where: { $0.index == id }) {
                     trackMemory?.recordSubtitle(.track(TrackSelectionMatcher.subtitleSignature(stream)), for: key)
+                    publishTrackChoice()
                 }
             } else {
                 trackMemory?.recordSubtitle(.off, for: key)
+                publishTrackChoice()
             }
         }
         // Cancel any in-flight transcode-path load so a slow earlier extraction can't overwrite the
@@ -4812,11 +5007,45 @@ final class PlayerViewModel {
 
     #if os(iOS)
     private(set) var isHoldingDoubleSpeed = false
+    @ObservationIgnored private var liveHoldClock: AnyCancellable?
+
+    /// The DVR edge follows the channel's segment cadence. The player can run out of
+    /// loaded media sooner, so leave a second of playback at 2× even well behind live.
+    static func canAccelerateLive(phase: PlaybackPhase, atEdge: Bool, behindLive: Double,
+                                  bufferedAhead: Double, liveDelay: Double?) -> Bool {
+        guard phase == .playing || phase == .paused, !atEdge,
+              behindLive.isFinite, bufferedAhead.isFinite else { return false }
+        return behindLive > (liveDelay ?? 0) && bufferedAhead > 2
+    }
+
+    private var canHoldDoubleSpeed: Bool {
+        guard isLiveSession else { return true }
+        return Self.canAccelerateLive(phase: player.playbackPhase, atEdge: player.isAtLiveEdge,
+                                      behindLive: player.behindLiveSeconds,
+                                      bufferedAhead: player.bufferedPosition - player.currentTime,
+                                      liveDelay: preferences.liveDelay.seconds)
+    }
+
+    private func checkLiveSpeedHold(clockStopped: Bool = false) {
+        guard isHoldingDoubleSpeed, isLiveSession,
+              !canHoldDoubleSpeed || (clockStopped && player.playbackPhase == .playing) else { return }
+        // The recognizer begins only once per touch. Its eventual release is a no-op.
+        activeSpeedIndex = Self.normalSpeedIndex
+        endDoubleSpeedHold()
+    }
 
     func beginDoubleSpeedHold() {
         guard !isHoldingDoubleSpeed, !isTearingDown, !isInputLocked, !isPlayingPreroll,
-              player.state == .playing || player.state == .paused else { return }
+              player.state == .playing || player.state == .paused, canHoldDoubleSpeed else { return }
         isHoldingDoubleSpeed = true
+        if isLiveSession {
+            // After rapid rate changes AVPlayer can still report playing while picture time
+            // stops advancing. Both the reported buffer and distance from live are then stale.
+            liveHoldClock = player.clock.$currentTime
+                .removeDuplicates()
+                .debounce(for: .seconds(1), scheduler: DispatchQueue.main)
+                .sink { [weak self] _ in self?.checkLiveSpeedHold(clockStopped: true) }
+        }
         // AetherEngine stores a nonzero resume rate when paused and leaves the frame parked.
         player.setRate(2)
         playbackHaptics?.timingChanged()
@@ -4824,6 +5053,7 @@ final class PlayerViewModel {
 
     func endDoubleSpeedHold() {
         guard isHoldingDoubleSpeed else { return }
+        liveHoldClock = nil
         isHoldingDoubleSpeed = false
         player.setRate(Self.speedOptions[activeSpeedIndex])
         playbackHaptics?.timingChanged()
@@ -5050,6 +5280,9 @@ final class PlayerViewModel {
             if isScrubbing { commitScrub() }
         #endif
         #if os(tvOS)
+        case .shareMomentButton:
+            cancelControlsHide()
+            presentsSharedMoment = true
         case .musicButton:
             cancelControlsHide()
             presentsMusic = true

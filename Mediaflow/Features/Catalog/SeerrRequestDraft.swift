@@ -18,7 +18,7 @@ final class SeerrRequestOptions {
     private(set) var isLoading = false
     private var requester: SeerrUser?
 
-    var canChooseRootFolder: Bool { requester?.isAdmin == true }
+    var canChooseQualityAndFolder: Bool { requester?.isAdmin == true }
 
     /// Seeded from the page that pushed this one, where it already resolved them.
     init(
@@ -43,12 +43,13 @@ final class SeerrRequestOptions {
     }
 
     var profileIDPayload: Int? {
+        guard canChooseQualityAndFolder else { return nil }
         guard let implicit else { return profileID }
         return profileID == implicit.profileID ? nil : profileID
     }
 
     var rootFolderPayload: String? {
-        guard canChooseRootFolder else { return nil }
+        guard canChooseQualityAndFolder else { return nil }
         guard let implicit else { return rootFolder }
         return rootFolder == implicit.rootFolder ? nil : rootFolder
     }
@@ -65,7 +66,7 @@ final class SeerrRequestOptions {
     }
 
     var isRequesterTagMissing: Bool {
-        requester != nil && details?.tags != nil && requesterTag == nil
+        requester != nil && details != nil && requesterTag == nil
     }
 
     private var requesterTag: SeerrTag? {
@@ -83,6 +84,30 @@ final class SeerrRequestOptions {
         let keepSelection = requester?.id == user?.id && tagIDs != defaultTagIDs
         requester = user
         if !keepSelection { tagIDs = defaultTagIDs }
+    }
+
+    /// The detail page preloads options. Seerr can create the account tag later, when the
+    /// first request reaches this particular Sonarr or Radarr instance.
+    func refreshMissingTag(service: SeerrServiceConfigServiceProtocol, mediaType: SeerrMediaType) async {
+        guard !isLoading, isRequesterTagMissing, let requesterID = requester?.id, let server = details?.server else { return }
+        isLoading = true
+        defer { isLoading = false }
+        let fresh: SeerrServiceDetails?
+        switch mediaType {
+        case .movie: fresh = try? await service.radarrDetails(serverID: server.id)
+        case .tv: fresh = try? await service.sonarrDetails(serverID: server.id)
+        case .person, .unknown: return
+        }
+        guard !Task.isCancelled, let requester, requester.id == requesterID, details?.server == server,
+              let fresh, fresh.server.id == server.id, fresh.server.is4k == server.is4k,
+              let tags = fresh.tags, SeerrRequestDefaults.requesterTag(for: requester, in: tags) != nil,
+              tagIDs.isSubset(of: tags.map(\.id)) else { return }
+        let usingDefaults = tagIDs == defaultTagIDs
+        details?.tags = tags
+        if fresh.server.activeTags != nil || server.activeTags != nil {
+            implicit?.tagIDs = SeerrRequestDefaults.defaultTags(chosen: server, details: fresh)
+        }
+        if usingDefaults { tagIDs = defaultTagIDs }
     }
 
     /// Best-effort: a Seerr with no Radarr/Sonarr configured, or a lookup that fails, leaves the fields
@@ -113,7 +138,7 @@ final class SeerrRequestOptions {
 /// and can be tested without a screen.
 @MainActor
 @Observable
-final class SeerrRequestDraft {
+final class SeerrRequestDraft: Identifiable {
     let mediaType: SeerrMediaType
     let tmdbID: Int
     var movieReleaseDate: Date?
@@ -149,9 +174,14 @@ final class SeerrRequestDraft {
 
     // MARK: - Selection
 
-    var movieReleaseBlock: SeerrRequestError? {
-        guard mediaType == .movie, movieReleaseDate.map({ $0 <= Date.now }) != true else { return nil }
-        return .movieNotReleased(movieReleaseDate)
+    var movieReleaseWarning: String? {
+        guard mediaType == .movie else { return nil }
+        guard let date = movieReleaseDate else { return String(localized: "catalog.request.release.unconfirmed") }
+        guard date > .now else { return nil }
+        var format = Date.FormatStyle(date: .long, time: .omitted)
+        format.timeZone = .gmt
+        let day = date.formatted(format)
+        return String(localized: "catalog.request.release.upcoming \(day)")
     }
 
     var canSubmit: Bool {
@@ -160,7 +190,7 @@ final class SeerrRequestDraft {
 
     private var isRequestable: Bool {
         switch mediaType {
-        case .movie: movieReleaseBlock == nil
+        case .movie: true
         case .tv: !isCheckingSeasonReleases && !selectedSeasons.isEmpty && selectedSeasons.isSubset(of: requestableSeasons)
         case .person, .unknown: false
         }
@@ -183,7 +213,7 @@ final class SeerrRequestDraft {
     private var requestableSeasons: Set<Int> {
         Set(seasons.compactMap { season in
             let number = season.seasonNumber
-            guard !queuedSeasons.contains(number), let release = seasonReleases[number], release.requestBlock == nil else { return nil }
+            guard number > 0, !queuedSeasons.contains(number) else { return nil }
             return number
         })
     }
@@ -288,10 +318,14 @@ final class SeerrRequestDraft {
 
     enum Confirmation {
         case direct
-        case queue(String)
+        case queue(String?)
     }
 
-    func confirm(queue: SeerrRequestQueue, service: SeerrRequestServiceProtocol) async -> Confirmation? {
+    func didCancelRequest() {
+        didSubmit = false
+    }
+
+    func confirm(queue: SeerrRequestQueue, service: SeerrRequestServiceProtocol, title: String) async -> Confirmation? {
         guard !isSubmitting, canSubmit, queue.ready, queue.sessionIsCurrent() else { return nil }
         if queue.isDirect {
             return await submit(service: service) ? .direct : nil
@@ -299,7 +333,7 @@ final class SeerrRequestDraft {
         isSubmitting = true
         defer { isSubmitting = false }
         do {
-            let message = try await queue.submit([selection])
+            let message = try await queue.submit([selection]) { _ in title }
             selectedSeasons = []
             return .queue(message)
         } catch { return nil }
@@ -310,10 +344,6 @@ final class SeerrRequestDraft {
     @discardableResult
     func submit(service: SeerrRequestServiceProtocol) async -> Bool {
         guard !isSubmitting, !options.isLoading else { return false }
-        if let movieReleaseBlock {
-            error = ErrorText.user(for: movieReleaseBlock)
-            return false
-        }
         guard isRequestable else { return false }
         isSubmitting = true
         error = nil
@@ -331,7 +361,6 @@ final class SeerrRequestDraft {
     /// Also used for each confirmed movie in a collection. The final gate belongs beside the POST.
     func send(using service: SeerrRequestServiceProtocol) async throws {
         try Task.checkCancellation()
-        if let movieReleaseBlock { throw movieReleaseBlock }
         if mediaType == .tv, !isRequestable { throw SeerrRequestError.noSeasonSelected }
         let body = selection
         _ = try await service.createRequest(mediaType: body.mediaType, tmdbID: body.mediaId, seasons: body.seasons,
@@ -417,7 +446,7 @@ enum SeerrRequestDefaults {
     }
 
     /// Only tags the instance still has: a deleted tag would tick nothing and keep the label wrong.
-    private static func defaultTags(chosen: SeerrServiceServer, details: SeerrServiceDetails) -> Set<Int> {
+    static func defaultTags(chosen: SeerrServiceServer, details: SeerrServiceDetails) -> Set<Int> {
         let configured = details.server.activeTags ?? chosen.activeTags ?? []
         let known = Set((details.tags ?? []).map(\.id))
         return Set(configured).intersection(known)

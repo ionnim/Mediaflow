@@ -26,13 +26,25 @@ extension DependencyContainer {
         if enabled {
             guard canEnableSpotlight, isActiveProfile(profile), let user = appState?.activeUser else { return }
             spotlight.enable(profile, user: user)
-            refreshSpotlight()
+            refreshSpotlight(.manual, userInitiated: true)
         } else {
             spotlight.disable(profile)
             #if os(iOS)
             SpotlightBackground.cancel()
             #endif
         }
+    }
+
+    private static func artwork(_ endpoint: any APIEndpoint, from client: JellyfinClient,
+                                baseURL: URL, accept: String) async throws -> Data {
+        let headers = ["Authorization": client.buildAuthHeader(), "Accept": accept]
+        #if os(iOS)
+        if UIApplication.shared.applicationState == .background, let http = client.httpClient as? HTTPClient {
+            let request = try http.buildRequest(baseURL: baseURL, endpoint: endpoint, headers: headers)
+            return try await SpotlightTransfer.shared.transfer(request)
+        }
+        #endif
+        return try await client.httpClient.requestData(baseURL: baseURL, endpoint: endpoint, headers: headers).0
     }
 
     private func spotlightSources(for profile: ProfileRef) -> [SpotlightLibrary.Source] {
@@ -64,30 +76,31 @@ extension DependencyContainer {
             }, pictures: { batch in
                 let baseURL = try await client.admittedBaseURL()
                 guard isCurrent(), !Task.isCancelled else { throw CancellationError() }
-                let (data, _) = try await client.httpClient.requestData(
-                    baseURL: baseURL, endpoint: batch,
-                    headers: ["Authorization": client.buildAuthHeader(), "Accept": "application/octet-stream"]
-                )
+                let data = try await Self.artwork(batch, from: client, baseURL: baseURL, accept: "application/octet-stream")
                 guard isCurrent(), !Task.isCancelled else { throw CancellationError() }
                 return data
-            }, cached: cached)
+            }, cached: cached, person: { query in
+                guard isCurrent(), let token = client.accessToken,
+                      try await client.mediaflowFeatures(viewerID: viewer.userID, token: token, isCurrent: isCurrent)
+                        .contains("spotlightPeopleV2") else { return nil }
+                return try await client.request(endpoint: query, responseType: SpotlightServer.PersonReply.self,
+                                                sessionIsCurrent: isCurrent)
+            })
             return SpotlightLibrary.Source(profile: viewer, grant: grant, isCurrent: isCurrent, user: {
                 try await client.request(endpoint: JellyfinEndpoint.currentUser, responseType: JellyfinUser.self,
                                          sessionIsCurrent: isCurrent)
             }, page: { query in
                 try await client.request(endpoint: JellyfinEndpoint.items(userID: viewer.userID, query: query),
                                          responseType: SpotlightCatalog.Page.self, sessionIsCurrent: isCurrent)
-            }, directory: {
-                guard isCurrent() else { return nil }
-                return await session.itemService.peopleDirectory(userID: viewer.userID, serverID: viewer.serverID, refresh: false)
+            }, directory: { refresh in
+                guard isCurrent(), !Task.isCancelled else { return nil }
+                return await session.itemService.peopleDirectory(userID: viewer.userID, serverID: viewer.serverID, refresh: refresh)
             }, poster: { endpoint in
                 let baseURL = try await client.admittedBaseURL()
                 guard isCurrent() else { throw CancellationError() }
                 try Task.checkCancellation()
-                let (data, _) = try await client.httpClient.requestData(
-                    baseURL: baseURL, endpoint: endpoint,
-                    headers: ["Authorization": client.buildAuthHeader(), "Accept": "image/jpeg"]
-                )
+                let data = try await Self.artwork(endpoint, from: client, baseURL: baseURL, accept: "image/jpeg")
+                guard isCurrent(), !Task.isCancelled else { throw CancellationError() }
                 return await SpotlightPoster.thumbnail(data, portrait: endpoint.portrait)
             }, plugin: plugin, serverName: session.server?.name)
         }
@@ -109,7 +122,7 @@ extension DependencyContainer {
     }
 
     @discardableResult
-    func refreshSpotlight(_ reason: SpotlightLibrary.Refresh = .ifNeeded) -> Task<Void, Never>? {
+    func refreshSpotlight(_ reason: SpotlightLibrary.Refresh = .ifNeeded, userInitiated: Bool = false) -> Task<Void, Never>? {
         if parentalControlsPreferences.hasAnyLockedProfile {
             spotlight.forgetAll()
             return nil
@@ -134,7 +147,15 @@ extension DependencyContainer {
             return nil
         }
         spotlight.isBusy = { [weak self] in self?.spotlightIsBusy ?? true }
-        return spotlight.synchronize(spotlightSources(for: profile), reason: reason)
+        spotlight.allowsParallelImages = {
+            let system = ProcessInfo.processInfo
+            return !system.isLowPowerModeEnabled && system.thermalState == .nominal
+        }
+        let pass = spotlight.synchronize(spotlightSources(for: profile), reason: reason)
+        #if os(iOS)
+        if userInitiated, pass != nil { SpotlightBackground.continueUserRequest() }
+        #endif
+        return pass
     }
 
     func resolveSpotlight(_ route: SpotlightRoute, for profile: ProfileRef) async throws -> SharedTitleResolver.Match? {
@@ -156,12 +177,17 @@ extension DependencyContainer {
                 // with the credit lookup, and only release a result after both succeed.
                 let start = ContinuousClock.now
                 async let allowed = validateSpotlightAccess(owner, origin)
-                let credit = try await SpotlightCatalog.resolveActor(route.itemID, in: exact)
+                let credit = try await SpotlightCatalog.resolveActor(route.itemID, in: exact, plugin: origin.plugin)
                 guard try await allowed, isCurrent(), !Task.isCancelled else { return nil }
                 let elapsed = start.duration(to: .now).components
                 let ms = elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000
                 LogTap.shared.note("[Spotlight] actorAccessMs=\(ms) matched=\(credit != nil)")
                 match = credit
+            } else if route.kind == .collection {
+                async let allowed = validateSpotlightAccess(owner, origin)
+                let collection = try await SpotlightCatalog.resolveCollection(route.itemID, in: exact)
+                guard try await allowed, isCurrent(), !Task.isCancelled else { return nil }
+                match = collection
             } else {
                 guard try await validateSpotlightAccess(owner, origin), isCurrent() else { return nil }
                 guard let item = SharedTitleLink.LibraryItem(itemID: route.itemID, serverID: origin.profile.serverID),
@@ -212,11 +238,12 @@ struct SpotlightLifecycle: ViewModifier {
                               grants: dependencies.spotlight.grants, active: phase == .active)
         content.task(id: context) {
             guard !context.loading || context.protected else { return }
-            dependencies.refreshSpotlight(context.active ? .foreground : .ifNeeded)
+            let pass = dependencies.refreshSpotlight(context.active ? .foreground : .ifNeeded)
             #if os(iOS)
             if !context.active {
                 if let profile = context.profile, dependencies.spotlight.grants[profile.id] != nil {
                     SpotlightBackground.schedule()
+                    if let pass { SpotlightBackground.finishCurrentBatch(pass) }
                 } else {
                     SpotlightBackground.cancel()
                 }
@@ -224,7 +251,7 @@ struct SpotlightLifecycle: ViewModifier {
             #endif
             guard context.active, let profile = context.profile, context.grants[profile.id] != nil else { return }
             while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(900)) } catch { return }
+                do { try await Task.sleep(for: .seconds(SpotlightLibrary.scheduledInterval)) } catch { return }
                 dependencies.refreshSpotlight(.scheduled)
             }
         }
@@ -236,7 +263,48 @@ struct SpotlightLifecycle: ViewModifier {
 nonisolated enum SpotlightBackground {
     private static let identifier = "\(AppBrand.bundleIdentifier).spotlight"
 
-    static func register(_ dependencies: DependencyContainer) {
+    @MainActor private static var activity: DownloadLiveActivity?
+    @MainActor private static var lease = UIBackgroundTaskIdentifier.invalid
+
+    @MainActor static func continueUserRequest() { activity?.begin() }
+
+    // Only bridge the transition to background. iOS controls the actual runtime.
+    @MainActor static func finishCurrentBatch(_ pass: Task<Void, Never>) {
+        guard lease == .invalid else { return }
+        let app = UIApplication.shared
+        lease = app.beginBackgroundTask(withName: "Spotlight") {
+            if lease != .invalid { UIApplication.shared.endBackgroundTask(lease); lease = .invalid }
+        }
+        let current = lease
+        guard current != .invalid else { return }
+        Task {
+            await pass.value
+            if lease == current { app.endBackgroundTask(current); lease = .invalid }
+        }
+    }
+
+    @MainActor static func register(_ dependencies: DependencyContainer) {
+        let library = dependencies.spotlight
+        library.cancelTransfers = { SpotlightTransfer.shared.cancelAll() }
+        activity = DownloadLiveActivity(identifier: identifier + ".progress", display: { [weak library] in
+            guard let library, library.status != .off else { return nil }
+            let counts = library.statistics
+            let total = (counts?.availablePosters ?? 0) + (counts?.availablePhotos ?? 0)
+            let done = (counts?.posters ?? 0) + (counts?.photos ?? 0)
+            let active = library.hasActivePass
+            let success = library.status == .ready(counts?.count ?? 0) && library.remainingImages == 0
+            let images = library.loadingArtwork && total > 0
+            let subtitle = images ? "\(String(localized: "settings.spotlight.images")) · \(done) / \(total)"
+                                  : String(localized: "settings.spotlight.updating")
+            let progress = images ? 25 + 75 * done / total : min(25, library.progress / 4)
+            return .init(title: String(localized: "settings.spotlight.title"), subtitle: subtitle,
+                         completed: Int64(!active && success ? 100 : progress), total: 100,
+                         completion: active ? nil : (success ? .success : .failure))
+        }, didStop: { [weak library] in library?.stopFromActivity() }, didEnd: {})
+        registerAutomaticTask(dependencies)
+    }
+
+    private static func registerAutomaticTask(_ dependencies: DependencyContainer) {
         BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: nil) { task in
             nonisolated(unsafe) let task = task
             let work = Task { @MainActor in
@@ -268,7 +336,7 @@ nonisolated enum SpotlightBackground {
     static func schedule() {
         let request = BGProcessingTaskRequest(identifier: identifier)
         request.requiresNetworkConnectivity = true
-        request.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
+        request.earliestBeginDate = Date(timeIntervalSinceNow: SpotlightLibrary.scheduledInterval)
         try? BGTaskScheduler.shared.submit(request)
     }
 

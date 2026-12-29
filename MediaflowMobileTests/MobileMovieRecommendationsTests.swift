@@ -8,16 +8,16 @@ struct MobileMovieRecommendationsTests {
     @Test func serverIndexValidatesProfileModelAndCompletePages() throws {
         let profile = ProfileKey(serverID: "server", userID: "viewer")
         let id = String(repeating: "1", count: 32)
-        var vector = [Float](repeating: 0, count: 640)
+        var vector = [Float](repeating: 0, count: 1024)
         vector[0] = 1
         let valid = vector.withUnsafeBytes { Data($0) }
         func page(user: String = "viewer", digest: String = AssistantModel.harrier.asset.sha256,
-                  data: Data? = nil, rev: String = "a") throws -> MobileAssistantServerIndex.Page {
+                  data: Data? = nil, rev: String = "a", dimensions: Int = 1024) throws -> MobileAssistantServerIndex.Page {
             let item: [String: Any] = ["Id": id, "Name": "Lantern", "Type": "Movie", "UserData": ["Played": false]]
             let row: [String: Any] = ["item": item, "moods": ["cozy"], "vector": (data ?? valid).base64EncodedString()]
             let obj: [String: Any] = ["rows": [row], "schema": 1, "moodSchema": 2, "serverId": "server",
                                       "userId": user, "revision": rev, "model": "harrier", "sha256": digest,
-                                      "dimensions": 640, "normalization": "movie-text-v1/eos-last-causal/l2-f32le"]
+                                      "dimensions": dimensions, "normalization": "movie-text-v1/eos-last-causal/l2-f32le"]
             return try JSONDecoder().decode(MobileAssistantServerIndex.Page.self, from: JSONSerialization.data(withJSONObject: obj))
         }
         var snapshot = MobileAssistantServerIndex()
@@ -27,9 +27,21 @@ struct MobileMovieRecommendationsTests {
         #expect(snapshot.items.map(\.id) == [id])
         #expect(snapshot.moods[id] == [.cozy])
         #expect(snapshot.vectors[id] == vector)
+        let legacy = MobileAssistantServerIndex.legacyDigest
+        let oldBytes = Data(valid.prefix(640 * MemoryLayout<Float>.size))
+        #expect(try !page(digest: legacy).compatible)
+        #expect(try !page(dimensions: 640).compatible)
+        #expect(MobileAssistantServerIndex.vectorValues(oldBytes) == nil)
+        #expect(MobileAssistantServerIndex.vectorValues(valid, digest: legacy) == nil)
+        let oldPage = try page(digest: legacy, data: oldBytes, dimensions: 640)
+        var oldIndex = MobileAssistantServerIndex()
+        try oldIndex.append(oldPage, profile: profile, after: nil)
+        #expect(oldIndex.vectors[id]?.count == 640)
+        #expect(throws: APIError.self) { try snapshot.append(oldPage, profile: profile, after: nil) }
+        #expect(throws: APIError.self) { try oldIndex.append(page(), profile: profile, after: nil) }
         var repeated = MobileAssistantServerIndex()
         let visible = try page()
-        let withoutVector = MobileAssistantServerIndex.Page(schema: 1, moodSchema: 2, dimensions: 640,
+        let withoutVector = MobileAssistantServerIndex.Page(schema: 1, moodSchema: 2, dimensions: 1024,
             revision: visible.revision, serverId: "server", userId: "viewer", model: visible.model,
             sha256: visible.sha256, normalization: visible.normalization,
             rows: [.init(item: visible.rows[0].item, moods: ["cozy"], vector: nil)], next: nil)
@@ -39,6 +51,7 @@ struct MobileMovieRecommendationsTests {
         #expect(throws: APIError.self) { try snapshot.append(page(), profile: profile, after: id) }
         var malformed = MobileAssistantServerIndex()
         #expect(throws: APIError.self) { try malformed.append(page(data: Data(count: 2560)), profile: profile, after: nil) }
+        #expect(throws: APIError.self) { try malformed.append(page(data: Data(count: 4096)), profile: profile, after: nil) }
     }
 
     #if targetEnvironment(simulator)
@@ -104,7 +117,7 @@ struct MobileMovieRecommendationsTests {
                      "Уютная история о друзьях в деревне.", "Una travesía de suspense."]
         let genres = ["Drama", "Adventure", "Comedy", "Thriller"]
         let profile = ProfileKey(serverID: "server", userID: "viewer")
-        var vector = Array(repeating: Float(0), count: 640)
+        var vector = Array(repeating: Float(0), count: 1024)
         vector[0] = 1
         let base64 = vector.withUnsafeBytes { Data($0).base64EncodedString() }
         for size in [24, 10_000] {
@@ -120,7 +133,7 @@ struct MobileMovieRecommendationsTests {
                     return ["item": item, "moods": ["uplifting"], "vector": base64]
                 }
                 let object: [String: Any] = ["schema": 1, "moodSchema": 2, "serverId": "server", "userId": "viewer",
-                                             "revision": "bench", "model": "harrier", "dimensions": 640,
+                                             "revision": "bench", "model": "harrier", "dimensions": 1024,
                                              "sha256": AssistantModel.harrier.asset.sha256,
                                              "normalization": "movie-text-v1/eos-last-causal/l2-f32le", "rows": rows]
                 let data = try JSONSerialization.data(withJSONObject: object)
@@ -141,10 +154,10 @@ struct MobileMovieRecommendationsTests {
     @Test func partialServerIndexKeepsAllMoviesAndOnlyTheVectorsSupplied() throws {
         let profile = ProfileKey(serverID: "server", userID: "viewer")
         let ids = ["a", "b"].map { String(repeating: $0, count: 32) }
-        let vector = [Float(1)] + Array(repeating: Float(0), count: 639)
+        let vector = [Float(1)] + Array(repeating: Float(0), count: 1023)
         let data = vector.withUnsafeBytes { Data($0) }
         var snapshot = MobileAssistantServerIndex(includesVectors: true)
-        try snapshot.append(.init(schema: 1, moodSchema: 2, dimensions: 640, revision: "a", serverId: "server",
+        try snapshot.append(.init(schema: 1, moodSchema: 2, dimensions: 1024, revision: "a", serverId: "server",
             userId: "viewer", model: "harrier", sha256: MobileAssistantServerIndex.modelDigest,
             normalization: "movie-text-v1/eos-last-causal/l2-f32le", rows: [
                 .init(item: movie(ids[0]), moods: [], vector: data),
@@ -200,6 +213,55 @@ struct MobileMovieRecommendationsTests {
         #expect(await index.importedMoods(for: profile) == [light.id: [.light]])
     }
     #endif
+
+    @Test func typedTextAlwaysUsesSemanticSearchWithUpToTwentyFiveWords() async throws {
+        let words = (1...30).map { "приключение\($0)" }
+        var queries: [String] = []
+        func query(_ request: AssistantViewingRequest, index: Bool = true) async throws -> [Float] {
+            try await MobileMovieRecommendations.queryVector(for: request, hasIndex: index) { text in
+                queries.append(text)
+                return [1, 0]
+            }
+        }
+        let first = try await query(.init(text: words.joined(separator: " ")))
+        #expect(first == [1, 0])
+        #expect(queries == [words.prefix(25).joined(separator: " ")])
+        _ = try await query(.init(moods: [.cozy]))
+        _ = try await query(.init(text: "  "))
+        _ = try await query(.init(text: "море"), index: false)
+        #expect(queries.count == 1)
+        _ = try await query(.init(text: "весёлый"))
+        #expect(queries.last == "веселый")
+        _ = try await query(.init(text: "детектив без насилия"))
+        #expect(queries.last == "детектив")
+        let avoid = try await query(.init(text: "без ужасов"))
+        #expect(queries.last == "ужасов")
+        #expect(avoid == [-1, 0])
+        let negative = try await query(.init(text: "Не хочу ужасы"))
+        #expect(queries.last == "ужасы")
+        #expect(negative == [-1, 0])
+        let mixed = try await query(.init(text: "Не хочу ужасы, хочу комедию"))
+        #expect(queries.last == "комедию")
+        #expect(mixed == [1, 0])
+    }
+
+    @Test func unavailableSemanticSearchFallsBackWithoutHidingCancellationOrSessionErrors() async throws {
+        let request = AssistantViewingRequest(text: "путешествия во времени")
+        let value = try await MobileMovieRecommendations.queryVector(for: request, hasIndex: true) { _ in
+            throw URLError(.timedOut)
+        }
+        #expect(value.isEmpty)
+        do {
+            _ = try await MobileMovieRecommendations.queryVector(for: request, hasIndex: true) { _ in throw CancellationError() }
+            Issue.record("Cancellation was ignored")
+        } catch is CancellationError {}
+        do {
+            _ = try await MobileMovieRecommendations.queryVector(for: request, hasIndex: true) { _ in
+                throw APIError.unauthorized(message: nil)
+            }
+            Issue.record("Session error was ignored")
+        } catch let error as APIError { #expect(error.isUnauthorized) }
+    }
 
     @Test func detailedViewingRequestAppliesBeforeHistoryGenresAndUsesNegation() throws {
         let full = try movieWithStory("z-full", genre: "Action", plot: "Напарники планируют ограбление казино.")

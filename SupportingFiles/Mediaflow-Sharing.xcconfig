@@ -7,9 +7,11 @@ MEDIAFLOW_SHARE_HOST =
 
 // Keep the existing entitlements as defaults. Opt a signed variant into Associated
 // Domains by pointing its setting to a copy containing applinks:$(MEDIAFLOW_SHARE_HOST).
-MEDIAFLOW_IOS_LOCAL_ENTITLEMENTS =
+MEDIAFLOW_IOS_LOCAL_ENTITLEMENTS = SupportingFiles/Mediaflow-iOS-Debug.entitlements
 MEDIAFLOW_IOS_RELEASE_ENTITLEMENTS = SupportingFiles/Mediaflow.entitlements
 MEDIAFLOW_MACOS_LOCAL_ENTITLEMENTS = SupportingFiles/Mediaflow-macOS-Debug.entitlements
+// Ad-hoc signing has no team. A provisioned Debug build can opt both targets into the same group.
+MEDIAFLOW_MACOS_LOCAL_WIDGET_ENTITLEMENTS = SupportingFiles/MediaflowWidgets-macOS-Debug.entitlements
 MEDIAFLOW_MACOS_SIGNED_ENTITLEMENTS = SupportingFiles/Mediaflow-macOS.entitlements
 MEDIAFLOW_MACOS_LOCAL_SIGN_IDENTITY = -
 MEDIAFLOW_MACOS_LOCAL_SIGN_STYLE = Manual

@@ -5,8 +5,8 @@ enum JellyfinMetadataEndpoint: APIEndpoint {
     /// GET /Users/{u}/Items/{id} without `Fields`: the server then answers with every field, which
     /// is what a full write needs to send back.
     case item(userID: String, itemID: String)
-    /// POST /Items/{id}: replaces the item's metadata with the body. A field the body leaves out or
-    /// sends as null is cleared, so the body is always the whole item as just read.
+    /// POST /Items/{id} replaces the item's metadata. Include all writable metadata from the
+    /// fresh read, since omitting a writable field can clear it.
     case update(itemID: String, payload: JSONValue)
     /// POST /Items/RemoteSearch/{Movie|Series}.
     case remoteSearch(type: String, payload: JSONValue)

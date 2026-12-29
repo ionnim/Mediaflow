@@ -6,6 +6,32 @@ import Testing
 @Suite("Transport focus order")
 @MainActor
 struct TransportFocusOrderTests {
+    @Test("Details and music can disappear independently without invisible Siri Remote stops")
+    func optionalButtons() throws {
+        let suite = "test.optionalButtons.\(UUID())"
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let preferences = PlaybackPreferences(store: try #require(UserDefaults(suiteName: suite)))
+        let item = try JSONDecoder().decode(JellyfinItem.self, from: Data(#"{"Id":"id","Type":"Movie","Name":"Film"}"#.utf8))
+        let vm = PlayerViewModel(item: item, startFromBeginning: true,
+                                 playbackService: RecordingPlaybackService(), userID: "test",
+                                 preferences: preferences, engine: try AetherEngine())
+        #expect(vm.transportFocusOrder.first == .detailsButton)
+        #expect(!vm.transportFocusOrder.contains(.musicButton))
+        preferences.playerControls.setVisible(true, .musicRecognition, in: .transport)
+        let original = vm.transportFocusOrder
+        #expect(Array(original.prefix(2)) == [.detailsButton, .musicButton])
+        #expect(vm.liveTransportFocusOrder.contains(.detailsButton))
+        preferences.playerControls.move(.musicRecognition, toVisibleIndex: 0, in: .transport)
+        #expect(Array(vm.transportFocusOrder.prefix(2)) == [.musicButton, .detailsButton])
+        preferences.playerControls.setVisible(false, .details, in: .transport)
+        #expect(vm.transportFocusOrder == Array(original.dropFirst()))
+        #expect(!vm.liveTransportFocusOrder.contains(.detailsButton))
+        preferences.playerControls.setVisible(false, .musicRecognition, in: .transport)
+        #expect(vm.transportFocusOrder == Array(original.dropFirst(2)))
+        preferences.playerControls.setVisible(true, .details, in: .transport)
+        #expect(vm.transportFocusOrder == original.filter { $0 != .musicButton })
+    }
+
     @Test("The centre row stays on Play without DVR and has two bounded stops when seeking is available")
     func centerFocusWithLiveWindow() throws {
         let suite = "test.centerFocus.\(UUID())"

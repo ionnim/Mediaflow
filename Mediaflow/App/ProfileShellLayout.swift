@@ -19,9 +19,8 @@ struct ProfileShellLayout: Equatable {
         return escapesGated
     }
 
-    /// Whether a profile switch re-probes the optional Live TV and Music tabs, which are per user.
-    /// A server change is left to the server-switch and login probes, which also drop the stale set.
-    static func switchReprobesOptionalTabs(from old: ProfileKey?, to new: ProfileKey?) -> Bool {
+    /// Refresh the guide for same-server profile switches without a login notification.
+    static func switchRefreshesGuide(from old: ProfileKey?, to new: ProfileKey?) -> Bool {
         guard let old, let new else { return false }
         return old.serverID == new.serverID && old.userID != new.userID
     }
@@ -40,13 +39,8 @@ struct ProfileShellLayout: Equatable {
     /// One `shellLayout` change, resolved into whether to land on Home and which layout to keep
     /// comparing later changes against.
     ///
-    /// A switch and the shell it produces do not have to move in the same update. The optional Live
-    /// TV and Music tabs are published after two awaited probes, so a switch to a profile on another
-    /// server (or one where those libraries differ) settles the profile first and changes the tab set
-    /// one or more updates later, with the same profile on both sides of that update. Judged against
-    /// the immediately previous value alone, exactly the switch this rule exists for reads as no
-    /// change at all. So a switch that has not moved the shell yet keeps the layout it left, and the
-    /// next change is judged against that instead.
+    /// Visibility, pinned libraries and profile counts may arrive after the profile switch.
+    /// Keep the previous layout until the shell settles or the viewer navigates.
     ///
     /// The caller drops the latch once the viewer navigates: after that, a tab appearing is the
     /// viewer's own doing and not the switch's.

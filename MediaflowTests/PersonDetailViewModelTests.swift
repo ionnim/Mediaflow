@@ -12,7 +12,8 @@ struct PersonDetailViewModelTests {
         media: MediaSpy = MediaSpy(),
         search: SearchSpy = SearchSpy(),
         seerrConnected: Bool = true,
-        userID: String? = "u"
+        userID: String? = "u",
+        russian: Bool = false
     ) -> PersonDetailViewModel {
         PersonDetailViewModel(
             itemService: items,
@@ -20,15 +21,18 @@ struct PersonDetailViewModelTests {
             searchService: search,
             isSeerrConnected: seerrConnected,
             userID: userID,
-            russian: false
+            russian: russian
         )
     }
 
     private func item(_ id: String, name: String, type: String, overview: String? = nil, tmdbID: Int? = nil,
-                      imdbID: String? = nil, birthday: String? = nil) throws -> JellyfinItem {
+                      imdbID: String? = nil, birthday: String? = nil, favorite: Bool? = nil,
+                      imageTag: String? = nil) throws -> JellyfinItem {
         var object: [String: Any] = ["Id": id, "Name": name, "Type": type]
         if let overview { object["Overview"] = overview }
         if let birthday { object["PremiereDate"] = birthday }
+        if let favorite { object["UserData"] = ["IsFavorite": favorite] }
+        if let imageTag { object["ImageTags"] = ["Primary": imageTag] }
         var providers: [String: String] = [:]
         if let tmdbID { providers["Tmdb"] = String(tmdbID) }
         if let imdbID { providers["Imdb"] = imdbID }
@@ -39,6 +43,175 @@ struct PersonDetailViewModelTests {
         )
     }
 
+    @Test func russianHeadingUsesSpotlightDirectoryWithoutRewritingTheLibraryPerson() async throws {
+        let spy = PersonLibraryTests.ItemsSpy()
+        spy.details = ["actor": try item("actor", name: "Tom Cruise", type: "Person",
+                                         tmdbID: 500, imdbID: "nm0000129", birthday: "1962-07-03")]
+        let vm = PersonDetailViewModel(itemService: spy, mediaService: MediaSpy(), searchService: SearchSpy(),
+                                       isSeerrConnected: false, userID: "u", russian: true)
+        await vm.load(tmdbID: nil, jellyfinPersonID: "actor", name: "Tom Cruise")
+        #expect(vm.headingName == "Том Круз")
+        #expect(vm.profile?.jellyfinPersonID == "actor")
+        let english = makeViewModel(items: spy, seerrConnected: false)
+        await english.load(tmdbID: nil, jellyfinPersonID: "actor", name: "Tom Cruise")
+        #expect(english.headingName == "Tom Cruise")
+    }
+
+    @Test func russianSpellingsRejectContradictoryOrIncompleteIdentities() async {
+        let ids = PersonProviderIDs(tmdbID: 976, imdbID: "nm0005458")
+        #expect(await PersonRussianNames.lookup(ids, birthday: nil) == "Джейсон Стейтем")
+        #expect(await PersonRussianNames.lookup(ids, birthday: "1998-04-04") == nil)
+        #expect(await PersonRussianNames.lookup(.init(tmdbID: 500, imdbID: "nm0005458"), birthday: nil) == nil)
+        #expect(await PersonRussianNames.lookup(.init(tmdbID: 976), birthday: nil) == nil)
+    }
+
+    @Test func verifiedPluginNameSurvivesProfileRefreshWithoutASecondProvider() async throws {
+        let spy = PersonLibraryTests.ItemsSpy()
+        spy.details = ["actor": try item("actor", name: "Tom Cruise", type: "Person", tmdbID: 500)]
+        let vm = PersonDetailViewModel(itemService: spy, mediaService: MediaSpy(), searchService: SearchSpy(),
+                                       isSeerrConnected: false, userID: "u", russian: true)
+        vm.spotlightName = { $0.id == "actor" ? "Том Круз" : nil }
+        await vm.load(tmdbID: nil, jellyfinPersonID: "actor", name: "Tom Cruise")
+        #expect(vm.headingName == "Том Круз")
+    }
+
+    @Test func morganFreemanUsesTheVerifiedSpellingWhileTheDirectoryIsStillLoading() async throws {
+        let spy = PersonLibraryTests.ItemsSpy()
+        spy.details = ["actor": try item("actor", name: "Morgan Freeman", type: "Person",
+                                         tmdbID: 192, imdbID: "nm0000151", birthday: "1937-06-01")]
+        let gate = AsyncStream<Void>.makeStream()
+        spy.directoryGate = gate.stream
+        let vm = PersonDetailViewModel(itemService: spy, mediaService: MediaSpy(), searchService: SearchSpy(),
+                                       isSeerrConnected: false, userID: "u", russian: true)
+        let work = Task { await vm.load(tmdbID: nil, jellyfinPersonID: "actor", name: "Морган Фрееман") }
+        defer { gate.continuation.finish(); work.cancel() }
+        for _ in 0..<200 where vm.headingName == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(vm.isLoading)
+        #expect(vm.headingName == "Морган Фриман")
+        #expect(vm.canFavorite)
+        gate.continuation.finish()
+        await work.value
+        #expect(vm.headingName == "Морган Фриман")
+    }
+
+    @Test func selectedRussianNameAndEarlyFavoriteSurviveLateCatalogMetadata() async throws {
+        let spy = PersonLibraryTests.ItemsSpy()
+        let actor = try item("actor", name: "Monique Curnen", type: "Person", overview: "An American actress.",
+                             tmdbID: 900001, favorite: true)
+        spy.details = [actor.id: actor]
+        let media = MediaSpy()
+        let gate = AsyncStream<Void>.makeStream()
+        let creditsGate = AsyncStream<Void>.makeStream()
+        media.personGate = gate.stream
+        media.creditsGate = creditsGate.stream
+        let translated = "Американская актриса. Играла в сериале Lie to Me."
+        media.detail = try JSONDecoder().decode(SeerrPersonDetail.self, from: Data(
+            #"{"id":900001,"name":"Моник Кернан","biography":"\#(translated)"}"#.utf8))
+        let vm = PersonDetailViewModel(itemService: spy, mediaService: media, searchService: SearchSpy(),
+                                       isSeerrConnected: true, userID: "u", russian: true)
+        let work = Task {
+            await vm.load(tmdbID: 900001, jellyfinPersonID: actor.id, name: actor.name, confirmedName: "Моник Кернен")
+        }
+        defer { gate.continuation.finish(); creditsGate.continuation.finish(); work.cancel() }
+        for _ in 0..<200 where !vm.canFavorite {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(vm.isLoading)
+        #expect(vm.headingName == "Моник Кернен")
+        #expect(vm.biography == nil)
+        #expect(vm.isResolvingBiography)
+        #expect(vm.isFavorite)
+        await vm.toggleFavorite()
+        #expect(spy.favoriteWrites.count == 1)
+        #expect(spy.favoriteWrites.first?.itemID == actor.id)
+        #expect(spy.favoriteWrites.first?.isFavorite == false)
+        #expect(!vm.isFavorite)
+        gate.continuation.finish()
+        for _ in 0..<200 where vm.biography == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(vm.isLoading)
+        #expect(vm.biography == translated)
+        #expect(media.personLanguages == ["ru"])
+        creditsGate.continuation.finish()
+        await work.value
+        #expect(vm.headingName == "Моник Кернен")
+        #expect(vm.biography == translated)
+        #expect(!vm.isFavorite)
+    }
+
+    @Test(arguments: [true, false]) func russianBiographyKeepsLibraryTranslationOrWaitsForFallback(localized: Bool) async throws {
+        let spy = PersonLibraryTests.ItemsSpy()
+        let translated = "Американский актёр. Снимался в фильме The Martian."
+        let original = "An American actor who appeared in The Martian."
+        let actor = try item("p1", name: "Matt Damon", type: "Person", overview: localized ? translated : original,
+                             tmdbID: 1892)
+        spy.details = [actor.id: actor]
+        let directory = AsyncStream<Void>.makeStream()
+        spy.directoryRefreshGate = directory.stream
+        let media = MediaSpy()
+        media.detail = try JSONDecoder().decode(SeerrPersonDetail.self, from: Data(
+            #"{"id":1892,"name":"Matt Damon","biography":"\#(original)"}"#.utf8))
+        let vm = makeViewModel(items: spy, media: media, russian: true)
+        let work = Task { await vm.load(tmdbID: 1892, jellyfinPersonID: actor.id, name: actor.name) }
+        defer { directory.continuation.finish(); work.cancel() }
+        for _ in 0..<200 where vm.isLoading { try await Task.sleep(for: .milliseconds(10)) }
+
+        #expect(!vm.isLoading)
+        #expect(vm.biography == (localized ? translated : nil))
+        #expect(vm.isResolvingBiography == !localized)
+        directory.continuation.finish()
+        await work.value
+
+        #expect(vm.biography == (localized ? translated : original))
+        #expect(!vm.isResolvingBiography)
+    }
+
+    @Test(arguments: [true, false]) func seerrRequestsRussianAndFallsBackForAnEmptyBiography(localized: Bool) async throws {
+        let translated = "Американский киноактёр."
+        let original = "An American film actor."
+        let responses = [
+            #"{"id":1892,"name":"Мэтт Деймон","biography":"\#(localized ? translated : " ")"}"#,
+            #"{"id":1892,"name":"Matt Damon","biography":"\#(original)"}"#,
+        ]
+        let http = BiographyHTTP(responses)
+        let client = SeerrClient(httpClient: http)
+        client.baseURL = URL(string: "https://seerr.example")
+
+        let details = try await SeerrMediaService(client: client).personDetail(tmdbID: 1892, language: "ru")
+
+        #expect(details.biography == (localized ? translated : original))
+        #expect(details.name == "Мэтт Деймон")
+        #expect(http.endpoints.map(\.path) == Array(repeating: "/api/v1/person/1892", count: localized ? 1 : 2))
+        #expect(http.endpoints.flatMap { $0.queryItems ?? [] } == (localized
+            ? [URLQueryItem(name: "language", value: "ru")]
+            : [URLQueryItem(name: "language", value: "ru"), URLQueryItem(name: "language", value: "en")]))
+    }
+
+    @Test func anUnconfirmedTransliterationStaysHiddenUntilMetadataArrives() async throws {
+        let spy = PersonLibraryTests.ItemsSpy()
+        spy.details = ["actor": try item("actor", name: "Monique Curnen", type: "Person", tmdbID: 900001)]
+        let media = MediaSpy()
+        let gate = AsyncStream<Void>.makeStream()
+        media.personGate = gate.stream
+        media.detail = try JSONDecoder().decode(SeerrPersonDetail.self, from: Data(
+            #"{"id":900001,"name":"Моник Кернен"}"#.utf8))
+        let vm = PersonDetailViewModel(itemService: spy, mediaService: media, searchService: SearchSpy(),
+                                       isSeerrConnected: true, userID: "u", russian: true)
+        let work = Task { await vm.load(tmdbID: nil, jellyfinPersonID: "actor", name: "Моникуе Цурнен") }
+        defer { gate.continuation.finish(); work.cancel() }
+        for _ in 0..<200 where !vm.canFavorite {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(vm.canFavorite)
+        #expect(vm.headingName == nil)
+        gate.continuation.finish()
+        await work.value
+        #expect(vm.headingName == "Моник Кернен")
+    }
+
     @Test func withoutSeerrTheProfileComesFromJellyfin() async throws {
         let spy = PersonLibraryTests.ItemsSpy()
         spy.details = ["p1": try item("p1", name: "Mindy Kaling", type: "Person", overview: "An actress.")]
@@ -47,8 +220,8 @@ struct PersonDetailViewModelTests {
         let vm = makeViewModel(items: spy, seerrConnected: false)
         await vm.load(tmdbID: nil, jellyfinPersonID: "p1", name: "Mindy Kaling")
 
-        #expect(vm.profile?.name == "Mindy Kaling")
-        #expect(vm.profile?.biography == "An actress.")
+        #expect(vm.headingName == "Mindy Kaling")
+        #expect(vm.biography == "An actress.")
         #expect(vm.profile?.jellyfinPersonID == "p1")
         #expect(vm.library.movies.map(\.id) == ["m1"])
         #expect(vm.errorMessage == nil)
@@ -57,9 +230,35 @@ struct PersonDetailViewModelTests {
         #expect(vm.filmography.isEmpty)
     }
 
+    @Test func exactPersonShowsBothRowsWhileDirectoryAndEpisodesAreBlocked() async throws {
+        let spy = PersonLibraryTests.ItemsSpy()
+        spy.details = ["p": try item("p", name: "Actor", type: "Person")]
+        spy.itemsByType = [.movie: [try item("m", name: "Film", type: "Movie")],
+                           .series: [try item("s", name: "Show", type: "Series")]]
+        let directory = AsyncStream<Void>.makeStream()
+        let episodes = AsyncStream<Void>.makeStream()
+        spy.directoryGate = directory.stream
+        spy.episodesGate = episodes.stream
+        let vm = makeViewModel(items: spy, media: MediaSpy())
+        let work = Task { await vm.load(tmdbID: nil, jellyfinPersonID: "p", name: "Actor") }
+        defer { directory.continuation.finish(); episodes.continuation.finish(); work.cancel() }
+        for _ in 0..<200 where vm.library.movies.isEmpty || vm.library.series.isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(vm.isLoading)
+        #expect(vm.library.movies.map(\.id) == ["m"])
+        #expect(vm.library.series.map(\.id) == ["s"])
+        directory.continuation.finish()
+        episodes.continuation.finish()
+        await work.value
+        #expect(!vm.isLoading)
+        #expect(spy.queries.count == 3)
+    }
+
     @Test func exactJellyfinPersonAndTitlesAreVisibleBeforeSeerrResponds() async throws {
         let spy = PersonLibraryTests.ItemsSpy()
-        spy.details = ["p1": try item("p1", name: "Matt Damon", type: "Person", overview: "Local", tmdbID: 1892)]
+        spy.details = ["p1": try item("p1", name: "Matt Damon", type: "Person", overview: "Local", tmdbID: 1892,
+                                      imageTag: "jellyfin-photo")]
         spy.itemsByType = [.movie: [try item("m1", name: "Interstellar", type: "Movie")]]
         let media = MediaSpy()
         let gate = AsyncStream<Void>.makeStream()
@@ -69,20 +268,75 @@ struct PersonDetailViewModelTests {
         let vm = makeViewModel(items: spy, media: media)
         let work = Task { await vm.load(tmdbID: nil, jellyfinPersonID: "p1", name: "Matt Damon") }
         defer { gate.continuation.finish(); work.cancel() }
-        for _ in 0..<400 where vm.library.isEmpty {
+        for _ in 0..<400 where vm.library.isEmpty || vm.profile == nil {
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(vm.isLoading)
         #expect(vm.profile?.jellyfinPersonID == "p1")
-        #expect(vm.profile?.biography == "Local")
+        #expect(vm.biography == "Local")
+        #expect(vm.portrait == .jellyfin(id: "p1", tag: "jellyfin-photo"))
         #expect(vm.library.movies.map(\.id) == ["m1"])
         gate.continuation.finish()
         await work.value
         #expect(!vm.isLoading)
-        #expect(vm.profile?.biography == "Catalog")
+        #expect(vm.biography == "Catalog")
         #expect(vm.profile?.tmdbProfilePath == "/actor.jpg")
+        #expect(vm.portrait == .jellyfin(id: "p1", tag: "jellyfin-photo"))
         #expect(vm.library.movies.map(\.id) == ["m1"])
         #expect(spy.queries.count == 3)
+    }
+
+    @Test func castPortraitSurvivesDifferentPhotosFromJellyfinAndSeerr() async throws {
+        let spy = PersonLibraryTests.ItemsSpy()
+        spy.details = ["p1": try item("p1", name: "Matt Damon", type: "Person", tmdbID: 1892, imageTag: "detail-photo")]
+        let media = MediaSpy()
+        media.detail = try JSONDecoder().decode(SeerrPersonDetail.self, from: Data(
+            #"{"id":1892,"name":"Matt Damon","biography":"Catalog","profilePath":"/tmdb.jpg"}"#.utf8))
+        let gate = AsyncStream<Void>.makeStream()
+        media.personGate = gate.stream
+        let portrait = PersonPortrait.jellyfin(id: "cast-alias", tag: "cast-photo")
+        let vm = makeViewModel(items: spy, media: media)
+        let work = Task { await vm.load(tmdbID: nil, jellyfinPersonID: "p1", name: "Matt Damon", sourcePortrait: portrait) }
+        defer { gate.continuation.finish(); work.cancel() }
+
+        for _ in 0..<200 where vm.profile == nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(vm.profile?.jellyfinPersonID == "p1")
+        #expect(vm.portrait == portrait)
+        gate.continuation.finish()
+        await work.value
+
+        #expect(vm.profile?.tmdbProfilePath == "/tmdb.jpg")
+        #expect(vm.portrait == portrait)
+        #expect(!vm.isResolvingPortrait)
+    }
+
+    @Test(arguments: [true, false]) func catalogPortraitWaitsForJellyfinRefresh(hasLibraryPhoto: Bool) async throws {
+        let spy = PersonLibraryTests.ItemsSpy()
+        let item = try item("p1", name: "Matt Damon", type: "Person", tmdbID: 1892)
+        spy.details = [item.id: item]
+        let refreshed = LibraryPerson(id: item.id, name: item.name, originalName: nil, birthDate: nil,
+                                      providers: item.providerIds, imageTag: hasLibraryPhoto ? "refreshed-photo" : nil)
+        spy.directoryOnRefresh = PersonDirectory(.init(fetchedAt: .now, people: [refreshed]))
+        let gate = AsyncStream<Void>.makeStream()
+        spy.directoryRefreshGate = gate.stream
+        let media = MediaSpy()
+        media.detail = try JSONDecoder().decode(SeerrPersonDetail.self, from: Data(
+            #"{"id":1892,"name":"Matt Damon","profilePath":"/tmdb.jpg"}"#.utf8))
+        let vm = makeViewModel(items: spy, media: media)
+        let sourcePortrait = PersonPortrait.tmdb(path: "/cast.jpg")
+        let work = Task { await vm.load(tmdbID: 1892, jellyfinPersonID: item.id, name: item.name,
+                                        sourcePortrait: sourcePortrait) }
+        defer { gate.continuation.finish(); work.cancel() }
+
+        for _ in 0..<200 where vm.isLoading { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(vm.profile?.tmdbProfilePath == "/tmdb.jpg")
+        #expect(vm.isResolvingPortrait)
+        #expect(vm.portrait == nil)
+        gate.continuation.finish()
+        await work.value
+
+        #expect(vm.portrait == (refreshed.portrait ?? sourcePortrait))
+        #expect(!vm.isResolvingPortrait)
     }
 
     @Test func bothLocalizedCreditsOpenTheSameWorksWithoutSeerr() async throws {
@@ -99,7 +353,7 @@ struct PersonDetailViewModelTests {
             let vm = PersonDetailViewModel(itemService: spy, mediaService: MediaSpy(), searchService: SearchSpy(),
                                            isSeerrConnected: false, userID: "u", serverID: "s", russian: true)
             await vm.load(tmdbID: nil, jellyfinPersonID: credit.id, name: credit.name)
-            #expect(vm.profile?.name == "Джонни Депп")
+            #expect(vm.headingName == "Джонни Депп")
             #expect(vm.library.movies.map(\.id) == ["m-en"])
             #expect(vm.library.series.map(\.id) == ["s-ru"])
         }
@@ -134,8 +388,8 @@ struct PersonDetailViewModelTests {
             let vm = PersonDetailViewModel(itemService: spy, mediaService: media, searchService: SearchSpy(),
                                            isSeerrConnected: true, userID: "u", serverID: "s", russian: true)
             await vm.load(tmdbID: nil, jellyfinPersonID: credit.id, name: credit.name)
-            #expect(vm.profile?.name == "Крис Эванс")
-            #expect(vm.profile?.biography == "Actor")
+            #expect(vm.headingName == "Крис Эванс")
+            #expect(vm.biography == "Actor")
             #expect(vm.profile?.jellyfinPersonID == russian.id)
             #expect(Set(vm.library.movies.map(\.id)) == ["m-en", "m-ru"])
             #expect(Set(vm.filmography) == Set(vm.library.movies.map(PersonFilmographyEntry.library)))
@@ -174,15 +428,15 @@ struct PersonDetailViewModelTests {
             let vm = PersonDetailViewModel(itemService: spy, mediaService: media, searchService: SearchSpy(),
                                            isSeerrConnected: true, userID: "u", serverID: "s", russian: true)
             await vm.load(tmdbID: nil, jellyfinPersonID: credit.id, name: credit.name)
-            #expect(vm.profile?.name == "Мэтт Росс")
-            #expect(vm.profile?.biography == "Ross")
+            #expect(vm.headingName == "Мэтт Росс")
+            #expect(vm.biography == "Ross")
             #expect(vm.profile?.jellyfinPersonID == russian.id)
             #expect(Set(vm.library.movies.map(\.id)) == ["m-aviator", "m-psycho"])
         }
 
         let separate = makeViewModel(items: spy, media: media)
         await separate.load(tmdbID: 1454290, jellyfinPersonID: brandon.id, name: brandon.name)
-        #expect(separate.profile?.biography == "Brandon")
+        #expect(separate.biography == "Brandon")
         #expect(separate.library.movies.map(\.id) == ["m-eagle"])
     }
 
@@ -212,14 +466,14 @@ struct PersonDetailViewModelTests {
         let reynolds = makeViewModel(items: spy, media: media)
         await reynolds.load(tmdbID: nil, jellyfinPersonID: ryan.id, name: ryan.name)
         #expect(reynolds.profile?.jellyfinPersonID == ryan.id)
-        #expect(reynolds.profile?.biography == "Reynolds")
+        #expect(reynolds.biography == "Reynolds")
         #expect(reynolds.library.movies.map(\.id) == ["ryan-work"])
         #expect(reynolds.library.episodes.isEmpty)
 
         let separate = makeViewModel(items: spy, media: media)
         await separate.load(tmdbID: 1869299, jellyfinPersonID: sydney.id, name: sydney.name)
         #expect(separate.profile?.jellyfinPersonID == sydney.id)
-        #expect(separate.profile?.biography == "Ryan")
+        #expect(separate.biography == "Ryan")
         #expect(separate.library.movies.isEmpty)
         #expect(separate.library.episodes.map(\.id) == ["sydney-work"])
         #expect(separate.filmographyState == .loaded)
@@ -275,8 +529,9 @@ struct PersonDetailViewModelTests {
         let vm = makeViewModel(items: spy, media: media)
         await vm.load(tmdbID: 55638, jellyfinPersonID: nil, name: "Mindy Kaling")
 
-        #expect(vm.profile?.biography == "From TMDB")
+        #expect(vm.biography == "From TMDB")
         #expect(vm.profile?.tmdbProfilePath == "/mk.jpg")
+        #expect(vm.portrait == .tmdb(path: "/mk.jpg"))
         #expect(vm.filmography.map(\.id) == ["movie-1"])
         guard case .library(let localTitle) = vm.filmography.first else {
             Issue.record("The filmography should open the Jellyfin copy of an available credit")
@@ -301,7 +556,7 @@ struct PersonDetailViewModelTests {
         let vm = makeViewModel(items: spy, media: media)
         await vm.load(tmdbID: 55638, jellyfinPersonID: nil, name: "Mindy Kaling")
 
-        #expect(vm.profile?.name == "Mindy Kaling")
+        #expect(vm.headingName == "Mindy Kaling")
         #expect(vm.filmography.isEmpty)
         #expect(vm.errorMessage == nil)
     }
@@ -400,10 +655,12 @@ struct PersonDetailViewModelTests {
     final class MediaSpy: SeerrMediaServiceProtocol, @unchecked Sendable {
         var detail: SeerrPersonDetail?
         var personGate: AsyncStream<Void>?
+        var creditsGate: AsyncStream<Void>?
         var detailsByID: [Int: SeerrPersonDetail] = [:]
         var credits: SeerrPersonCredits?
         var throwOnPerson = false
         var throwOnCredits = false
+        private(set) var personLanguages: [String?] = []
 
         func movieDetail(tmdbID: Int) async throws -> SeerrMovieDetail { throw Boom() }
         func tvDetail(tmdbID: Int) async throws -> SeerrTVDetail { throw Boom() }
@@ -412,7 +669,8 @@ struct PersonDetailViewModelTests {
         func recommendations(mediaType: SeerrMediaType, tmdbID: Int) async throws -> [SeerrMedia] { [] }
         func similar(mediaType: SeerrMediaType, tmdbID: Int) async throws -> [SeerrMedia] { [] }
         func ratings(mediaType: SeerrMediaType, tmdbID: Int) async throws -> SeerrRatings { throw Boom() }
-        func personDetail(tmdbID: Int) async throws -> SeerrPersonDetail {
+        func personDetail(tmdbID: Int, language: String?) async throws -> SeerrPersonDetail {
+            personLanguages.append(language)
             if let personGate {
                 for await _ in personGate {}
             }
@@ -421,6 +679,9 @@ struct PersonDetailViewModelTests {
             return detail
         }
         func personCredits(tmdbID: Int) async throws -> SeerrPersonCredits {
+            if let creditsGate {
+                for await _ in creditsGate {}
+            }
             if throwOnCredits || throwOnPerson { throw Boom() }
             guard let credits else { throw Boom() }
             return credits
@@ -429,5 +690,29 @@ struct PersonDetailViewModelTests {
         func removeSeriesFromSonarr(tmdbID: Int) async throws -> Bool { false }
 
         private struct Boom: Error {}
+    }
+
+    private final class BiographyHTTP: HTTPClientProtocol {
+        private var responses: [String]
+        private(set) var endpoints: [APIEndpoint] = []
+
+        init(_ responses: [String]) { self.responses = responses }
+
+        func requestData(baseURL: URL, endpoint: APIEndpoint, headers: [String: String]) async throws -> (Data, HTTPURLResponse) {
+            endpoints.append(endpoint)
+            guard !responses.isEmpty,
+                  let response = HTTPURLResponse(url: baseURL, statusCode: 200, httpVersion: nil, headerFields: nil)
+            else { throw APIError.invalidResponse }
+            return (Data(responses.removeFirst().utf8), response)
+        }
+
+        func request<T: Decodable & Sendable>(baseURL: URL, endpoint: APIEndpoint, headers: [String: String],
+                                               responseType: T.Type) async throws -> T {
+            throw APIError.invalidResponse
+        }
+
+        func request(baseURL: URL, endpoint: APIEndpoint, headers: [String: String]) async throws {
+            throw APIError.invalidResponse
+        }
     }
 }

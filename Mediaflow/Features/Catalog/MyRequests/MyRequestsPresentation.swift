@@ -193,7 +193,9 @@ private struct MyRequestsPresentation: ViewModifier {
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
                 perform(flow.closeUnread(panelPresented: isPresented))
+                #if os(tvOS)
                 if watcher.isEnabled { MyRequestsBackgroundRefresh.schedule() }
+                #endif
             }
             #endif
             .menuPresentation(isPresented: presentedBinding, onDismiss: {

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Read the actual distribution ZIP, including nested extensions and Siri dictionaries."""
 import ctypes
+import gzip
 from pathlib import Path
 import plistlib
 import re
@@ -55,8 +56,12 @@ def check(zipped, platform):
     expected = project_version()
     prefix = 'Mediaflow.app/'
     info_path = prefix + ('Contents/' if platform == 'macOS' else '') + 'Info.plist'
-    extensions = {'iOS': 'MediaflowDownloadActivity', 'tvOS': 'MediaflowTopShelf', 'macOS': None}
-    extension = extensions[platform]
+    extensions = {
+        'iOS': ('MediaflowDownloadActivity', 'DownloadActivity'),
+        'tvOS': ('MediaflowTopShelf', 'TopShelf'),
+        'macOS': ('MediaflowWidgets', 'Widgets'),
+    }
+    extension, suffix = extensions[platform]
     problems = []
     count = siri = 0
     with zipfile.ZipFile(zipped) as archive:
@@ -73,13 +78,23 @@ def check(zipped, platform):
         executable = prefix + ('Contents/MacOS/' if platform == 'macOS' else '') + 'Mediaflow'
         if archive.getinfo(executable).file_size == 0:
             problems.append('empty executable')
-        if extension:
-            ext = f'{prefix}PlugIns/{extension}.appex/'
-            ext_info = plistlib.loads(archive.read(ext + 'Info.plist'))
+        contents = 'Contents/' if platform == 'macOS' else ''
+        extension_root = f'{prefix}{contents}PlugIns/{extension}.appex/{contents}'
+        extension_info = extension_root + 'Info.plist'
+        found = {name for name in archive.namelist()
+                 if name.endswith(('.appex/Info.plist', '.appex/Contents/Info.plist'))}
+        if found != {extension_info}:
+            problems.append(f'expected only the {extension} extension')
+        if extension_info in found:
+            ext_info = plistlib.loads(archive.read(extension_info))
+            if (ext_info.get('CFBundleExecutable') != extension
+                    or ext_info.get('CFBundleIdentifier') != f'com.ionnim.mediaflow.{suffix}'):
+                problems.append(f'{extension} identity')
             if bundle_version(ext_info) != expected:
                 problems.append(f'{extension} version or build number')
-            if not archive.getinfo(ext + ext_info['CFBundleExecutable']).file_size:
-                problems.append('empty extension')
+            binary = extension_root + ('MacOS/' if platform == 'macOS' else '') + extension
+            if binary not in archive.namelist() or not archive.getinfo(binary).file_size:
+                problems.append(f'{extension} executable')
         if contains_label(archive.comment):
             problems.append('archive comment')
         seen = set()
@@ -99,6 +114,13 @@ def check(zipped, platform):
                     if contains_label(tail + chunk):
                         hit = True
                     tail = chunk[-OVERLAP:]
+            if name.endswith('.tsv.gz'):
+                # The bundled Wikidata name directory is itself gzip-compressed.
+                with archive.open(item) as compressed, gzip.GzipFile(fileobj=compressed) as stream:
+                    tail = b''
+                    while chunk := stream.read(1024 * 1024):
+                        hit |= contains_label(tail + chunk)
+                        tail = chunk[-OVERLAP:]
             if name.endswith('.lzfse'):
                 siri += 1
                 hit |= contains_label(unpack_siri(archive.read(item)))

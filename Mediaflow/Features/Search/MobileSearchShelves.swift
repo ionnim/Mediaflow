@@ -1,29 +1,88 @@
-#if os(iOS) || os(tvOS)
 import SwiftUI
 
 struct MobileSearchPremiere: Identifiable {
-    let media: SeerrMedia
+    enum Source {
+        case movie(SeerrMedia)
+        case episode(JellyfinItem, series: JellyfinItem)
+    }
+
+    let source: Source
+    let day: String
     let date: Date
-    var id: String { media.stableKey }
+
+    var id: String {
+        switch source {
+        case .movie(let media): media.stableKey
+        case .episode(let item, _): "episode-\(item.originKey)"
+        }
+    }
+
+    var title: String {
+        switch source {
+        case .movie(let media): media.displayTitle
+        case .episode(_, let series): series.name
+        }
+    }
 
     init?(_ media: SeerrMedia) {
         guard media.mediaType == .movie, let title = media.title,
               title.range(of: #"[А-Яа-яЁё]"#, options: .regularExpression) != nil,
-              let raw = media.releaseDate, raw.count == 10,
-              let date = try? Date(raw, strategy: .iso8601.year().month().day().dateSeparator(.dash)) else { return nil }
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
-        let components = calendar.dateComponents([.year, .month, .day], from: date)
-        guard let localDate = Calendar.current.date(from: DateComponents(
-            year: components.year, month: components.month, day: components.day, hour: 12
-        )) else { return nil }
-        self.media = media
-        self.date = localDate
+              let day = media.releaseDate else { return nil }
+        self.init(source: .movie(media), day: day)
     }
 
-    @MainActor static func upcoming(using service: SeerrDiscoverServiceProtocol, whileCurrent: () -> Bool) async -> Feed {
+    init?(episode: JellyfinItem) {
+        guard episode.type == .episode, episode.userData?.played != true,
+              let id = episode.seriesId, !id.isEmpty,
+              let title = episode.seriesName?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty,
+              let raw = episode.premiereDate else { return nil }
+        var series = JellyfinItem(seriesStub: id, name: title)
+        series.serverID = episode.serverID
+        self.init(source: .episode(episode, series: series), day: raw)
+    }
+
+    private init?(source: Source, day: String) {
+        // Both sources name a Gregorian day. Jellyfin often adds a UTC midnight suffix.
+        guard let release = ReleaseDay(day), let interval = release.interval(in: .current) else { return nil }
+        self.source = source
+        self.day = release.isoDate
+        self.date = interval.start
+    }
+
+    func episodeDetail(policy: SpoilerPolicy) -> String? {
+        guard case .episode(let item, _) = source else { return nil }
+        let line = EpisodeMetadataFormatter.episodeLine(under: title, season: item.parentIndexNumber,
+            episode: item.indexNumber, title: policy.visibleTitle(of: item)?.trimmingCharacters(in: .whitespacesAndNewlines))
+        return line.isEmpty ? String(localized: "spoiler.episode") : line
+    }
+
+    func artwork(using dependencies: DependencyContainer) -> (primary: URL?, fallback: URL?) {
+        switch source {
+        case .movie(let media):
+            let images = dependencies.seerrImageURLs
+            return (images.backdrop(path: media.backdropPath, size: .w780),
+                    images.poster(path: media.posterPath, size: .w342))
+        case .episode(let item, _):
+            return (dependencies.jellyfinImageService.seriesArtworkURL(for: item, maxWidth: 768), nil)
+        }
+    }
+
+    /// The same profile-scoped programme for Search, Home and WidgetKit. Fetch the
+    /// server schedule once, independently of Seerr movie pagination.
+    @MainActor static func upcoming(_ scope: Feed.Scope = .preview, using dependencies: DependencyContainer,
+                                    profile: ProfileKey, headless: Bool = false, whileCurrent: () -> Bool) async -> Feed {
         let feed = Feed()
-        await feed.load(.preview, using: service, whileCurrent: whileCurrent)
+        guard whileCurrent(), dependencies.matchesReadProfile(profile, headless: headless), !Task.isCancelled else { return feed }
+        let library = dependencies.jellyfinLibraryService
+        async let schedule = try? library.getUpcoming(userID: profile.userID, limit: HomeUpcoming.serverListLimit)
+        await feed.load(scope, using: dependencies.seerrDiscoverService, whileCurrent: whileCurrent)
+        let episodes = await schedule ?? []
+        guard whileCurrent(), dependencies.matchesReadProfile(profile, headless: headless), !Task.isCancelled else { return Feed() }
+        let allowed = DroppedSeriesStore.filter(episodes, serverID: profile.serverID, scope: profile.storageScope)
+        feed.setEpisodes(allowed.compactMap { item in
+            guard item.serverID == nil || item.serverID == profile.serverID else { return nil }
+            return item.stamped(serverID: profile.serverID)
+        })
         return feed
     }
 
@@ -38,12 +97,31 @@ struct MobileSearchPremiere: Identifiable {
         private(set) var items: [MobileSearchPremiere] = []
         private(set) var nextPage: Int? = 1
         private(set) var isLoading = false
+        private(set) var loadFailed = false
         @ObservationIgnored private var requestID = UUID()
 
-        var visibleItems: [MobileSearchPremiere] {
-            guard !Calendar.current.isDateInToday(fetchedAt) else { return items }
+        private var episodes: [MobileSearchPremiere] = []
+
+        func setEpisodes(_ schedule: [JellyfinItem]) {
             let today = Calendar.current.startOfDay(for: .now)
-            return items.filter { $0.date >= today }
+            var seen = Set<String>()
+            episodes = Array(schedule.compactMap { MobileSearchPremiere(episode: $0) }
+                .filter { $0.date >= today && seen.insert($0.id).inserted }
+                .sorted { $0.date < $1.date }.prefix(HomeUpcoming.limit))
+        }
+
+        var visibleItems: [MobileSearchPremiere] {
+            let today = Calendar.current.startOfDay(for: .now)
+            let movies = items.filter { $0.date >= today }
+            let series = episodes.filter { $0.date >= today }
+            guard !series.isEmpty else { return movies }
+            // Keep each source's order and let a two-card preview show both kinds.
+            var result: [MobileSearchPremiere] = []
+            for index in 0..<max(movies.count, series.count) {
+                if index < movies.count { result.append(movies[index]) }
+                if index < series.count { result.append(series[index]) }
+            }
+            return result
         }
 
         var preview: [MobileSearchPremiere] { Array(visibleItems.prefix(Self.previewCount)) }
@@ -63,6 +141,7 @@ struct MobileSearchPremiere: Identifiable {
             let request = UUID()
             requestID = request
             isLoading = true
+            loadFailed = false
             defer { if requestID == request { isLoading = false } }
 
             let target = scope == .preview ? Self.previewCount : Self.limit
@@ -73,9 +152,12 @@ struct MobileSearchPremiere: Identifiable {
             var seen = Set(items.map(\.id))
             for _ in 0..<pageBudget {
                 guard items.count < target, let number = nextPage,
-                      !Task.isCancelled, whileCurrent(), requestID == request,
-                      let page = try? await fetch(number),
                       !Task.isCancelled, whileCurrent(), requestID == request else { return }
+                guard let page = try? await fetch(number) else {
+                    if requestID == request { loadFailed = true }
+                    return
+                }
+                guard !Task.isCancelled, whileCurrent(), requestID == request else { return }
                 var additions: [MobileSearchPremiere] = []
                 for media in page.results {
                     guard let premiere = MobileSearchPremiere(media), premiere.date >= today,
@@ -91,11 +173,12 @@ struct MobileSearchPremiere: Identifiable {
     }
 }
 
+#if os(iOS) || os(tvOS)
 struct MobileSearchPremieresShelf: View {
     let premieres: [MobileSearchPremiere]
     var columnCount = 1
     let onOpenSection: () -> Void
-    let onSelect: (SeerrMedia) -> Void
+    let onSelect: (MobileSearchPremiere) -> Void
 
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.shellPaysLeadingInset) private var shellPaysLeading
@@ -117,7 +200,7 @@ private struct MobileSearchPremieresGrid: View {
     let premieres: [MobileSearchPremiere]
     let columnCount: Int
     let rowSpacing: CGFloat
-    let onSelect: (SeerrMedia) -> Void
+    let onSelect: (MobileSearchPremiere) -> Void
 
     @Environment(\.horizontalSizeClass) private var sizeClass
 
@@ -142,7 +225,7 @@ private struct MobileSearchPremieresGrid: View {
 
 private struct MobileSearchPremiereCard: View {
     let premiere: MobileSearchPremiere
-    let onSelect: (SeerrMedia) -> Void
+    let onSelect: (MobileSearchPremiere) -> Void
 
     @Environment(\.dependencies) private var dependencies
     @Environment(\.locale) private var locale
@@ -157,14 +240,13 @@ private struct MobileSearchPremiereCard: View {
 
     var body: some View {
         let date = premiere.date
-        let media = premiere.media
         let format = Date.FormatStyle.dateTime.day().month(.wide).locale(locale)
         let dateLine = date.formatted(Calendar.current.isDate(date, equalTo: .now, toGranularity: .year)
                                      ? format : format.year())
         #if os(tvOS)
-        Button { onSelect(media) } label: {
+        Button { onSelect(premiere) } label: {
             layout(dateLine: dateLine) {
-                artwork(for: media)
+                artwork()
                     .focusStroke(cornerRadius: 15, isFocused: isFocused)
             }
             .contentShape(Rectangle())
@@ -172,13 +254,13 @@ private struct MobileSearchPremiereCard: View {
         }
         .buttonStyle(GridCardButtonStyle())
         .focused($isFocused)
-        .accessibilityLabel(Text(verbatim: media.displayTitle))
-        .accessibilityValue(Text("search.mobile.soon.inTheaters \(dateLine)"))
+        .accessibilityLabel(Text(verbatim: premiere.title))
+        .accessibilityValue(caption(dateLine))
         .accessibilityIdentifier("search.premiere.\(premiere.id)")
         #else
         layout(dateLine: dateLine) {
-            Button { onSelect(media) } label: {
-                artwork(for: media)
+            Button { onSelect(premiere) } label: {
+                artwork()
             }
             .buttonStyle(.plain)
         }
@@ -206,21 +288,29 @@ private struct MobileSearchPremiereCard: View {
 
             VStack(alignment: .leading, spacing: 7) {
                 artwork()
-                Text("search.mobile.soon.inTheaters \(dateLine)").font(.caption).foregroundStyle(.secondary)
+                caption(dateLine).font(.caption).foregroundStyle(.secondary).lineLimit(2)
             }
         }
     }
 
-    private func artwork(for media: SeerrMedia) -> some View {
-        Color.Theme.surfaceElevated.aspectRatio(16.0 / 9.0, contentMode: .fit)
+    private func caption(_ dateLine: String) -> Text {
+        let policy = dependencies.spoilerPolicy(userID: dependencies.activeProfileKey?.userID)
+        if let detail = premiere.episodeDetail(policy: policy) {
+            return Text(verbatim: "\(dateLine) · \(detail)")
+        }
+        return Text("search.mobile.soon.inTheaters \(dateLine)")
+    }
+
+    private func artwork() -> some View {
+        let urls = premiere.artwork(using: dependencies)
+        return Color.Theme.surfaceElevated.aspectRatio(16.0 / 9.0, contentMode: .fit)
             .overlay {
-                AsyncCachedImage(url: dependencies.seerrImageURLs.backdrop(path: media.backdropPath, size: .w780),
-                                 fallbackURL: dependencies.seerrImageURLs.poster(path: media.posterPath, size: .w342)) { image in
+                AsyncCachedImage(url: urls.primary, fallbackURL: urls.fallback) { image in
                     image.resizable().scaledToFill()
                 } placeholder: { Color.Theme.surfaceElevated }
             }
             .overlay(alignment: .bottomLeading) {
-                Text(verbatim: media.displayTitle).font(.headline.bold()).foregroundStyle(.white).lineLimit(2)
+                Text(verbatim: premiere.title).font(.headline.bold()).foregroundStyle(.white).lineLimit(2)
                     .shadow(color: .black.opacity(0.82), radius: 2, y: 1)
                     .padding(12).frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -236,7 +326,7 @@ struct MobileSearchPremieresPage: View {
     @Environment(\.dependencies) private var dependencies
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var sizeClass
-    @State private var selection: SeerrMedia?
+    @State private var selection: MobileSearchPremiere?
     @State private var attempt = 0
 
     private struct LoadID: Equatable {
@@ -271,12 +361,16 @@ struct MobileSearchPremieresPage: View {
             guard scenePhase == .active, let feed else { return }
             await feed.load(.section, using: dependencies.seerrDiscoverService) { currentFeed() === feed }
         }
-        .detailCover(item: $selection) {
-            #if os(tvOS)
-            CatalogDetailView(media: $0, opensLibraryDetail: true)
-            #else
-            CatalogDetailView(media: $0)
-            #endif
+        .detailCover(item: $selection) { premiere in
+            switch premiere.source {
+            case .episode(_, let series): DetailRouterView(item: series)
+            case .movie(let media):
+                #if os(tvOS)
+                CatalogDetailView(media: media, opensLibraryDetail: true)
+                #else
+                CatalogDetailView(media: media)
+                #endif
+            }
         }
     }
 }

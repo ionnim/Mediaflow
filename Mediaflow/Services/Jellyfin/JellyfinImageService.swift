@@ -70,9 +70,25 @@ nonisolated struct SpotlightPoster: APIEndpoint {
     }
 
     @concurrent static func thumbnail(_ data: Data, portrait: Bool = false) async -> Data? {
+        let sizes = portrait ? [(144, 0.60), (96, 0.50), (72, 0.38)] : [(192, 0.66), (144, 0.52), (96, 0.42)]
+        return ArtworkThumbnail.jpeg(data, sizes: sizes, byteLimit: portrait ? 4096 : byteLimit)
+    }
+}
+
+nonisolated enum ArtworkThumbnail {
+    // At 3× a watchlist poster can be 480 pixels high. Wide cards may span a whole row.
+    // Budget the compressed bytes per card separately from Spotlight's search thumbnails.
+    static let widgetByteLimit = 96 * 1024
+
+    @concurrent static func widget(_ data: Data, poster: Bool) async -> Data? {
+        let sizes = poster ? [(540, 0.90), (512, 0.84), (448, 0.78), (360, 0.72)]
+                           : [(768, 0.88), (672, 0.83), (576, 0.78), (448, 0.72)]
+        return jpeg(data, sizes: sizes, byteLimit: widgetByteLimit)
+    }
+
+    fileprivate static func jpeg(_ data: Data, sizes: [(Int, Double)], byteLimit: Int) -> Data? {
         guard !Task.isCancelled, data.count <= 4 * 1024 * 1024, ImagePayload.isComplete(data),
               let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-        let sizes = portrait ? [(144, 0.60), (96, 0.50), (72, 0.38)] : [(192, 0.66), (144, 0.52), (96, 0.42)]
         for (size, quality) in sizes {
             let options: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -85,7 +101,7 @@ nonisolated struct SpotlightPoster: APIEndpoint {
                   let output = CGImageDestinationCreateWithData(bytes, UTType.jpeg.identifier as CFString, 1, nil)
             else { return nil }
             CGImageDestinationAddImage(output, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
-            if CGImageDestinationFinalize(output), bytes.length <= (portrait ? 4096 : byteLimit) { return bytes as Data }
+            if CGImageDestinationFinalize(output), bytes.length <= byteLimit { return bytes as Data }
         }
         return nil
     }
@@ -243,14 +259,6 @@ final class JellyfinImageService {
               let tag = item.parentLogoImageTag else { return nil }
         return imageURL(itemID: parentID, serverID: item.serverID, imageType: .logo,
                         tag: tag, maxWidth: ImageWidth.wideCard)
-    }
-
-    /// Music cover: album primary image else the item's own poster.
-    func musicCoverURL(for item: JellyfinItem, maxWidth: Int = ImageWidth.card) -> URL? {
-        if let albumID = item.albumId, let albumTag = item.albumPrimaryImageTag {
-            return imageURL(itemID: albumID, serverID: item.serverID, imageType: .primary, tag: albumTag, maxWidth: maxWidth)
-        }
-        return posterURL(for: item, maxWidth: maxWidth)
     }
 
     /// upstream #84. Tile art for a library (CollectionFolder / UserView): its own Primary image,

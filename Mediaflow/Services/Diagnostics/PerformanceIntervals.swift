@@ -6,6 +6,10 @@ import MetricKit
 
 /// Both the emission list and the allowlist for MetricKit's arbitrary signpost names.
 nonisolated enum PerformanceOperation: String, CaseIterable, Codable, Sendable {
+    case recapOpen = "YearRecapOpenToCover"
+    case recapReport = "YearRecapReport"
+    case recapRequests = "YearRecapSeerr"
+    case recapReady = "YearRecapOpenToSwipe"
     case coldHome = "ColdStartToHomeReady"
     case catalog = "CatalogOpenToCards"
     case play = "PlayRequestToFrameEvidence"
@@ -25,6 +29,10 @@ nonisolated enum PerformanceOperation: String, CaseIterable, Codable, Sendable {
 
     var name: StaticString {
         switch self {
+        case .recapOpen: "YearRecapOpenToCover"
+        case .recapReport: "YearRecapReport"
+        case .recapRequests: "YearRecapSeerr"
+        case .recapReady: "YearRecapOpenToSwipe"
         case .coldHome: "ColdStartToHomeReady"
         case .catalog: "CatalogOpenToCards"
         case .play: "PlayRequestToFrameEvidence"
@@ -39,6 +47,10 @@ nonisolated enum PerformanceOperation: String, CaseIterable, Codable, Sendable {
 
     var definition: String {
         switch self {
+        case .recapOpen: "Annual presentation to a visible cover."
+        case .recapReport: "Personal annual API request and validation."
+        case .recapRequests: "Personal request pages and watched matches."
+        case .recapReady: "Annual presentation to interactive slides."
         case .coldHome: "App initialization to foreground Home content for a restored profile, after the launch cover."
         case .catalog: "Visible connected Discover to first presentable cards, including cached cards."
         case .play: "Play request to AVKit layer readiness or engine frame evidence. Display composition is not observable."

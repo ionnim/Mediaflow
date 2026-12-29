@@ -11,7 +11,6 @@ enum ShellTab: Hashable, Sendable {
     static let home = ShellTab.app(.home)
     static let mediaLibrary = ShellTab.app(.mediaLibrary)
     static let liveTV = ShellTab.app(.liveTV)
-    static let music = ShellTab.app(.music)
     static let catalog = ShellTab.app(.catalog)
     static let search = ShellTab.app(.search)
     static let downloads = ShellTab.app(.downloads)

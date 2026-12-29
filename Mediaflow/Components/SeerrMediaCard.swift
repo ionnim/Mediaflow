@@ -9,6 +9,7 @@ struct SeerrMediaCard: View {
     var presentation: MediaCardPresentation = .standard
     var artworkWidth: CGFloat? = nil
     var showsReleaseDetails = false
+    var removeFromWatchlist: (() -> Void)? = nil
 
     @Environment(\.dependencies) private var dependencies
     @Environment(\.horizontalSizeClass) private var hSizeClass
@@ -25,6 +26,14 @@ struct SeerrMediaCard: View {
             if presentation == .standard || showsReleaseDetails { itemInfo }
         }
         .frame(width: cardWidth)
+        #if !os(tvOS)
+        .contextMenu {
+            CatalogShareAction(media: media, poster: posterSources(using: dependencies.seerrImageURLs).primary)
+            if let removeFromWatchlist {
+                Button("catalog.mobile.watchlist.remove", systemImage: "star.slash", action: removeFromWatchlist)
+            }
+        }
+        #endif
         #if os(tvOS)
         .accessibilityElement(children: .combine)
         #endif

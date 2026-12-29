@@ -45,6 +45,7 @@ struct MovieDetailView: View {
     @Environment(\.pendingHomePlay) private var pendingHomePlay
     @State private var playMeasurement: PlayMeasurement?
     @State private var playFromBeginning = false
+    @State private var sharedStartSeconds: Int?
     /// upstream #81: the item whose download rung is being asked for.
     @State private var downloadTarget: DownloadTarget?
     /// upstream #81: one launch that streams a downloaded item instead of playing the file.
@@ -93,6 +94,7 @@ struct MovieDetailView: View {
     /// The version to stand on when the page opens: a version picked from another server's copy
     /// moves the whole page here, and the pick comes along (upstream #240).
     var initialSourceID: String? = nil
+    var sharedSeconds: Int? = nil
     @State private var didAutoPlay = false
     /// The same film on the other combined servers, listed in the version menu (upstream #240).
     @State private var twins: [ServerTwin] = []
@@ -149,9 +151,16 @@ struct MovieDetailView: View {
         .titleDetailChrome(share: .init(
             item: viewModel?.item ?? item, serverID: session.server?.id,
             hasFullDetail: viewModel?.hasFullDetail == true,
-            displayName: dependencies.spoilerPolicy(userID: appState.activeUser?.id).displayName(of: viewModel?.item ?? item)
+            displayName: dependencies.spoilerPolicy(userID: appState.activeUser?.id).displayName(of: viewModel?.item ?? item),
+            poster: viewModel?.posterURL(for: viewModel?.item ?? item),
+            version: versionSelection.preferredSourceID(for: viewModel?.item ?? item)
         ))
+        .sharedMoment(sharedSeconds, target: viewModel?.hasFullDetail == true ? viewModel?.item : nil) { seconds in
+            sharedStartSeconds = seconds
+            requestPlay(fromBeginning: seconds == 0)
+        }
         .downloadRungDialog(target: $downloadTarget)
+        .modifier(DetailPlaybackUpdates(model: viewModel, session: session, playing: showPlayer || showExtra))
         #if os(tvOS)
         .onChange(of: showPlayer || showExtra) { _, isPlaying in
             if isPlaying { heroTrailer?.stop() }
@@ -161,6 +170,7 @@ struct MovieDetailView: View {
         .onChange(of: showPlayer) { _, isShowing in
             if !isShowing { playMeasurement?.cancel() }
             guard !isShowing else { return }
+            sharedStartSeconds = nil
             streamFromServer = false
             // The pick was for that start. What the viewer chose then lives in track memory, and a
             // Resume must not override a change made in the player since (upstream #250).
@@ -175,6 +185,7 @@ struct MovieDetailView: View {
                     // A session mark means the server dropped the position; a download's own progress
                     // does not know that (audit review R-DET-2).
                     startFromBeginning: playFromBeginning || (viewModel?.wasMarkedPlayedInSession(viewModel?.item ?? item) ?? false),
+                    sharedStartSeconds: sharedStartSeconds,
                     playbackService: session.playbackService,
                     itemService: session.itemService,
                     userID: userID,
@@ -301,6 +312,8 @@ struct MovieDetailView: View {
         }
         // Posted once Jellyfin confirms the stop position. Patch in place from the payload (race-free); refreshResumePosition only reconciles played/favorite, then the patch is re-applied so a stale cached re-fetch can't regress the just-played position (issue #24).
         .onReceive(NotificationCenter.default.publisher(for: .playbackProgressDidChange)) { note in
+            if let server = note.userInfo?[PlaybackProgressKey.serverID] as? String, server != session.server?.id { return }
+            if let user = note.userInfo?[PlaybackProgressKey.userID] as? String, user != sessionUserID { return }
             let itemID = note.userInfo?[PlaybackProgressKey.itemID] as? String
             let ticks = note.userInfo?[PlaybackProgressKey.positionTicks] as? Int64
             let seriesID = note.userInfo?[PlaybackProgressKey.seriesID] as? String
@@ -344,12 +357,7 @@ struct MovieDetailView: View {
                 .detailCoverPush()
         }
         .navigationDestination(item: $navigateToPerson) { route in
-            PersonDetailView(
-                personID: route.tmdbID,
-                jellyfinPersonID: route.jellyfinPersonID,
-                personName: route.name,
-                sourceTMDBID: route.sourceTMDBID
-            )
+            PersonDetailView(route: route)
                 .detailCoverPush()
         }
         .onAppear(perform: prepareDetailOnAppear)
@@ -542,7 +550,8 @@ struct MovieDetailView: View {
             if let people = vm.item.people, !people.isEmpty {
                 let cast = jellyfinCastMembers(from: people, imageService: dependencies.jellyfinImageService,
                                                imageWidth: metrics.castImageWidth, serverID: vm.item.serverID,
-                                               directory: castDirectory)
+                                               directory: castDirectory,
+                                               profile: session.detailProfile(appState: appState))
                 MediaCastRow(members: cast, focusedID: $focusedCastID, subtitle: "detail.title.cast.subtitle",
                              onSelect: { handlePersonTap($0) })
                     .onFocusMoveUp(active: !showsExtras && !hasRelated && vm.catalogSimilar.isEmpty) {

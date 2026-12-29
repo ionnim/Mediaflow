@@ -22,6 +22,11 @@ struct PlaybackHapticsTests {
         let threshold = try #require(report.motion.threshold)
         #expect(abs(delay - 0.020) < 0.001)
         #expect(threshold < 0.005)
+        #if DEBUG
+        let bins = try #require(report.rows.first?.motion?.energyBins)
+        #expect(bins.count == 18 && bins[9] > bins[7])
+        #expect(trace.report(samples: samples, sensorIssue: "audible").rows.first?.motion?.energyBins == [])
+        #endif
         #expect(trace.report(samples: samples, sensorIssue: "audible").measuredCount == 0)
         let gap = trace.report(samples: samples.filter { $0.time < 100 || $0.time > 100.03 })
         #expect(gap.rows.first?.motion?.reason == "sampleGap" && gap.eligibleCount == 0)
@@ -263,8 +268,11 @@ struct PlaybackHapticsTests {
     @Test func vibrationStrengthScalesTheFormerMediumLevelWithinMotorRange() {
         #expect(abs(PlaybackHapticStrength.weak.intensity(for: 0.6) - 0.33) < 0.001)
         #expect(PlaybackHapticStrength.medium.intensity(for: 0.6) == 0.6)
-        #expect(abs(PlaybackHapticStrength.strong.intensity(for: 0.6) - 0.81) < 0.001)
-        #expect(PlaybackHapticStrength.strong.intensity(for: 0.9) == 1)
+        let strong = (0...100).map { PlaybackHapticStrength.strong.intensity(for: Float($0) / 100) }
+        #expect(strong[0] == 0 && strong[100] == 1)
+        #expect(abs(strong[50] - 0.675) < 0.001)
+        #expect((1...100).allSatisfy { strong[$0] > strong[$0 - 1] })
+        #expect((1..<100).allSatisfy { strong[$0] > Float($0) / 100 })
     }
 
     @Test func distinctiveLabelsRequireMatchingAudioFeatures() {
@@ -925,6 +933,145 @@ struct PlaybackHapticsTests {
         #expect(dynamics.process(pair, in: 39.5..<40.5)[0].intensity > light.intensity * 0.98)
     }
 
+    @Test func shortAndLongClassifierStepsShareThirtySecondsOfLoad() {
+        func pressure(_ step: Double) -> Float {
+            var dynamics = PlaybackHapticAnalysis.DynamicRange()
+            for index in 0..<Int(31 / step) {
+                let t = step * Double(index)
+                let bed = PlaybackHapticEvent(sourceTime: t, kind: .engine, intensity: 0.32,
+                    shape: .engineBed(duration: step, levels: [0.6, 0.6], sharpness: [0.2, 0.2]))
+                _ = dynamics.process([bed], in: (t + step - 1)..<(t + step))
+            }
+            return dynamics.pressure
+        }
+        #expect(pressure(0.25) > 0.60)
+        #expect(abs(pressure(0.25) - pressure(0.50)) < 0.025)
+    }
+
+    @Test func anEarlyShotNeedsRecentProofAndCannotEchoFromTheClassifier() throws {
+        typealias A = PlaybackHapticAnalysis
+        let frames = sceneFrames(count: 221) { t in
+            abs(t - 1.075) < 0.001 ? (0.18, 0.025, 0.085) : (0.014, 0.006, 0.003)
+        }
+        let prior = A.Detection(event: .init(sourceTime: 12.95, kind: .crack, intensity: 0.7), frameTime: 0.95)
+        var gate = A.EarlyAttacks()
+        func observe(_ interference: Double) {
+            gate.observe(end: 1, detections: [prior], matches: [.init(kind: .crack, confidence: 0.84)],
+                         motor: false, interference: interference)
+        }
+        #expect(gate.scan(frames, rate: 1).isEmpty)
+        gate = .init()
+        observe(0)
+        let shot = try #require(gate.scan(frames, rate: 1).first)
+        #expect(abs(shot.sourceTime - 13.075) < 0.001)
+        #expect(gate.scan(frames, rate: 1).isEmpty)
+        #expect(gate.reconcile(shot, rate: 1).isEmpty)
+        let later = PlaybackHapticEvent(sourceTime: 13.075, kind: .crack, intensity: 0.6,
+            shape: .strikes([.init(offset: 0, level: 1), .init(offset: 0.073, level: 0.9)]))
+        let rest = try #require(gate.reconcile(later, rate: 1).first)
+        #expect(abs(rest.sourceTime - 13.148) < 0.001)
+        #expect(try crackStrikes(in: rest).count == 1)
+        let blast = PlaybackHapticEvent(sourceTime: 13.076, kind: .blast, intensity: 0.9, shape: .contour(
+            .init(texture: .shock, isContinuation: false, duration: 0.2, levels: [1, 0], sharpness: [0.3, 0.1],
+                  taps: [.init(offset: 0, level: 1)])))
+        let tail = try #require(gate.reconcile(blast, rate: 1).first)
+        #expect(tail.isContinuation && contour(tail)?.taps.isEmpty == true)
+        let train = PlaybackHapticEvent(sourceTime: 13, kind: .crack, intensity: 0.7,
+            shape: .strikes([0, 0.075, 0.150].map { .init(offset: $0, level: 1) }))
+        let split = gate.reconcile(train, rate: 1)
+        #expect(split.count == 2 && split.first?.sourceTime == 13 && split.last?.sourceTime == 13.15)
+        gate = .init()
+        observe(0.8)
+        #expect(gate.scan(frames, rate: 1).isEmpty)
+        gate = .init()
+        #expect(gate.scan(frames, rate: 1).isEmpty)
+    }
+
+    @Test func isolatedPacketsRecoverABurstWhileTheFirstOnsetIsStillQueued() throws {
+        func shot(_ t: Double, _ force: Float) -> PlaybackHapticEvent {
+            .init(sourceTime: t, kind: .crack, intensity: force, shape: .strikes([.init(offset: 0, level: 1)]))
+        }
+        var timeline = PlaybackHapticTimeline()
+        for event in [shot(21, 0.4), shot(21.057, 0.8), shot(21.129, 0.5)] {
+            timeline.enqueue([event], generation: 0, sourceTime: 20.86, rate: 1)
+        }
+        guard case .play(let burst) = timeline.next(sourceTime: 20.99, rate: 1) else {
+            Issue.record("Missing burst")
+            return
+        }
+        let taps = try crackStrikes(in: burst)
+        #expect(burst.sourceTime == 21 && burst.intensity == 0.8)
+        #expect(taps.count == 3 && taps.first?.level == 0.5)
+        #expect(abs(burst.lastCrackOffset - 0.129) < 0.0001)
+        timeline.invalidate()
+        #expect(timeline.next(sourceTime: 21, rate: 1) == nil)
+    }
+
+    @Test func layerMemoryCannotRenewItsOwnProofOrFollowAChannelCut() {
+        var memory = PlaybackHapticAnalysis.SourceMemory()
+        var frames = sceneFrames(count: 60) { _ in (0.091, 0.045, 0.021) }
+        for i in frames.indices {
+            frames[i].spatial = .init(pan: 0.7, bassPan: 0.72, treblePan: 0, lfe: 0, lfeBed: 0.01)
+        }
+        memory.confirm(frames, end: 1, hz: 135)
+        #expect(memory.follows(frames, end: 1.5, hz: 146, lifetime: 1.25))
+        #expect(!memory.follows(frames, end: 1.5, hz: 210, lifetime: 1.25))
+        #expect(!memory.follows(frames, end: 2.5, hz: 136, lifetime: 1.25))
+        for i in frames.indices {
+            frames[i].spatial = .init(pan: -0.7, bassPan: -0.6, treblePan: 0, lfe: 0, lfeBed: 0.01)
+        }
+        #expect(!memory.follows(frames, end: 1.5, hz: 136, lifetime: 1.25))
+    }
+
+    @Test func earlyMotorImpactNeedsLowBodyAndStopsOnMusicOrStaleContext() throws {
+        typealias A = PlaybackHapticAnalysis
+        let body = sceneFrames(count: 221) { t in
+            (1.050..<1.085).contains(t) ? (0.20, 0.085, 0.042) : (0.023, 0.009, 0.003)
+        }
+        func scan(end: Double, music: Double, frames: [A.Frame]) -> [PlaybackHapticEvent] {
+            var fast = A.EarlyAttacks()
+            fast.observe(end: end, detections: [], matches: [], motor: true, interference: 0, music: music)
+            let result = fast.scan(frames, rate: 1)
+            #expect(fast.scan(frames, rate: 1).isEmpty)
+            return result
+        }
+        let first = try #require(scan(end: 1, music: 0, frames: body).first)
+        #expect(first.kind == .impact && abs(first.sourceTime - 13.05) < 0.001)
+        #expect(scan(end: 0.2, music: 0, frames: body).isEmpty)
+        #expect(scan(end: 1, music: 0.82, frames: body).isEmpty)
+        #expect(scan(end: 1, music: 0, frames: Array(body.prefix(213))).isEmpty)
+    }
+
+    @Test func roadContinuationRequiresAMeasuredTapBeforeTheDeadline() {
+        typealias R = PlaybackHapticAnalysis.SceneRenderer
+        let frames = sceneFrames(count: 100) { t in
+            abs(t - 0.28) < 0.001 ? (0.15, 0.065, 0.02) : (0.015, 0.007, 0.003)
+        }
+        func next(_ period: Double, _ end: Double) -> PlaybackHapticEvent? {
+            R.curb(frames, in: 0.25..<0.5, after: 12.20, rate: 1, previousPeriod: period, expiry: end)
+        }
+        #expect(next(0.08, 12.49)?.sourceTime == 12.28)
+        #expect(next(0.13, 12.49) == nil)
+        #expect(next(0.08, 12.25) == nil)
+    }
+
+    @Test func concurrentLayersReserveHeadroomWithoutMutingOneAnother() throws {
+        typealias E = PlaybackHapticEvent
+        let shape = E.Shape.engineBed(duration: 0.25, levels: [0.6, 0.95], sharpness: [0.2, 0.2])
+        let motor = E(sourceTime: 1, kind: .engine, intensity: 0.32, shape: shape)
+        let rotor = E(sourceTime: 1, kind: .sound(.helicopter), intensity: 0.34, shape: shape)
+        let duck = try #require(PlaybackHapticMix.Duck(event: rotor, start: 0.02, rate: 1, bed: motor))
+        #expect(duck.gain(at: 0.10) > 0.65 && duck.gain(at: 0.10) < 1)
+        #expect(duck.gain(at: 0.42) == 1)
+        #expect(PlaybackHapticMix.Duck(event: motor, start: 0, rate: 1, bed: motor) == nil)
+        let hit = E(sourceTime: 1, kind: .impact, intensity: 0.6, pan: 0.7)
+        let nearby = E(sourceTime: 1, kind: .impact, intensity: 0.84, pan: 0.6)
+        let far = E(sourceTime: 1, kind: .impact, intensity: 0.84, pan: -0.6)
+        let gain = PlaybackHapticMix.foregroundGain(hit, overlapping: [nearby])
+        #expect(gain > 0.40 && gain < PlaybackHapticMix.foregroundGain(hit, overlapping: [far]))
+        #expect(PlaybackHapticMix.foregroundGain(nearby, overlapping: [hit]) == 1)
+    }
+
     @Test func centreDialogueDoesNotMaskIndependentSurroundOrBass() {
         var frames = measuredFrames([0.01, 0.02, 0.20, 0.09, 0.05, 0.03])
         for i in frames.indices {
@@ -1073,7 +1220,7 @@ struct PlaybackHapticsTests {
         let hit = PlaybackHapticEvent(sourceTime: 1.1, kind: .impact, intensity: 0.85)
         #expect(!PlaybackHapticTimeline.conflicts(road, hit, rate: 1))
         #expect(PlaybackHapticTimeline.conflicts(road, road, rate: 1))
-        let result = PlaybackHapticMix.roadTexture(road, accents: [hit], rate: 1)
+        let result = try #require(PlaybackHapticMix.roadTexture(road, accents: [hit], rate: 1))
         guard case .strikes(let mixed) = result.shape else { Issue.record("Missing road"); return }
         #expect(mixed.map(\.offset) == taps.map(\.offset))
         #expect(mixed.map(\.level) == [1, 0.22, 1, 1])
@@ -1081,6 +1228,25 @@ struct PlaybackHapticsTests {
         timeline.enqueue([road, hit], generation: 0, sourceTime: 0, rate: 1)
         #expect(timeline.pendingAccents == [road, hit])
         #expect(try PlaybackHapticPattern.make(for: result, rate: 1).duration == 0.3)
+    }
+
+    @Test func roadOnlyYieldsCompletelyWhenTheWholeRhythmDuplicatesMeasuredShots() throws {
+        typealias Event = PlaybackHapticEvent
+        func train(_ kind: Event.Kind, _ start: Double, _ times: [Double]) -> Event {
+            let taps = times.map { Event.Shape.Strike(offset: $0, level: 1) }
+            return Event(sourceTime: start, kind: kind, intensity: 0.6, shape: .strikes(taps))
+        }
+        let road = train(.vehicle, 19, [0, 0.06, 0.12, 0.175, 0.235, 0.29, 0.345])
+        let first = train(.crack, 18.94, [0, 0.06, 0.12, 0.18])
+        let next = train(.crack, 19.18, [0, 0.06, 0.12, 0.17])
+        for rate in [0.85, 1, 1.5] {
+            #expect(PlaybackHapticMix.roadTexture(road, accents: [next, first], rate: rate) == nil)
+            let partial = try #require(PlaybackHapticMix.roadTexture(road, accents: [first], rate: rate))
+            let hits = try crackStrikes(in: partial)
+            #expect(hits.count == 7 && hits[0].level < hits[6].level)
+            let other = train(.vehicle, 19, [0, 0.06, 0.145, 0.175, 0.235, 0.29, 0.345])
+            #expect(PlaybackHapticMix.roadTexture(other, accents: [first, next], rate: rate) != nil)
+        }
     }
 
     @Test func strongerAccentsTakePriorityOverNearbyTransport() {
@@ -1104,6 +1270,18 @@ struct PlaybackHapticsTests {
         #expect(HapticSceneClip.allCases.reduce(0.0) { $0 + $1.range.upperBound - $1.range.lowerBound } == 670)
     }
 
+    @Test func diagnosticProfileOnlyResolvesAnUnambiguousAuthorizedCard() {
+        let card = RememberedUser(id: "2", serverID: "one", name: "target", imageTag: nil, token: "")
+        let other = RememberedUser(id: "1", serverID: "one", name: "other", imageTag: nil, token: "")
+        let users = [other, card]
+        #expect(HapticSceneProfile.resolve("target", on: "one", in: users, active: "1", allowSelection: false) == nil)
+        #expect(HapticSceneProfile.resolve("target", on: "one", in: users, active: "2", allowSelection: false)?.userID == "2")
+        #expect(HapticSceneProfile.resolve("target", on: "one", in: users, active: "1", allowSelection: true)?.userID == "2")
+        #expect(HapticSceneProfile.resolve("target", on: "two", in: users, active: "2", allowSelection: true) == nil)
+        #expect(HapticSceneProfile.resolve("target", on: "one", in: users + [card], active: "2", allowSelection: true) == nil)
+        #expect(HapticSceneProfile.resolve("missing", on: "one", in: users, active: "1", allowSelection: true) == nil)
+    }
+
     @Test func diagnosticsExplainDroppedEventsWithoutChangingTheTimeline() {
         let reasons = Mutex<[String]>([])
         var normal = PlaybackHapticTimeline()
@@ -1123,6 +1301,23 @@ struct PlaybackHapticsTests {
         traced.invalidate()
         let recorded = reasons.withLock { $0 }
         #expect(recorded == ["lateAtEnqueue", "tooEarly", "conflict", "clear"])
+    }
+
+    @Test func featureTraceKeepsBothEnvelopesOnTheSameFrameAxis() throws {
+        typealias A = PlaybackHapticAnalysis
+        let full = sceneFrames(count: 21) { _ in (0.08, 0.06, 0.02) }
+        let side = sceneFrames(count: 21) { _ in (0.12, 0.01, 0.03) }
+        let input = full[1...]
+        let encoded = try #require(A.packFeatures(input, effects: side[1...], mainPitch: .init(), sidePitch: .init()))
+        let bytes = try #require(Data(base64Encoded: encoded))
+        #expect(bytes.count == 20 * 25 * MemoryLayout<Float>.size)
+        func value(_ index: Int) -> Float {
+            bytes.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: index * 4, as: Float.self) }
+        }
+        #expect(value(1) == 0.08 && value(8) == 0.12)
+        #expect(value(19 * 25) == 0.095)
+        #expect(value(20) == 2)
+        #expect(A.packFeatures(input, effects: side[0..<20], mainPitch: .init(), sidePitch: .init()) == nil)
     }
 
     @Test func diagnosticsCaptureSilentIntervalsAndResetSourceTime() throws {
@@ -1475,5 +1670,544 @@ extension PlaybackHapticsTests {
         }
         frames[42].spatial = .init(pan: -0.9, bassPan: -0.9, treblePan: -0.9, lfe: 0, lfeBed: 0.006)
         #expect(!PlaybackHapticAnalysis.hasDirectionalStereoSignal(frames, in: 0..<0.50))
+    }
+
+    @Test func centreOverridesWideScoreButNotSpeechOrAnIsolatedMusicalLabel() {
+        var car = PlaybackHapticAnalysis.MotorCues(race: 0.72, rev: 0.61, passing: 0.38, generic: 0.51)
+        #expect(car.canIsolate(over: 0.12, background: 0.86, localMusic: 0.27))
+        car.speech = 0.82
+        #expect(!car.canIsolate(over: 0.12, background: 0.86, localMusic: 0.27))
+        let solo = PlaybackHapticAnalysis.MotorCues(race: 0.45, passing: 0.26)
+        #expect(!solo.canIsolate(over: 0.07, background: 0.83, localMusic: 0.74))
+    }
+
+    @Test func carApproachNeedsRelativeMotionNotABoostOnAllChannels() throws {
+        typealias A = PlaybackHapticAnalysis
+        func pass(follows: Bool) -> [PlaybackHapticEvent] {
+            var frames = sceneFrames(count: 200) { _ in (0.12, 0.04, 0.02) }
+            for i in frames.indices {
+                let centre = max(0.035, 0.29 - abs(frames[i].time - 0.43) * 0.92)
+                let room = follows ? centre : 0.11
+                frames[i].spatial = .init(pan: 0, bassPan: 0, treblePan: 0, lfe: 0, lfeBed: 0.006,
+                                          front: room, surround: room * 0.5, centre: centre)
+            }
+            return A.SceneRenderer.centredPass(frames, in: 0..<1, after: -.infinity, rate: 1)
+        }
+        let events = pass(follows: false)
+        let first = try #require(events.first)
+        #expect(first.isPass && first.sourceTime < 12.43)
+        #expect(events.dropFirst().allSatisfy { $0.isContinuation })
+        #expect(pass(follows: true).isEmpty)
+        let generic = PlaybackHapticEvent(sourceTime: first.sourceTime - 0.04, kind: .vehicle, intensity: 0.9)
+        #expect(PlaybackHapticTimeline.prefers(first, over: generic))
+        #expect(!PlaybackHapticTimeline.prefers(generic, over: first))
+    }
+
+    @Test func spatialFireUsesStrongestCrestAndRejectsAnUnconfirmedRhythm() throws {
+        typealias A = PlaybackHapticAnalysis
+        var frames = sceneFrames(count: 200) { _ in (0.08, 0.03, 0.012) }
+        let attacks = [60, 74, 91]
+        for i in frames.indices {
+            let peak = attacks.contains(i)
+            let weak = i == 56
+            frames[i].spatial = .init(pan: 0, bassPan: 0, treblePan: -0.5, lfe: 0, lfeBed: 0.006,
+                                      sidePeak: peak ? 0.43 : weak ? 0.12 : 0.05,
+                                      sideHigh: peak ? 0.16 : weak ? 0.045 : 0.01)
+        }
+        var scene = A.FireScene()
+        var hits = [A.Detection]()
+        scene.resolve(&hits, in: frames, window: 0..<1, mix: .init(boom: 0.9), after: nil, rate: 1)
+        #expect(hits.isEmpty)
+        let mix = A.BlastCues(boom: 0.88, gun: 0.59), fx = A.BlastCues(gun: 0.49)
+        scene.resolve(&hits, in: frames, window: 0..<1, mix: mix, effects: fx, after: nil, rate: 1)
+        let first = try #require(hits.first)
+        #expect(hits.count == 1)
+        #expect(first.event.pan == -0.5)
+        let taps = try crackStrikes(in: first.event)
+        #expect(taps.count == 3)
+        for (tap, index) in zip(taps, attacks) {
+            #expect(abs(first.event.sourceTime + tap.offset - frames[index].sourceTime) < 0.001)
+        }
+        hits.removeAll()
+        scene.resolve(&hits, in: frames, window: 0.25..<1.25, mix: mix, effects: fx, after: first, rate: 1)
+        #expect(hits.isEmpty)
+        scene = A.FireScene()
+        scene.resolve(&hits, in: frames, window: 0..<1, mix: .init(boom: 0.8, gun: 0.21), after: nil, rate: 1)
+        #expect(hits.isEmpty)
+    }
+
+    @Test func salvoKeepsItsOnsetsWhenASecondWindowFindsABlast() throws {
+        typealias E = PlaybackHapticEvent
+        let shot = E(sourceTime: 50, kind: .crack, intensity: 0.82,
+                     shape: .strikes([0, 0.055, 0.122, 0.192].map { .init(offset: $0, level: 1) }))
+        let body = E(sourceTime: 50, kind: .blast, intensity: 0.71, shape: .contour(
+            .init(texture: .shock, isContinuation: false, duration: 0.30,
+                  levels: [1, 0.9, 0.78, 0.62, 0.48, 0.33, 0.23], sharpness: [0.42, 0.28],
+                  taps: [.init(offset: 0, level: 1), .init(offset: 0.26, level: 0.40)])))
+        for pair in [[shot, body], [body, shot]] {
+            var timeline = PlaybackHapticTimeline()
+            for item in pair { timeline.enqueue([item], generation: 0, sourceTime: 42, rate: 1) }
+            #expect(timeline.pendingAccents.count == 2)
+            timeline.invalidate()
+            #expect(timeline.next(sourceTime: 50, rate: 1) == nil)
+        }
+        let mix = PlaybackHapticMix.lowBody(body, accents: [shot], rate: 1)
+        let wave = try #require(contour(mix))
+        #expect(wave.taps.count == 1 && wave.taps[0].offset == 0.26)
+        #expect((wave.levels.first ?? 1) < 0.5)
+        #expect(wave.levels.last == 0.23)
+        #expect(try PlaybackHapticPattern.make(for: mix, rate: 1).duration > 0.29)
+    }
+
+    @Test func discreteBassNeedsABodyAndChangesForceAboveTheLocalFloor() throws {
+        typealias A = PlaybackHapticAnalysis
+        func sample(_ indices: Range<Int>) -> [A.Frame] {
+            var frames = sceneFrames(count: 200) { _ in (0.25, 0.046, 0.018) }
+            for i in frames.indices {
+                frames[i].spatial = .init(pan: 0, bassPan: 0, treblePan: 0,
+                                          lfe: indices.contains(i) ? 0.36 : 0.012, lfeBed: 0.014)
+            }
+            return frames
+        }
+        let frames = sample(70..<80)
+        let hit = try #require(A.LowImpact.strongest(frames, in: 0..<1))
+        #expect(hit.start == 70)
+        #expect(A.LowImpact.strongest(sample(70..<71), in: 0..<1) == nil)
+        #expect(A.LowImpact.strongest(sample(0..<200), in: 0.3..<1) == nil)
+        #expect(A.LowImpact.force(frames[hit.peak], lowExcess: hit.excess) > A.LowImpact.force(frames[23]))
+    }
+
+    @Test func roughSurfaceIsDistinctAndKeepsItsTimingWhenDuckedOrTrimmed() throws {
+        typealias A = PlaybackHapticAnalysis
+        let times = [0.105, 0.175, 0.290, 0.345]
+        let frames = sceneFrames(count: 120) { t in
+            if times.contains(where: { abs($0 - t) < 0.002 }) { return (0.10, 0.032, 0.046) }
+            return (0.025, 0.013, 0.005)
+        }
+        let road = try #require(A.SceneRenderer.roughSurface(frames, in: 0..<0.6, after: -.infinity, rate: 1))
+        let hit = PlaybackHapticEvent(sourceTime: 12.175, kind: .impact, intensity: 0.70)
+        let mixed = try #require(PlaybackHapticMix.roadTexture(road, accents: [hit], rate: 1))
+        guard case .strikes(let taps) = mixed.shape else {
+            Issue.record("Missing road taps")
+            return
+        }
+        #expect(taps.count == 4 && taps.allSatisfy { ($0.sharpness ?? 0) > 0.60 })
+        #expect(taps[1].level < taps[3].level)
+        var queue = PlaybackHapticTimeline()
+        queue.enqueue([mixed], generation: 0, sourceTime: 12.27, rate: 1)
+        guard case .play(let remnant) = queue.next(sourceTime: 12.27, rate: 1),
+              case .strikes(let remaining) = remnant.shape else {
+            Issue.record("Unplayed surface was discarded")
+            return
+        }
+        #expect(abs(remnant.sourceTime - 12.290) < 0.001)
+        #expect(remaining.first?.sharpness == taps[2].sharpness)
+        #expect(A.SceneRenderer.roughSurface(frames, in: 0..<0.26, after: -.infinity, rate: 1) == nil)
+    }
+
+    @Test func rotorTracksSurroundModulationAndNeverStartsOnPeriodicityAlone() throws {
+        typealias A = PlaybackHapticAnalysis
+        var frames = sceneFrames(count: 360) { _ in (0.11, 0.035, 0.02) }
+        for i in frames.indices {
+            let rear = 0.080 + 0.031 * cos(2 * .pi * 20 * frames[i].time)
+            frames[i].spatial = .init(pan: 0, bassPan: 0, treblePan: 0, lfe: 0, lfeBed: 0.01,
+                                      front: 0.12, surround: rear, centre: 0.05)
+        }
+        var rotor = A.Rotor()
+        #expect(rotor.events(frames: frames, in: 0..<1, confidence: 0.20, rate: 1, background: 0).isEmpty)
+        rotor = .init()
+        #expect(rotor.events(frames: frames, in: 0..<1, confidence: 0.71, rate: 1, background: 0).isEmpty)
+        let events = rotor.events(frames: frames, in: 0.5..<1.5, confidence: 0.9, rate: 1,
+                                  background: 0, corroborated: true)
+        #expect(abs(rotor.frequency - 20) < 0.1)
+        #expect(events.first?.sourceTime == 12)
+    }
+
+    @Test func isolatedPartialsTrackAnEngineButRejectSharedMusicAndMissingHistory() throws {
+        typealias A = PlaybackHapticAnalysis
+        var centre = A.EnginePitchHistory(), sides = A.EnginePitchHistory()
+        let analyzer = try #require(A.MotorSpectrum())
+        #expect(analyzer.track(centre: centre, sides: sides, end: 0.1) == nil)
+        for i in 0..<4_000 {
+            let time = Double(i) / 4_000
+            let phase = Double.pi * 2 * time * (210 + 30 * time)
+            let music = 0.05 * sin(Double.pi * 2 * time * 67)
+            centre.append(Float(0.06 * sin(phase * 3) + 0.042 * sin(phase * 5) + music))
+            sides.append(Float(music))
+        }
+        let track = try #require(analyzer.track(centre: centre, sides: sides, end: 1))
+        #expect(track.start < 248 && track.start > 230)
+        #expect(track.end > 257 && track.end < 272)
+        #expect(track.count >= 8)
+        #expect(analyzer.track(centre: centre, sides: centre, end: 1) == nil)
+        #expect(A.EngineTone.follow([[.init(hz: 242, level: 0.2)]]) == nil)
+    }
+
+    @Test func mixedEngineCannotStartOrRenewItselfOnHarmonicsOrBass() {
+        typealias A = PlaybackHapticAnalysis
+        let vehicle = A.MotorCues(race: 0.73, rev: 0.49)
+        var frames = sceneFrames(count: 1_600) { _ in (0.12, 0.044, 0.02) }
+        for i in frames.indices {
+            frames[i].spatial = .init(pan: 0, bassPan: 0, treblePan: 0, lfe: 0.045, lfeBed: 0.031,
+                                      front: 0.09, surround: 0.055, centre: 0.11)
+        }
+        var engine = A.EngineBed()
+        func feed(_ end: Double, anchored: Bool = false, tracking: Bool = true) -> [PlaybackHapticEvent] {
+            let window = (end - 1)..<end
+            let cue = anchored ? vehicle : A.MotorCues()
+            var evidence = A.RoadEvidence(frames: frames.filter { $0.time < end }, in: window,
+                                          mix: cue, effects: nil, centre: cue, centreMusic: 0.54)
+            if tracking { evidence.tone = .init(start: 165, end: 171, strength: 0.042, count: 8) }
+            return engine.events(frames: frames, in: window, confidence: cue.specific,
+                                 background: 0.8, rate: 1, motor: cue, music: 0.8, evidence: evidence)
+        }
+        #expect(feed(1).isEmpty)
+        #expect(!feed(1.5, anchored: true).isEmpty)
+        #expect(!feed(2, tracking: false).isEmpty)
+        #expect(engine.confirmation == "coast")
+        for t in stride(from: 2.5, through: 5.0, by: 0.5) { _ = feed(t) }
+        #expect(engine.confirmation == "partials")
+        for t in stride(from: 5.5, through: 6.5, by: 0.5) { _ = feed(t) }
+        #expect(!engine.isPresent)
+        #expect(feed(7).isEmpty)
+        #expect(engine.confirmation == "none")
+        let speech = A.RoadEvidence(frames: frames, in: 7..<8, mix: .init(), effects: nil,
+                                    centre: .init(speech: 0.94), centreMusic: 0.08)
+        #expect(!speech.canTrack && !speech.masked && !speech.allowPickup)
+    }
+
+    @Test func risingMotorKeepsHeadroomInLoudMixes() {
+        let response = PlaybackHapticAnalysis.EngineBed.driveLevel(energy:)
+        #expect(response(0.01) == 0)
+        #expect(abs(response(0.056) - 0.418) < 0.001)
+        #expect(response(0.11) < response(0.18))
+        #expect(response(0.18) < response(0.32))
+        #expect(response(0.32) < 1)
+    }
+
+    @Test func isolatedContactsNeedEitherPairedLabelsOrIndependentCollisionEvidence() throws {
+        typealias A = PlaybackHapticAnalysis
+        var frames = sceneFrames(count: 200) { t in
+            abs(t - 0.325) < 0.002 ? (0.32, 0.11, 0.09) : (0.035, 0.015, 0.008)
+        }
+        for i in frames.indices {
+            let contact = i == 65
+            frames[i].spatial = .init(pan: 0, bassPan: 0, treblePan: -0.5, lfe: 0, lfeBed: 0.01,
+                                      sidePeak: contact ? 0.26 : 0.04, sideHigh: contact ? 0.072 : 0.007)
+        }
+        let labels = ["door_slam", "thump_thud", "glass_breaking"]
+        let cues = A.classifyWindow([(labels[0], 0.36), (labels[2], 0.62), (labels[1], 0.24)],
+                                    labels: A.supportedLabels(in: labels)).blast
+        func detect(_ mix: A.BlastCues, effects: A.BlastCues = .init(), moving: Bool = false,
+                    previous: [PlaybackHapticEvent.Kind: A.Detection] = [:]) -> A.Detection? {
+            A.Contact.detect(in: frames, window: 0..<1, mix: mix, effects: effects, centre: .init(),
+                             moving: moving, after: previous, rate: 1)
+        }
+        #expect(detect(.init(contact: 0.89)) == nil)
+        #expect(detect(.init(competing: 0.78, contact: 0.8, secondary: 0.72)) == nil)
+        #expect(cues.contact == 0.62 && cues.secondary == 0.36)
+        let glass = try #require(detect(cues))
+        #expect(glass.event.kind == .shatter)
+        #expect(glass.event.sourceTime == frames[65].sourceTime)
+        #expect(detect(cues, previous: [.shatter: glass]) == nil)
+        let clink = PlaybackHapticEvent(sourceTime: glass.event.sourceTime, kind: .sound(.glassClink), intensity: 1)
+        #expect(PlaybackHapticTimeline.prefers(glass.event, over: clink))
+        #expect(!PlaybackHapticTimeline.prefers(clink, over: glass.event))
+        let blast = A.BlastCues(boom: 0.32, artillery: 0.33)
+        #expect(detect(blast, moving: true) == nil)
+        #expect(detect(blast, effects: blast) == nil)
+        #expect(detect(blast, effects: blast, moving: true)?.event.kind == .impact)
+        frames[65].spatial = nil
+        #expect(detect(cues) == nil)
+    }
+
+    @Test func cabinAloneCannotEstablishRoadTexture() {
+        typealias A = PlaybackHapticAnalysis
+        var frames = sceneFrames(count: 156) { _ in (0.15, 0.09, 0.06) }
+        let event = PlaybackHapticEvent(sourceTime: 12.1, kind: .vehicle, intensity: 0.45,
+                                         shape: .strikes([.init(offset: 0, level: 1),
+                                                          .init(offset: 0.08, level: 1),
+                                                          .init(offset: 0.16, level: 1)]))
+        for rear in [0.008, 0.075] {
+            for i in frames.indices {
+                frames[i].spatial = .init(pan: 0, bassPan: 0, treblePan: 0, lfe: 0.017, lfeBed: 0.01,
+                                          front: 0.09, surround: rear, centre: 0.19)
+            }
+            #expect(A.SceneRenderer.spatialSupport(event, in: frames) == (rear > 0.05))
+        }
+    }
+
+    @Test func sprayNeedsVehicleAndLiquidCuesAndCannotFollowTheDialogue() throws {
+        typealias A = PlaybackHapticAnalysis
+        var frames = sceneFrames(count: 610) { t in
+            (0.095...0.45).contains(t.truncatingRemainder(dividingBy: 1))
+                ? (0.15, 0.04, 0.076) : (0.034, 0.018, 0.008)
+        }
+        for i in frames.indices {
+            frames[i].spatial = .init(pan: 0, bassPan: 0, treblePan: 0, lfe: 0.01, lfeBed: 0.012,
+                                      front: 0.09, surround: 0.06, centre: 0.105, surroundHigh: 0.025)
+        }
+        func wet(_ cue: A.MotorCues) -> Bool {
+            A.RoadEvidence(frames: Array(frames.prefix(200)), in: 0..<1, mix: cue, effects: nil,
+                           centre: .init(), centreMusic: 0.2).spray
+        }
+        #expect(!wet(.init(truck: 0.55, water: 0.27)))
+        #expect(!wet(.init(water: 0.9)))
+        #expect(wet(.init(splash: 0.61, water: 0.49)))
+        var renderer = A.SceneRenderer()
+        func spray(_ end: Double, wet: Bool, speech: Double) -> [PlaybackHapticEvent] {
+            renderer.render(detections: [], bed: [], shifts: [], frames: frames, centreFrames: frames,
+                            in: (end - 1)..<end, matches: [], rate: 1, engine: true, background: 0.7,
+                            music: 0.4, centreSpeech: speech, wet: wet)
+        }
+        let first = try #require(spray(1, wet: true, speech: 0).first)
+        #expect(first.kind == .sound(.splash))
+        #expect(spray(2, wet: false, speech: 0.9).isEmpty)
+        #expect(spray(3, wet: false, speech: 0).isEmpty)
+    }
+
+    @Test func wheelspinAndRollingLayersCannotSupplyTheirOwnVehicleEvidence() {
+        typealias A = PlaybackHapticAnalysis
+        var frames = sceneFrames(count: 2050) { _ in (0.16, 0.052, 0.03) }
+        for i in frames.indices {
+            frames[i].spatial = .init(pan: 0, bassPan: 0, treblePan: 0, lfe: 0.047, lfeBed: 0.03,
+                                      front: 0.09, surround: 0.047, centre: 0.11)
+        }
+        for firing in [true, false] {
+            var bed = A.EngineBed()
+            func feed(_ end: Double, start: Bool = false) {
+                let w = (end - 1)..<end
+                let cue = start ? A.MotorCues(race: 0.76, rev: 0.42, skid: 0.70) : A.MotorCues()
+                let source = frames.filter { $0.time < end }
+                let context = A.RoadEvidence(frames: source, in: w, mix: cue, effects: nil,
+                                             centre: .init(truck: firing ? 0 : 0.45), centreMusic: 0.2)
+                _ = bed.events(frames: source, in: w, confidence: cue.specific,
+                               background: 0.3, rate: 1, motor: cue, evidence: context, loudAction: firing)
+            }
+            feed(1)
+            #expect(!bed.isPresent)
+            feed(1.5, start: true)
+            for x in stride(from: 2.0, through: 5.0, by: 0.5) { feed(x) }
+            #expect(bed.confirmation == (firing ? "underAction" : "rolling"))
+            for x in stride(from: 5.5, through: 10.0, by: 0.5) { feed(x) }
+            #expect(!bed.isPresent)
+        }
+    }
+
+    @Test func dryAndWeightedShotsKeepTheirMeasuredTextureWhenJoinedAndTrimmed() throws {
+        typealias A = PlaybackHapticAnalysis
+        let first = 60, second = 76
+        var frames = sceneFrames(count: 200) { _ in (0.12, 0.015, 0.03) }
+        for i in frames.indices {
+            let heavy = (second..<(second + 5)).contains(i)
+            frames[i].spatial = .init(pan: 0, bassPan: 0, treblePan: -0.5,
+                                      lfe: heavy ? 0.29 : 0.02, lfeBed: 0.02, centre: 0.08,
+                                      sidePeak: (i == first || heavy) ? 0.3 : 0.03,
+                                      sideHigh: i == first ? 0.21 : 0.03)
+        }
+        func shot(_ index: Int) -> PlaybackHapticEvent? {
+            let attack = A.CrackAttack(start: index, peak: index, intensity: 0.8)
+            return A.groupCracks([attack], in: frames, after: nil, rate: 1).first?.event
+        }
+        let light = try #require(shot(first))
+        let weight = try #require(shot(second))
+        let dryTaps = try crackStrikes(in: light)
+        let heavyTaps = try crackStrikes(in: weight)
+        let lightTexture = try #require(dryTaps.first?.sharpness)
+        let weightTexture = try #require(heavyTaps.first?.sharpness)
+        #expect(lightTexture > weightTexture + 0.15)
+        let dry = try PlaybackHapticPattern.make(for: light, rate: 1)
+        let low = try PlaybackHapticPattern.make(for: weight, rate: 1)
+        #expect(low.duration > dry.duration && low.duration < A.minimumCrackGap)
+        let pair = try #require(PlaybackHapticTimeline.join(light, weight, rate: 1))
+        let taps = try crackStrikes(in: pair)
+        #expect(taps.map(\.sharpness) == [lightTexture, weightTexture])
+        var timeline = PlaybackHapticTimeline()
+        timeline.enqueue([pair], generation: 0, sourceTime: weight.sourceTime - 0.012, rate: 1)
+        guard case .play(let remnant) = timeline.next(sourceTime: weight.sourceTime - 0.01, rate: 1) else {
+            Issue.record("Missing remaining attack")
+            return
+        }
+        let final = try crackStrikes(in: remnant)
+        #expect(final.count == 1 && final[0].sharpness == weightTexture)
+        #expect(abs(remnant.sourceTime - weight.sourceTime) < 0.001)
+    }
+
+    @Test func aSingleAmbiguousProjectionCannotCreateOrExtendAutomaticFire() throws {
+        typealias A = PlaybackHapticAnalysis
+        var frames = sceneFrames(count: 300) { _ in (0.08, 0.03, 0.012) }
+        for i in frames.indices {
+            let peak = [65, 81, 93, 204, 219].contains(i)
+            frames[i].spatial = .init(pan: 0, bassPan: 0, treblePan: 0, lfe: 0, lfeBed: 0.006,
+                                      sidePeak: peak ? 0.41 : 0.05, sideHigh: peak ? 0.19 : 0.01)
+        }
+        var scene = A.FireScene()
+        let event = PlaybackHapticEvent(sourceTime: 12.35, kind: .crack, intensity: 0.68)
+        var hits = [A.Detection(event: event, frameTime: 0.35)]
+        scene.resolve(&hits, in: frames, window: 0..<1, mix: .init(gun: 0.08),
+                      effects: .init(gun: 0.74, artillery: 0.62), after: nil, rate: 1, engine: true)
+        let first = try #require(hits.first)
+        #expect(hits.count == 1)
+        #expect(try crackStrikes(in: first.event).count == 1)
+        hits.removeAll()
+        scene.resolve(&hits, in: frames, window: 0.5..<1.5, mix: .init(gun: 0.24),
+                      effects: .init(gun: 0.26, artillery: 0.42), after: first, rate: 1)
+        #expect(hits.isEmpty)
+    }
+
+    @Test func roughSurfaceCanOutlastMotionByOneHopButNotSpeechOrEngineStop() {
+        typealias A = PlaybackHapticAnalysis
+        func hasRoad(onset: Double, engine: Bool = true, speech: Double = 0) -> Bool {
+            let peaks = [onset, onset + 0.070, onset + 0.185, onset + 0.240]
+            var frames = sceneFrames(count: 405) { t in
+                peaks.contains(where: { abs($0 - t) < 0.002 })
+                    ? (0.10, 0.012, 0.046) : (0.025, 0.013, 0.005)
+            }
+            for i in frames.indices {
+                frames[i].spatial = .init(pan: 0, bassPan: 0, treblePan: 0,
+                    lfe: 0.03, lfeBed: 0.012, front: 0.11, surround: 0.08, centre: 0.09)
+            }
+            var scene = A.SceneRenderer()
+            for end in [1.0, 1.5, 2.0] {
+                let events = scene.render(detections: [], bed: [], shifts: [], frames: frames,
+                    centreFrames: frames, in: (end - 1)..<end, matches: [], rate: 1,
+                    engine: end == 1 || engine, background: 0.25, music: 0.1,
+                    centreSpeech: end == 1 ? 0 : speech, roadMotion: end == 1)
+                if events.contains(where: { $0.isRoadTexture }) { return true }
+            }
+            return false
+        }
+        #expect(hasRoad(onset: 1.105))
+        #expect(!hasRoad(onset: 1.605))
+        #expect(!hasRoad(onset: 1.105, engine: false))
+        #expect(!hasRoad(onset: 1.105, speech: 0.65))
+    }
+
+    @Test func delayedRotorLabelOnlyRecoversTheSameMeasuredPulseTrain() {
+        typealias A = PlaybackHapticAnalysis
+        func trace(phase: Double = 0, joint: Bool = true, reset: Bool = false,
+                   cadence: Double = 17, speed: Double = 1) -> [PlaybackHapticEvent] {
+            var frames = sceneFrames(count: 1500) { t in
+                let sounding = t < 2 || t >= 3.5
+                let hz = t < 2 ? cadence : 17
+                let wave = sounding ? 0.024 * cos(2 * .pi * hz * t) : 0
+                return (0.12, 0.053, 0.045 + wave)
+            }
+            for i in frames.indices {
+                let t = frames[i].time
+                let hz = t < 2 ? cadence : 17
+                let front = 0.035 + 0.02 * cos(2 * .pi * (t * hz + phase))
+                frames[i].spatial = .init(pan: 0, bassPan: 0, treblePan: 0,
+                                         lfe: 0.015, lfeBed: 0.008, frontHigh: front)
+            }
+            var rotor = A.Rotor()
+            var events = [PlaybackHapticEvent]()
+            for end in stride(from: 1.0, through: 7.0, by: 0.5) {
+                if reset && end == 5 { rotor = .init() }
+                let confirmed = end >= 6.5
+                let rows = rotor.events(frames: frames, in: (end - 1)..<end,
+                    confidence: confirmed ? 0.87 : 0.14, rate: speed, background: 0.1,
+                    corroborated: confirmed, centre: frames, jointLabel: joint && end >= 4.5)
+                if end < 7 { #expect(rows.isEmpty) }
+                events += rows
+            }
+            #expect(events.allSatisfy { $0.isRotor })
+            return events.filter { $0.sourceTime < 17.5 - 0.001 }
+        }
+
+        let recovered = trace()
+        #expect(recovered.contains { $0.sourceTime < 14 })
+        #expect(!recovered.contains { (14.3..<15.2).contains($0.sourceTime) })
+        #expect(recovered.allSatisfy { $0.intensity < 0.34 })
+        #expect(!trace(cadence: 20).contains { $0.sourceTime < 14 })
+        #expect(!trace(reset: true).contains { $0.sourceTime < 14 })
+        #expect(trace(phase: 0.25).isEmpty)
+        #expect(trace(joint: false).isEmpty)
+        #expect(trace(speed: 0.5).isEmpty)
+
+        var queue = PlaybackHapticTimeline()
+        queue.enqueue(recovered, generation: 0, sourceTime: 18, rate: 1)
+        let next = queue.next(sourceTime: 18, rate: 1)
+        #expect(next == nil)
+    }
+
+    @Test func measuredPassCanShareASeparateSkidAndTakesPriorityOverItsTail() {
+        typealias E = PlaybackHapticEvent
+        typealias Q = PlaybackHapticTimeline
+        func layer(_ kind: E.Kind, _ t: Double, tail: Bool = false) -> E {
+            let wave = E.Contour(texture: kind == .skid ? .skid : .pass, isContinuation: tail,
+                                 duration: 0.25, levels: [0.2, 0.65, 0.4],
+                                 sharpness: [0.2, 0.3, 0.5], taps: [])
+            return E(sourceTime: t, kind: kind, intensity: kind == .skid ? 0.7 : 0.48,
+                     shape: .contour(wave))
+        }
+        let pass = layer(.vehicle, 1)
+        let skid = layer(.skid, 1.11)
+        let tail = layer(.skid, 0.90, tail: true)
+        let generic = E(sourceTime: 0.83, kind: .engine, intensity: 0.78)
+        #expect(Q.conflicts(pass, layer(.skid, 1.031), rate: 1))
+        #expect(!Q.conflicts(pass, skid, rate: 1))
+        #expect(!Q.conflicts(skid, pass, rate: 1))
+        #expect(Q.prefers(pass, over: tail))
+        #expect(!Q.prefers(tail, over: pass))
+        #expect(Q.prefers(pass, over: generic))
+        #expect(!Q.prefers(generic, over: pass))
+        var queue = Q()
+        queue.enqueue([skid, pass], generation: 0, sourceTime: 0.8, rate: 1)
+        #expect(queue.pendingAccents == [pass, skid])
+    }
+
+    @Test func continuousVehicleContactKeepsAttackAndProtectsSalvos() {
+        typealias A = PlaybackHapticAnalysis
+        func response(body: Double = 0.18, fire: Bool = false, hole: Bool = false,
+                      lfe: Bool = false, previous: Bool = false) -> [PlaybackHapticEvent] {
+            var frames = sceneFrames(count: 80) { _ in (0.32, 0.16, 0.09) }
+            for i in frames.indices {
+                frames[i].spatial = .init(pan: nil, bassPan: nil, treblePan: nil,
+                                          lfe: lfe && i == 34 ? 0.23 : 0, lfeBed: 0.006,
+                                          centre: hole && (23...32).contains(i) ? 0.02 : 0.21)
+            }
+            let crack = PlaybackHapticEvent(sourceTime: 12.1, kind: .crack, intensity: 0.59,
+                shape: fire ? .strikes([.init(offset: 0, level: 1), .init(offset: 0.06, level: 0.6)]) : nil, pan: -0.5)
+            let blast = PlaybackHapticEvent(sourceTime: 12 + body, kind: .blast, intensity: 0.83)
+            var hits = [A.Detection(event: crack, frameTime: 0.1), A.Detection(event: blast, frameTime: body)]
+            let prior = previous ? A.Detection(event: crack, frameTime: 0.025) : nil
+            A.Contact.combineBody(&hits, in: frames, lastCrack: prior, lastImpact: nil, rate: 1)
+            return hits.map(\.event)
+        }
+        let contact = response()
+        #expect(contact.map(\.kind) == [.impact])
+        #expect(contact.first?.sourceTime == 12.1)
+        #expect(contact.first?.intensity == 0.83)
+        #expect(contact.first?.pan == -0.5)
+        for two in [response(fire: true), response(hole: true), response(lfe: true),
+                    response(previous: true), response(body: 0.3)] {
+            #expect(two.map(\.kind) == [.crack, .blast])
+        }
+    }
+
+    @Test func louderMusicAfterMotorCannotRevItsRelease() throws {
+        typealias A = PlaybackHapticAnalysis
+        let frames: [A.Frame] = (0..<500).map { i in
+            let time = Double(i) * A.AudioEnvelope.frameDuration
+            let level = time < 1 ? 0.068 : 0.47
+            return .init(time: time, sourceTime: 10 + time, level: level, bass: level * 0.4,
+                         treble: level * 0.25, levelBed: level, bassBed: level * 0.4,
+                         trebleBed: level * 0.25, edge: 1)
+        }
+        for speed in [0.5, 1, 2] {
+            var bed = A.EngineBed()
+            let drive = bed.events(frames: frames, in: 0..<1, confidence: 0.87, background: 0.2, rate: speed)
+            let last = try #require(drive.last)
+            let initial = try #require(engineBedLevels(in: last).last)
+            let tail = bed.events(frames: frames, in: 0.5..<2.5, confidence: 0,
+                                  background: 0.88, rate: speed, music: 0.88)
+            let values = try tail.flatMap { try engineBedLevels(in: $0) }
+            #expect(initial > 0.10)
+            #expect(values.first == initial)
+            #expect(zip(values, values.dropFirst()).allSatisfy { $0 >= $1 })
+            #expect((values.last ?? 1) < initial * 0.25)
+            #expect(!bed.isPresent && bed.shifts.isEmpty)
+        }
     }
 }

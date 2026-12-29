@@ -7,7 +7,7 @@ import Testing
 struct AppearanceThemeTests {
     @Test("legacy accent IDs and current backgrounds remain readable")
     func catalogMembership() {
-        #expect(AccentPreset.allCases == [.systemBlue, .orange, .violet, .silver])
+        #expect(["system", "orange", "violet", "silver"].compactMap(AccentPreset.fromStoredRawValue) == [.systemBlue, .orange, .violet, .silver])
         #expect(BackgroundStyle.allCases == [.graphiteGlass, .oledBlack])
     }
 
@@ -20,28 +20,11 @@ struct AppearanceThemeTests {
         #expect(AccentPreset.fromStoredRawValue(raw) == .systemBlue)
     }
 
-    @Test("role colors meet fixed reference contrast")
-    func roleContrast() {
-        let lightGlass = RGBColor(hex: 0xF2F2F7)
-        let darkSurface = RGBColor(hex: 0x16181D)
-        for preset in AccentPreset.allCases {
-            #expect(preset.palette.navigation.contrastRatio(with: lightGlass) >= 4.5)
-            #expect(preset.palette.focus.contrastRatio(with: darkSurface) >= 3.0)
-            // Measured against whatever the glyph constants actually are, so trading pure black for
-            // a softer near-black later has to survive this floor instead of quietly undercutting it.
-            let onControl = preset.palette.foreground.contrastRatio(with: preset.palette.control)
-            #expect(onControl >= 3.0, "\(preset.rawValue) draws its label at \(onControl):1")
-        }
-    }
-
-    /// The catalog assertion above checks four hand-picked hexes. The rule itself is
-    /// a claim about every colour, and the 0.30 threshold is the whole of it: nudge it up and the
-    /// fills just under the new value keep a white label that no longer clears 3:1.
     @Test("the derived foreground clears 3:1 on any fill, not just the catalog")
     func foregroundRuleHoldsOffCatalog() {
         func check(_ color: RGBColor) {
             #expect(color.legibleForeground.contrastRatio(with: color) >= 3.0,
-                    "\(String(format: "%06X", color.hex)) is illegible under its own foreground")
+                    "\(color) is illegible under its own foreground")
         }
         for step in 0...255 {
             let value = UInt32(step)
@@ -49,40 +32,6 @@ struct AppearanceThemeTests {
             check(RGBColor(hex: value << 16))
             check(RGBColor(hex: value << 8))
             check(RGBColor(hex: value))
-        }
-    }
-
-    /// upstream #112. The Now Playing Play/Pause circle is accent-filled in both states, so the glyph
-    /// is drawn on `restingControl` as often as on `control`. Darkening moves the fill AWAY from a
-    /// white glyph and TOWARD a dark one, so it is the dark-glyph presets that have to be checked,
-    /// and they are checked here rather than at the button, which owns no colour logic.
-    @Test("the derived foreground clears 3:1 on the resting fill as well")
-    func foregroundSurvivesTheRestingFill() {
-        for preset in AccentPreset.allCases {
-            let ratio = preset.palette.foreground.contrastRatio(with: preset.palette.restingControl)
-            #expect(ratio >= 3.0, "\(preset.rawValue) draws its glyph at \(ratio):1 while unfocused")
-        }
-        // Same argument as the rule above: the claim is about every colour, not those in the
-        // catalog. Measured floor is 3.72:1, at a magenta just over the foreground threshold.
-        for step in 0...255 {
-            let value = UInt32(step)
-            for hex in [value << 16 | value << 8 | value, value << 16, value << 8, value] {
-                let color = RGBColor(hex: hex)
-                let resting = color.darkened(by: AccentPalette.restingDarkening)
-                #expect(color.legibleForeground.contrastRatio(with: resting) >= 3.0,
-                        "\(String(format: "%06X", hex)) loses its glyph when darkened")
-            }
-        }
-    }
-
-    /// The other half of #112: the resting shade is the focus signal, so it has to be a real step.
-    /// The focus state needs a visible change in fill for each accent choice.
-    @Test("the resting fill is a visible step below the accent")
-    func restingFillIsAVisibleStep() {
-        for preset in AccentPreset.allCases {
-            let step = preset.palette.control.contrastRatio(with: preset.palette.restingControl)
-            #expect(step >= 1.30, "\(preset.rawValue) only steps \(step):1 on focus")
-            #expect(preset.palette.restingControl != preset.palette.control)
         }
     }
 
@@ -206,14 +155,8 @@ struct AppearanceThemeTests {
     }
     #endif
 
-    @Test("accents and backgrounds expose localized titles")
+    @Test("backgrounds expose localized titles")
     func localizedTitles() {
-        #expect(AccentPreset.allCases.map(\.title) == [
-            String(localized: "appearance.accent.system", defaultValue: "System Blue"),
-            String(localized: "appearance.accent.orange", defaultValue: "Orange"),
-            String(localized: "appearance.accent.violet", defaultValue: "Violet"),
-            String(localized: "appearance.accent.silver", defaultValue: "Silver")
-        ])
         #expect(BackgroundStyle.allCases.map(\.title) == [
             String(localized: "appearance.background.graphite", defaultValue: "Graphite Glass"),
             String(localized: "appearance.background.oled", defaultValue: "OLED Black")

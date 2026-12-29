@@ -89,7 +89,7 @@ private struct ShellChromeTopInsetKey: EnvironmentKey {
 
 extension EnvironmentValues {
     /// Room a tab's root page keeps clear for the iPhone's floating corner chrome. Zero where the
-    /// chrome is not drawn or the page scrolls under it (`scrollsUnderShellChrome`).
+    /// chrome is hidden or the page scrolls under it.
     var shellChromeTopInset: CGFloat {
         get { self[ShellChromeTopInsetKey.self] }
         set { self[ShellChromeTopInsetKey.self] = newValue }

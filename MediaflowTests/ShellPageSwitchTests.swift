@@ -6,12 +6,12 @@ import Testing
 /// one arrives from the other. Got backwards, every switch reads as moving against the bar.
 struct ShellPageSwitchTests {
 
-    private let tabs: [ShellTab] = [.home, .music, .settings]
+    private let tabs: [ShellTab] = [.home, .liveTV, .settings]
 
     @Test("Moving along the bar points forward, moving back points back")
     func direction() {
         #expect(ShellPageSwitch.direction(from: .home, to: .settings, in: tabs) == 1)
-        #expect(ShellPageSwitch.direction(from: .settings, to: .music, in: tabs) == -1)
+        #expect(ShellPageSwitch.direction(from: .settings, to: .liveTV, in: tabs) == -1)
         #expect(ShellPageSwitch.direction(from: .home, to: .home, in: tabs) == 0)
     }
 
@@ -22,9 +22,9 @@ struct ShellPageSwitchTests {
 
     @Test("Kept pages wait on their own side of the shown page")
     func restingSide() {
-        #expect(ShellPageSwitch.restingSide(of: .home, shown: .music, in: tabs) == -1)
-        #expect(ShellPageSwitch.restingSide(of: .settings, shown: .music, in: tabs) == 1)
-        #expect(ShellPageSwitch.restingSide(of: .music, shown: .music, in: tabs) == 0)
-        #expect(ShellPageSwitch.restingSide(of: .music, shown: nil, in: tabs) == 0)
+        #expect(ShellPageSwitch.restingSide(of: .home, shown: .liveTV, in: tabs) == -1)
+        #expect(ShellPageSwitch.restingSide(of: .settings, shown: .liveTV, in: tabs) == 1)
+        #expect(ShellPageSwitch.restingSide(of: .liveTV, shown: .liveTV, in: tabs) == 0)
+        #expect(ShellPageSwitch.restingSide(of: .liveTV, shown: nil, in: tabs) == 0)
     }
 }

@@ -96,34 +96,6 @@ nonisolated extension PlatformImage {
         #endif
     }
 
-    /// Forces the pixel decode off the caller's actor, answering nil for bytes that do not decode.
-    ///
-    /// The nil matters more than the speed: MediaPlayer crashes decoding a truncated cover lazily on
-    /// its own thread, so the Now-Playing path needs the failure here rather than there. AppKit
-    /// decodes lazily with no async entry point, so on macOS the answer is whether a bitmap can be
-    /// got out of it at all.
-    func byPreparedForDisplay() async -> PlatformImage? {
-        #if canImport(UIKit)
-        return await byPreparingForDisplay()
-        #elseif canImport(AppKit)
-        return cgImage == nil ? nil : self
-        #endif
-    }
-
-    /// An SF Symbol as a bitmap, for the few places that draw one into an image rather than laying
-    /// one out in SwiftUI.
-    static func systemSymbol(_ name: String, pointSize: CGFloat) -> PlatformImage? {
-        #if canImport(UIKit)
-        return UIImage(
-            systemName: name,
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: pointSize, weight: .regular)
-        )
-        #elseif canImport(AppKit)
-        return NSImage(systemSymbolName: name, accessibilityDescription: nil)?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: pointSize, weight: .regular))
-        #endif
-    }
-
     /// Wraps a bitmap. `size` is in points and is what AppKit draws the image at; UIKit derives the
     /// same thing from the pixel count and the scale it is given.
     static func wrapping(_ cgImage: CGImage, size: CGSize) -> PlatformImage {
@@ -132,34 +104,6 @@ nonisolated extension PlatformImage {
         return UIImage(cgImage: cgImage, scale: scale, orientation: .up)
         #elseif canImport(AppKit)
         return NSImage(cgImage: cgImage, size: size)
-        #endif
-    }
-
-    /// An image drawn by `body` into a bitmap of `size`, in a top-left-origin coordinate space on
-    /// both platforms so one body can draw for both.
-    static func drawn(
-        size: CGSize,
-        opaque: Bool = false,
-        _ body: (CGContext) -> Void
-    ) -> PlatformImage {
-        #if canImport(UIKit)
-        let format = UIGraphicsImageRendererFormat.preferred()
-        format.opaque = opaque
-        return UIGraphicsImageRenderer(size: size, format: format).image { context in
-            body(context.cgContext)
-        }
-        #elseif canImport(AppKit)
-        let image = NSImage(size: size)
-        image.lockFocusFlipped(true)
-        if let context = NSGraphicsContext.current?.cgContext {
-            if opaque {
-                context.setFillColor(CGColor(gray: 0, alpha: 1))
-                context.fill(CGRect(origin: .zero, size: size))
-            }
-            body(context)
-        }
-        image.unlockFocus()
-        return image
         #endif
     }
 }

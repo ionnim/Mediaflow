@@ -18,6 +18,7 @@ struct SeerrRequest: nonisolated Codable, Sendable, Identifiable, Equatable {
     let languageProfileId: Int?
     /// nil and [] differ on the server ([] is stored as "none", an explicit no-tags choice).
     let tags: [Int]?
+    var ignoreQuota: Bool? = nil
 
     /// Still in the pipeline as far as Jellyseerr is concerned. Declined, failed and completed requests are history: they keep their stale season entries forever (Jellyseerr never reverts them), so anything reading a pipeline state has to gate on this.
     var isOpen: Bool {
@@ -39,6 +40,56 @@ struct SeerrRequestMedia: Codable, Sendable, Equatable {
     let serviceId: Int?
     /// Written by Jellyseerr's library scan; absent on Overseerr and on unmatched titles.
     let jellyfinMediaId: String?
+    var downloadStatus: [SeerrDownload]? = nil
+    var downloadStatus4k: [SeerrDownload]? = nil
+}
+
+/// Seerr forwards the download client's estimate independently of request approval and scheduling.
+struct SeerrDownload: Codable, Equatable, Sendable {
+    struct Episode: Codable, Equatable, Sendable {
+        let seasonNumber: Int?
+        let episodeNumber: Int?
+    }
+    let status: String?
+    let estimatedCompletionTime: String?
+    let episode: Episode?
+}
+
+enum SeerrDelivery: Equatable {
+    case download(Date, episode: Int?)
+    case movieRelease(Date)
+    case episodeRelease(Date, episode: Int)
+
+    static func next(_ type: SeerrMediaType, seasons: [Int]?, downloads: [SeerrDownload]?,
+                     movie: SeerrMovieDetail?, series: SeerrTVDetail?, now: Date = .now) -> Self? {
+        let selected = Set(seasons ?? [])
+        let active = downloads?.compactMap { item -> (date: Date, episode: Int?)? in
+            guard item.status?.lowercased() == "downloading",
+                  let raw = item.estimatedCompletionTime, let date = ISODateParser.parse(raw), date > now else { return nil }
+            if type == .tv {
+                guard let season = item.episode?.seasonNumber, selected.contains(season),
+                      let number = item.episode?.episodeNumber, number > 0 else { return nil }
+                return (date, number)
+            }
+            return (date, nil)
+        }.min { $0.date < $1.date }
+        if let active { return .download(active.date, episode: active.episode) }
+
+        if type == .movie, let date = movie?.releases?.earliestDownloadRelease, date > now {
+            return .movieRelease(date)
+        }
+        guard type == .tv, let series else { return nil }
+        if let episode = series.nextEpisodeToAir, let season = episode.seasonNumber, selected.contains(season),
+           episode.episodeNumber > 0, let date = SeerrSeasonRelease.airDate(episode.airDate), date >= Calendar.current.startOfDay(for: now) {
+            return .episodeRelease(date, episode: episode.episodeNumber)
+        }
+        let premieres = series.seasons?.compactMap { season -> Date? in
+            guard selected.contains(season.seasonNumber), let date = SeerrSeasonRelease.airDate(season.airDate),
+                  date > now else { return nil }
+            return date
+        }
+        return premieres?.min().map { .episodeRelease($0, episode: 1) }
+    }
 }
 
 struct SeerrRequestSeason: Codable, Sendable, Identifiable, Equatable {

@@ -16,8 +16,7 @@ import SwiftUI
 /// `.shadow(color:)` literal, and a role cannot know whether its call site sits on the page, on
 /// `.ultraThinMaterial`, over video, or inside a column that clips. Those take ``flat`` when they
 /// draw none, or ``withShadow(opacity:radius:y:)`` when they draw their own, with the reason at the
-/// call site. Three controls sit outside the roles entirely and say so where they are written: the
-/// Now Playing primary, the album cover's resting shadow, and the licence reading block.
+/// call site.
 struct FocusResponse: Equatable {
 
     struct Shadow: Equatable {

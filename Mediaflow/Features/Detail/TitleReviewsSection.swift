@@ -2,7 +2,8 @@ import SwiftUI
 
 #if os(iOS) || os(tvOS)
 
-struct TitleReviewEntry: Identifiable {
+// SwiftUI can read ForEach identifiers off the main actor.
+nonisolated struct TitleReviewEntry: Identifiable, Sendable {
     let review: JellyfinEnhancedReview?
     let privateRating: Double?
 
@@ -139,8 +140,7 @@ private struct TitleReviewsPage: View {
             reviewList
         }
         .background { pageBackground.ignoresSafeArea() }
-        .navigationTitle("reviews.feed.title")
-        .navigationBarTitleDisplayMode(.inline)
+        .modifier(MobileInlineTitle(title: Text("reviews.feed.title")))
         .toolbar(.visible, for: .navigationBar)
         .tint(.primary)
         .refreshable { await model?.refresh() }

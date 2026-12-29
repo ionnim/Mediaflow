@@ -197,8 +197,7 @@ final class ThemeSongPlayer {
         #endif
     }
 
-    /// Only a session-less engine leaves room: a paused music queue still owns the speakers, and the
-    /// engine releases the shared audio session when that session stops.
+    /// A paused video session still owns the speakers.
     nonisolated static func isQuiet(_ state: PlaybackState) -> Bool {
         switch state {
         case .idle, .ended, .error: true

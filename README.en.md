@@ -4,7 +4,7 @@
 
 <h3 align="center">Your Jellyfin library on iPhone, iPad, Apple TV and Mac</h3>
 
-<p align="center"><b>Project version · 0.9.0</b> &nbsp;·&nbsp; Build 17</p>
+<p align="center"><b>Project version · 0.9.1</b> &nbsp;·&nbsp; Build 18</p>
 
 <p align="center">
   <a href="https://github.com/ionnim/Mediaflow/actions?query=workflow%3A%22Mediaflow+Debug%22"><b>App builds</b></a> &nbsp;·&nbsp;
@@ -17,6 +17,8 @@
 ![The Trending collection in the Mediaflow catalog on Apple TV](.github/media/showcase/apple-tv-catalog.jpg)
 
 Start a movie on Apple TV, pick up where you left off on your iPad and download the next episode to your phone for the trip home. **Mediaflow** saves playback progress to your Jellyfin profile. If a film is missing, request it through [Seerr](https://github.com/seerr-team/seerr) directly from its detail page.
+
+**New in 0.9.1** are widgets for iPhone, iPad and Mac, expanded Spotlight settings, and a live activity map for Jellyfin servers that support it.
 
 ## Features
 
@@ -126,3 +128,5 @@ Choose the scheme above for your target. On Mac select **My Mac → Debug**. Con
 ---
 
 Mediaflow is based on [Sodalite](https://github.com/superuser404notfound/Sodalite) by Vincent Herbst. [GPLv3 with the Apple Store / DRM exception](LICENSE).
+
+The Russian names dictionary uses [Wikidata structured data (CC0)](https://www.wikidata.org/wiki/Wikidata:Licensing).

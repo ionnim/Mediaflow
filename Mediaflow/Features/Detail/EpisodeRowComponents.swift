@@ -78,6 +78,34 @@ struct EpisodeListPage<Content: View>: View {
     }
 }
 
+/// Keep the reader on the page that opened it. The season query already includes
+/// each episode's Overview, so reading it need not change the show's play target.
+struct EpisodeDetailsPresentation: ViewModifier {
+    @Binding var selected: JellyfinItem?
+    @Environment(\.appState) private var appState
+    @Environment(\.dependencies) private var dependencies
+
+    func body(content: Content) -> some View {
+        content.menuPresentation(item: $selected, panel: .plain) { episode in
+            let policy = dependencies.spoilerPolicy(userID: appState.activeUser?.id)
+            let hidden = policy.isHidden(episode, surface: .text)
+            let reveal: (() -> Void)? = hidden ? {
+                SpoilerReveal.reveal(episode, dependencies: dependencies, appState: appState)
+            } : nil
+            let overview = episode.overview?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let number = EpisodeMetadataFormatter.seasonEpisode(season: episode.parentIndexNumber,
+                                                               episode: episode.indexNumber)
+            DetailMoreOverlay(
+                title: policy.displayName(of: episode),
+                synopsis: hidden ? nil : (overview.isEmpty ? String(localized: "detail.noDescription") : overview),
+                summary: [number, episode.runTimeTicks?.ticksToDurationDisplay].compactMap { $0 }.filter { !$0.isEmpty },
+                onReveal: reveal,
+                isPresented: Binding(get: { selected != nil }, set: { if !$0 { selected = nil } })
+            )
+        }
+    }
+}
+
 /// Present from the visible list. Its parent series page is off-screen while the list is pushed.
 struct SeasonEpisodeList: View {
     let vm: DetailViewModel
@@ -109,7 +137,7 @@ struct SeasonEpisodeList: View {
                 row(episode)
             }
         }
-        .detailCover(item: $details) { DetailRouterView(item: $0) }
+        .modifier(EpisodeDetailsPresentation(selected: $details))
         .overlay { launcher.allowsHitTesting(false) }
         .modifier(SeriesRatingAfterPlayback(session: .forDetail(serverSession, dependencies), isPlaying: playback != nil))
         .onChange(of: appState.requestPlayerDismissal) { _, _ in playback = nil }

@@ -18,12 +18,12 @@ struct ShelfLogTests {
     func drainReturnsStampedLines() {
         let file = temporaryFile()
         let first = Date(timeIntervalSince1970: 1_767_225_600)
-        file.append("[TopShelf ext/ResumeBar] one", at: first)
-        file.append("[TopShelf ext/ResumeBar] two", at: first.addingTimeInterval(1))
+        file.append("[TopShelf ext/Releases] one", at: first)
+        file.append("[TopShelf ext/Releases] two", at: first.addingTimeInterval(1))
 
         #expect(file.drain() == [
-            "2026-01-01T00:00:00.000Z  [TopShelf ext/ResumeBar] one",
-            "2026-01-01T00:00:01.000Z  [TopShelf ext/ResumeBar] two",
+            "2026-01-01T00:00:00.000Z  [TopShelf ext/Releases] one",
+            "2026-01-01T00:00:01.000Z  [TopShelf ext/Releases] two",
         ])
     }
 
@@ -54,8 +54,8 @@ struct ShelfLogTests {
 
     @Test("the prefix names the process that wrote the line")
     func prefixNamesProcess() {
-        #expect(ShelfLog.line(category: "ResumeBar", message: "m", inApp: true) == "[TopShelf app/ResumeBar] m")
-        #expect(ShelfLog.line(category: "ResumeBar", message: "m", inApp: false) == "[TopShelf ext/ResumeBar] m")
+        #expect(ShelfLog.line(category: "Releases", message: "m", inApp: true) == "[TopShelf app/Releases] m")
+        #expect(ShelfLog.line(category: "Releases", message: "m", inApp: false) == "[TopShelf ext/Releases] m")
     }
 
     @Test("imported lines land between the buffer's own by stamp")

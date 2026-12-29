@@ -20,13 +20,6 @@ struct SpoilerEpisodeTitleTests {
                       revealedKeys: [], hideEpisodeTitles: titles)
     }
 
-    private func shelfItem(series: String = "s1", percentage: Double? = nil) throws -> TopShelfItem {
-        var json = #"{"Id":"e1","Name":"Alice vs. Bob","Type":"Episode","SeriesName":"Jeopardy!","SeriesId":"\#(series)","ParentIndexNumber":3,"IndexNumber":12"#
-        if let percentage { json += #","UserData":{"PlayedPercentage":\#(percentage)}"# }
-        json += "}"
-        return try JSONDecoder().decode(TopShelfItem.self, from: Data(json.utf8))
-    }
-
     @Test("a veiled name stands in as its number, an unnumbered one as a bare word")
     func displayNameFallback() throws {
         #expect(policy().displayName(of: try episode()) != "Alice vs. Bob")
@@ -47,28 +40,5 @@ struct SpoilerEpisodeTitleTests {
     func playerHeaderWithoutSeries() throws {
         let lines = PlayerTitleLines(item: try episode(series: nil), spoilerPolicy: policy())
         #expect(lines.header != "Alice vs. Bob")
-    }
-
-    @Test("the shelf mirror carries this profile's rules and reveals only")
-    func mirrorIsScopedToTheProfile() {
-        let p = SpoilerPolicy(hideEpisodes: false, hideMovies: false, userID: "u1",
-                              revealedKeys: ["u1|e9", "u2|e8"],
-                              seriesOverrides: ["u1|s1": true, "u2|s2": true], hideEpisodeTitles: true)
-        let veil = p.topShelfTitleVeil
-        #expect(veil.hidesByDefault == false)
-        #expect(veil.seriesRules == ["s1": true])
-        #expect(veil.revealedItemIDs == ["e9"])
-        #expect(policy(titles: false).topShelfTitleVeil == .off)
-    }
-
-    @Test("a shelf cell drops the name of an unstarted veiled episode and keeps the rest")
-    func shelfTitle() throws {
-        let veil = TopShelfTitleVeil(hidesByDefault: false, seriesRules: ["s1": true], revealedItemIDs: [])
-        #expect(try shelfItem().topShelfTitle(veil: veil) == "Jeopardy! · S3, E12")
-        #expect(try shelfItem().topShelfTitle() == "Jeopardy! · S3, E12 · Alice vs. Bob")
-        #expect(try shelfItem(series: "s2").topShelfTitle(veil: veil).hasSuffix("Alice vs. Bob"))
-        #expect(try shelfItem(percentage: 30).topShelfTitle(veil: veil).hasSuffix("Alice vs. Bob"))
-        let revealed = TopShelfTitleVeil(hidesByDefault: true, seriesRules: [:], revealedItemIDs: ["e1"])
-        #expect(try shelfItem().topShelfTitle(veil: revealed).hasSuffix("Alice vs. Bob"))
     }
 }

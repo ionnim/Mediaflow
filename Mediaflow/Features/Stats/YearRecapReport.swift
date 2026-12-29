@@ -9,10 +9,21 @@ nonisolated enum YearRecapCalendar {
         return calendar
     }
 
-    static func year(at date: Date) -> Int { utc.component(.year, from: date) }
+    static var deviceZone: String {
+        let id = TimeZone.current.identifier
+        return id.contains("/") ? id : "UTC"
+    }
 
-    static func ms(year: Int, month: Int = 1) -> Int64 {
-        let calendar = utc
+    static func calendar(_ zone: String) -> Calendar {
+        var result = utc
+        result.timeZone = TimeZone(identifier: zone) ?? .gmt
+        return result
+    }
+
+    static func year(at date: Date) -> Int { calendar(deviceZone).component(.year, from: date) }
+
+    static func ms(year: Int, month: Int = 1, zone: String = "UTC") -> Int64 {
+        let calendar = calendar(zone)
         let january = calendar.date(from: DateComponents(year: year, month: 1, day: 1))!
         let date = calendar.date(byAdding: .month, value: month - 1, to: january)!
         return Int64((date.timeIntervalSince1970 * 1000).rounded())
@@ -114,8 +125,7 @@ nonisolated struct YearRecapReport: Decodable, Equatable, Sendable {
         let genreGroups: [GenreGroup]
 
         func isValid(for report: YearRecapReport) -> Bool {
-            let dayMs: Int64 = 86_400_000
-            let elapsedDays = Int((report.untilUtcMs - report.fromUtcMs + dayMs - 1) / dayMs)
+            let elapsedDays = report.localDays(from: report.fromUtcMs, until: report.untilUtcMs)
             // Some archived items have no accessible parent. Native starts use the history
             // rules, so the annual collector's confirmed-view count is not their upper bound.
             guard version == 1, archiveSessions == (report.tracearr?.sessions ?? 0),
@@ -131,7 +141,7 @@ nonisolated struct YearRecapReport: Decodable, Equatable, Sendable {
                   YearRecapReport.validTitle(series, minimum: 1, maximum: episodes) else { return false }
             if let busyDay {
                 guard busyDay.titles >= 2, busyDay.titles <= movies + episodes,
-                      busyDay.dateUtcMs.isMultiple(of: dayMs),
+                      report.calendar.startOfDay(for: YearRecapCalendar.date(busyDay.dateUtcMs)) == YearRecapCalendar.date(busyDay.dateUtcMs),
                       busyDay.dateUtcMs >= report.fromUtcMs, busyDay.dateUtcMs < report.untilUtcMs else { return false }
             }
             var remaining = movies + episodes
@@ -152,7 +162,49 @@ nonisolated struct YearRecapReport: Decodable, Equatable, Sendable {
         }
     }
 
+    struct SpotlightResponse: Decodable, Equatable, Sendable {
+        let value: Spotlight?
+        init(from decoder: any Decoder) { value = try? Spotlight(from: decoder) }
+        init(_ value: Spotlight) { self.value = value }
+    }
+
+    struct Spotlight: Decodable, Equatable, Sendable {
+        struct Person: Decodable, Equatable, Sendable {
+            let name: String
+            let titles: Int
+        }
+        let firstMovie: Title?
+        let firstMovieUtcMs: Int64?
+        let nightStarts: Int
+        let totalStarts: Int
+        let streak: Int
+        let days: [Int]
+        let director: Person?
+        let actor: Person?
+        let ratings: Int
+        let averageRating: Double?
+        let reviews: Int
+        let posters: [Title]
+
+        func isValid(for report: YearRecapReport) -> Bool {
+            let yearEnd = YearRecapCalendar.ms(year: report.year + 1, zone: report.timeZone)
+            guard days.count == report.localDays(from: report.fromUtcMs, until: yearEnd),
+                  days.allSatisfy({ (-1...100_800_000).contains($0) }),
+                  totalStarts >= 0, nightStarts >= 0, nightStarts <= totalStarts,
+                  streak >= 0, streak <= days.filter({ $0 > 0 }).count,
+                  reviews >= 0, ratings >= 0, averageRating.map({ (0.5...5).contains($0) }) ?? (ratings == 0),
+                  [actor, director].compactMap({ $0 }).allSatisfy({ $0.titles > 0 && !$0.name.isEmpty }),
+                  (firstMovie == nil) == (firstMovieUtcMs == nil),
+                  YearRecapReport.validTitle(firstMovie, minimum: 1, maximum: Int.max),
+                  posters.count <= 16, posters.allSatisfy({ YearRecapReport.validTitle($0, minimum: 1, maximum: Int.max) })
+            else { return false }
+            if let date = firstMovieUtcMs, !(report.fromUtcMs..<report.untilUtcMs).contains(date) { return false }
+            return true
+        }
+    }
+
     enum Slide: String, Equatable, Sendable {
+        case firstMovie, night, streak, director, actor, critic, calendar, series, quizTime, quizMovies
         case cover, time, format, genres, rewatch, rhythm, marathon, doubleBill, requests, persona, finale
     }
 
@@ -174,13 +226,21 @@ nonisolated struct YearRecapReport: Decodable, Equatable, Sendable {
     let marathon: Title?
     let tracearr: TracearrHistory?
     let highlights: HighlightsResponse?
+    var spotlight: SpotlightResponse? = nil
+    var calendar: Calendar { YearRecapCalendar.calendar(timeZone) }
+
+    func localDays(from start: Int64, until end: Int64) -> Int {
+        let first = calendar.startOfDay(for: YearRecapCalendar.date(start))
+        let last = calendar.startOfDay(for: YearRecapCalendar.date(end - 1))
+        return 1 + (calendar.dateComponents([.day], from: first, to: last).day ?? 0)
+    }
 
     var activeMs: Int64 { months.reduce(0) { $0 + $1.activeMs } }
     var recordedSessions: Int { facts.sessions + (tracearr?.sessions ?? 0) }
     var activeDays: Int { months.reduce(0) { $0 + $1.activeDays } }
     var coveredMs: Int64 { months.reduce(0) { $0 + $1.coveredMs } }
     var hasPlaybackGaps: Bool { months.reduce(0) { $0 + $1.unknownMs } >= Self.materialPlaybackGapMs }
-    var isInProgress: Bool { untilUtcMs < YearRecapCalendar.ms(year: year + 1) }
+    var isInProgress: Bool { untilUtcMs < YearRecapCalendar.ms(year: year + 1, zone: timeZone) }
 
     // The collector checks in every 15 seconds. Only the trailing checkpoint gets the
     // existing 45-second tolerance. A lost opening or an interior gap remains uncovered.
@@ -192,8 +252,8 @@ nonisolated struct YearRecapReport: Decodable, Equatable, Sendable {
 
     var comparableMonths: [Month] {
         months.filter { month in
-            let start = YearRecapCalendar.ms(year: year, month: month.month)
-            let end = YearRecapCalendar.ms(year: year, month: month.month + 1)
+            let start = YearRecapCalendar.ms(year: year, month: month.month, zone: timeZone)
+            let end = YearRecapCalendar.ms(year: year, month: month.month + 1, zone: timeZone)
             return end <= untilUtcMs && month.coveredMs * 100 >= (end - start) * 95
                 && month.unknownMs < Self.materialPlaybackGapMs
         }
@@ -217,16 +277,16 @@ nonisolated struct YearRecapReport: Decodable, Equatable, Sendable {
     private static let materialPlaybackGapMs: Int64 = 30 * 60 * 1000
 
     func isValid(for requestedYear: Int) -> Bool {
-        guard (YearRecapCalendar.firstSupportedYear...9998).contains(year), year == requestedYear, timeZone == "UTC", rulesVersion == 1,
-              fromUtcMs == YearRecapCalendar.ms(year: year), untilUtcMs > fromUtcMs,
-              untilUtcMs <= YearRecapCalendar.ms(year: year + 1), facts.isValid else { return false }
-        let lastMonth = YearRecapCalendar.utc.component(.month, from: YearRecapCalendar.date(untilUtcMs - 1))
+        guard (YearRecapCalendar.firstSupportedYear...9998).contains(year), year == requestedYear, TimeZone(identifier: timeZone) != nil, rulesVersion == 1,
+              fromUtcMs == YearRecapCalendar.ms(year: year, zone: timeZone), untilUtcMs > fromUtcMs,
+              untilUtcMs <= YearRecapCalendar.ms(year: year + 1, zone: timeZone), facts.isValid else { return false }
+        let lastMonth = calendar.component(.month, from: YearRecapCalendar.date(untilUtcMs - 1))
         guard months.map(\.month) == Array(1...lastMonth),
               months.allSatisfy({ month in
-                  let start = YearRecapCalendar.ms(year: year, month: month.month)
-                  let end = min(untilUtcMs, YearRecapCalendar.ms(year: year, month: month.month + 1))
+                  let start = YearRecapCalendar.ms(year: year, month: month.month, zone: timeZone)
+                  let end = min(untilUtcMs, YearRecapCalendar.ms(year: year, month: month.month + 1, zone: timeZone))
                   let elapsed = end - start
-                  let maxDays = Int((elapsed + 86_399_999) / 86_400_000)
+                  let maxDays = localDays(from: start, until: end)
                   return (0...elapsed).contains(month.activeMs) && (0...elapsed).contains(month.unknownMs)
                       && (0...elapsed).contains(month.coveredMs) && (0...maxDays).contains(month.activeDays)
                       && (month.activeMs > 0) == (month.activeDays > 0)

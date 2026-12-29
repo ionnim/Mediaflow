@@ -25,12 +25,15 @@ struct SeerrCollectionRef: Codable, Sendable, Identifiable, Equatable, Hashable 
 struct SeerrCollectionRequestPlan: Identifiable {
     struct Movie: Sendable {
         let id: Int
-        let releaseDate: Date
+        let releaseDate: Date?
+
+        func needsWarning(at date: Date) -> Bool {
+            releaseDate.map { $0 > date } ?? true
+        }
     }
 
     let id = UUID()
     let movies: [Movie]
-    let skippedCount: Int
 
     /// The parts a bulk request should actually post. `.pending`/`.processing` are already requested and
     /// `.available`/`.partiallyAvailable` are already on the server, so re-requesting either would only earn a 202
@@ -41,8 +44,7 @@ struct SeerrCollectionRequestPlan: Identifiable {
 
     static func resolve(
         in parts: [SeerrMedia],
-        loadReleases: @escaping @Sendable (Int) async throws -> SeerrReleases?,
-        now: Date = .now
+        loadReleases: @escaping @Sendable (Int) async throws -> SeerrReleases?
     ) async -> Self {
         let missing = missingParts(in: parts)
         // The collection lists the general release date. Only individual details identify the release type.
@@ -51,7 +53,7 @@ struct SeerrCollectionRequestPlan: Identifiable {
                 group.addTask {
                     guard !Task.isCancelled,
                           let releases = try? await loadReleases(part.id),
-                          let date = releases.earliestDownloadRelease, date <= now
+                          let date = releases.earliestDownloadRelease
                     else { return nil }
                     return Movie(id: part.id, releaseDate: date)
                 }
@@ -62,9 +64,6 @@ struct SeerrCollectionRequestPlan: Identifiable {
             }
             return dates
         }
-        let movies = missing.compactMap { part in
-            dates[part.id].map { Movie(id: part.id, releaseDate: $0) }
-        }
-        return Self(movies: movies, skippedCount: missing.count - movies.count)
+        return Self(movies: missing.map { Movie(id: $0.id, releaseDate: dates[$0.id]) })
     }
 }

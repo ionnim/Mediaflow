@@ -278,6 +278,7 @@ struct FilteredGridView: View {
     private var session: ServerSession { serverSessionOverride ?? dependencies.sessionRegistry.active }
     private var sessionUserID: String? { session.isActive ? appState.activeUser?.id : session.userID }
     @State private var items: [JellyfinItem]
+    @State private var favoriteRemovals = FavoriteRemovals()
     @State private var isLoading: Bool
     @State private var selectedItem: JellyfinItem?
     /// How `selectedItem` opens: a card's Play opens its detail page straight into the player.
@@ -392,6 +393,32 @@ struct FilteredGridView: View {
         false
         #endif
     }
+
+    private var usesTabletBar: Bool {
+        #if os(iOS)
+        MobileBrowseHeader.usesToolbar && !isTabRoot && librarySelector == nil && titleSelection == nil
+        #else
+        false
+        #endif
+    }
+
+    #if os(iOS)
+    private var gridBarAction: MobileBrowseAction? {
+        guard usesTabletBar else { return nil }
+        if usesLibraryFilters { return .control(AnyView(libraryFilterMenu)) }
+        guard !usesMobileBrowseStyle || showsSortControls || browsesFolders else { return nil }
+        return .control(AnyView(HStack(spacing: 8) {
+            if !usesMobileBrowseStyle {
+                MobileBrowseAction(title: "action.shuffle", symbol: "shuffle", perform: shuffle)
+            }
+            if showsSortControls {
+                MobileBrowseAction(title: "library.sort.action", symbol: "arrow.up.arrow.down") { showSortSheet = true }
+            }
+            MobileBrowseAction(title: "library.filter.title", symbol: "line.3.horizontal.decrease", perform: openFilterMenu)
+                .accessibilityValue(Text(verbatim: String(filterSelection.activeCount)))
+        }))
+    }
+    #endif
 
     private var libraryContentInset: CGFloat {
         #if os(tvOS)
@@ -525,18 +552,39 @@ struct FilteredGridView: View {
     @Environment(\.horizontalSizeClass) private var hSizeClass
     private var metrics: LayoutMetrics { LayoutMetrics.current(hSizeClass) }
 
+    // Reserve the actual picker, count and filter rows before the server has returned
+    // its libraries. This instance has no selection and must never start a grid query.
+    private var waitingForLibraries = false
+
+    #if os(iOS)
+    static var libraryPlaceholder: Self {
+        let selector = LibraryGridSelector(selectedID: "", libraries: [], onSelect: { _ in }, onEdit: {})
+        var grid = Self(title: String(localized: "tab.mediaLibrary"), query: ItemQuery(fields: ""),
+                        isTabRoot: true, librarySelector: selector)
+        grid.waitingForLibraries = true
+        return grid
+    }
+    #endif
+
     var body: some View {
+        if waitingForLibraries {
+            normalGrid.disabled(true)
+        } else {
+            interactiveGrid
+        }
+    }
+
+    private var interactiveGrid: some View {
         Group {
             #if os(iOS)
-            if usesMobileBrowseStyle {
+            if usesMobileBrowseStyle || usesTabletBar {
                 GeometryReader { geometry in
                     scrollGrid(viewportWidth: geometry.size.width, topInset: geometry.safeAreaInsets.top)
                         .ignoresSafeArea(.container, edges: .top)
                         .scrollEdgeEffectHidden(true, for: .top)
                 }
                 .background { pageBackground.ignoresSafeArea() }
-                .toolbar(.hidden, for: .navigationBar)
-                .restoresEdgeSwipeBack()
+                .mobileBrowseNavigation(title: Text(verbatim: title), action: gridBarAction)
             } else {
                 normalGrid
             }
@@ -702,12 +750,23 @@ struct FilteredGridView: View {
             await loadItems()
             // No forced first-item focus: the Picker (always rendered) plus each state's own focusable anchor means back never closes the app. Nudging to item 0 was harmful: a Picker switch clears items, dropping focusedItemID to nil, and this keyed task would yank focus off the Picker mid-browse.
         }
+        .onReceive(NotificationCenter.default.publisher(for: .favoritePreviewDidChange)) { note in
+            guard showsFavorites, let change = note.object as? FavoriteChange else { return }
+            favoriteRemovals.apply(change, sessions: dependencies.sessionRegistry)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .homeFavoritesDidChange)) { note in
+            guard showsFavorites else { return }
+            if let change = note.object as? FavoriteChange, !change.isFavorite {
+                // Pagination offsets shift after a deletion. Refresh them in place
+                // without clearing the grid or jumping to the first row.
+                if usesSparseGrid { store.revalidate() }
+            } else {
+                contentRevision &+= 1
+            }
+        }
         #if os(iOS) || os(tvOS)
         .task {
             if usesLibraryHeader { await loadFacets() }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .homeFavoritesDidChange)) { _ in
-            if query.isFavorite == true { contentRevision &+= 1 }
         }
         .onReceive(NotificationCenter.default.publisher(for: .homePlayedDidChange).merge(
             with: NotificationCenter.default.publisher(for: .homeFavoritesDidChange),
@@ -731,7 +790,7 @@ struct FilteredGridView: View {
 
     @ViewBuilder
     private var classicGridHeader: some View {
-        if !usesMobileBrowseStyle {
+        if !usesMobileBrowseStyle && !usesTabletBar {
             classicGridTitle
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, metrics.gridInset)
@@ -752,6 +811,12 @@ struct FilteredGridView: View {
         .padding(.trailing, showsRail ? Self.railClearance : 0)
         .padding(.top, 8)
 
+        if !usesTabletBar {
+            classicGridActions
+        }
+    }
+
+    private var classicGridActions: some View {
         HStack {
             if !usesMobileBrowseStyle && titleSelection == nil {
                 GlassActionButton(title: "action.shuffle", systemImage: "shuffle", action: shuffle)
@@ -784,6 +849,8 @@ struct FilteredGridView: View {
 
     private func scrollGrid(viewportWidth: CGFloat? = nil, topInset: CGFloat = 0) -> some View {
         let style = cardStyle
+        let rows = visibleItems
+        let indices = visibleSlots
         let layout = viewportWidth.map { libraryLayout(style: style, viewportWidth: $0) }
         let columns = showsMobileMediaList ? [GridItem(.flexible())]
             : layout?.columns ?? [GridItem(.adaptive(minimum: columnMinimum), spacing: gridSpacing)]
@@ -794,8 +861,10 @@ struct FilteredGridView: View {
                 #if os(iOS) || os(tvOS)
                 if usesLibraryHeader {
                     libraryHeader(librarySelector)
-                        .padding(.top, usesMobileBrowseStyle ? topInset : 0)
-                } else if usesMobileBrowseStyle {
+                        .opacity(waitingForLibraries ? 0 : 1)
+                        .accessibilityHidden(waitingForLibraries)
+                        .padding(.top, usesMobileBrowseStyle && !usesTabletBar ? topInset : 0)
+                } else if usesMobileBrowseStyle && !usesTabletBar {
                     MobileBrowseHeader(title: Text(verbatim: title))
                         .padding(.horizontal, contentInset)
                         .padding(.top, topInset + 8)
@@ -843,7 +912,7 @@ struct FilteredGridView: View {
                             onOpenDownloads: dependencies.downloadStore.items.isEmpty ? nil : { appState.requestedTab = .downloads }
                         )
                         .frame(maxWidth: .infinity, minHeight: 400)
-                    } else if gridIsEmpty {
+                    } else if usesSparseGrid ? indices.isEmpty : rows.isEmpty {
                         VStack(spacing: 12) {
                             Image(systemName: "film")
                                 .font(.system(size: 40))
@@ -874,7 +943,7 @@ struct FilteredGridView: View {
                     } else {
                         LazyVGrid(columns: columns, spacing: showsMobileMediaList ? 0 : gridSpacing) {
                             if usesSparseGrid {
-                                ForEach(store.visibleIndices, id: \.self) { index in
+                                ForEach(indices, id: \.self) { index in
                                     sparseCell(index, style: style, artworkSize: layout?.artworkSize)
                                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
                                             if viewportWidth == nil, gridGeometry.cellHeight != height {
@@ -885,7 +954,7 @@ struct FilteredGridView: View {
                                         .onDisappear { store.slotDisappeared(index) }
                                 }
                             } else {
-                                ForEach(items, id: \.originKey) { item in
+                                ForEach(rows, id: \.originKey) { item in
                                     itemCell(item, style: style, isFocused: focusedItemID == item.originKey,
                                              artworkSize: layout?.artworkSize)
                                         .focused($focusedItemID, equals: item.originKey)
@@ -952,11 +1021,15 @@ struct FilteredGridView: View {
                         #endif
                     }
                 }
+                #if os(iOS) || os(tvOS)
+                .environment(\.shimmersLoadingArtwork, usesLibraryHeader && !showsMobileMediaList)
+                #endif
                 #if os(iOS)
                 .mobileLoadingTransition(isLoading)
                 #endif
             }
             .frame(width: viewportWidth)
+            .padding(.top, usesTabletBar ? topInset : 0)
             .coordinateSpace(.named(Self.gridSpace))
             .hidesSystemScrollIndex(showsRail)
         }
@@ -1093,7 +1166,9 @@ struct FilteredGridView: View {
 
     private func libraryHeader(_ selector: LibraryGridSelector?) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            if usesLibraryFilters && usesMobileBrowseStyle {
+            if usesTabletBar {
+                libraryCount
+            } else if usesLibraryFilters && usesMobileBrowseStyle {
                 MobileBrowseHeader(title: Text(verbatim: title),
                                    action: usesTabletLibraryFilters ? nil : .control(AnyView(libraryFilterMenu)))
                 libraryCount
@@ -1120,7 +1195,7 @@ struct FilteredGridView: View {
                 .focusSectionCompat()
             }
 
-            if usesTabletLibraryFilters {
+            if usesTabletLibraryFilters && !usesTabletBar {
                 tabletLibraryFilterRow
             } else {
                 libraryPresets
@@ -1139,9 +1214,9 @@ struct FilteredGridView: View {
         ZStack(alignment: .leading) {
             Text(verbatim: " ").hidden().accessibilityHidden(true)
             if usesSparseGrid, store.knowsTotal, !hidesAudioPlaylists {
-                Text("library.mobile.itemCount \(store.slots.count)")
+                Text("library.mobile.itemCount \(visibleSlots.count)")
             } else if !isLoading, !loadFailed {
-                let count = usesSparseGrid ? store.loadedItems.count : items.count
+                let count = usesSparseGrid ? visibleSlots.count(where: { store.item(at: $0) != nil }) : visibleItems.count
                 let partial = (usesSparseGrid && (!store.knowsTotal || store.slots.contains(.pending)))
                     || (loadsCompleteList && !hasCompleteTitleList)
                     || (isMerged && mergedGrid.hasMore)
@@ -1713,8 +1788,21 @@ struct FilteredGridView: View {
         focusedSlot = slot
     }
 
-    private var gridIsEmpty: Bool {
-        usesSparseGrid ? store.visibleIndices.isEmpty : items.isEmpty
+    private var showsFavorites: Bool {
+        query.isFavorite == true || filterSelection.states.contains(.favorites)
+    }
+
+    private var visibleItems: [JellyfinItem] {
+        guard showsFavorites, !favoriteRemovals.isEmpty else { return items }
+        return items.filter { !favoriteRemovals.contains($0, defaultServer: serverKey) }
+    }
+
+    private var visibleSlots: [Int] {
+        guard showsFavorites, !favoriteRemovals.isEmpty else { return store.visibleIndices }
+        return store.visibleIndices.filter { index in
+            guard let item = store.item(at: index) else { return true }
+            return !favoriteRemovals.contains(item, defaultServer: serverKey)
+        }
     }
 
     private func open(_ item: JellyfinItem) {

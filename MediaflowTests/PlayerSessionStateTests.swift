@@ -58,6 +58,8 @@ struct PlayerSessionStateTests {
         vm.lastPlaybackTimeForNextEpisode = 500
         vm.resumeOverrideSeconds = 30
         vm.outageResumeSeconds = 40
+        vm.videoPauseRequested = true
+        vm.videoRecoveryAttempts.reopened(at: 40)
         vm.serverConfirmedUnreachable = true
         vm.introSegment = try segment(.intro)
         vm.commercialSegments = [try segment(.commercial)]
@@ -85,6 +87,8 @@ struct PlayerSessionStateTests {
         #expect(vm.lastPlaybackTimeForNextEpisode == 0)
         #expect(vm.resumeOverrideSeconds == nil)
         #expect(vm.outageResumeSeconds == nil)
+        #expect(!vm.videoPauseRequested)
+        #expect(!vm.videoRecoveryAttempts.isRecovering)
         #expect(vm.serverConfirmedUnreachable == false)
         #expect(vm.introSegment == nil)
         #expect(vm.commercialSegments.isEmpty)

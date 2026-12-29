@@ -12,7 +12,7 @@ struct EpisodeRatingAction {
     let finish: (JellyfinItem) -> Void
 }
 
-/// The episode page and All Episodes have no series star to receive a prompt.
+/// Episode lists and direct playback from Home have no title star to receive a prompt.
 /// Present from the page that launched playback, above its changing action rows.
 struct SeriesRatingAfterPlayback: ViewModifier {
     @Environment(\.appState) private var appState
@@ -26,7 +26,7 @@ struct SeriesRatingAfterPlayback: ViewModifier {
 
     private struct Completion: Identifiable {
         let id = UUID()
-        let episode: JellyfinItem
+        let item: JellyfinItem
         let source: ProfileKey
     }
 
@@ -48,13 +48,14 @@ struct SeriesRatingAfterPlayback: ViewModifier {
 
     private func action(for launch: Context?) -> EpisodeRatingAction? {
         guard let launch else { return nil }
-        return EpisodeRatingAction(source: launch.source) { episode in
+        return EpisodeRatingAction(source: launch.source) { item in
             guard context == launch, dependencies.playbackPreferences.askForRatingAfterMovie,
                   !session.isActive || !appState.serverReachability.isFailure,
-                  episode.type == .episode, !episode.isVirtual, (episode.parentIndexNumber ?? 0) > 0,
-                  (episode.indexNumber ?? 0) > 0, episode.seriesId?.isEmpty == false else { return }
+                  !item.isVirtual, item.type == .movie || (item.type == .episode &&
+                    (item.parentIndexNumber ?? 0) > 0 && (item.indexNumber ?? 0) > 0 &&
+                    item.seriesId?.isEmpty == false) else { return }
             waitingForPlayer = PlayerModalPresence.isPlayerActive
-            pending = Completion(episode: episode, source: launch.source)
+            pending = Completion(item: item, source: launch.source)
         }
     }
 
@@ -81,7 +82,7 @@ struct SeriesRatingAfterPlayback: ViewModifier {
             }
             .task(id: ready?.id) {
                 guard let ready, let launch, ready.source == launch.source else { return }
-                let result = await resolve(ready.episode, for: launch)
+                let result = await resolve(ready.item, for: launch)
                 #if os(iOS)
                 if result != nil { await MobilePlayerCoordinator.shared.waitForRatingPresentation() }
                 #endif
@@ -97,13 +98,19 @@ struct SeriesRatingAfterPlayback: ViewModifier {
             }
     }
 
-    private func resolve(_ episode: JellyfinItem, for launch: Context) async -> ReviewActions.Editor? {
-        guard let series = await Self.lastAvailableSeries(for: episode, session: session, user: launch.source.userID,
-                                                          isCurrent: { context == launch }),
-              let key = JellyfinEnhancedReviewKey(series) else { return nil }
+    private func resolve(_ item: JellyfinItem, for launch: Context) async -> ReviewActions.Editor? {
+        let title: JellyfinItem
+        if item.type == .movie {
+            title = item
+        } else {
+            guard let series = await Self.lastAvailableSeries(for: item, session: session, user: launch.source.userID,
+                                                              isCurrent: { context == launch }) else { return nil }
+            title = series
+        }
+        guard let key = JellyfinEnhancedReviewKey(title) else { return nil }
         let model = DetailReviewsModel(key: key, session: session, profile: launch.source, appState: appState)
-        guard await model.prepareRatingPrompt(privateScore: series.userData?.rating) else { return nil }
-        return ReviewActions.Editor(model: model, item: series, editText: false)
+        guard await model.prepareRatingPrompt(privateScore: title.userData?.rating) else { return nil }
+        return ReviewActions.Editor(model: model, item: title, editText: false)
     }
 
     static func lastAvailableSeries(for episode: JellyfinItem, session: ServerSession, user: String,

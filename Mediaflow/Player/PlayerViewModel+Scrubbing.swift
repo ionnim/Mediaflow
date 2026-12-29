@@ -287,7 +287,7 @@ extension PlayerViewModel {
         openSkipBackSubtitlesIfNeeded(targetTime: targetTime)
         Task {
             await player.seek(to: targetTime)
-            if thenPlay { player.play() }
+            if thenPlay, !checkPausedPlayback() { player.play() }
             reportProgressIfNeeded()
             scheduleControlsHide()
         }

@@ -64,12 +64,15 @@ struct SeerrMediaInfo: Codable, Sendable, Equatable {
     let seasons: [SeerrMediaSeason]?
     /// Jellyfin item id, written by Jellyseerr's own library scan. The only exact Seerr-to-Jellyfin link there is: Jellyfin cannot filter by provider id, so resolving the title any other way is a title search plus verification. Absent on Overseerr and on titles Jellyseerr has not matched.
     let jellyfinMediaId: String?
+    var downloadStatus: [SeerrDownload]? = nil
+    var downloadStatus4k: [SeerrDownload]? = nil
 }
 
 extension SeerrMediaInfo {
     init(requestMedia: SeerrRequestMedia) {
         self.init(id: requestMedia.id, tmdbId: requestMedia.tmdbId, status: requestMedia.status,
-                  requests: nil, seasons: nil, jellyfinMediaId: requestMedia.jellyfinMediaId)
+                  requests: nil, seasons: nil, jellyfinMediaId: requestMedia.jellyfinMediaId,
+                  downloadStatus: requestMedia.downloadStatus, downloadStatus4k: requestMedia.downloadStatus4k)
     }
 }
 

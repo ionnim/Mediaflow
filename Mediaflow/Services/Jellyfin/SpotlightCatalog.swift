@@ -6,8 +6,8 @@ import UniformTypeIdentifiers
 
 /// The two random grants name the active profile and the actual source on a combined shelf.
 /// No user name, server address, access token or playback instruction crosses this boundary.
-nonisolated struct SpotlightRoute: Equatable, Sendable {
-    enum Kind: String, Sendable { case movie, series, person }
+nonisolated struct SpotlightRoute: Codable, Equatable, Sendable {
+    enum Kind: String, Codable, Sendable { case movie, series, person, collection }
 
     let owner: UUID
     let source: UUID
@@ -35,6 +35,14 @@ nonisolated struct SpotlightRoute: Equatable, Sendable {
               let kind = Kind(rawValue: parts[3]), !original || kind != .person,
               let id = SharedTitleLink.jellyfinID(parts[4]), id == parts[4] else { return nil }
         self.init(owner: owner, source: source, kind: kind, itemID: id)
+    }
+
+    static func continuedQuery(_ activity: NSUserActivity) -> String? {
+        guard activity.activityType == CSQueryContinuationActionType,
+              let value = activity.userInfo?[CSSearchQueryString] as? String else { return nil }
+        let query = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty, query.count <= 256, !query.contains(where: { $0.isNewline }) else { return nil }
+        return query
     }
 
     init?(activity: NSUserActivity) {
@@ -74,7 +82,7 @@ struct SpotlightCatalog {
         }
     }
 
-    nonisolated struct Entry: Equatable, Sendable {
+    nonisolated struct Entry: Codable, Equatable, Sendable {
         let route: SpotlightRoute
         let names: [String]
         let year: Int?
@@ -85,6 +93,9 @@ struct SpotlightCatalog {
         var isUpdate = false
         var keepPoster = false
         var retainedBytes: Int?
+        enum Credits: String, Codable, Sendable { case directing, actingAndDirecting }
+        // nil is an acting credit, including entries saved by earlier versions.
+        var credits: Credits?
         var mergedActors = 0
         var duplicatePhotos = 0
         var localThumbnail = false
@@ -93,6 +104,8 @@ struct SpotlightCatalog {
         private static func digest(_ value: String) -> String {
             Data(SHA256.hash(data: Data(value.utf8)).prefix(12)).base64EncodedString()
         }
+
+        static let lifetime: TimeInterval = 3 * 24 * 3600
 
         // A stable version survives cold starts. Track artwork separately so a rating
         // change or renewal can preserve the thumbnail without reading it back.
@@ -104,7 +117,7 @@ struct SpotlightCatalog {
         }
 
         var version: String {
-            let values = names + [genre ?? "", String(year ?? 0), String(rating ?? -1), Locale.current.identifier,
+            let values = names + (credits.map { [$0.rawValue] } ?? []) + [genre ?? "", String(year ?? 0), String(rating ?? -1), Locale.current.identifier,
                                   Bundle.main.preferredLocalizations.first ?? ""]
             let base = "3." + Self.digest(values.joined(separator: "\u{0}"))
             guard keepPoster || thumbnail != nil, let posterVersion else { return base }
@@ -151,7 +164,15 @@ struct SpotlightCatalog {
             let indexedNames = hasOriginal ? [names[original ? 1 : 0]] : names
             let keywords = Self.keywords(for: indexedNames)
             if route.kind == .person {
-                return (names.prefix(2).joined(separator: " · "), String(localized: "settings.spotlight.actor"), keywords)
+                let label = switch credits {
+                case .directing: String(localized: "settings.spotlight.director")
+                case .actingAndDirecting: String(localized: "settings.spotlight.actorDirector")
+                case nil: String(localized: "settings.spotlight.actor")
+                }
+                return (names.prefix(2).joined(separator: " · "), label, keywords)
+            }
+            if route.kind == .collection {
+                return (indexedNames[0], String(localized: "settings.spotlight.collection"), keywords)
             }
             let title = indexedNames[0] + (year.map { " (\($0))" } ?? "")
             var subtitle = route.kind == .movie ? String(localized: "catalog.mobile.movie")
@@ -173,7 +194,7 @@ struct SpotlightCatalog {
         }
 
         func searchableItem(domain: String, original: Bool = false) -> CSSearchableItem {
-            let attributes = CSSearchableItemAttributeSet(contentType: route.kind == .person ? .content : .movie)
+            let attributes = CSSearchableItemAttributeSet(contentType: route.kind == .person || route.kind == .collection ? .content : .movie)
             let info = fields(original: original)
             attributes.title = info.title
             attributes.displayName = info.title
@@ -186,7 +207,7 @@ struct SpotlightCatalog {
             let item = CSSearchableItem(uniqueIdentifier: identifier, domainIdentifier: domain, attributeSet: attributes)
             item.isUpdate = isUpdate
             // Bound the lifetime of a forgotten, offline copy even if the app stops running.
-            item.expirationDate = Date().addingTimeInterval(3 * 24 * 3600)
+            item.expirationDate = Date().addingTimeInterval(Self.lifetime)
             return item
         }
     }
@@ -198,23 +219,60 @@ struct SpotlightCatalog {
     }
 
     private(set) var entries: [String: Entry] = [:]
+    private(set) var missingDirectories = Set<UUID>()
     private var providerKeys = Set<String>()
 
     /// Only actual cast members of visible titles are eligible. A directory can supply an
     /// alternate spelling for a matching ID, but never expands the set of people.
     nonisolated static func actor(_ person: PersonInfo) -> Bool {
         switch person.type?.lowercased() {
-        case "actor", "gueststar": true
+        case "actor", "gueststar", "director": true
         default: false
         }
     }
 
+    // An ID-only Jellyfin lookup may bypass library folder filtering. Page the
+    // profile's actual BoxSets before opening a Spotlight collection.
+    static func resolveCollection(_ id: String, in source: SharedTitleResolver.Source) async throws -> SharedTitleResolver.Match? {
+        guard SharedTitleLink.jellyfinID(id) == id else { return nil }
+        var query = ItemQuery(includeItemTypes: [.boxSet], sortBy: "SortName", sortOrder: "Ascending",
+                              limit: 120, startIndex: 0, enableTotalRecordCount: true, enableUserData: false,
+                              fields: "OriginalTitle,ProviderIds", bypassesResponseCache: true)
+        var seen = Set<String>()
+        while source.isCurrent() && !Task.isCancelled {
+            let page = try await source.items.getCollectionItems(userID: source.profile.userID, query: query)
+            guard source.isCurrent(), !Task.isCancelled else { throw CancellationError() }
+            let previous = seen.count
+            for item in page.items where seen.insert(item.id).inserted {
+                if item.id == id, item.type == .boxSet, !item.isVirtual {
+                    return .init(item: item, isCurrent: source.isCurrent)
+                }
+            }
+            guard seen.count > previous, seen.count < page.totalRecordCount else { return nil }
+            query.startIndex = seen.count
+        }
+        throw CancellationError()
+    }
+
     /// A global person record can outlive every accessible credit. Require an actual
     /// matching cast entry on this server before handing the ID to the person page.
-    static func resolveActor(_ id: String, in source: SharedTitleResolver.Source) async throws -> SharedTitleResolver.Match? {
+    static func resolveActor(_ id: String, in source: SharedTitleResolver.Source,
+                             plugin: SpotlightServer? = nil) async throws -> SharedTitleResolver.Match? {
         guard SharedTitleLink.jellyfinID(id) == id else { return nil }
+        guard source.isCurrent(), !Task.isCancelled else { throw CancellationError() }
+        if let resolve = plugin?.person {
+            do {
+                if let response = try await resolve(.init(id: id)) {
+                    guard source.isCurrent(), !Task.isCancelled else { throw CancellationError() }
+                    return .init(item: try response.item(id, for: source.profile), isCurrent: source.isCurrent)
+                }
+            } catch is CancellationError { throw CancellationError() }
+            catch SpotlightServer.Failure.wrongViewer { throw SpotlightServer.Failure.wrongViewer }
+            catch let error as APIError where error.isUnauthorized { throw error }
+            catch { /* Older plugin, cache miss or timeout. Verify a current role via Jellyfin. */ }
+        }
         // Jellyfin expands the entire cast for each result. Usually the first credit is
-        // enough. Keep stable paging for directors who also acted in a later title.
+        // enough. Page past credits in other roles such as producer.
         var query = ItemQuery(includeItemTypes: [.movie, .series], sortBy: "SortName", limit: 1, startIndex: 0,
                               enableTotalRecordCount: true, enableUserData: false, enableImages: false,
                               personIDs: [id], isVirtualItem: false, fields: "People", bypassesResponseCache: true)
@@ -247,39 +305,67 @@ struct SpotlightCatalog {
     nonisolated private struct Member: Sendable {
         let person: LibraryPerson
         let group: String?
+        var acts: Bool
+        var directs: Bool
     }
 
-    @concurrent private static func cast(in items: [JellyfinItem], directory: PersonDirectory?,
+    @concurrent private static func cast(in people: [PersonInfo], directory: PersonDirectory?,
                                          existing: [String: Member]) async throws -> [String: Member] {
         var cast: [String: Member] = [:]
-        for item in items where (item.type == .movie || item.type == .series) && !item.isVirtual {
+        for person in people where actor(person) {
             try Task.checkCancellation()
-            for person in item.people ?? [] where actor(person) {
-                guard let id = SharedTitleLink.jellyfinID(person.id) else { continue }
-                let previous = cast[id] ?? existing[id]
-                if previous?.person.imageTag != nil { continue }
-                let details = directory?.byID[person.id] ?? directory?.byID[id]
-                let name = person.name.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !name.isEmpty else { continue }
-                let hint = person.spotlightIdentity
-                let tag = [person.primaryImageTag, hint == nil ? details?.imageTag : nil].compactMap { $0 }.first { !$0.isEmpty }
-                if tag == nil && previous != nil { continue }
-                let providers = hint.map { ["Tmdb": $0.tmdb ?? "", "Imdb": $0.imdb ?? ""] } ?? details?.providers
-                let actor = LibraryPerson(id: id, name: name,
-                                          originalName: hint == nil ? details?.originalName : hint?.original,
-                                          birthDate: hint == nil ? details?.birthDate : hint?.birth,
-                                          providers: providers, imageTag: tag)
-                cast[id] = Member(person: actor, group: hint.flatMap { SharedTitleLink.jellyfinID($0.group) })
+            guard let id = SharedTitleLink.jellyfinID(person.id) else { continue }
+            let previous = cast[id] ?? existing[id]
+            let director = person.type?.lowercased() == "director"
+            let acts = !director || previous?.acts == true
+            let directs = director || person.spotlightDirector == true || previous?.directs == true
+            let details = directory?.byID[person.id] ?? directory?.byID[id]
+            let name = person.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { continue }
+            let hint = person.spotlightIdentity
+            let tag = [person.primaryImageTag, hint == nil ? details?.imageTag : nil].compactMap { $0 }.first { !$0.isEmpty }
+            if var previous, previous.person.imageTag != nil || tag == nil {
+                previous.acts = acts
+                previous.directs = directs
+                cast[id] = previous
+                continue
             }
+            let providers = hint.map { ["Tmdb": $0.tmdb ?? "", "Imdb": $0.imdb ?? ""] } ?? details?.providers
+            let actor = LibraryPerson(id: id, name: name,
+                                      originalName: hint == nil ? details?.originalName : hint?.original,
+                                      birthDate: hint == nil ? details?.birthDate : hint?.birth,
+                                      providers: providers, imageTag: tag)
+            cast[id] = Member(person: actor, group: hint.flatMap { SharedTitleLink.jellyfinID($0.group) },
+                              acts: acts, directs: directs)
         }
         return cast
+    }
+
+    // A translated person can exist only in the directory, with all credits on
+    // the original ID. Borrow spellings only, never routes, photos or credits.
+    // A second credited ID stays subject to the server's split and alias rules.
+    private nonisolated static func directoryNames(for actor: LibraryPerson, in directory: PersonDirectory,
+                                                  members: [String: Member]) -> [String] {
+        guard let local = directory.byID[actor.id],
+              !actor.identity.conflicts(with: local.identity) else { return [] }
+        let identity = local.identity
+        guard !identity.keys.isEmpty else { return [] }
+        let peers = directory.candidates(ids: identity, names: []).filter { peer in
+            guard members[peer.id] == nil, identity.identifies(peer.identity),
+                  !actor.identity.conflicts(with: peer.identity) else { return false }
+            if let birth = actor.birthDate ?? local.birthDate, let other = peer.birthDate, birth != other { return false }
+            return true
+        }
+        guard !peers.isEmpty else { return [] }
+        return PersonLibrary.aliases(of: local, in: peers, catalogID: identity, names: [])
+            .dropFirst().flatMap(\.names)
     }
 
     // One source at a time, after the last page. A group never grants access to
     // an ID absent from this cast. Run the same matcher as the person page even
     // for server groups (including the conflicting TMDB / shared IMDb case).
     @concurrent private static func actorEntries(_ members: [String: Member], owner: UUID, source: UUID,
-                                                 directory: PersonDirectory?) async throws -> [String: Entry] {
+                                                 directory: PersonDirectory?, groupedCast: Bool) async throws -> [String: Entry] {
         var grouped: [String: [LibraryPerson]] = [:]
         for member in members.values {
             if let group = member.group { grouped[group, default: []].append(member.person) }
@@ -295,7 +381,7 @@ struct SpotlightCatalog {
             var candidates: [LibraryPerson] = []
             if let group = member.group {
                 if group == id { candidates = grouped[id] ?? [] }
-            } else if let directory, directory.isFresh, directory.byID[id] != nil {
+            } else if !groupedCast, let directory, directory.isFresh, directory.byID[id] != nil {
                 candidates = directory.candidates(ids: seed.identity, names: seed.names).compactMap {
                     guard let peer = members[$0.id], peer.group == nil else { return nil }
                     return peer.person
@@ -311,8 +397,19 @@ struct SpotlightCatalog {
             covered.formUnion(matches.map(\.id))
             let photos = matches.filter { $0.imageTag != nil }
             let chosen = PersonLibrary.preferred(photos, russian: true) ?? seed
-            let raw = matches.flatMap(\.names).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-            let localized = PersonName.display(raw, russian: true)
+            var spellings = matches.flatMap(\.names)
+            let needsRussian = !PersonName.isRussian(seed.name)
+            if let directory, !spellings.contains(where: { !$0.isEmpty && PersonName.isRussian($0) == needsRussian }) {
+                for actor in matches {
+                    spellings += directoryNames(for: actor, in: directory, members: members)
+                        .filter { PersonName.isRussian($0) == needsRussian }
+                }
+            }
+            let raw = spellings.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            // The server can supply a checked Russian spelling with DJ or a Roman
+            // numeral. Use it for display without changing identity comparisons.
+            let supplied = member.group == nil ? nil : matches.lazy.compactMap(\.originalName).first(where: Entry.hasCyrillic)
+            let localized = raw.first(where: PersonName.isRussian) ?? supplied ?? PersonName.display(raw, russian: true)
             var names = [localized]
             var keys: Set<String> = [localized.lowercased()]
             if let original = raw.first(where: { !PersonName.isRussian($0) }),
@@ -320,6 +417,9 @@ struct SpotlightCatalog {
             for name in raw where keys.insert(name.lowercased()).inserted { names.append(name) }
             let route = SpotlightRoute(owner: owner, source: source, kind: .person, itemID: chosen.id)
             var entry = Entry(route: route, names: names, year: nil, rating: nil, posterTag: chosen.imageTag)
+            if matches.contains(where: { members[$0.id]?.directs == true }) {
+                entry.credits = matches.contains(where: { members[$0.id]?.acts == true }) ? .actingAndDirecting : .directing
+            }
             entry.mergedActors = matches.count - 1
             entry.duplicatePhotos = max(0, photos.count - 1)
             result[route.identifier] = entry
@@ -328,13 +428,15 @@ struct SpotlightCatalog {
     }
 
     mutating func collect(owner: UUID, source: UUID, directory: PersonDirectory? = nil, groupedCast: Bool = false,
+                          separatePeople: [PersonInfo]? = nil,
                           page: (ItemQuery) async throws -> Page) async throws {
-        var query = ItemQuery(includeItemTypes: [.movie, .series], sortBy: "SortName", sortOrder: "Ascending",
+        var query = ItemQuery(includeItemTypes: [.movie, .series, .boxSet], sortBy: "SortName", sortOrder: "Ascending",
                               limit: 120, startIndex: 0, enableTotalRecordCount: true, enableUserData: false,
                               enableImages: true, enableImageTypes: [.primary], fields: "OriginalTitle,ProviderIds,Genres,People",
                               bypassesResponseCache: true)
         var seen = Set<String>()
-        var members: [String: Member] = [:]
+        query.collapseBoxSetItems = false
+        var members = try await Self.cast(in: separatePeople ?? [], directory: directory, existing: [:])
         var count: Int?
         repeat {
             try Task.checkCancellation()
@@ -349,8 +451,14 @@ struct SpotlightCatalog {
                 guard let id = SharedTitleLink.jellyfinID(item.id), seen.insert(id).inserted else {
                     throw Failure.incomplete
                 }
-                guard let titleKind = SharedTitleLink.Kind(itemType: item.type), !item.isVirtual else { continue }
-                let kind: SpotlightRoute.Kind = titleKind == .movie ? .movie : .series
+                guard !item.isVirtual else { continue }
+                let kind: SpotlightRoute.Kind
+                switch item.type {
+                case .movie: kind = .movie
+                case .series: kind = .series
+                case .boxSet: kind = .collection
+                default: continue
+                }
                 var names: [String] = []
                 for value in [item.name, item.originalTitle].compactMap({ $0 }) {
                     let name = value.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -364,7 +472,7 @@ struct SpotlightCatalog {
                 }
                 // Follow the combined library's provider identity. Never merge by display name.
                 let providers = SharedTitleLink.ProviderIDs(item: item)
-                if let key = providers.tmdb.map({ "tmdb.\($0)" }) ?? providers.imdb ?? providers.tvdb.map({ "tvdb.\($0)" }),
+                if kind != .collection, let key = providers.tmdb.map({ "tmdb.\($0)" }) ?? providers.imdb ?? providers.tvdb.map({ "tvdb.\($0)" }),
                    !providerKeys.insert("\(kind.rawValue).\(key)").inserted { continue }
                 let route = SpotlightRoute(owner: owner, source: source, kind: kind, itemID: id)
                 entries[route.identifier] = Entry(route: route, names: names,
@@ -373,25 +481,107 @@ struct SpotlightCatalog {
                                                   posterTag: item.imageTags?.primary.flatMap { $0.isEmpty ? nil : $0 },
                                                   genre: item.displayGenres.first(where: { !$0.isEmpty }))
             }
-            let actors = try await Self.cast(in: response.items, directory: directory, existing: members)
-            members.merge(actors) { prior, next in prior.person.imageTag == nil ? next : prior }
+            if separatePeople == nil {
+                let credits = response.items.filter { ($0.type == .movie || $0.type == .series) && !$0.isVirtual }
+                    .flatMap { $0.people ?? [] }
+                let actors = try await Self.cast(in: credits, directory: directory, existing: members)
+                members.merge(actors) { _, next in next }
+            }
             if seen.count == total { break }
         } while true
-        // A fresh server split supersedes even a recently cached directory.
+        if !members.isEmpty && directory?.isFresh != true { missingDirectories.insert(source) }
+        // Server groups decide which credited IDs can merge. A directory can
+        // still supply another language for one confirmed actor.
         let actors = try await Self.actorEntries(members, owner: owner, source: source,
-                                                 directory: groupedCast ? nil : directory)
+                                                 directory: directory, groupedCast: groupedCast)
         entries.merge(actors) { _, next in next }
     }
 }
 
 nonisolated protocol SpotlightIndexing: Sendable {
+    func lastCommit() async -> Data?
+    func currentCommit() async -> Data?
     func records() async throws -> [String: SpotlightCatalog.Record]
+    func visible(_ id: String, version: String, original: Bool, within: Duration) async throws -> Bool
     func clear() async throws
     func remove(_ identifiers: [String]) async throws
     func write(_ entries: [SpotlightCatalog.Entry]) async throws
 }
 
+extension SpotlightIndexing {
+    nonisolated func lastCommit() async -> Data? { nil }
+    nonisolated func currentCommit() async -> Data? { nil }
+
+    // A client state acknowledges the batch, not its visibility in a search.
+    // Probe the last change once per text pass, never once per title or JPEG.
+    nonisolated func confirm(_ entry: SpotlightCatalog.Entry) async throws {
+        if let sent = await lastCommit(), await currentCommit() != sent { throw APIError.timeout }
+        let version = entry.version
+        // A cold daemon may drop the first query entirely. Cancel it and start
+        // a fresh read of the same version, without resubmitting any writes.
+        for attempt in 0..<3 {
+            let deadline = ContinuousClock.now + .seconds(12)
+            var delay = Duration.milliseconds(100)
+            do {
+                while ContinuousClock.now < deadline {
+                    try Task.checkCancellation()
+                    if try await visible(entry.route.identifier, version: version, original: entry.hasOriginal,
+                                         within: ContinuousClock.now.duration(to: deadline)) { return }
+                    try await Task.sleep(until: min(deadline, .now + delay), clock: .continuous)
+                    delay = min(delay * 2, .seconds(1))
+                }
+                // A responsive but empty index needs reconciliation, not another wait.
+                break
+            } catch APIError.timeout where attempt < 2 {
+                try await Task.sleep(for: .milliseconds(300 * (attempt + 1)))
+            }
+        }
+        throw APIError.timeout
+    }
+}
+
 actor SpotlightIndex: SpotlightIndexing {
+    private var committed: Data?
+
+    func lastCommit() async -> Data? { committed }
+
+    // Prepare lazily on the index actor, once per process. Do not warm search
+    // during launch for accounts that have no permission to use Spotlight.
+    private static let prepareSearch: Void = {
+        #if os(iOS)
+        CSUserQuery.prepareProtectionClasses([.complete])
+        #else
+        CSUserQuery.prepare()
+        #endif
+    }()
+
+    private func requestCommit(_ sender: AsyncStream<Data?>.Continuation) {
+        index.fetchLastClientState { value, error in
+            sender.yield(error == nil ? value : nil)
+            sender.finish()
+        }
+    }
+
+    func currentCommit() async -> Data? {
+        guard !Task.isCancelled else { return nil }
+        _ = Self.prepareSearch
+        let (values, sender) = AsyncStream<Data?>.makeStream()
+        requestCommit(sender)
+        // Keep listening to the first callback after retrying. On a busy device
+        // it can still arrive before the second request reaches the daemon.
+        let deadline = ContinuousClock.now + .seconds(12)
+        let timeout = Task {
+            try await Task.sleep(for: .seconds(3))
+            try Task.checkCancellation()
+            requestCommit(sender)
+            try await Task.sleep(until: deadline, clock: .continuous)
+            sender.finish()
+        }
+        defer { timeout.cancel(); sender.finish() }
+        for await value in values { return value }
+        return nil
+    }
+
     private let domain: String
     private let index: CSSearchableIndex
 
@@ -407,25 +597,54 @@ actor SpotlightIndex: SpotlightIndexing {
     }
 
     func records() async throws -> [String: SpotlightCatalog.Record] {
+        try await records(filter: "", within: .seconds(12))
+    }
+
+    func visible(_ id: String, version: String, original: Bool, within: Duration) async throws -> Bool {
+        // Versions are generated by Entry, never interpolate a title or a server identifier.
+        guard version.range(of: #"^[A-Za-z0-9+/:.=]+$"#, options: .regularExpression) != nil else { return false }
+        let rows = try await records(filter: " && version == '\(version)'", within: within)
+        guard let row = rows[id] else { return false }
+        return row.version == version && row.hasOriginal == original && row.expiration > .now
+    }
+
+    private func records(filter: String, within budget: Duration) async throws -> [String: SpotlightCatalog.Record] {
+        try Task.checkCancellation()
+        _ = Self.prepareSearch
         let context = CSSearchQueryContext()
         context.fetchAttributes = ["version", "expirationDate"]
-        let query = CSSearchQuery(queryString: "domainIdentifier == '\(domain)'", queryContext: context)
+        let query = CSSearchQuery(queryString: "domainIdentifier == '\(domain)'\(filter)", queryContext: context)
         #if os(iOS)
         query.protectionClasses = [.complete]
         #endif
         var result: [String: SpotlightCatalog.Record] = [:]
         var originals: [String: SpotlightCatalog.Record] = [:]
-        for try await match in query.results {
+        // Finish the stream ourselves even if the daemon never acknowledges cancellation.
+        // Partial results may not be used to infer deletions or a successful sync.
+        typealias Row = (String, SpotlightCatalog.Record)
+        let (pages, sender) = AsyncThrowingStream<[Row], Error>.makeStream()
+        query.foundItemsHandler = { items in
+            sender.yield(items.map { ($0.uniqueIdentifier,
+                .init(version: $0.attributeSet.version, expiration: $0.expirationDate)) })
+        }
+        query.completionHandler = { error in sender.finish(throwing: error) }
+        let timeout = Task {
+            try await Task.sleep(for: budget)
+            sender.finish(throwing: APIError.timeout)
+        }
+        query.start()
+        defer { timeout.cancel(); query.cancel() }
+        for try await page in pages {
             try Task.checkCancellation()
-            let item = match.item
-            let record = SpotlightCatalog.Record(version: item.attributeSet.version, expiration: item.expirationDate)
-            let id = item.uniqueIdentifier
-            if id.hasPrefix(SpotlightRoute.originalPrefix) {
-                originals[String(id.dropFirst(SpotlightRoute.originalPrefix.count))] = record
-            } else {
-                result[id] = record
+            for (id, record) in page {
+                if id.hasPrefix(SpotlightRoute.originalPrefix) {
+                    originals[String(id.dropFirst(SpotlightRoute.originalPrefix.count))] = record
+                } else {
+                    result[id] = record
+                }
             }
         }
+        try Task.checkCancellation()
         for (id, original) in originals {
             let primary = result[id]
             result[id] = .init(version: primary?.version == original.version ? original.version : nil,
@@ -434,21 +653,59 @@ actor SpotlightIndex: SpotlightIndexing {
         return result
     }
 
+    // Do not wait between beginBatch and endBatch. Either callback may be
+    // deferred until the batch closes, and either can report an error.
+    private func submit(callbacks: Int = 1,
+                        _ send: (@escaping @Sendable (Error?) -> Void) -> Void) async throws {
+        try Task.checkCancellation()
+        let (events, sender) = AsyncThrowingStream<Void, Error>.makeStream()
+        send { error in
+            if let error { sender.finish(throwing: error) }
+            else { sender.yield(()) }
+        }
+        let timeout = Task {
+            try await Task.sleep(for: .seconds(12))
+            sender.finish(throwing: APIError.timeout)
+        }
+        defer { timeout.cancel(); sender.finish() }
+        var remaining = callbacks
+        for try await _ in events {
+            try Task.checkCancellation()
+            remaining -= 1
+            if remaining == 0 { return }
+        }
+        // Cancellation ends stream iteration without throwing.
+        throw CancellationError()
+    }
+
     func clear() async throws {
-        try await index.deleteSearchableItems(withDomainIdentifiers: [domain])
+        committed = nil
+        try await submit { index.deleteSearchableItems(withDomainIdentifiers: [domain], completionHandler: $0) }
     }
 
     func remove(_ identifiers: [String]) async throws {
-        try await index.deleteSearchableItems(withIdentifiers: identifiers.flatMap { [$0, SpotlightRoute.originalPrefix + $0] })
+        let ids = identifiers.flatMap { [$0, SpotlightRoute.originalPrefix + $0] }
+        try await submit { index.deleteSearchableItems(withIdentifiers: ids, completionHandler: $0) }
     }
 
     func write(_ entries: [SpotlightCatalog.Entry]) async throws {
+        // A new index has no client state. Submit the first batch immediately,
+        // then verify its actual marker and visibility before saving progress.
+        try Task.checkCancellation()
+        _ = Self.prepareSearch
         var items: [CSSearchableItem] = []
         for entry in entries {
             items.append(entry.searchableItem(domain: domain))
             if entry.hasOriginal { items.append(entry.searchableItem(domain: domain, original: true)) }
         }
-        try await index.indexSearchableItems(items)
+        let marker = Data(UUID().uuidString.utf8)
+        committed = nil
+        try await submit(callbacks: 2) { completion in
+            index.beginBatch()
+            index.indexSearchableItems(items, completionHandler: completion)
+            index.endBatch(withClientState: marker, completionHandler: completion)
+        }
+        committed = marker
     }
 }
 #endif

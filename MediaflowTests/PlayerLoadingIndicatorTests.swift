@@ -6,6 +6,27 @@ import AetherEngine
 /// two cases the host never saw before: a mid-stream rebuffer and a source stall / reconnect now raise the
 /// spinner instead of freezing on the last frame.
 struct PlayerLoadingIndicatorTests {
+    @Test(arguments: [PlaybackPhase.rebuffering, .stalled(reconnecting: true), .stalled(reconnecting: false)])
+    func bufferingKeepsTheLastFrameThroughReconnect(phase: PlaybackPhase) {
+        #expect(PlayerLoadingIndicator.showsSpinner(hostLoadActive: false, phase: phase, isBuffering: true))
+        let backdrop = PlayerLoadingIndicator.backdrop(hostLoadActive: false, phase: phase, current: nil,
+                                                       rebuildKeepsPicture: false)
+        #expect(backdrop == .buffering)
+        #expect(PlayerLoadingIndicator.backdrop(hostLoadActive: false, phase: .loading, current: backdrop,
+                                               rebuildKeepsPicture: false) == .buffering)
+        #expect(PlayerLoadingIndicator.backdrop(hostLoadActive: true, phase: phase, current: backdrop,
+                                               rebuildKeepsPicture: false) == .startup)
+    }
+
+    @Test func startupAudioSwitchAndBufferingHaveDistinctBackdrops() {
+        #expect(PlayerLoadingIndicator.backdrop(hostLoadActive: false, phase: .loading, current: nil,
+                                               rebuildKeepsPicture: false) == .startup)
+        #expect(PlayerLoadingIndicator.backdrop(hostLoadActive: false, phase: .loading, current: nil,
+                                               rebuildKeepsPicture: true) == .audioSwitch)
+        #expect(PlayerLoadingIndicator.backdrop(hostLoadActive: false, phase: .rebuffering, current: .startup,
+                                               rebuildKeepsPicture: false) == .buffering)
+    }
+
 
     @Test func hostLoadAlwaysShowsSpinnerRegardlessOfPhase() {
         #expect(PlayerLoadingIndicator.showsSpinner(hostLoadActive: true, phase: .playing, isBuffering: false))

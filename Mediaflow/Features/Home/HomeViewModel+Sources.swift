@@ -91,6 +91,7 @@ extension HomeViewModel {
     func updateSources(_ newSources: [HomeSource]) async {
         guard acceptsSources(newSources) else { return }
         pendingPositions = [:]
+        resetPlaybackResponses()
         sources = newSources
         await reloadAfterServerSwitch()
     }

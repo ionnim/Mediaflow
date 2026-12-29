@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import FoundationModels
 import MediaflowAI
 import Testing
 @testable import Mediaflow
@@ -21,40 +22,60 @@ struct AssistantModelStoreTests {
     }
 
     @Test func downloadsThenSwitchesAndDeletesModels() async throws {
-        let fixture = try Fixture(models: [.qwen, .embedding])
+        let fixture = try Fixture(models: AssistantModel.recommendationModels)
         defer { fixture.cleanUp() }
         let store = fixture.store()
         #expect(store.selected == nil)
-        #expect(store.status(of: .qwen) == .available)
+        #expect(store.installedModels.isEmpty)
+        #expect(store.installedBytes == 0)
         store.select(.qwen)
         #expect(store.selected == nil)
 
-        store.download(.qwen)
-        await wait(for: .installed, model: .qwen, store: store)
-        #expect(store.selected == nil)
-        let first = try #require(store.installedURL(for: .qwen))
-        #expect(try Data(contentsOf: first) == AssistantFixtureProtocol.contents)
-        store.select(.qwen)
-
-        store.download(.embedding)
-        await wait(for: .installed, model: .embedding, store: store)
-        #expect(store.selected == .qwen)
-        let revision = store.revision
-        store.select(.embedding)
-        #expect(store.selected == .embedding)
-        #expect(store.revision != revision)
+        for (index, model) in AssistantModel.recommendationModels.enumerated() {
+            let revision = store.revision
+            store.download(model)
+            await wait(for: .installed, model: model, store: store)
+            #expect(store.selected == model)
+            #expect(store.revision != revision)
+            #expect(store.installedBytes == Int64((index + 1) * AssistantFixtureProtocol.contents.count))
+            let file = try #require(store.installedURL(for: model))
+            #expect(try Data(contentsOf: file) == AssistantFixtureProtocol.contents)
+        }
+        #expect(store.installedModels == AssistantModel.recommendationModels)
+        #expect(fixture.store().selected == .ministral)
+        store.select(.bonsai)
         try store.remove(.qwen)
-        #expect(!FileManager.default.fileExists(atPath: first.path))
-        #expect(store.selected == .embedding)
-
+        #expect(store.selected == .bonsai)
         let restored = fixture.store()
-        #expect(restored.selected == .embedding)
-        let second = try #require(restored.installedURL(for: .embedding))
-        try restored.remove(.embedding)
+        #expect(restored.selected == .bonsai)
+        let file = try #require(restored.installedURL(for: .bonsai))
+        try restored.remove(.bonsai)
         #expect(restored.selected == nil)
-        #expect(restored.status(of: .embedding) == .available)
-        #expect(!FileManager.default.fileExists(atPath: second.path))
+        #expect(!FileManager.default.fileExists(atPath: file.path))
         #expect(fixture.store().selected == nil)
+        #expect(restored.installedModels == [.gemmaLite, .ministral])
+    }
+
+    @Test(arguments: [AssistantModel.vikhr, .empero, .gemmaGGUF, .embedding])
+    func previousDownloadsRemainDeletableOnly(_ model: AssistantModel) throws {
+        let fixture = try Fixture(models: [model])
+        defer { fixture.cleanUp() }
+        try FileManager.default.createDirectory(at: fixture.directory, withIntermediateDirectories: true)
+        let asset = try #require(fixture.files[model])
+        let target = fixture.directory.appendingPathComponent(asset.name)
+        try AssistantFixtureProtocol.contents.write(to: target)
+        fixture.defaults.set([model.rawValue: asset.sha256], forKey: "assistant.localModel.verified")
+        fixture.defaults.set(model.rawValue, forKey: "assistant.localModel.selection")
+        let store = fixture.store()
+        #expect(store.installedModels == [model])
+        #expect(store.selected == nil)
+        store.select(model)
+        #expect(store.selected == nil)
+        try store.remove(model)
+        #expect(store.installedBytes == 0)
+        #expect(!FileManager.default.fileExists(atPath: target.path))
+        store.download(model)
+        #expect(store.status(of: model) == .available)
     }
 
     @Test func rejectsWrongChecksumAndAllowsRetry() async throws {
@@ -117,7 +138,7 @@ struct AssistantModelStoreTests {
         #expect(failed.completion == .failure)
     }
 
-    @Test(arguments: [AssistantModel.harrier, .qwen, .bonsai])
+    @Test(arguments: AssistantModel.recommendationModels)
     func mirrorLeaseBindsToCatalogAndAdmittedServerRoute(_ selected: AssistantModel) throws {
         let asset = selected.asset
         let key = String(repeating: "a", count: 64)
@@ -128,7 +149,7 @@ struct AssistantModelStoreTests {
         let request = try #require(lease.downloadRequest(for: selected, at: url))
         #expect(request.url?.path == "/jellyfin/Mediaflow/v1/models/\(selected.id)/file")
         #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer " + key)
-        #expect(lease.downloadRequest(for: .ministral, at: url) == nil)
+        #expect(lease.downloadRequest(for: .embedding, at: url) == nil)
         #expect(AssistantModelLease(schemaVersion: 2, model: model, key: key).downloadRequest(for: selected, at: url) == nil)
     }
 
@@ -140,19 +161,37 @@ struct AssistantModelStoreTests {
         mirror.setValue("Bearer fixture", forHTTPHeaderField: "Authorization")
         store.download(.qwen, mirror: mirror, scope: "fixture")
         await wait(for: .installed, model: .qwen, store: store)
-        #expect(store.selected == nil)
+        #expect(store.selected == .qwen)
     }
 
     @Test func catalogIncludesExactRequestedVariants() {
-        let models = AssistantModel.allCases
-        #expect(models.count == 9)
-        #expect(Set(models.map { $0.asset.downloadURL }).count == 9)
+        let models = AssistantModel.recommendationModels
+        #expect(models == [.qwen, .bonsai, .gemmaLite, .ministral])
+        #expect(Set(models.map { $0.asset.downloadURL }).count == 4)
         #expect(models.allSatisfy { $0.asset.sha256.count == 64 && $0.asset.bytes > 0 })
         #expect(AssistantModel.qwen.asset.format == "Q5_K_M")
-        #expect(AssistantModel.vikhr.asset.format == "Q5_K_M")
-        #expect(AssistantModel.empero.asset.format == "Q4_K_M")
+        #expect(AssistantModel.gemmaLite.asset.bytes == 2_481_831_936)
+        #expect(AssistantModel.ministral.asset.format == "Q4_K_M")
         #expect(AssistantModel.bonsai.asset.format == "Q2_0")
-        #expect(AssistantModel.harrier.asset.bytes == 299_746_688)
+        #expect(AssistantModel.harrier.asset.bytes == 1_198_183_680)
+    }
+
+    @Test func previousGemmaReceiptMovesToStorageWithoutCollidingWithNewDownload() throws {
+        let catalog = AssistantModelFile.catalog
+        #expect(catalog[.gemmaLite]?.name != catalog[.gemmaLiteLegacy]?.name)
+        let fixture = try Fixture(models: [.gemmaLiteLegacy])
+        defer { fixture.cleanUp() }
+        try FileManager.default.createDirectory(at: fixture.directory, withIntermediateDirectories: true)
+        let asset = try #require(fixture.files[.gemmaLiteLegacy])
+        let target = fixture.directory.appendingPathComponent(asset.name)
+        try AssistantFixtureProtocol.contents.write(to: target)
+        fixture.defaults.set(["gemmaLite": asset.sha256], forKey: "assistant.localModel.verified")
+        let store = fixture.store()
+        #expect(store.installedModels == [.gemmaLiteLegacy])
+        #expect(store.installedURL(for: .gemmaLite) == nil)
+        #expect(fixture.store().installedModels == [.gemmaLiteLegacy])
+        try store.remove(.gemmaLiteLegacy)
+        #expect(!FileManager.default.fileExists(atPath: target.path))
     }
 
     @Test func legacyHarrierIsRetiredWithoutChangingTheRankingModel() async throws {
@@ -180,19 +219,41 @@ struct AssistantModelStoreTests {
         #expect(restored.selected == .bonsai)
     }
 
-    @Test func serverQueriesRequireOptInForEachProfileAndServer() throws {
-        let fixture = try Fixture(models: [])
+    @Test func automaticPrefersLastChoiceThenOtherCompatibleDownloads() async throws {
+        let fixture = try Fixture(models: [.qwen, .bonsai, .ministral])
         defer { fixture.cleanUp() }
         let store = fixture.store()
-        let profile = ProfileKey(serverID: "a", userID: "b")
-        #expect(!store.allowsServerQuery(for: profile))
-        store.setServerQuery(true, for: profile)
+        #expect(store.isAutomatic)
+        #expect(store.effectiveModel == nil)
+        for model: AssistantModel in [.qwen, .bonsai, .ministral] {
+            store.download(model)
+            await wait(for: .installed, model: model, store: store)
+        }
+        store.select(.bonsai)
+        store.select(nil)
         let restored = fixture.store()
-        #expect(restored.allowsServerQuery(for: profile))
-        #expect(!restored.allowsServerQuery(for: ProfileKey(serverID: "c", userID: "b")))
-        #expect(!restored.allowsServerQuery(for: ProfileKey(serverID: "a", userID: "c")))
-        restored.setServerQuery(false, for: profile)
-        #expect(!fixture.store().allowsServerQuery(for: profile))
+        #expect(restored.isAutomatic)
+        #expect(restored.effectiveModel == .bonsai)
+        #expect(restored.preferredModel(canRun: { $0 != .bonsai }) == .ministral)
+        #expect(restored.preferredModel(canRun: { _ in false }) == nil)
+        try restored.remove(.bonsai)
+        #expect(restored.effectiveModel == .ministral)
+        try restored.remove(.ministral)
+        #expect(restored.effectiveModel == .qwen)
+        try restored.remove(.qwen)
+        #expect(fixture.store().effectiveModel == nil)
+    }
+
+    @Test func automaticAppleStatusMatchesTheActualRankingRequirements() {
+        typealias Status = MobileMovieRecommendations.AppleReadiness
+        #expect(Status.status(for: .available, supportsPrompt: true).fallbackProvider == .apple)
+        #expect(Status.status(for: .available, supportsPrompt: false) == .unsupportedLanguage)
+        #expect(Status.status(for: .unavailable(.deviceNotEligible), supportsPrompt: true) == .unsupportedDevice)
+        #expect(Status.status(for: .unavailable(.appleIntelligenceNotEnabled), supportsPrompt: true) == .disabled)
+        #expect(Status.status(for: .unavailable(.modelNotReady), supportsPrompt: true) == .preparing)
+        for state: Status in [.unsupportedDevice, .disabled, .preparing, .unsupportedLanguage, .unavailable] {
+            #expect(state.fallbackProvider == .metadata)
+        }
     }
 
     private func wait(for expected: AssistantModelStore.Status, model: AssistantModel, store: AssistantModelStore) async {

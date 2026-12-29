@@ -1,5 +1,45 @@
 import Foundation
 
+/// A pending favorite edit is local to the originating server and user. Only a
+/// successful write triggers the normal Home refresh.
+struct FavoriteChange: Sendable {
+    let itemID: String
+    let serverID: String?
+    let userID: String
+    let isFavorite: Bool
+
+    func preview() {
+        NotificationCenter.default.post(name: .favoritePreviewDidChange, object: self)
+    }
+
+    func commit() {
+        NotificationCenter.default.post(name: .homeFavoritesDidChange, object: self)
+    }
+}
+
+/// Keep removals separate from downloaded pages so an older response can't restore
+/// a removed card. A failed write or a second tap restores its original position.
+struct FavoriteRemovals {
+    private var ids: [String: Set<String>] = [:]
+    var isEmpty: Bool { ids.isEmpty }
+
+    mutating func apply(_ change: FavoriteChange, sessions: ServerSessionRegistry) {
+        guard let session = sessions.resolve(serverID: change.serverID),
+              session.userID == change.userID else { return }
+        let server = change.serverID ?? session.server?.id ?? ""
+        if change.isFavorite {
+            ids[server]?.remove(change.itemID)
+            if ids[server]?.isEmpty == true { ids[server] = nil }
+        } else {
+            ids[server, default: []].insert(change.itemID)
+        }
+    }
+
+    func contains(_ item: JellyfinItem, defaultServer: String?) -> Bool {
+        ids[item.serverID ?? defaultServer ?? ""]?.contains(item.id) == true
+    }
+}
+
 /// App-wide notification names, centralised because posters/observers span features (player, detail, auth, catalog).
 extension Notification.Name {
     static let homeConfigDidChange = Notification.Name("homeConfigDidChange")
@@ -12,6 +52,7 @@ extension Notification.Name {
     /// the grid does not need.
     static let librarySortDidChange = Notification.Name("librarySortDidChange")
     static let homeFavoritesDidChange = Notification.Name("homeFavoritesDidChange")
+    static let favoritePreviewDidChange = Notification.Name("favoritePreviewDidChange")
     static let homePlayedDidChange = Notification.Name("homePlayedDidChange")
 
     /// An administrator changed an item. The object identifies the server whose titles are stale.

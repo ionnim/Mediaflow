@@ -38,6 +38,19 @@ struct SpotlightSettingsView: View {
             if enabled {
                 SpotlightUpdateRow(library: library)
                     .id(library.refreshID)
+                if let checked = library.lastChecked {
+                    LabeledContent("settings.spotlight.lastCheck") {
+                        Text(checked, format: .dateTime.day().month().hour().minute())
+                    }
+                }
+                if let pause = library.pause, library.status != .waiting {
+                    Text(pauseText(pause)).foregroundStyle(.secondary)
+                }
+                if let retry = library.nextRetry {
+                    LabeledContent("settings.spotlight.nextRetry") {
+                        Text(retry, format: .dateTime.hour().minute().second())
+                    }
+                }
             }
         } footer: {
             if dependencies.canEnableSpotlight {
@@ -64,11 +77,17 @@ struct SpotlightSettingsView: View {
         }
 
         if enabled, let counts = library.statistics {
-            Section("settings.spotlight.count") {
+            Section {
                 LabeledContent("search.mobile.movies", value: counts.movies.formatted())
                 LabeledContent("search.mobile.shows", value: counts.series.formatted())
+                LabeledContent("home.collections", value: (counts.collections ?? 0).formatted())
                 LabeledContent("settings.spotlight.actors", value: counts.actors.formatted())
+                LabeledContent("settings.spotlight.directors", value: (counts.directors ?? 0).formatted())
                 LabeledContent("settings.spotlight.total", value: counts.count.formatted())
+            } header: {
+                Text("settings.spotlight.count")
+            } footer: {
+                if (counts.dualRoles ?? 0) > 0 { Text("settings.spotlight.rolesHint") }
             }
             .monospacedDigit()
 
@@ -77,7 +96,10 @@ struct SpotlightSettingsView: View {
                                value: progress(counts.posters, counts.availablePosters))
                 LabeledContent("settings.spotlight.photos",
                                value: progress(counts.photos, counts.availablePhotos))
-                if library.loadingArtwork {
+                if library.remainingImages > 0 {
+                    LabeledContent("settings.spotlight.remaining", value: library.remainingImages.formatted())
+                }
+                if library.loadingArtwork || library.remainingImages > 0 {
                     let total = counts.availablePhotos + counts.availablePosters
                     if total > 0 {
                         let fraction = Double(counts.photos + counts.posters) / Double(total)
@@ -133,18 +155,31 @@ struct SpotlightSettingsView: View {
                 case .ready, .waiting:
                     EmptyView()
                 case .failed, .off:
-                    Text("settings.spotlight.failed").foregroundStyle(.secondary)
+                    if library.pause != .index {
+                        Text("settings.spotlight.failed").foregroundStyle(.secondary)
+                    }
                 case .cleanupFailed:
                     Text("settings.spotlight.cleanupFailed").foregroundStyle(.secondary)
                 }
                 if library.status != .updating {
                     Button(LocalizedStringKey(enabled ? "settings.spotlight.refresh" : "settings.spotlight.retry")) {
-                        dependencies.refreshSpotlight(.manual)
+                        dependencies.refreshSpotlight(.manual, userInitiated: true)
                     }
                 }
             } footer: {
                 if enabled { Text("settings.spotlight.schedule") }
             }
+        }
+    }
+
+    private func pauseText(_ pause: SpotlightLibrary.Pause) -> LocalizedStringKey {
+        switch pause {
+        case .busy: "settings.spotlight.waiting"
+        case .server: "settings.spotlight.serverPause"
+        case .retry: "settings.spotlight.networkPause"
+        case .unavailable: "settings.spotlight.missing"
+        case .index: "settings.spotlight.indexPause"
+        case .stopped: "settings.spotlight.stopped"
         }
     }
 

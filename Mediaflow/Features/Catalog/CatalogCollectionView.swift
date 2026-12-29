@@ -23,7 +23,6 @@ struct CatalogCollectionView: View {
 
     @State private var requestPlan: SeerrCollectionRequestPlan?
     @State private var isCheckingReleases = false
-    @State private var showUnconfirmedReleases = false
     @State private var isSubmitting = false
     @State private var requestError: String?
     @State private var bulkResult: BulkRequestResult?
@@ -78,11 +77,6 @@ struct CatalogCollectionView: View {
         .alert("queue.result", isPresented: $showQueueResult) {
             Button("common.ok", role: .cancel) { queueResult = nil }
         } message: { Text(verbatim: queueResult ?? "") }
-        .alert("catalog.request.release.title", isPresented: $showUnconfirmedReleases) {
-            Button("common.ok", role: .cancel) {}
-        } message: {
-            Text("catalog.collection.release.unconfirmed")
-        }
         .onChange(of: isLoading) { _, loading in
             // Defer dodges the focus-commit race, same as the movie detail.
             if loading == false {
@@ -215,21 +209,24 @@ struct CatalogCollectionView: View {
 
     private func requestOptionsSheet(_ plan: SeerrCollectionRequestPlan) -> some View {
         let movies = queue.missingMovies(plan.movies)
+        let now = Date.now
+        let warnings = movies.filter { $0.needsWarning(at: now) }.count
         return SeerrRequestPanel(
             title: Text(verbatim: detail?.name ?? collection.name),
             subtitle: Text("catalog.collection.release.eligible \(movies.count)"),
+            prefersLargeSheet: warnings > 0,
             isSubmitting: isSubmitting,
             onCancel: { requestPlan = nil }
         ) {
-            if plan.skippedCount > 0 {
-                Label("catalog.collection.release.skipped \(plan.skippedCount)", systemImage: "info.circle")
+            if warnings > 0 {
+                Label("catalog.collection.release.warning \(warnings)", systemImage: "info.circle")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if movies.isEmpty { Text("queue.duplicate").font(.callout) }
             QueueForecast(queue: queue, type: .movie, count: movies.count)
-            SeerrRequestOptionsForm(options: options)
+            SeerrRequestOptionsForm(options: options, mediaType: .movie)
         } confirm: {
             SeerrRequestConfirmButton(
                 title: !queue.picks.isEmpty ? "queue.confirm" :
@@ -336,10 +333,7 @@ struct CatalogCollectionView: View {
               appState.activeSeerrServer?.id == serverID,
               appState.activeSeerrUser?.id == requesterID
         else { return }
-        guard !plan.movies.isEmpty else {
-            showUnconfirmedReleases = true
-            return
-        }
+        guard !plan.movies.isEmpty else { return }
         options.setRequester(appState.activeSeerrUser)
         requestPlan = plan
     }
@@ -363,7 +357,8 @@ struct CatalogCollectionView: View {
                                   movieReleaseDate: movie.releaseDate, options: options).selection
             }
             do {
-                queueResult = try await queue.submit(batch)
+                let titles = Dictionary(parts.map { ($0.id, $0.displayTitle) }, uniquingKeysWith: { first, _ in first })
+                queueResult = try await queue.submit(batch) { titles[$0.mediaId] }
                 await refreshAfterRequest()
             } catch { return }
             return

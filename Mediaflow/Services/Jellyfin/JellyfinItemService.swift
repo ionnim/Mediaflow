@@ -415,3 +415,34 @@ extension JellyfinItemService: UserItemDataServing {
         try await client.request(endpoint: JellyfinEndpoint.updateUserItemData(itemID: itemID, userID: userID, payload: payload))
     }
 }
+
+extension JellyfinItemService: SharedTitleIndexQuerying {
+    private nonisolated struct Lookup: APIEndpoint {
+        let path = "/Mediaflow/v1/spotlight/resolve"
+        let method = HTTPMethod.get
+        let bypassesResponseCache = true
+        let followsRedirects = false
+        let timeoutInterval: TimeInterval? = 10
+        let queryItems: [URLQueryItem]?
+    }
+
+    private nonisolated struct Candidates: Decodable, Sendable {
+        let schema: Int
+        let serverId: String
+        let userId: String
+        let ids: [String]
+    }
+
+    func sharedTitleIDs(_ link: SharedTitleLink, profile: ProfileRef) async throws -> [String] {
+        var fields = [URLQueryItem(name: "kind", value: link.kind.rawValue)]
+        if let tmdb = link.providers.tmdb { fields.append(.init(name: "tmdb", value: String(tmdb))) }
+        if let imdb = link.providers.imdb { fields.append(.init(name: "imdb", value: imdb)) }
+        if let tvdb = link.providers.tvdb { fields.append(.init(name: "tvdb", value: String(tvdb))) }
+        let result = try await client.request(endpoint: Lookup(queryItems: fields), responseType: Candidates.self)
+        guard result.serverId == profile.serverID, result.userId == profile.userID else { throw CancellationError() }
+        guard result.schema == 1, result.ids.count <= 64,
+              result.ids.allSatisfy({ SharedTitleLink.jellyfinID($0) == $0 }),
+              Set(result.ids).count == result.ids.count else { throw URLError(.cannotParseResponse) }
+        return result.ids
+    }
+}

@@ -102,7 +102,7 @@ struct TVHomeAssistantSection: View {
             TVSettingsPage(title: Text("home.mobile.assistant.diagnostics.title"), onClose: { panel = nil }) {
                 MobileAssistantDiagnostics(batch: isCurrentProfile ? search.result : nil, isExpanded: .constant(true),
                                            resetFeedback: reset, metrics: isCurrentProfile ? search.metrics : nil,
-                                           searching: isSearching, selectedModel: AssistantModelStore.shared.selected)
+                                           searching: isSearching, selectedModel: AssistantModelStore.shared.effectiveModel)
             }
             .themedPresentationBackground()
             .onExitCommand { panel = nil }
@@ -326,7 +326,7 @@ private struct TVAssistantViewingRequest: View {
                             details = String(value.prefix(AssistantViewingRequest.textLimit))
                         }
                     }
-                Text("settings.assistant.index.tvQueryNotice")
+                Text("home.mobile.assistant.viewing.serverNotice")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }

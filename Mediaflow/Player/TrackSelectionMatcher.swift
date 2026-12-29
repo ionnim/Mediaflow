@@ -13,6 +13,8 @@ struct TrackSignature: Codable, Equatable, Sendable {
     var descriptor: String?
     /// Audio only (2 = stereo, 6 = 5.1); nil for subtitles.
     var channels: Int?
+    /// A tie-breaker for dubs with the same language, codec and layout.
+    var label: String? = nil
 }
 
 /// "Off" is a real, rememberable choice, not the absence of one: without it the automatic
@@ -58,7 +60,7 @@ enum TrackSelectionMatcher {
             isExternal: stream.isExternal == true,
             codec: stream.codec?.lowercased(),
             descriptor: descriptor(title: stream.title, isCommentary: false),
-            channels: nil
+            channels: nil, label: label(stream.title, language: stream.language)
         )
     }
 
@@ -71,8 +73,18 @@ enum TrackSelectionMatcher {
             descriptor: track.isVisualImpaired
                 ? describedDescriptor
                 : descriptor(title: track.name, isCommentary: track.isCommentary),
-            channels: track.channels
+            channels: track.channels, label: label(track.name, language: track.language)
         )
+    }
+
+    private static func label(_ name: String?, language: String?) -> String? {
+        guard let value = name?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }
+        // Engine-generated language names are not a studio or release label.
+        let normalized = value.lowercased()
+        if let language, normalized == language.lowercased() ||
+            normalized == Locale(identifier: "en").localizedString(forLanguageCode: language)?.lowercased() ||
+            normalized == TrackDisplayFormatter.languageName(forCode: language)?.lowercased() { return nil }
+        return String(normalized.prefix(120))
     }
 
     /// AetherEngine#919: an audio description, from the container's disposition only.
@@ -103,7 +115,7 @@ enum TrackSelectionMatcher {
              index: { $0.index },
              score: { stream in
                  let candidate = subtitleSignature(stream)
-                 var score = 0
+                 var score = signature.label != nil && signature.label == candidate.label ? 2 : 0
                  if candidate.isForced == signature.isForced { score += 4 }
                  if candidate.isExternal == signature.isExternal { score += 2 }
                  if candidate.descriptor == signature.descriptor { score += 2 }
@@ -123,7 +135,7 @@ enum TrackSelectionMatcher {
              index: { $0.id },
              score: { track in
                  let candidate = audioSignature(track)
-                 var score = 0
+                 var score = signature.label != nil && signature.label == candidate.label ? 8 : 0
                  if candidate.channels == signature.channels { score += 4 }
                  if candidate.descriptor == signature.descriptor { score += 2 }
                  if candidate.codec == signature.codec { score += 1 }
@@ -153,6 +165,15 @@ enum TrackSelectionMatcher {
         guard let signature = entry?.audio, signature.descriptor != describedDescriptor else { return nil }
         let tracks = jellyfinAudioStreams(mediaStreams).map { audioTrackInfo($0, in: mediaStreams) }
         return matchAudio(signature, in: tracks)?.id
+    }
+
+    /// PlaybackInfo and a Direct Stream URL take the server's index, not the
+    /// embedded track id used by the engine (attachments and external streams differ).
+    static func serverAudioIndex(entry: TrackMemoryEntry?, mediaStreams: [MediaStream]) -> Int? {
+        guard let track = preloadAudioStreamIndex(entry: entry, mediaStreams: mediaStreams) else { return nil }
+        return jellyfinAudioStreams(mediaStreams).first {
+            PlayerViewModel.embeddedEngineTrackID(forJellyfinIndex: $0.index, in: mediaStreams) == track
+        }?.index
     }
 
     // MARK: - Jellyfin audio in engine shape

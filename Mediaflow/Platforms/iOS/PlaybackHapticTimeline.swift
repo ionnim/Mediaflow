@@ -3,6 +3,25 @@ nonisolated extension PlaybackHapticEvent {
         if kind == .vehicle, case .strikes = shape { return true }
         return false
     }
+
+    var isPass: Bool {
+        if case .contour(let wave) = shape { return wave.texture == .pass && !wave.isContinuation }
+        return false
+    }
+
+    var isSkidContour: Bool {
+        if case .contour(let wave) = shape { return wave.texture == .skid && !wave.isContinuation }
+        return false
+    }
+
+    var isBurst: Bool { kind == .crack && lastCrackOffset > 0 }
+
+    var isLowBody: Bool {
+        // A tentative low pulse can be the same shot. Only independent
+        // bodies get to keep a second layer when the salvo is confirmed.
+        guard !isCompactBlast, kind == .blast || kind == .impact, case .contour = shape else { return false }
+        return true
+    }
 }
 
 nonisolated struct PlaybackHapticTimeline {
@@ -69,6 +88,14 @@ nonisolated struct PlaybackHapticTimeline {
             if let recordDrop { for old in events where overlaps(old) { recordDrop(old, "replaced") } }
             #endif
             events.removeAll(where: overlaps)
+            // Render-tap attacks often arrive one packet at a time. Rebuild a
+            // burst only while the first shot is still pending. Never delay it
+            // to collect another shot, and never move the individual onsets.
+            if event.kind == .crack, let index = events.lastIndex(where: { $0.kind == .crack }),
+               let burst = Self.join(events[index], event, rate: rate) {
+                events[index] = burst
+                continue
+            }
             let limit = event.isBed
                 ? Int((Double(Self.bedCapacity) / min(1, max(0.5, rate))).rounded(.up)) : Self.accentCapacity
             if events.lazy.filter({ ($0.isBed == event.isBed && $0.isRotor == event.isRotor) }).count >= limit {
@@ -83,6 +110,28 @@ nonisolated struct PlaybackHapticTimeline {
             let slot = events.firstIndex { $0.sourceTime > event.sourceTime } ?? events.endIndex
             events.insert(event, at: slot)
         }
+    }
+
+    static func join(_ first: PlaybackHapticEvent, _ second: PlaybackHapticEvent,
+                     rate: Double) -> PlaybackHapticEvent? {
+        guard first.kind == .crack, second.kind == .crack,
+              case .strikes(let a) = first.shape, case .strikes(let b) = second.shape,
+              !a.isEmpty, !b.isEmpty, a.count + b.count <= 9 else { return nil }
+        let delta = second.sourceTime - first.sourceTime
+        let speed = max(0.5, rate)
+        let gap = (delta - first.lastCrackOffset) / speed
+        let peak = max(first.intensity, second.intensity)
+        guard (0.047...0.105).contains(gap), peak > 0,
+              (delta + second.lastCrackOffset) / speed + PlaybackHapticEvent.crackRelease <= PlaybackHapticEvent.maximumPatternDuration,
+              abs((first.pan ?? 0) - (second.pan ?? 0)) < 0.8 else { return nil }
+        func moved(_ tap: PlaybackHapticEvent.Shape.Strike, by offset: Double, gain: Float)
+            -> PlaybackHapticEvent.Shape.Strike {
+            .init(offset: tap.offset + offset, level: tap.level * gain / peak, sharpness: tap.sharpness)
+        }
+        let taps = a.map { moved($0, by: 0, gain: first.intensity) }
+            + b.map { moved($0, by: delta, gain: second.intensity) }
+        return PlaybackHapticEvent(sourceTime: first.sourceTime, kind: .crack, intensity: peak,
+                                   shape: .strikes(taps), pan: first.pan)
     }
 
     mutating func next(sourceTime: Double, rate: Double) -> Next? {
@@ -137,6 +186,18 @@ nonisolated struct PlaybackHapticTimeline {
             if case .contour(let wave) = first.shape { return gap < wave.duration / rate - 0.001 }
             return false
         }
+        // A pass is a continuous movement, not an attack. It can coexist
+        // with a discrete collision, but still replaces a generic car cue.
+        if (first.isPass && second.priority > 0) || (second.isPass && first.priority > 0) { return false }
+        // A measured tyre squeal and the rise/fall of a passing vehicle
+        // may overlap. Only merge them at a shared attack.
+        if (first.isPass && second.isSkidContour) || (second.isPass && first.isSkidContour) {
+            return gap < 0.055
+        }
+        // A later classification can identify the body of a blast on top
+        // of a measured salvo. Preserve both layers. The mixer removes any
+        // coincident transient from the body before sending its contour.
+        if (first.isBurst && second.isLowBody) || (second.isBurst && first.isLowBody) { return false }
         if first.kind == second.kind {
             if first.kind == .crack { return gap < first.lastCrackOffset / max(0.5, rate) + minimumCrackGap }
             return gap < repeatSpacing(for: first.kind)
@@ -150,11 +211,24 @@ nonisolated struct PlaybackHapticTimeline {
     }
 
     static func prefers(_ candidate: PlaybackHapticEvent, over old: PlaybackHapticEvent) -> Bool {
+        // Apply this before the sound-specific rules, even if a skid or
+        // glass tail came from a stronger or more distinctive source.
+        if candidate.isContinuation != old.isContinuation { return !candidate.isContinuation }
         // A primary onset in the next window can be only a few milliseconds
         // away from an inferred blast. Preserve it in either arrival order.
-        if !candidate.isContinuation, !old.isContinuation, candidate.isCompactBlast != old.isCompactBlast {
+        if !candidate.isContinuation, candidate.isCompactBlast != old.isCompactBlast {
             return !candidate.isCompactBlast
         }
+        // A measured approach may arrive one analysis step after a generic
+        // vehicle swell. Never let the placeholder mask that trajectory.
+        if candidate.isPass && (old.kind == .vehicle || old.kind == .engine) && old.shape == nil { return true }
+        if old.isPass && (candidate.kind == .vehicle || candidate.kind == .engine) && candidate.shape == nil { return false }
+        if candidate.kind == .skid, old.priority == 0, old.kind != .skid { return true }
+        if old.kind == .skid, candidate.priority == 0, candidate.kind != .skid { return false }
+        // A full glass fracture takes precedence over a simple clink from
+        // an overlapping window, regardless of which label arrived first.
+        if candidate.kind == .shatter && old.kind == .sound(.glassClink) { return true }
+        if old.kind == .shatter && candidate.kind == .sound(.glassClink) { return false }
         if candidate.priority != old.priority { return candidate.priority > old.priority }
         return candidate.kind != old.kind && candidate.intensity > old.intensity
     }
@@ -194,7 +268,7 @@ nonisolated struct PlaybackHapticTimeline {
             guard remaining >= 0.025 * rate else { return nil }
             let taps = wave.taps.compactMap { tap -> PlaybackHapticEvent.Shape.Strike? in
                 guard tap.offset >= elapsed else { return nil }
-                return .init(offset: tap.offset - elapsed, level: tap.level)
+                return .init(offset: tap.offset - elapsed, level: tap.level, sharpness: tap.sharpness)
             }
             let rest = PlaybackHapticEvent.Contour(texture: wave.texture, isContinuation: true, duration: remaining,
                                                    levels: trim(wave.levels, duration: wave.duration),
@@ -217,7 +291,9 @@ nonisolated struct PlaybackHapticTimeline {
               let first = strikes.firstIndex(where: { event.sourceTime + $0.offset >= cutoff }) else { return nil }
         // The analyser can be late for the start of a burst. Preserve the dates of the remaining shots.
         let offset = strikes[first].offset
-        let remaining = strikes[first...].map { PlaybackHapticEvent.Shape.Strike(offset: $0.offset - offset, level: $0.level) }
+        let remaining = strikes[first...].map {
+            PlaybackHapticEvent.Shape.Strike(offset: $0.offset - offset, level: $0.level, sharpness: $0.sharpness)
+        }
         return PlaybackHapticEvent(sourceTime: event.sourceTime + offset, kind: event.kind,
                                    intensity: event.intensity, shape: .strikes(remaining), pan: event.pan)
     }
@@ -241,6 +317,9 @@ nonisolated struct PlaybackHapticTimingTrace {
         var threshold: Double?
         var peak: Double?
         var onset: Double?
+        #if DEBUG
+        var energyBins: [Double] = []
+        #endif
 
         var eligible: Bool { reason == "hit" || reason == "belowThreshold" || reason == "unconfirmed" }
 
@@ -249,6 +328,11 @@ nonisolated struct PlaybackHapticTimingTrace {
             if let noise { result["noiseMg"] = String(noise * 1000) }
             if let threshold { result["thresholdMg"] = String(threshold * 1000) }
             if let peak { result["peakMg"] = String(peak * 1000) }
+            #if DEBUG
+            if !energyBins.isEmpty {
+                result["responseMg"] = energyBins.map { String(($0 * 1_000_000).rounded() / 1000) }.joined(separator: ",")
+            }
+            #endif
             return result
         }
     }
@@ -333,7 +417,23 @@ nonisolated struct PlaybackHapticTimingTrace {
         let response = local.filter { $0.time >= start }
         let peak = response.map(\.magnitude).max()
         func result(_ reason: String, onset: Double? = nil) -> Motion {
-            Motion(reason: reason, noise: noise, threshold: threshold, peak: peak, onset: onset)
+            var motion = Motion(reason: reason, noise: noise, threshold: threshold, peak: peak, onset: onset)
+            #if DEBUG
+            // Event-relative magnitudes only. Compare a succession of
+            // otherwise identical muted trials, never persist motion vectors.
+            if motion.eligible {
+                var totals = [Double](repeating: 0, count: 18)
+                var counts = [Int](repeating: 0, count: totals.count)
+                for change in local {
+                    let index = 8 + Int(((change.time - start) * 100).rounded(.down))
+                    guard totals.indices.contains(index) else { continue }
+                    totals[index] += change.magnitude
+                    counts[index] += 1
+                }
+                motion.energyBins = zip(totals, counts).map { $1 > 0 ? $0 / Double($1) : -1 }
+            }
+            #endif
+            return motion
         }
         guard noise < 0.006, (baseline.max() ?? 0) < max(0.005, threshold * 1.25) else {
             return result("noisyBaseline")

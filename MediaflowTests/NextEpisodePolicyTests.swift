@@ -358,8 +358,8 @@ struct TVPostPlayTests {
 
     @Test(arguments: ["Movie", "Series"])
     func automaticRatingRequiresAnUnratedTitle(_ type: String) async throws {
-        let id = "1234567890abcdef1234567890abcdef"
-        let viewer = "abcdef1234567890abcdef1234567890"
+        let id = "5cc40085233189a31dc64dab858fb67a"
+        let viewer = "aadaa0f95bac93750cc979e539f6a2c6"
         let title = try JSONDecoder().decode(JellyfinItem.self, from: Data(
             #"{"Id":"\#(id)","Name":"Title","Type":"\#(type)"}"#.utf8))
         let rated = try JSONDecoder().decode(JellyfinItem.self, from: Data(

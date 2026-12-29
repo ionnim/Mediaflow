@@ -16,6 +16,7 @@ struct PlayerLauncher: UIViewControllerRepresentable {
     var measurement: PlayMeasurement?
     let item: JellyfinItem?
     let startFromBeginning: Bool
+    var sharedStartSeconds: Int? = nil
     let playbackService: JellyfinPlaybackServiceProtocol
     /// Lets a session whose movie was replaced under it (a Radarr upgrade rewrites the file, so Jellyfin
     /// mints a new id) resolve the new item instead of dying on the old one. Episodes do not need it.
@@ -41,6 +42,8 @@ struct PlayerLauncher: UIViewControllerRepresentable {
     /// Where a local session writes its progress, and where the next downloaded episode is looked up.
     var downloadStore: DownloadStore?
     var onFinishedMovie: ((JellyfinItem) -> Void)?
+    /// Recheck a direct resume after the previous presenter has settled.
+    var directResume: (() -> Bool)?
     /// Read here, on the SwiftUI side, because a UIHostingController inside the UIKit modal starts
     /// from a BLANK environment: every `\.appearanceTheme` read below it silently falls back to
     /// `ResolvedAppearanceTheme.default` instead of receiving the current window's theme.
@@ -86,7 +89,7 @@ struct PlayerLauncher: UIViewControllerRepresentable {
             // accepted so rebuilding the source view cannot restart the retained session.
             host.onMobileLaunchAccepted = { isPresentedBinding.wrappedValue = false }
             #endif
-            host.presentWhenContextIsFree { [weak host] in
+            host.presentWhenContextIsFree(directResume: directResume) { [weak host] in
                 let vm = PlayerViewModel(
                     item: item,
                     startFromBeginning: startFromBeginning,
@@ -107,8 +110,10 @@ struct PlayerLauncher: UIViewControllerRepresentable {
                     localDownload: localDownload,
                     downloadStore: downloadStore
                 )
+                vm.resumeOverrideSeconds = sharedStartSeconds.map(Double.init)
                 if let source, localDownload == nil, libraryPlayback == nil {
                     vm.streamingProgress = (dependencies.streamingProgress, source)
+                    vm.playbackUserRoute = PlaybackUserRoute(source, dependencies: dependencies)
                 }
                 vm.measurements.play = measurement?.take()
                 host?.pendingMeasurement = nil
@@ -240,10 +245,10 @@ final class PlayerLauncherHostVC: UIViewController {
     /// fixed delay (lost the race on a 2015 Apple TV) or gated on `self.view.window`
     /// (which goes nil mid-launch on iOS, so the player never appeared). This waits
     /// on the scene's top-most view controller settling, then presents from it.
-    func presentWhenContextIsFree(_ build: @escaping () -> UIViewController) {
+    func presentWhenContextIsFree(directResume: (() -> Bool)? = nil, _ build: @escaping () -> UIViewController) {
         launchGeneration &+= 1
         candidatePresenter = nil
-        attemptPresent(generation: launchGeneration, build: build, attempts: 0)
+        attemptPresent(generation: launchGeneration, directResume: directResume, build: build, attempts: 0)
     }
 
     /// Invalidates any queued present and clears the launch latch.
@@ -294,7 +299,8 @@ final class PlayerLauncherHostVC: UIViewController {
         }
     }
 
-    private func attemptPresent(generation: Int, build: @escaping () -> UIViewController, attempts: Int) {
+    private func attemptPresent(generation: Int, directResume: (() -> Bool)?,
+                                build: @escaping () -> UIViewController, attempts: Int) {
         // Superseded by a newer request or cancelled.
         guard generation == launchGeneration, isLaunching, presentedPlayer == nil else { return }
 
@@ -322,12 +328,18 @@ final class PlayerLauncherHostVC: UIViewController {
                 return
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
-                self?.attemptPresent(generation: generation, build: build, attempts: attempts + 1)
+                self?.attemptPresent(generation: generation, directResume: directResume, build: build, attempts: attempts + 1)
             }
             return
         }
 
         candidatePresenter = nil
+        // A newer link or a profile switch can arrive while a sheet is closing.
+        // Don't even close the current player for an obsolete request.
+        guard directResume?() != false else {
+            cancelPendingLaunch()
+            return
+        }
         // Second video while PiP runs: close the PiP session first (progress reported), Netflix behavior.
         #if os(tvOS)
         PiPSessionCoordinator.shared.endActiveSession()
@@ -342,7 +354,7 @@ final class PlayerLauncherHostVC: UIViewController {
         #if os(iOS)
         if let player = playerVC as? PlayerHostController,
            let scene = presenter.view.window?.windowScene ?? activeWindowScene() {
-            MobilePlayerCoordinator.shared.present(player, in: scene)
+            MobilePlayerCoordinator.shared.present(player, in: scene, fadeIn: directResume != nil)
             presentedPlayer = nil
             // Keep the latch until the consumed binding reaches the next update.
             let accepted = onMobileLaunchAccepted

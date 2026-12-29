@@ -86,10 +86,19 @@ nonisolated enum MusicCatalog {
                   let dst = mono.floatChannelData?[0], let src = input.floatChannelData else { return .unavailable }
             mono.frameLength = AVAudioFrameCount(count)
             let channels = Int(input.format.channelCount)
+            // Discrete loopback buffers are WAVE 5.1/7.1, with LFE in
+            // plane 3. Preserve the same mono sum as the speech/music tap.
+            let discrete = channels == 6 || channels == 8
             for i in 0..<count {
                 var sum: Float = 0
-                for c in 0..<channels { sum += src[c][i] }
-                dst[i] = sum / Float(channels)
+                if discrete {
+                    sum = (src[0][i] + src[1][i]) * Float(0.5).squareRoot() + src[2][i]
+                    for c in 4..<channels { sum += src[c][i] * 0.5 }
+                } else {
+                    for c in 0..<channels { sum += src[c][i] }
+                    sum /= Float(channels)
+                }
+                dst[i] = sum
                 if abs(dst[i]) > 0.00001 { audible = true }
             }
             do { try generator.append(mono, at: nil) } catch { return .unavailable }

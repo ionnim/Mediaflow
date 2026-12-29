@@ -58,7 +58,11 @@ extension MediaSource {
     /// longer does: two versions of one frame size are usually two languages or two cuts, and the
     /// bigger file says nothing about which one the viewer wants, while the server's order often does.
     var qualityRank: Int {
-        let v = primaryVideoStream
+        Self.qualityRank(for: mediaStreams)
+    }
+
+    static func qualityRank(for streams: [MediaStream]?) -> Int {
+        let v = streams?.first { $0.type == .video }
         return (v?.width ?? 0) * (v?.height ?? 0)
     }
 }

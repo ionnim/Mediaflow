@@ -26,6 +26,7 @@ struct HomeView: View {
     private var showsLibrary: Bool { false }
     #endif
     #if os(iOS)
+    @State private var resumeLaunch: HomeResumeLaunch?
     var libraryDownloadsRequest: UUID?
     var profileControls: MobileTabProfileControls? = nil
     var onConnectSeerr: (() -> Void)? = nil
@@ -294,15 +295,30 @@ struct HomeView: View {
             }
         }
         #endif
-        // The cards' Play (menu and remote button) takes the same autoplay route as the hero's.
+        // Most cards use the hero's autoplay route. Resume cards already know the exact title.
         // Below the covers, so a detail page's own rows do not ask this host for a second one.
         .environment(\.playMediaItem, homePlayAction())
+        #if os(iOS)
+        .homeResumePlayer(resumeLaunch)
+        #endif
     }
 
-    private func homePlayAction(playbackRow: Bool = false) -> PlayMediaItemAction {
-        PlayMediaItemAction { item, fromBeginning in
-            guard let vm = viewModel, let target = playbackRow ? vm.currentPlaybackItem(item) : item,
+    private func homePlayAction(row: HomeRowType? = nil) -> PlayMediaItemAction {
+        #if os(iOS)
+        let source: PlayMediaItemAction.Source = row == .continueWatching ? .resumeRow : .page
+        #else
+        let source: PlayMediaItemAction.Source = .page
+        #endif
+        return PlayMediaItemAction(source: source) { item, fromBeginning in
+            guard let vm = viewModel, let target = row?.isPlaybackRow == true ? vm.currentPlaybackItem(item) : item,
                   canOpen(target, in: vm) else { return }
+            #if os(iOS)
+            if source == .resumeRow, HomeResumeLaunch.canStart(target) {
+                resumeLaunch = HomeResumeLaunch(target, fromBeginning: fromBeginning,
+                                               appState: appState, dependencies: dependencies)
+                return
+            }
+            #endif
             heroMeasurement = PlayMeasurement()
             heroPlayFromBeginning = fromBeginning
             heroPlayItem = target
@@ -516,6 +532,9 @@ struct HomeView: View {
 
         let mediaUpdates = lifecycle
         .onReceive(NotificationCenter.default.publisher(for: .homeFavoritesDidChange)) { _ in
+            // Library has no Home rows. Its grid handles this edit directly, and
+            // reloading the library list would unmount it and lose its scroll position.
+            guard !showsLibrary else { return }
             // While something covers Home (detail/player), mark it stale instead of reloading now:
             // a fan-out landing on the shared limiter next to a player rebuilding its pipeline is the
             // class of burst that starves a stream (upstream #12, Audit 2026-09-25 BROWSE-1). The
@@ -697,7 +716,6 @@ struct HomeView: View {
             do {
                 try await session.itemService.setPlayed(userID: session.userID, itemID: seriesID, isPlayed: false)
                 NotificationCenter.default.post(name: .homePlayedDidChange, object: nil)
-                TopShelfRefresher.invalidate()
             } catch {
                 historyRemovalError = ErrorText.user(for: error)
             }
@@ -831,11 +849,16 @@ struct HomeView: View {
     @ViewBuilder
     private var loadingContent: some View {
         #if os(iOS)
-        MobileLoadingGrid(style: showsLibrary ? .poster : .landscape)
-            .padding(.horizontal, LayoutMetrics.current(hSizeClass).rowInset)
-            .padding(.top, profileOverlay == nil ? 14 : TabRootView.profileChromeHeight)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .background { pageBackground.ignoresSafeArea() }
+        if showsLibrary {
+            FilteredGridView.libraryPlaceholder
+                .background { pageBackground.ignoresSafeArea() }
+        } else {
+            MobileLoadingGrid(style: .landscape)
+                .padding(.horizontal, LayoutMetrics.current(hSizeClass).rowInset)
+                .padding(.top, profileOverlay == nil ? 14 : TabRootView.profileChromeHeight)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .background { pageBackground.ignoresSafeArea() }
+        }
         #elseif os(tvOS)
         if showsLibrary {
             ProgressView()
@@ -1246,7 +1269,7 @@ struct HomeView: View {
             keepsPlaybackFocus: row.type.isPlaybackRow,
             showsContentLogos: row.type == .continueWatching
         )
-        .environment(\.playMediaItem, homePlayAction(playbackRow: row.type.isPlaybackRow))
+        .environment(\.playMediaItem, homePlayAction(row: row.type))
         .environment(\.dropSeries, row.type == .continueWatching || row.type == .nextUp
             ? DropSeriesAction { item in
                 DroppedSeriesStore.drop(item, fallbackServerID: vm.serverID, scope: vm.homeScope)
@@ -1428,7 +1451,12 @@ struct HomeView: View {
         case .row(.upcoming):
             if let feed = mobilePremieres {
                 MobileSearchPremieresShelf(premieres: feed.preview, columnCount: premiereColumns,
-                                           onOpenSection: open, onSelect: { selectedCatalogMedia = $0 })
+                                           onOpenSection: open) { premiere in
+                    switch premiere.source {
+                    case .movie(let media): selectedCatalogMedia = media
+                    case .episode(_, let series): selectedItem = series
+                    }
+                }
             }
         case .row(.discoverProviders):
             CatalogProviderRow(
@@ -1491,7 +1519,9 @@ struct HomeView: View {
     private func loadPremieres(_ account: PremiereAccount) async {
         if let feed = mobilePremieres, Calendar.current.isDateInToday(feed.fetchedAt),
            Date.now.timeIntervalSince(feed.fetchedAt) < 900 { return }
-        let premieres = await MobileSearchPremiere.upcoming(using: dependencies.seerrDiscoverService) { premiereAccount == account }
+        let premieres = await MobileSearchPremiere.upcoming(using: dependencies, profile: account.profile) {
+            premiereAccount == account
+        }
         guard !Task.isCancelled, premiereAccount == account else { return }
         premiereFeed = PremiereFeed(account: account, feed: premieres)
     }
@@ -1914,8 +1944,111 @@ private struct PlayerCoverTracker: ViewModifier {
     }
 }
 
+/// Home, Shortcuts and the widgets already identify a movie or episode. Keep the launcher
+/// on the originating page, independent of lazy rows and detail navigation.
+@MainActor @Observable
+final class HomeResumeLaunch {
+    let item: JellyfinItem
+    let fromBeginning: Bool
+    let profile: ProfileKey
+    let source: ProfileKey
+    let session: ServerSession
+    let measurement: PlayMeasurement
+    let isCurrent: () -> Bool
+    var pending = true
+
+    static func canStart(_ item: JellyfinItem) -> Bool {
+        (item.type == .movie || item.type == .episode) && !item.isVirtual
+    }
+
+    init?(_ item: JellyfinItem, fromBeginning: Bool, appState: AppState, dependencies: DependencyContainer,
+          authorized: @escaping () -> Bool = { true }) {
+        guard Self.canStart(item), let profile = appState.profileKey,
+              let session = dependencies.sessionRegistry.resolve(serverID: item.serverID),
+              let serverID = session.server?.id, let userID = session.detailUserID(appState: appState) else { return nil }
+        self.item = item
+        self.fromBeginning = fromBeginning
+        self.profile = profile
+        self.source = ProfileKey(serverID: serverID, userID: userID)
+        self.session = session
+        self.measurement = PlayMeasurement()
+        let dismissal = appState.requestPlayerDismissal
+        self.isCurrent = {
+            appState.requestPlayerDismissal == dismissal && appState.isAuthenticated && appState.profileKey == profile
+                && dependencies.sessionRegistry.resolve(serverID: serverID) === session
+                && session.detailUserID(appState: appState) == userID && authorized()
+        }
+    }
+
+    func confirm() -> Bool {
+        guard pending, isCurrent() else {
+            cancel()
+            return false
+        }
+        return true
+    }
+
+    func cancel() {
+        pending = false
+        measurement.cancel()
+    }
+}
+
+extension View {
+    func homeResumePlayer(_ launch: HomeResumeLaunch?) -> some View {
+        overlay {
+            if let request = launch {
+                HomeResumePlayer(launch: request)
+                    .modifier(SeriesRatingAfterPlayback(session: request.session, isPlaying: request.pending))
+                    .environment(\.serverSession, request.session)
+                    .id(ObjectIdentifier(request))
+            }
+        }
+    }
+}
+
+private struct HomeResumePlayer: View {
+    @Environment(\.dependencies) private var dependencies
+    @Environment(\.appState) private var appState
+    @Environment(\.episodeRating) private var rating
+    @Bindable var launch: HomeResumeLaunch
+
+    var body: some View {
+        let session = launch.session
+        let item = launch.item
+        let prefs = dependencies.playbackPreferences
+        if appState.profileKey == launch.profile,
+           dependencies.sessionRegistry.resolve(serverID: launch.source.serverID) === session,
+           session.detailUserID(appState: appState) == launch.source.userID {
+            PlayerLauncher(
+                isPresented: $launch.pending, measurement: launch.measurement,
+                item: launch.pending ? item : nil, startFromBeginning: launch.fromBeginning,
+                playbackService: session.playbackService, itemService: session.itemService,
+                userID: launch.source.userID, preferences: prefs, trackMemory: dependencies.trackSelectionMemory,
+                spoilerPolicy: dependencies.spoilerPolicy(userID: launch.profile.userID),
+                preferredMediaSourceID: VersionSelection(order: prefs.versionOrder).preferredSourceID(for: item),
+                localDownload: launch.pending ? download : nil, downloadStore: dependencies.downloadStore,
+                onFinishedMovie: rating?.source == launch.source ? rating?.finish : nil,
+                directResume: launch.confirm
+            )
+            .allowsHitTesting(false)
+            .onChange(of: appState.requestPlayerDismissal) { _, _ in launch.cancel() }
+            .onDisappear { launch.cancel() }
+        }
+    }
+
+    private var download: DownloadedItem? {
+        let store = dependencies.downloadStore
+        guard store.activeProfile == launch.profile, let copy = store.completedItem(launch.item.id),
+              (copy.manifest.originServerID ?? launch.profile.serverID) == launch.source.serverID,
+              (copy.manifest.originUserID ?? launch.profile.userID) == launch.source.userID else { return nil }
+        return copy
+    }
+
+}
+
 #if os(iOS)
-/// Autoplay still lands on the normal detail page on close or minimize. During
+/// Other autoplay routes still land on the normal detail page on close or minimize. During
 /// the push, keep its first render and AVKit setup out of the navigation animation.
 struct HomePlaybackDestination<Detail: View>: View {
     @ViewBuilder let detail: () -> Detail
@@ -2050,6 +2183,7 @@ struct HomeResumeCard: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(Text(info.actionTitle))
+                .accessibilityIdentifier("home.resume.play")
             }
             #endif
 

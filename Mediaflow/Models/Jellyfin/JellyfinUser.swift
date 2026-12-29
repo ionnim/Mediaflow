@@ -36,6 +36,7 @@ struct JellyfinUser: nonisolated Codable, Sendable, Identifiable, Equatable {
         var blockedTags: [String]? = nil
         var allowedTags: [String]? = nil
         var blockUnratedItems: [String]? = nil
+        var enableMediaPlayback: Bool? = nil
         var enableVideoPlaybackTranscoding: Bool? = nil
         var enableAudioPlaybackTranscoding: Bool? = nil
         var enableContentDownloading: Bool? = nil
@@ -54,6 +55,7 @@ struct JellyfinUser: nonisolated Codable, Sendable, Identifiable, Equatable {
             case blockedTags = "BlockedTags"
             case allowedTags = "AllowedTags"
             case blockUnratedItems = "BlockUnratedItems"
+            case enableMediaPlayback = "EnableMediaPlayback"
             case enableVideoPlaybackTranscoding = "EnableVideoPlaybackTranscoding"
             case enableAudioPlaybackTranscoding = "EnableAudioPlaybackTranscoding"
             case enableContentDownloading = "EnableContentDownloading"
@@ -76,6 +78,7 @@ struct JellyfinUser: nonisolated Codable, Sendable, Identifiable, Equatable {
             blockedTags = try c.decodeIfPresent([String].self, forKey: .blockedTags)
             allowedTags = try c.decodeIfPresent([String].self, forKey: .allowedTags)
             blockUnratedItems = try c.decodeIfPresent([String].self, forKey: .blockUnratedItems)
+            enableMediaPlayback = try c.decodeIfPresent(Bool.self, forKey: .enableMediaPlayback)
             enableVideoPlaybackTranscoding = try c.decodeIfPresent(Bool.self, forKey: .enableVideoPlaybackTranscoding)
             enableAudioPlaybackTranscoding = try c.decodeIfPresent(Bool.self, forKey: .enableAudioPlaybackTranscoding)
             enableContentDownloading = try c.decodeIfPresent(Bool.self, forKey: .enableContentDownloading)

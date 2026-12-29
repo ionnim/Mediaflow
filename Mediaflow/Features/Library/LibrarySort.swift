@@ -135,10 +135,6 @@ struct LibrarySort: Equatable, Sendable {
             ? LibrarySort(key: key, descending: !descending)
             : LibrarySort(key: key, descending: key.startsDescending)
     }
-
-    var localizedSummary: String {
-        "\(key.localizedLabel) · \(key.localizedDirection(descending: descending))"
-    }
 }
 
 /// Identifies which grid a stored sort belongs to: the profile scope it lives in plus a key that is

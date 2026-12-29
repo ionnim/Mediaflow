@@ -12,6 +12,7 @@ struct CatalogAdminQueueTests {
         var active = 0
         var maxActive = 0
         var items: [SeerrMedia] = []
+        var browseItems: [CatalogBrowseSection: [SeerrMedia]] = [:]
         var failedMovieProvider: Int?
         var failAllProviders = false
         var delay = Duration.zero
@@ -41,7 +42,11 @@ struct CatalogAdminQueueTests {
         func tvByWatchProvider(providerID: Int, region: String, page: Int) async throws -> SeerrDiscoverResult { try await resolve() }
         func movieGenres() async throws -> [SeerrGenreSlide] { throw Boom() }
         func tvGenres() async throws -> [SeerrGenreSlide] { throw Boom() }
-        func browse(_ section: CatalogBrowseSection, page: Int) async throws -> SeerrDiscoverResult { throw Boom() }
+        func browse(_ section: CatalogBrowseSection, page: Int) async throws -> SeerrDiscoverResult {
+            guard let results = browseItems[section] else { throw Boom() }
+            await Task.yield()
+            return SeerrDiscoverResult(page: page, totalPages: 1, totalResults: results.count, results: results)
+        }
         func sortedPage(source: SeerrCatalogSource, sort: LibrarySort, page: Int) async throws -> SeerrDiscoverResult { throw Boom() }
         func watchlist(page: Int) async throws -> SeerrWatchlistPage { throw Boom() }
         func setWatchlisted(_ media: SeerrMedia, saved: Bool) async throws { throw Boom() }
@@ -55,7 +60,7 @@ struct CatalogAdminQueueTests {
         func recommendations(mediaType: SeerrMediaType, tmdbID: Int) async throws -> [SeerrMedia] { [] }
         func similar(mediaType: SeerrMediaType, tmdbID: Int) async throws -> [SeerrMedia] { [] }
         func ratings(mediaType: SeerrMediaType, tmdbID: Int) async throws -> SeerrRatings { throw Boom() }
-        func personDetail(tmdbID: Int) async throws -> SeerrPersonDetail { throw Boom() }
+        func personDetail(tmdbID: Int, language: String?) async throws -> SeerrPersonDetail { throw Boom() }
         func personCredits(tmdbID: Int) async throws -> SeerrPersonCredits { throw Boom() }
         func removeMovieFromRadarr(tmdbID: Int) async throws -> Bool { true }
         func removeSeriesFromSonarr(tmdbID: Int) async throws -> Bool { true }
@@ -70,6 +75,8 @@ struct CatalogAdminQueueTests {
         var deleteSucceeds = false
         var approval: SeerrRequest?
         var offsets: [Int] = []
+        var globalQueries = 0
+        var personalQueries: [Int] = []
         var failQueue = false
         /// A mutation parks here until `open` holds, so the test decides what happens meanwhile.
         var open = false
@@ -80,12 +87,14 @@ struct CatalogAdminQueueTests {
         }
         func createRequest(mediaType: SeerrMediaType, tmdbID: Int, seasons: [Int]?, serverID: Int?, profileID: Int?, rootFolder: String?, languageProfileID: Int?, tags: [Int]?) async throws -> SeerrRequest { throw Boom() }
         func myRequests(userID: Int, take: Int, skip: Int, sort: SeerrRequestSort) async throws -> SeerrRequestsResult {
+            personalQueries.append(userID)
             if failQueue { throw Boom() }
             let result = page(mine, take: take, skip: skip)
             if skip > 0 && pauseMore { await park("mine") }
             return result
         }
         func allRequests(filter: SeerrRequestFilter, take: Int, skip: Int) async throws -> SeerrRequestsResult {
+            globalQueries += 1
             if failQueue { throw Boom() }
             let result = page(queue[filter] ?? [], take: take, skip: skip)
             if take > 0 && skip == 0 && pauseFirst { await park("first") }
@@ -126,8 +135,123 @@ struct CatalogAdminQueueTests {
     }
 
     private func model(_ requests: Requests) -> CatalogViewModel {
-        CatalogViewModel(discoverService: Discover(), requestService: requests, mediaService: Media())
+        CatalogViewModel(discoverService: Discover(), requestService: requests, mediaService: Media(),
+                         requestAccess: .administrator)
     }
+
+    @Test func recentPostersFollowTheLastDisplayableRequest() async throws {
+        let service = Requests()
+        let vm = model(service)
+        let media = try JSONDecoder().decode(SeerrRequest.self, from: Data(
+            #"{"id":2,"type":"movie","status":2,"media":{"tmdbId":44},"requestedBy":{"id":1}}"#.utf8))
+        #expect(!vm.hasRequestPosters)
+        service.mine = [request(1), media]
+        await vm.loadMyRequests(userID: 1)
+        #expect(vm.hasRequestPosters)
+        service.mine = [request(1)]
+        await vm.loadMyRequests(userID: 1)
+        #expect(!vm.hasRequestPosters)
+    }
+
+    #if os(iOS) || os(tvOS)
+    @Test(arguments: [CatalogBrowseSection.upcomingMovies, .upcomingTV])
+    func emptyPremieresDisappearAndCanReturn(_ section: CatalogBrowseSection) async {
+        let service = Discover()
+        let vm = CatalogViewModel(discoverService: service, requestService: Requests(), mediaService: Media())
+        #expect(vm.showsUpcomingRow(section))
+        service.browseItems[section] = []
+        await vm.refreshUpcomingSection(section)
+        #expect(!vm.showsUpcomingRow(section))
+        service.browseItems[section] = nil
+        await vm.refreshUpcomingSection(section)
+        #expect(vm.showsUpcomingRow(section)) // Retry is still available after a failure.
+        service.browseItems[section] = [.stub(tmdbID: 1, mediaType: section == .upcomingMovies ? .movie : .tv)]
+        await vm.refreshUpcomingSection(section)
+        #expect(vm.showsUpcomingRow(section))
+        #expect(vm.mobileSections[section]?.count == 1)
+        #expect(!vm.upcomingLoadFailures.contains(section))
+    }
+    #endif
+
+    @Test(arguments: [32, 48, 0])
+    func personalAllRequestsExcludeOtherOwnersAndGlobalCounts(_ permissions: Int) async throws {
+        let user = try JSONDecoder().decode(SeerrUser.self, from: Data(
+            #"{"id":7,"permissions":\#(permissions)}"#.utf8))
+        let unknown = try JSONDecoder().decode(SeerrRequest.self, from: Data(
+            #"{"id":26,"type":"movie","status":1}"#.utf8))
+        let service = Requests()
+        service.queue[.all] = [request(90, owner: 9)]
+        service.mine = (1...50).map { request($0, owner: 9) } + [
+            unknown, request(51, owner: 7), request(52, status: 2, owner: 7), request(53, status: 3, owner: 7)
+        ]
+        let vm = CatalogViewModel(discoverService: Discover(), requestService: service, mediaService: Media(),
+                                  requestAccess: .init(user))
+        await vm.loadAllRequests()
+        #expect(vm.allRequestsFilter == .all)
+        #expect(vm.allRequests.map(\.id) == [51, 52, 53])
+        #expect(service.offsets == [0, 50])
+        await vm.loadMyRequests(userID: user.id)
+        #expect(vm.myRequests == vm.allRequests)
+        await vm.refreshAllRequestsCounts()
+        #expect(vm.allRequestsCounts.isEmpty)
+        for (filter, expected) in [(SeerrRequestFilter.pending, 51), (.approved, 52), (.declined, 53)] {
+            await vm.setAllRequestsFilter(filter)
+            #expect(vm.allRequests.map(\.id) == [expected])
+        }
+        await vm.deleteRequest(try #require(vm.allRequests.first))
+        #expect(vm.lastAdminRequestOutcome == nil)
+        #expect(service.globalQueries == 0)
+        #expect(service.personalQueries.allSatisfy { $0 == 7 })
+    }
+
+    @Test func unverifiedViewerNeverLoadsGlobalHistoryAndAdministratorKeepsManagement() async throws {
+        let service = Requests()
+        service.queue[.pending] = [request(1), request(2, owner: 99)]
+        let unverified = CatalogViewModel(discoverService: Discover(), requestService: service, mediaService: Media())
+        await unverified.loadAllRequests()
+        await unverified.refreshAllRequestsCounts()
+        #expect(service.globalQueries == 0 && service.personalQueries.isEmpty)
+        let admin = try JSONDecoder().decode(SeerrUser.self, from: Data(#"{"id":7,"permissions":2}"#.utf8))
+        let authorized = CatalogViewModel(discoverService: Discover(), requestService: service, mediaService: Media(),
+                                          requestAccess: .init(admin))
+        await authorized.loadAllRequests()
+        await authorized.refreshAllRequestsCounts()
+        #expect(authorized.allRequests.map(\.id) == [1, 2])
+        #expect(authorized.allRequestsCounts[.pending] == 2)
+    }
+
+    #if os(iOS) || os(tvOS)
+    @Test func parallelCatalogPagesKeepTheirOwnRowsAndCacheKeys() async {
+        let identity = CacheIdentity(serverID: UUID().uuidString, userID: UUID().uuidString)
+        defer { FilterCache.shared.evict(identity: identity) }
+        let service = Discover()
+        let movie = SeerrMedia.stub(tmdbID: 1, mediaType: .movie)
+        let show = SeerrMedia.stub(tmdbID: 1, mediaType: .tv)
+        let gem = SeerrMedia.stub(tmdbID: 2, mediaType: .movie)
+        let favorite = SeerrMedia.stub(tmdbID: 3, mediaType: .tv)
+        service.browseItems = [.trending: [show, movie, show], .hiddenGems: [gem], .audienceFavoritesTV: [favorite]]
+        let vm = CatalogViewModel(discoverService: service, requestService: Requests(),
+                                  mediaService: Media(), cacheIdentity: identity)
+        await vm.loadMobileDiscover()
+
+        let expected: [CatalogBrowseSection: [SeerrMedia]] = [
+            .trending: [show, movie], .hiddenGems: [gem], .audienceFavoritesTV: [favorite]
+        ]
+        for (section, items) in expected {
+            #expect(vm.mobileSections[section] == items)
+            let key = CatalogFilter.browse(section).cacheKey
+            #expect(FilterCache.shared.catalogPage(filterKey: key, identity: identity)?.items == items)
+        }
+
+        // A failed refresh of the hero must not let another shelf replace it.
+        service.browseItems = [.hiddenGems: [movie], .audienceFavoritesTV: [show]]
+        await vm.loadMobileDiscover()
+        #expect(vm.errorMessage != nil)
+        #expect(vm.mobileSections[.trending] == [show, movie])
+        #expect(vm.mobileSections[.hiddenGems] == [movie])
+        #expect(vm.mobileSections[.audienceFavoritesTV] == [show])
+    }
+    #endif
 
     @Test(arguments: [true, false])
     func providerLoadsAreBoundedAndWarmRefreshUsesNoNetwork(_ usesTVNetworks: Bool) async throws {
@@ -394,7 +518,7 @@ struct CatalogAdminQueueTests {
         requests.mine = (1...51).map { request($0) }
         requests.pauseMore = true
         let vm = CatalogViewModel(discoverService: Discover(), requestService: requests,
-            mediaService: Media(), requiresRequesterMatch: true)
+            mediaService: Media())
         await vm.loadMyRequests(userID: 1)
         let page = Task { await vm.loadMoreMyRequests() }
         await waitUntil { requests.started.contains("mine") }

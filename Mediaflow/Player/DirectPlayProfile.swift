@@ -83,7 +83,6 @@ enum DirectPlayProfile {
         [
             "MaxStreamingBitrate": maxStreamingBitrate ?? directPlayCeilingBitrate,
             "MaxStaticBitrate": directPlayCeilingBitrate,
-            "MusicStreamingTranscodingBitrate": 384_000,
 
             // VideoCodec list mirrors what FFmpegBuild compiles a decoder for,
             // not the engine dispatch table: since AetherEngine 6.18.0 the
@@ -129,10 +128,6 @@ enum DirectPlayProfile {
                     // compiled in before 3.2.0, so the bridge had nothing to open.
                     "AudioCodec": "aac,aac_latm,ac3,eac3,mp3,mp2,flac,opus,vorbis,alac,truehd,mlp,dts,dca,dts-hd,dtshd,pcm_s16le,pcm_s24le,pcm_f32le,pcm_s16be,pcm_u8,pcm_alaw,pcm_mulaw,pcm_bluray,wmav1,wmav2,wmapro,wmalossless,wmavoice,nellymoser,adpcm_swf,speex,cook,atrac3,sipr,ralf,ra_144,ra_288,amr_nb,amr_wb,pcm_dvd",
                 ],
-                [
-                    "Container": "mp3,aac,m4a,m4b,flac,alac,wav,opus,ogg",
-                    "Type": "Audio",
-                ],
             ] as [[String: Any]],
 
             // A transcode is Jellyfin HLS, played by AVPlayer through the engine's nativeRemoteHLS
@@ -149,13 +144,6 @@ enum DirectPlayProfile {
                     "Protocol": "hls",
                     "VideoCodec": "hevc,h264",
                     "AudioCodec": "aac,ac3,eac3",
-                    "Context": "Streaming",
-                ],
-                [
-                    "Type": "Audio",
-                    "Container": "mp3",
-                    "Protocol": "http",
-                    "AudioCodec": "mp3",
                     "Context": "Streaming",
                 ],
             ] as [[String: Any]],

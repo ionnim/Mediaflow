@@ -1,7 +1,7 @@
 import SwiftUI
 
 private struct DependencyContainerKey: EnvironmentKey {
-    // Shared singleton, NOT a fresh instance (a fresh container spawns a zombie MusicPlaybackCoordinator that clears system Now-Playing).
+    // Use the same session graph as the app entry point.
     static let defaultValue = DependencyContainer.shared
 }
 

@@ -8,16 +8,23 @@ struct PersonRoute: Identifiable, Hashable {
     let tmdbID: Int?
     let jellyfinPersonID: String?
     let name: String
+    let confirmedName: String?
+    let portrait: PersonPortrait?
+    let portraitPreviewURL: URL?
     /// TMDB id of the title the tap came from. Not part of the identity, it only helps the person
     /// page tell two same-named TMDB people apart when it has to resolve by name (upstream #143).
     let sourceTMDBID: Int?
     var id: String { jellyfinPersonID ?? tmdbID.map(String.init) ?? name }
 
-    init(tmdbID: Int? = nil, jellyfinPersonID: String? = nil, name: String, sourceTMDBID: Int? = nil) {
+    init(tmdbID: Int? = nil, jellyfinPersonID: String? = nil, name: String, confirmedName: String? = nil,
+         sourceTMDBID: Int? = nil, portrait: PersonPortrait? = nil, portraitPreviewURL: URL? = nil) {
         self.tmdbID = tmdbID
         self.jellyfinPersonID = jellyfinPersonID
         self.name = name
+        self.confirmedName = confirmedName
         self.sourceTMDBID = sourceTMDBID
+        self.portrait = portrait
+        self.portraitPreviewURL = portraitPreviewURL
     }
 
     /// Route for a cast-row tap, keeping whichever id the source knows.
@@ -26,8 +33,23 @@ struct PersonRoute: Identifiable, Hashable {
             tmdbID: member.personID,
             jellyfinPersonID: member.jellyfinPersonID,
             name: member.name,
-            sourceTMDBID: sourceTMDBID
+            confirmedName: member.confirmedName,
+            sourceTMDBID: sourceTMDBID,
+            portrait: member.portrait,
+            portraitPreviewURL: member.imageURL
         )
+    }
+}
+
+extension PersonPortrait {
+    func imageURL(jellyfin: JellyfinImageService, serverID: String? = nil, maxWidth: Int,
+                  seerr: SeerrImageURL = .unavailable, profileSize: SeerrImageURL.ProfileSize? = nil) -> URL? {
+        switch self {
+        case .jellyfin(let id, let tag):
+            return jellyfin.personImageURL(personID: id, tag: tag, maxWidth: maxWidth, serverID: serverID)
+        case .tmdb(let path):
+            return seerr.profile(path: path, size: profileSize ?? .covering(maxWidth))
+        }
     }
 }
 
@@ -38,7 +60,8 @@ func jellyfinCastMembers(
     imageService: JellyfinImageService,
     imageWidth: Int,
     serverID: String? = nil,
-    directory: PersonDirectory? = nil
+    directory: PersonDirectory? = nil,
+    profile: ProfileRef? = nil
 ) -> [CastMember] {
     let cards = people.prefix(30).map { person in
         let aliases: [LibraryPerson]
@@ -50,20 +73,19 @@ func jellyfinCastMembers(
             aliases = []
         }
         let preferred = PersonLibrary.preferred(aliases)
-        let photo = aliases.first { $0.imageTag != nil }
+        let portrait = PersonPortrait(jellyfinID: person.id, tag: person.primaryImageTag)
+            ?? aliases.lazy.compactMap(\.portrait).first
         let names = (preferred?.names ?? []) + aliases.flatMap(\.names) + [person.name]
         return CastMember(
             id: preferred?.id ?? person.id,
             name: PersonName.display(names),
             role: person.role,
-            imageURL: imageService.personImageURL(
-                personID: person.primaryImageTag == nil ? (photo?.id ?? person.id) : person.id,
-                tag: person.primaryImageTag ?? photo?.imageTag,
-                maxWidth: imageWidth,
-                serverID: serverID
-            ),
+            imageURL: portrait?.imageURL(jellyfin: imageService, serverID: serverID, maxWidth: imageWidth),
             personID: PersonLibrary.unambiguousTMDBID(aliases),
-            jellyfinPersonID: preferred?.id ?? person.id
+            jellyfinPersonID: preferred?.id ?? person.id,
+            nameLookup: CastMember.NameLookup(names: names, people: aliases, profile: profile),
+            confirmedName: PersonName.usesRussian ? PersonName.russianSpelling(in: names) : nil,
+            portrait: portrait
         )
     }
     return Array(cards.mergingDuplicatePeople().prefix(15))
@@ -84,13 +106,14 @@ private struct PersonDirectoryReader: ViewModifier {
 
     func body(content: Content) -> some View {
         let scope = session.server.flatMap { server in userID.map { CacheIdentity(serverID: server.id, userID: $0) } }
+        let scopedContent = content.onChange(of: scope) { _, _ in update(nil) }
         #if os(iOS)
-        content.onScrollVisibilityChange(threshold: 0.1) { inViewport = $0 }
+        scopedContent.onScrollVisibilityChange(threshold: 0.1) { inViewport = $0 }
             .task(id: inViewport ? scope : nil) {
                 if inViewport { await load(scope) }
             }
         #else
-        content.task(id: scope) { await load(scope) }
+        scopedContent.task(id: scope) { await load(scope) }
         #endif
     }
 

@@ -1,4 +1,6 @@
 import Testing
+import Foundation
+import AetherEngine
 @testable import Mediaflow
 
 /// The state machine behind "the server is gone", i.e. the difference between a stall the engine will
@@ -122,5 +124,121 @@ struct SourceOutageTrackerTests {
         let late = tracker.recordProbe(succeeded: false)
         #expect(!late)
         #expect(tracker.failures == 0)
+    }
+}
+
+struct VideoOutageTests {
+    @Test func holdSoftwareClockOnlyAtTheContiguousFrontier() {
+        var outage = VideoOutage()
+        #expect(!outage.needsClockHold(position: 16.53, bufferedThrough: 243.55))
+        #expect(!outage.needsClockHold(position: 7, bufferedThrough: 0))
+        #expect(outage.needsClockHold(position: 29.84, bufferedThrough: 29.95))
+        #expect(outage.needsClockHold(position: 30, bufferedThrough: 30))
+        outage.itemFailed()
+        #expect(!outage.needsClockHold(position: 30.25, bufferedThrough: 30.25))
+    }
+
+    @Test func aReaderDisconnectDoesNotInterruptBufferedVideo() {
+        var outage = VideoOutage()
+        for i in 0...VideoOutage.offlineLimit {
+            let result = outage.record(answered: false, position: 7 + Double(i), ahead: 227 - Double(i),
+                                       paused: false, buffering: false, segmented: false)
+            #expect(result == .wait)
+        }
+        for i in 0...5 {
+            let result = outage.record(answered: true, position: 40 + Double(i), ahead: 0,
+                                       paused: false, buffering: true, segmented: true)
+            #expect(result == .wait)
+        }
+    }
+
+    @Test func intentionalPauseDoesNotSpendTheOfflineBudget() {
+        var outage = VideoOutage()
+        for i in 0...VideoOutage.offlineLimit * 2 {
+            let result = outage.record(answered: i > VideoOutage.offlineLimit, position: 7, ahead: 0,
+                                       paused: true, buffering: false, segmented: false)
+            #expect(result == .wait)
+        }
+    }
+
+    @Test func depletedBufferAllowsTimeForAutomaticReconnectionThenOffersRetry() {
+        var outage = VideoOutage()
+        for probe in 1...VideoOutage.offlineLimit {
+            let result = outage.record(answered: false, position: 12, ahead: 0, paused: false,
+                                       buffering: true, segmented: false)
+            #expect(result == (probe == VideoOutage.offlineLimit ? .offerRetry : .wait))
+        }
+    }
+
+    @Test func stalledVideoReopensOnlyIfTheEngineDoesNotResume() {
+        var outage = VideoOutage()
+        for i in 0...3 {
+            let result = outage.record(answered: i > 0, position: 12, ahead: 0.06, paused: false,
+                                       buffering: true, segmented: false)
+            #expect(result == (i == 3 ? .reopen : .wait))
+        }
+    }
+
+    @Test func aPurgedLoopbackSegmentCanStrandAHealthyConnection() {
+        let local = VideoOutage.monitorsSegments(route: .loopback, transcode: false)
+        #expect(local)
+        #expect(!VideoOutage.monitorsSegments(route: .software, transcode: false))
+        #expect(VideoOutage.monitorsSegments(route: .remoteBypass, transcode: true))
+        var outage = VideoOutage()
+        for i in 1...5 {
+            let result = outage.record(answered: true, position: 23.91, ahead: 0.09, paused: false,
+                                       buffering: true, segmented: local)
+            #expect(result == (i == 5 ? .reopen : .wait))
+        }
+    }
+
+    @Test func expiredPlaylistCanStallEvenWhenAllReadinessProbesSucceed() {
+        for segmented in [false, true] {
+            var outage = VideoOutage()
+            for i in 1...5 {
+                let result = outage.record(answered: true, position: 12, ahead: 0, paused: false,
+                                           buffering: true, segmented: segmented)
+                #expect(result == (i == 5 && segmented ? .reopen : .wait))
+            }
+        }
+    }
+
+    @Test func failedItemWaitsForServerThenReopensEvenWithStaleLoadedRanges() {
+        for paused in [true, false] {
+            var outage = VideoOutage()
+            outage.itemFailed()
+            let down = outage.record(answered: false, position: 29, ahead: 13, paused: paused,
+                                     buffering: false, segmented: true)
+            let up = outage.record(answered: true, position: 29, ahead: 13, paused: paused,
+                                   buffering: false, segmented: true)
+            #expect(down == .wait)
+            #expect(up == .reopen)
+        }
+    }
+
+    @Test func failureClassificationDoesNotRetryPermanentErrorsOrThrottling() {
+        let native = PlaybackErrorInfo(kind: .nativeItemFailed, message: "")
+        #expect(VideoOutage.canReopen(native, transcode: true))
+        #expect(!VideoOutage.canReopen(native, transcode: false))
+        let cert = PlaybackErrorInfo(kind: .nativeItemFailed, message: "", underlyingDomain: NSURLErrorDomain,
+                                     underlyingCode: NSURLErrorServerCertificateUntrusted)
+        #expect(!VideoOutage.canReopen(cert, transcode: true))
+        for kind in [PlaybackErrorKind.sourceRateLimited, .sourceCertificateRejected, .hlsFormatUnsupported] {
+            #expect(!VideoOutage.canReopen(PlaybackErrorInfo(kind: kind, message: ""), transcode: true))
+        }
+        #expect(VideoOutage.canRetryLoad(APIError.httpError(statusCode: 503, data: nil)))
+        #expect(!VideoOutage.canRetryLoad(APIError.httpError(statusCode: 429, data: nil)))
+        #expect(!VideoOutage.canRetryLoad(APIError.unauthorized(message: nil)))
+    }
+
+    @Test func aNewPlaylistMustActuallyPlayBeforeGettingMoreRetries() {
+        var attempts = VideoRecoveryAttempts()
+        attempts.reopened(at: 35)
+        attempts.reopened(at: 35)
+        attempts.advanced(to: 35.2)
+        #expect(!attempts.canReopen)
+        attempts.advanced(to: 51)
+        #expect(attempts.canReopen)
+        #expect(!attempts.isRecovering)
     }
 }

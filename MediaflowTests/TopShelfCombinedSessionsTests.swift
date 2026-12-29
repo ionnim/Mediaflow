@@ -47,31 +47,10 @@ struct TopShelfCombinedSessionsTests {
         #expect(key != id)
     }
 
-    /// Two servers holding the same id still make two cells.
-    @Test func theSameIdOnTwoServersIsTwoCells() throws {
-        let rows = TopShelfItem.shelfRows(resume: [try item("x"), try item("x").stamped(serverID: "b")], nextUp: [])
-        #expect(rows.resume.count == 2)
-    }
-
     @Test func theOriginSurvivesTheCache() throws {
         let stamped = try item("x").stamped(serverID: "b")
         let decoded = try JSONDecoder().decode(TopShelfItem.self, from: JSONEncoder().encode(stamped))
         #expect(decoded.sourceServerID == "b")
-    }
-
-    /// A cache from before a server joined holds no rows for it; standing in with nothing would let
-    /// the artwork pass sweep that server's files.
-    @Test func aCacheCoversOnlyTheServersItWasWrittenWith() throws {
-        let cache = TopShelfCache(serverURL: "http://a.lan:8096", userID: "u-a", resume: [], nextUp: [],
-                                  secondaryServerIDs: ["b"])
-        #expect(cache.covers(serverID: nil))
-        #expect(cache.covers(serverID: "b"))
-        #expect(!cache.covers(serverID: "c"))
-
-        let old = try JSONDecoder().decode(TopShelfCache.self, from: Data(
-            #"{"serverURL":"http://a.lan:8096","userID":"u-a","resume":[],"nextUp":[]}"#.utf8))
-        #expect(old.covers(serverID: nil))
-        #expect(!old.covers(serverID: "b"))
     }
 
     @Test func theRegistryMirrorsItsSecondaries() {

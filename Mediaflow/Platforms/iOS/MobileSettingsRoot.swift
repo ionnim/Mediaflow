@@ -40,7 +40,7 @@ extension View {
     }
 
     func mobileSettingsTitle(_ title: LocalizedStringKey) -> some View {
-        navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+        modifier(MobileInlineTitle(title: Text(title)))
     }
 }
 
@@ -147,28 +147,28 @@ struct MobileSettingsRoot: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .background { MobileSettingsAppearance.background.ignoresSafeArea() }
-        .safeAreaInset(edge: .top, spacing: 0) { heading }
         .safeAreaInset(edge: .bottom) {
             MobileBrowseSearchField(text: $query, prompt: "tab.search", focus: $isSearchFocused)
                 .padding(.horizontal, 24)
                 .padding(.vertical, 5)
                 .frame(maxWidth: 680)
         }
-        .toolbar(.hidden, for: .navigationBar)
+        .navigationTitle("tab.settings")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button("auth.quickConnect.title", systemImage: "qrcode", action: openQuickConnect)
+                    .labelStyle(.iconOnly)
+                    .foregroundStyle(.primary)
+            }
+            closeControl
+        }
         .navigationDestination(item: $selectedPage) { page in
             page.destination { account }
-                .toolbar(.visible, for: .navigationBar)
-                .toolbar {
-                    if let onClose {
-                        ToolbarItem(placement: .topBarTrailing) {
-                            Button("common.close", systemImage: "xmark", action: onClose)
-                                .labelStyle(.iconOnly)
-                                .foregroundStyle(.primary)
-                                .accessibilityIdentifier("settings.mobile.close")
-                        }
-                    }
-                }
-                .themedNavigationDestination()
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { closeControl }
+                .containerBackground(MobileSettingsAppearance.background, for: .navigation)
+                .restoresEdgeSwipeBack(takesPriorityOverScrolling: true)
         }
         .sheet(isPresented: $showsQuickConnect) { MobileQuickConnectSheet() }
         .onChange(of: selectedPage, initial: true) { _, page in isAtRoot = page == nil }
@@ -178,32 +178,16 @@ struct MobileSettingsRoot: View {
         MobileSettingsPage.sections(canAdministerServer: canAdministerServer)
     }
 
-    private var heading: some View {
-        HStack {
-            headerButton(symbol: "qrcode", title: "auth.quickConnect.title", action: openQuickConnect)
-            Spacer(minLength: 0)
-            Text("tab.settings").font(.title3.bold()).accessibilityAddTraits(.isHeader)
-            Spacer(minLength: 0)
-            if let onClose {
-                headerButton(symbol: "xmark", title: "common.close", action: onClose)
-            } else {
-                Color.clear.frame(width: 44, height: 44).accessibilityHidden(true)
+    @ToolbarContentBuilder
+    private var closeControl: some ToolbarContent {
+        if let onClose {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("common.close", systemImage: "xmark", action: onClose)
+                    .labelStyle(.iconOnly)
+                    .foregroundStyle(.primary)
+                    .accessibilityIdentifier("settings.mobile.close")
             }
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 10)
-        .background(.regularMaterial)
-    }
-
-    private func headerButton(symbol: String, title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol).font(.headline)
-                .foregroundStyle(.primary)
-                .frame(width: 44, height: 44)
-                .glassEffect(.regular.interactive(), in: .circle)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(Text(title))
     }
 
     private func section(_ title: LocalizedStringKey? = nil, pages: [MobileSettingsPage]) -> some View {

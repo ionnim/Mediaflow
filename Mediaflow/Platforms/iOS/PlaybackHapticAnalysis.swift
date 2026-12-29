@@ -111,6 +111,7 @@ nonisolated struct PlaybackHapticEvent: Equatable, Sendable {
         struct Strike: Equatable, Sendable {
             let offset: Double
             let level: Float
+            var sharpness: Float? = nil
         }
 
         case contour(Contour)
@@ -164,8 +165,8 @@ nonisolated final class PlaybackHapticAnalysis {
     private static let renderTapStep = 0.25
     private static let decodedStep = 0.5
     // Seconds of playback. Leave a small margin over the scheduler's minimum gap.
-    private static let minimumCrackGap = 0.047
-    private static let maximumCrackRunGap = 0.105
+    static let minimumCrackGap = 0.047
+    static let maximumCrackRunGap = 0.105
     private let playbackRate: Double
     private let matchTapDownmix: Bool
     private let lowLatency: Bool
@@ -175,6 +176,12 @@ nonisolated final class PlaybackHapticAnalysis {
     private var effects: Classifier?
     private var effectsEnvelope = AudioEnvelope()
     private var pendingEffects: [Prediction] = []
+    private var centreSource: Projection?
+    private lazy var spectrum = MotorSpectrum()
+    #if DEBUG
+    private var surroundProbe: Projection?
+    private static let traceTones = ProcessInfo.processInfo.environment["MEDIAFLOW_HAPTIC_TONES"] == "1"
+    #endif
     private var renderer = SceneRenderer()
     private var nextFrame: AVAudioFramePosition = 0
     private var envelope = AudioEnvelope()
@@ -183,6 +190,8 @@ nonisolated final class PlaybackHapticAnalysis {
     private var scene = SceneContext()
     private var engineBed = EngineBed()
     private var rotor = Rotor()
+    private var fire = FireScene()
+    private var early = EarlyAttacks()
     private var compactSelection = CompactBlastSelection()
     private var channelFormat: AVAudioFormat?
     private var channels = ChannelGroups()
@@ -202,6 +211,10 @@ nonisolated final class PlaybackHapticAnalysis {
         effects = nil
         pendingEffects.removeAll()
         effectsEnvelope = AudioEnvelope()
+        centreSource = nil
+        #if DEBUG
+        surroundProbe = nil
+        #endif
         renderer = SceneRenderer()
         envelope = AudioEnvelope()
         lastDetections.removeAll(keepingCapacity: true)
@@ -209,6 +222,8 @@ nonisolated final class PlaybackHapticAnalysis {
         scene = SceneContext()
         engineBed = EngineBed()
         rotor = Rotor()
+        fire = FireScene()
+        early = EarlyAttacks()
         compactSelection = CompactBlastSelection()
         channelFormat = nil
         channels = ChannelGroups()
@@ -228,10 +243,25 @@ nonisolated final class PlaybackHapticAnalysis {
             if channels.hasSeparateEffects || channels.hasStereoDifference {
                 effects = try? Classifier(tracing: trace != nil, lowLatency: lowLatency)
             }
+            if !lowLatency && matchTapDownmix, channels.hasSeparateEffects, channels.centre.count == 1 {
+                centreSource = try? Projection(indices: channels.centre, tracing: trace != nil)
+                #if DEBUG
+                if trace != nil && Self.featureTrace && Self.traceTones, !channels.surroundLeft.isEmpty,
+                   channels.surroundLeft.count == channels.surroundRight.count {
+                    surroundProbe = try? Projection(indices: channels.surroundLeft + channels.surroundRight, tracing: true)
+                }
+                #endif
+            }
         }
         let mono = try channels.mono(pcm, samples: samples)
+        do { try centreSource?.append(pcm, samples: samples, start: nextFrame, sourceTime: sourceTime) }
+        catch { centreSource = nil }
+        #if DEBUG
+        do { try surroundProbe?.append(pcm, samples: samples, start: nextFrame, sourceTime: sourceTime) }
+        catch { surroundProbe = nil }
+        #endif
 
-        // Run both requests on the existing PCM consumer. No waiting for a missing
+        // Run the requests on the existing PCM consumer. No waiting for a missing
         // secondary result and no second tap or network reader.
         if let effects {
             do {
@@ -251,10 +281,19 @@ nonisolated final class PlaybackHapticAnalysis {
         // so the classifier's frame positions stay monotonic even after a backward seek.
         let analysisSamples = UnsafeBufferPointer(start: mono.floatChannelData?[0], count: Int(pcm.frameLength))
         envelope.append(samples: analysisSamples, sourceTime: sourceTime, spatialSamples: samples, channels: channels)
+        // On the render tap a label can arrive after the attack has passed.
+        // Only use context established by earlier windows, never extrapolate a beat.
+        let attacks = lowLatency ? early.scan(envelope.frames, rate: playbackRate) : []
+        if let trace {
+            for hit in attacks {
+                trace(["type": "early", "kind": String(describing: hit.kind), "pts": Self.decimal(hit.sourceTime),
+                       "ready": Self.decimal(sourceTime + Double(pcm.frameLength) / Double(Self.sampleRate))])
+            }
+        }
         let predictions = try mix.analyze(mono, at: nextFrame)
         nextFrame += Int64(pcm.frameLength)
         if let trace { traceSignals(trace) }
-        return predictions.flatMap(events(for:))
+        return attacks + predictions.flatMap(events(for:))
     }
 
     private final class Classifier {
@@ -292,19 +331,63 @@ nonisolated final class PlaybackHapticAnalysis {
         }
     }
 
+    // Discrete projections reuse the decoded track and the same serial consumer.
+    // A missing projection never blocks the normal classifier or PCM delivery.
+    private final class Projection {
+        let indices: [Int]
+        var envelope = AudioEnvelope()
+        var pending: [Prediction] = []
+        let classifier: Classifier
+
+        let format: AVAudioFormat
+
+        init(indices: [Int], tracing: Bool) throws {
+            guard !indices.isEmpty, let format = AVAudioFormat(standardFormatWithSampleRate: Double(sampleRate),
+                                                               channels: 1) else { throw CocoaError(.coderInvalidValue) }
+            self.indices = indices
+            self.format = format
+            classifier = try Classifier(tracing: tracing, lowLatency: false)
+        }
+
+        func append(_ pcm: AVAudioPCMBuffer, samples: UnsafePointer<UnsafeMutablePointer<Float>>,
+                    start: AVAudioFramePosition, sourceTime: Double) throws {
+            guard let mono = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: pcm.frameLength),
+                  let out = mono.floatChannelData?[0] else { throw CocoaError(.coderInvalidValue) }
+            mono.frameLength = pcm.frameLength
+            let n = vDSP_Length(pcm.frameLength)
+            var scale = 1 / Float(indices.count).squareRoot()
+            vDSP_vclr(out, 1, n)
+            for index in indices { vDSP_vsma(samples[index], 1, &scale, out, 1, out, 1, n) }
+            envelope.append(samples: UnsafeBufferPointer(start: out, count: Int(n)), sourceTime: sourceTime)
+            pending += try classifier.analyze(mono, at: start)
+            if pending.count > 4 { pending.removeFirst(pending.count - 4) }
+        }
+
+        func take(_ range: Range<Double>) -> Prediction? {
+            defer { pending.removeAll { $0.range.upperBound <= range.upperBound } }
+            return pending.first { $0.range == range }
+        }
+    }
+
+    // Only attach location and LFE evidence to a projection on the same
+    // frame axis. Missing or delayed auxiliary buffers degrade to the mix.
+    private func aligned(_ frames: [Frame]) -> [Frame] {
+        guard !frames.isEmpty, frames.count == envelope.frames.count,
+              frames.first?.time == envelope.frames.first?.time,
+              frames.last?.sourceTime == envelope.frames.last?.sourceTime else { return [] }
+        var result = frames
+        for i in result.indices { result[i].spatial = envelope.frames[i].spatial }
+        return result
+    }
+
     private func events(for prediction: Prediction) -> [PlaybackHapticEvent] {
         let window = prediction.range
         let background = scene.update(prediction.backgroundConfidence, at: window.upperBound)
         let music = scene.music(prediction.music, at: window.upperBound)
         var focus = pendingEffects.first { $0.range == window }
         pendingEffects.removeAll { $0.range.upperBound <= window.upperBound }
-        var sideFrames = effectsEnvelope.frames
-        if !sideFrames.isEmpty, sideFrames.count == envelope.frames.count,
-           sideFrames.first?.time == envelope.frames.first?.time {
-            for i in sideFrames.indices { sideFrames[i].spatial = envelope.frames[i].spatial }
-        } else {
-            sideFrames.removeAll()
-        }
+        let sideFrames = aligned(effectsEnvelope.frames)
+        let centre = centreSource?.take(window)
         // A stereo difference also contains ambience and wide music. Require
         // independent evidence in the original L/R bands before using its labels.
         if channels.hasStereoDifference, let side = focus,
@@ -315,28 +398,55 @@ nonisolated final class PlaybackHapticAnalysis {
         let useSides = !sideFrames.isEmpty && (focus?.engineConfidence ?? 0) > prediction.engineConfidence
             && ((focus?.engineConfidence ?? 0) >= max(0.54, music) || focus?.motor.corroborated == true
                 || (music >= 0.5 && focus?.motor.supported == true && !prediction.motor.corroborated))
-        let roadFrames = useSides ? sideFrames : envelope.frames
-        let roadPitch = useSides ? effectsEnvelope.pitch : envelope.pitch
-        let roadBackground = useSides ? max(music, focus?.backgroundConfidence ?? 0) : background
-        let engineConfidence = useSides ? focus?.engineConfidence ?? 0 : prediction.engineConfidence
-        let motor = useSides ? focus?.motor ?? prediction.motor : prediction.motor
+        let primary = useSides ? focus ?? prediction : prediction
+        let inspectCentre = centre?.motor.canIsolate(over: primary.engineConfidence,
+                                                    background: music, localMusic: centre?.music ?? 0) == true
+        let centreFrames = aligned(centreSource?.envelope.frames ?? [])
+        let useCentre = inspectCentre && !centreFrames.isEmpty
+        let roadSource = useCentre ? centre ?? primary : primary
+        let roadFrames = useCentre ? centreFrames : useSides ? sideFrames : envelope.frames
+        let roadPitch = useCentre ? centreSource?.envelope.pitch : useSides ? effectsEnvelope.pitch : envelope.pitch
+        let roadBackground = useCentre ? roadSource.backgroundConfidence
+            : useSides ? max(music, primary.backgroundConfidence) : background
+        let roadMusic = useCentre ? roadSource.music : music
+        let engineConfidence = roadSource.engineConfidence
+        let motor = roadSource.motor
+        let roadEvidence = centre.map { candidate in
+            var evidence = RoadEvidence(frames: envelope.frames, in: window, mix: prediction.motor, effects: focus?.motor,
+                                        centre: candidate.motor, centreMusic: candidate.music)
+            if evidence.canTrack, let history = centreSource?.envelope.pitch,
+               engineBed.nearVehicle(at: window.upperBound) || evidence.moving {
+                evidence.tone = spectrum?.track(centre: history, sides: effectsEnvelope.pitch, end: window.upperBound)
+            }
+            return evidence
+        }
+        let loudAction = [prediction.blast, focus?.blast, centre?.blast].compactMap { $0 }
+            .contains { $0.gun > 0.35 || $0.artillery > 0.38 || $0.boom > 0.48 }
         let bed = engineBed.events(frames: roadFrames, in: window, confidence: engineConfidence,
                                    background: roadBackground, rate: playbackRate, pitch: roadPitch, motor: motor,
-                                   music: music)
+                                   music: roadMusic, evidence: roadEvidence, loudAction: loudAction)
         let enginePresent = engineBed.isPresent || !bed.isEmpty
         // A single classifier peak is not enough to start rotor vibration.
         // Resolve aircraft on the same mix so it cannot double the rotor as
         // a generic vehicle, or suppress the next independent impact.
-        let helicopter = max(prediction.motor.helicopter, focus?.motor.helicopter ?? 0)
+        let primaryRotor = max(prediction.motor.helicopter, focus?.motor.helicopter ?? 0)
+        let centreRotor = (centre?.speech ?? 1) < 0.40 ? centre?.motor.helicopter ?? 0 : 0
+        let useRotorCentre = !centreFrames.isEmpty && centreRotor >= max(0.50, primaryRotor)
+            && (primaryRotor >= 0.15 || rotor.isActive)
         let useRotorSides = !sideFrames.isEmpty && (focus?.motor.helicopter ?? 0) > prediction.motor.helicopter
-        let rotorBed = rotor.events(frames: useRotorSides ? sideFrames : envelope.frames, in: window,
-                                    confidence: helicopter, rate: playbackRate,
-                                    background: useRotorSides ? focus?.backgroundConfidence ?? 0 : background)
+        let rotorBed = rotor.events(frames: useRotorCentre ? centreFrames : useRotorSides ? sideFrames : envelope.frames,
+                                    in: window, confidence: useRotorCentre ? centreRotor : primaryRotor, rate: playbackRate,
+                                    background: useRotorCentre ? centre?.backgroundConfidence ?? 0
+                                        : useRotorSides ? focus?.backgroundConfidence ?? 0 : background,
+                                    corroborated: centreRotor >= 0.62 && primaryRotor >= 0.38 && !lowLatency,
+                                    centre: !lowLatency && (centre?.music ?? 1) < 0.50 && (centre?.speech ?? 1) < 0.32
+                                        ? centreFrames : [],
+                                    jointLabel: centreRotor >= 0.35 && primaryRotor >= 0.40)
         let matches = Self.filterMusic(prediction.matches, music: music)
         var detections = Self.confirmEvents(matches: matches, frames: envelope.frames,
                                             in: window, after: lastDetections, rate: playbackRate,
                                             lastSoundTimes: lastSoundTimes, background: background,
-                                            enginePresent: enginePresent && !useSides, blast: prediction.blast)
+                                            enginePresent: enginePresent && !useSides && !useCentre, blast: prediction.blast)
         let beforeSpeech = detections.count
         if prediction.speech >= 0.6 && channels.hasSeparateEffects {
             detections.removeAll { detection in
@@ -355,9 +465,9 @@ nonisolated final class PlaybackHapticAnalysis {
             let sideEvents = Self.confirmEvents(matches: sideMatches, frames: sideFrames, in: window,
                                                 after: lastDetections, rate: playbackRate, lastSoundTimes: lastSoundTimes,
                                                 background: max(music, focus.backgroundConfidence),
-                                                enginePresent: enginePresent && useSides, blast: focus.blast)
+                                                enginePresent: enginePresent && useSides && !useCentre, blast: focus.blast)
             for var detection in sideEvents {
-                detection.isolated = true
+                detection.source = .effects
                 if detection.compactBlast {
                     compact.append(detection)
                     continue
@@ -371,6 +481,85 @@ nonisolated final class PlaybackHapticAnalysis {
                 detections.append(detection)
             }
         }
+        if let centre, !centreFrames.isEmpty, centre.speech < 0.40 {
+            let local = centre.matches.filter { match in
+                guard match.confidence >= max(0.57, centre.music) else { return false }
+                switch match.kind {
+                case .skid: return enginePresent || motor.specific > 0.3 || match.confidence > 0.84
+                case .shatter, .sound(.crushing), .sound(.splash): return match.confidence >= 0.71
+                default: return false
+                }
+            }
+            for var detection in Self.confirmEvents(matches: local, frames: centreFrames, in: window,
+                                                    after: lastDetections, rate: playbackRate,
+                                                    lastSoundTimes: lastSoundTimes,
+                                                    background: centre.backgroundConfidence) {
+                let event = detection.event
+                if detections.contains(where: {
+                    $0.event.kind == event.kind && abs($0.frameTime - detection.frameTime) < 0.35 * playbackRate
+                }) { continue }
+                detection.source = .centre
+                detections.append(detection)
+            }
+        }
+        if enginePresent {
+            detections.removeAll {
+                switch $0.event.kind {
+                case .vehicle: return !$0.event.isRoadTexture && motor.specific > 0.27
+                case .sound(.chainsaw), .sound(.lawnMower), .sound(.saw), .sound(.drill):
+                    return motor.corroborated
+                default: return false
+                }
+            }
+        }
+        if !channels.lfe.isEmpty, !lowLatency, prediction.speech < 0.58,
+           (enginePresent || motor.specific >= 0.32 || prediction.blast.paired || focus?.blast.paired == true),
+           let onset = LowImpact.strongest(envelope.frames, in: window) {
+            let attack = envelope.frames[onset.start]
+            let crest = envelope.frames[onset.peak]
+            let spacing = PlaybackHapticTimeline.repeatSpacing(for: .impact) * playbackRate
+            let previousHit = max(lastDetections[.impact]?.frameTime ?? -.infinity,
+                                  lastDetections[.blast]?.frameTime ?? -.infinity)
+            let moving = motor.passingSource || centre?.motor.passingSource == true
+            let sharp = !moving || envelope.frames[onset.start...onset.peak].contains {
+                $0.edge > 1.65 && $0.treble > max(0.03, $0.trebleBed * 1.55)
+            }
+            if sharp, attack.time >= previousHit + spacing,
+               !detections.contains(where: {
+                   $0.event.kind == .blast && abs($0.frameTime - attack.time) < spacing
+               }) {
+                let body = Self.explosionShape(in: envelope.frames, from: onset.start, peak: onset.peak)
+                let event = Event(sourceTime: attack.sourceTime, kind: .impact,
+                                  intensity: LowImpact.force(crest, lowExcess: onset.excess),
+                                  shape: body, pan: attack.pan(for: .bassRise))
+                detections.removeAll {
+                    ($0.event.kind == .impact && abs($0.frameTime - attack.time) < spacing)
+                        || ($0.event.priority == 0 && abs($0.frameTime - attack.time) < 0.12 * playbackRate)
+                }
+                detections.append(Detection(event: event, frameTime: attack.time))
+            }
+        }
+        if channels.hasSeparateEffects, !lowLatency {
+            if let centre, let focus, max(centre.speech, prediction.speech) < 0.53,
+               let hit = Contact.detect(in: envelope.frames, window: window, mix: prediction.blast,
+                                        effects: focus.blast, centre: centre.blast, moving: roadEvidence?.moving == true,
+                                        after: lastDetections, rate: playbackRate),
+               !detections.contains(where: {
+                   $0.event.priority > 0 && $0.event.kind != .sound(.glassClink)
+                       && abs($0.frameTime - hit.frameTime) < 0.18 * playbackRate
+               }) {
+                detections.removeAll {
+                    $0.event.kind == .sound(.glassClink) && abs($0.frameTime - hit.frameTime) < 0.12 * playbackRate
+                }
+                detections.append(hit)
+            }
+            fire.resolve(&detections, in: envelope.frames, window: window,
+                         mix: prediction.blast, effects: focus?.blast, centre: centre?.blast,
+                         after: lastDetections[.crack], rate: playbackRate,
+                         engine: enginePresent && engineBed.confirmation != "underAction")
+        }
+        let lastCrack = lastDetections[.crack]
+        let lastImpact = lastDetections[.impact]
         detections.sort { $0.frameTime < $1.frameTime }
         for detection in detections {
             lastDetections[detection.event.kind] = detection
@@ -385,14 +574,36 @@ nonisolated final class PlaybackHapticAnalysis {
             detections.append(extra)
             detections.sort { $0.frameTime < $1.frameTime }
         }
-        let output = renderer.render(detections: detections, bed: bed + rotorBed, shifts: engineBed.shifts,
-                                     frames: envelope.frames, sideFrames: sideFrames, useSides: useSides,
+        // Keep detector history independent of the tactile treatment. A
+        // combined attack must still suppress repeats in the next window.
+        if !lowLatency, !centreFrames.isEmpty, engineBed.drivingScene(at: window.upperBound),
+           let focus, let centre, max(prediction.speech, centre.speech) < 0.40, focus.blast.gun < 0.40 {
+            Contact.combineBody(&detections, in: envelope.frames, lastCrack: lastCrack,
+                                lastImpact: lastImpact, rate: playbackRate)
+        }
+        var output = renderer.render(detections: detections, bed: bed + rotorBed, shifts: engineBed.shifts,
+                                     frames: envelope.frames, sideFrames: sideFrames, centreFrames: centreFrames,
+                                     roadFrames: roadFrames,
                                      pitch: roadPitch, in: window, matches: transport, rate: playbackRate,
                                      engine: enginePresent, background: roadBackground, music: music,
-                                     motorPass: motor.passingSource)
+                                     motorPass: motor.passingSource, roadMusic: roadMusic,
+                                     centrePass: (centre?.music ?? 1) < 0.65 &&
+                                        (centre?.motor.passingSource == true ||
+                                         ((prediction.motor.passingSource || focus?.motor.passingSource == true)
+                                            && (centre?.motor.specific ?? 0) > 0.20)),
+                                     centreSpeech: centre?.speech ?? 0, roadMotion: roadEvidence?.moving ?? false,
+                                     wet: roadEvidence?.spray == true && !loudAction &&
+                                        engineBed.drivingScene(at: window.upperBound))
+        if lowLatency {
+            early.observe(end: window.upperBound, detections: detections, matches: transport,
+                          motor: enginePresent && engineBed.confirmation != "none",
+                          interference: max(prediction.speech, prediction.blast.competing), music: prediction.music)
+            output = output.flatMap { early.reconcile($0, rate: playbackRate) }
+        }
         if let trace {
-            traceWindow(trace, prediction: prediction, focus: focus, frames: roadFrames, useSides: useSides,
-                        background: roadBackground, music: music, engine: engineConfidence, present: enginePresent,
+            traceWindow(trace, prediction: prediction, focus: focus, centre: centre, frames: roadFrames,
+                        useSides: useSides && !useCentre, useCentre: useCentre,
+                        background: roadBackground, music: roadMusic, engine: engineConfidence, present: enginePresent,
                         matches: transport, detections: detections, output: output, speechDrops: speechDrops,
                         duplicates: sideDuplicates)
         }
@@ -441,6 +652,61 @@ nonisolated final class PlaybackHapticAnalysis {
     private static func decimal(_ value: Double) -> String {
         String(format: "%.5f", locale: traceLocale, value)
     }
+
+    #if DEBUG
+    // Only the four explicitly requested local scene runs have a trace sink.
+    // Store scalar features, never waveform samples or transform coefficients.
+    static let featureTrace = ProcessInfo.processInfo.environment["MEDIAFLOW_HAPTIC_FEATURES"] == "1"
+
+    static func packFeatures(_ frames: ArraySlice<Frame>, effects: ArraySlice<Frame>,
+                             mainPitch: EnginePitchHistory, sidePitch: EnginePitchHistory,
+                             bands: ArraySlice<Frame>? = nil) -> String? {
+        guard let first = frames.first, frames.count == 20,
+              effects.count == frames.count, effects.first?.time == first.time else { return nil }
+        // Little-endian Float32, 25 fields per 5 ms, pitch every fifth frame.
+        // A missing direction is 2 (outside the actual -1...1 range).
+        var packed = [Float]()
+        packed.reserveCapacity(frames.count * 25)
+        for (i, pair) in zip(frames, effects).enumerated() {
+            let (mix, fx) = pair
+            packed.append(Float(mix.sourceTime - first.sourceTime))
+            for f in [mix, fx] {
+                packed.append(Float(f.level))
+                packed.append(Float(f.bass))
+                packed.append(Float(f.treble))
+                packed.append(Float(f.levelBed))
+                packed.append(Float(f.bassBed))
+                packed.append(Float(f.trebleBed))
+                packed.append(Float(f.edge))
+            }
+            if let bands, bands.count == frames.count {
+                let pos = bands[bands.startIndex + i].spatial
+                packed.append(Float(pos?.frontHigh ?? 0))
+                packed.append(Float(pos?.surroundHigh ?? 0))
+                packed.append(Float(pos?.frontBass ?? 0))
+                packed.append(Float(pos?.surroundBass ?? 0))
+                packed.append(Float(pos?.sidePeak ?? 0))
+                packed.append(Float(pos?.sideHigh ?? 0))
+                packed.append(0)
+                packed.append(0)
+            } else {
+                let pos = mix.spatial
+                packed.append(Float(pos?.front ?? 0))
+                packed.append(Float(pos?.centre ?? 0))
+                packed.append(Float(pos?.surround ?? 0))
+                packed.append(Float(pos?.lfe ?? 0))
+                packed.append(Float(pos?.lfeBed ?? 0))
+                packed.append(pos?.pan ?? 2)
+                packed.append(pos?.bassPan ?? 2)
+                packed.append(pos?.treblePan ?? 2)
+            }
+            let measure = i.isMultiple(of: 5)
+            packed.append(measure ? Float(mainPitch.frequency(at: mix.time) ?? 0) : 0)
+            packed.append(measure ? Float(sidePitch.frequency(at: mix.time) ?? 0) : 0)
+        }
+        return packed.withUnsafeBytes { Data($0).base64EncodedString() }
+    }
+    #endif
 
     private func traceSignals(_ trace: @Sendable ([String: String]) -> Void) {
         let frames = envelope.frames
@@ -492,12 +758,35 @@ nonisolated final class PlaybackHapticAnalysis {
             if let pitch = envelope.pitch.frequency(at: frames[index - count / 2].time) {
                 row["pitchHz"] = Self.decimal(pitch)
             }
+            #if DEBUG
+            if Self.featureTrace, effectsEnvelope.frames.count == frames.count,
+               let data = Self.packFeatures(slice, effects: effectsEnvelope.frames[slice.indices],
+                                            mainPitch: envelope.pitch, sidePitch: effectsEnvelope.pitch) {
+                row["features5"] = data
+                row["frame5"] = String(Int((first.time / dt).rounded()))
+                if let centre = centreSource?.envelope, let rear = surroundProbe?.envelope,
+                   centre.frames.count == frames.count, rear.frames.count == frames.count {
+                    row["layers5"] = Self.packFeatures(centre.frames[slice.indices], effects: rear.frames[slice.indices],
+                                                        mainPitch: centre.pitch, sidePitch: rear.pitch, bands: slice)
+                    if let spectrum {
+                        var features = [Float]()
+                        for offset in [0.05, 0.1] {
+                            for history in [envelope.pitch, effectsEnvelope.pitch, centre.pitch, rear.pitch] {
+                                features += spectrum.summary(history, end: first.time + offset)
+                            }
+                        }
+                        row["tones"] = features.withUnsafeBytes { Data($0).base64EncodedString() }
+                    }
+                }
+            }
+            #endif
             trace(row)
         }
     }
 
     private func traceWindow(_ trace: @Sendable ([String: String]) -> Void,
-                             prediction: Prediction, focus: Prediction?, frames: [Frame], useSides: Bool,
+                             prediction: Prediction, focus: Prediction?, centre: Prediction?, frames: [Frame],
+                             useSides: Bool, useCentre: Bool,
                              background: Double, music: Double, engine: Double, present: Bool,
                              matches: [SoundMatch], detections: [Detection], output: [PlaybackHapticEvent],
                              speechDrops: Int, duplicates: Int) {
@@ -527,10 +816,11 @@ nonisolated final class PlaybackHapticAnalysis {
         }
         let terrainState: String
         if curbTaps > 0 { terrainState = "emitted" }
-        else if pass { terrainState = "pass" }
+        else if let rejection = renderer.roadRejection { terrainState = rejection }
         else if !present { terrainState = "noEngine" }
         else if background >= 0.60 { terrainState = "background" }
         else if music >= 0.50 { terrainState = "music" }
+        else if pass { terrainState = "pass" }
         else if detections.contains(where: { $0.event.kind == .crack || $0.event.kind == .shatter }) {
             terrainState = "competingRhythm"
         } else { terrainState = curbs == 0 ? "noImpulse" : "rhythmOrSpacing" }
@@ -565,7 +855,14 @@ nonisolated final class PlaybackHapticAnalysis {
             "detected": detections.map { label($0.event.kind) }.joined(separator: ","),
             "emitted": output.filter { !$0.isContinuation && !$0.isBed }.map { label($0.kind) }.joined(separator: ",")
         ]
-        let motor = useSides ? focus?.motor ?? prediction.motor : prediction.motor
+        row["useCentre"] = useCentre ? "1" : "0"
+        row["fireEvidence"] = fire.evidence
+        if let tone = engineBed.tone {
+            row["motorPartialHz"] = Self.decimal(tone.end)
+            row["motorPartialStartHz"] = Self.decimal(tone.start)
+            row["motorPartialLevel"] = Self.decimal(tone.strength)
+        }
+        let motor = useCentre ? centre?.motor ?? prediction.motor : useSides ? focus?.motor ?? prediction.motor : prediction.motor
         row["race"] = Self.decimal(motor.race)
         row["rev"] = Self.decimal(motor.rev)
         row["passing"] = Self.decimal(motor.passing)
@@ -575,10 +872,20 @@ nonisolated final class PlaybackHapticAnalysis {
             row["compactPTS"] = Self.decimal(compact.event.sourceTime)
         }
         row["rotorHz"] = Self.decimal(rotor.isActive ? rotor.frequency : 0)
+        if rotor.recoveredSeconds > 0 { row["rotorPickupMs"] = Self.decimal(rotor.recoveredSeconds * 1000) }
         row["helicopter"] = Self.decimal(max(prediction.motor.helicopter, focus?.motor.helicopter ?? 0))
         row["passBlocked"] = background >= 0.68 && !motor.passingSource ? "1" : "0"
         row["top"] = prediction.top
         row["fxTop"] = focus?.top
+        #if DEBUG
+        if Self.featureTrace {
+            row["start5"] = String(Int((window.lowerBound / AudioEnvelope.frameDuration).rounded()))
+            row["end5"] = String(Int((window.upperBound / AudioEnvelope.frameDuration).rounded()))
+            row["seen5"] = String(Int((anchor.time / AudioEnvelope.frameDuration).rounded()))
+            row["centreTop"] = centre?.top
+            row["rearTop"] = surroundProbe?.take(window)?.top
+        }
+        #endif
         if let focus { row["fxEngine"] = Self.decimal(focus.engineConfidence) }
         trace(row)
     }
@@ -613,6 +920,11 @@ nonisolated final class PlaybackHapticAnalysis {
         var generic = 0.0
         var speech = 0.0
         var helicopter = 0.0
+        var truck = 0.0
+        var skid = 0.0
+        var splash = 0.0
+        var water = 0.0
+        var dominant = 0.0
 
         var specific: Double { max(race, rev, passing, motorcycle) }
         var supported: Bool {
@@ -639,13 +951,21 @@ nonisolated final class PlaybackHapticAnalysis {
     }
 
     struct EngineBed {
+        private var source = SourceMemory()
         private var coveredUntil = -Double.infinity
         private var confirmedUntil = -Double.infinity
         private var lastAnchor = -Double.infinity
         private var lastVehicle = -Double.infinity
+        private var lastSpin = -Double.infinity
+        private var lastMask = -Double.infinity
+        private var filledUntil = -Double.infinity
+        private var blockedUntil = -Double.infinity
         private var weakApproachEnd: Double?
         private var previousMovingEngine = false
         private(set) var pickupDuration = 0.0
+        private(set) var tone: EngineTone?
+        func nearVehicle(at end: Double) -> Bool { end - lastVehicle <= 3.5 }
+        func drivingScene(at end: Double) -> Bool { end - lastVehicle <= 7 }
         private(set) var confirmation = "none"
         private var level: Float = 0
         private var renderedLevel: Float = 0
@@ -660,6 +980,16 @@ nonisolated final class PlaybackHapticAnalysis {
         var isPresent: Bool { level > 0.035 }
 
         static func threshold(background: Double) -> Double { max(0.42, background * 0.75) }
+
+        /// Preserve the quiet end. Above the knee a loud surround mix still
+        /// has room for rising revs and for an independent foreground attack.
+        static func driveLevel(energy: Double) -> Float {
+            let linear = max(0, (energy - 0.018) * 11)
+            let knee = 0.55
+            guard linear > knee else { return Float(linear) }
+            let extra = linear - knee
+            return Float(knee + (1 - knee) * extra / (1 - knee + extra))
+        }
 
         // Inspect only the uncovered part of a borderline window. Three
         // consecutive pitch estimates must glide in one direction. A fixed
@@ -686,18 +1016,26 @@ nonisolated final class PlaybackHapticAnalysis {
 
         mutating func events(frames: [AudioEnvelope.Frame], in window: Range<Double>, confidence: Double,
                              background: Double, rate: Double, pitch: EnginePitchHistory? = nil,
-                             motor: MotorCues = MotorCues(), music: Double = 0) -> [PlaybackHapticEvent] {
+                             motor: MotorCues = MotorCues(), music: Double = 0,
+                             evidence: RoadEvidence? = nil, loudAction: Bool = false) -> [PlaybackHapticEvent] {
             confirmation = "none"
             pickupDuration = 0
+            tone = evidence?.tone
             shifts.removeAll(keepingCapacity: true)
             let speed = max(0.5, rate)
             let frameDuration = AudioEnvelope.frameDuration
+            let history = frames
             let samples = frames.filter { window.contains($0.time) }
             var frames = samples.filter { $0.time >= coveredUntil - 0.000_001 }
             guard let first = frames.first else { return [] }
             if first.time - coveredUntil > 0.05 {
+                source = SourceMemory()
                 lastAnchor = -.infinity
                 lastVehicle = -.infinity
+                lastSpin = -.infinity
+                lastMask = -.infinity
+                filledUntil = -.infinity
+                blockedUntil = -.infinity
                 weakApproachEnd = nil
                 previousMovingEngine = false
                 confirmedUntil = -.infinity
@@ -731,7 +1069,15 @@ nonisolated final class PlaybackHapticAnalysis {
                 $0.levelBed > 0.035 && $0.effectsBassBed > 0.012 && $0.level > 0.018
             }) * 2 >= frames.count
             let anchored = confirmation == "label" || confirmation == "vehicleLabels" || confirmation == "pitch"
-            if anchored && motor.specific >= 0.25 { lastVehicle = window.upperBound }
+            let end = window.upperBound
+            let hz = pitch?.frequency(at: end - 0.065)
+            let sinceVehicle = end - lastVehicle
+            if anchored && motor.specific >= 0.25 {
+                lastVehicle = end
+                source.confirm(frames, end: end, hz: hz)
+            }
+            if evidence?.wheelspin == true, anchored { lastSpin = end }
+            if loudAction { lastMask = end }
             if confirmation == "none", sustained, isPresent, window.upperBound - lastVehicle <= 1.5 {
                 let followsPitch: Bool = {
                     guard let frequency, let pitch, frequency >= 75, first.time - lastPitchTime < 0.12 else { return false }
@@ -744,6 +1090,27 @@ nonisolated final class PlaybackHapticAnalysis {
                 if motor.supported || followsPitch || (motor.specific >= 0.16 && motor.generic >= 0.16) {
                     confirmation = "masked"
                 }
+            }
+            if confirmation == "none", isPresent, motor.speech < 0.40, motor.helicopter < 0.46,
+               frames.count(where: { $0.effectsBass > 0.013 }) * 2 >= frames.count,
+               source.follows(frames, end: end, hz: hz, lifetime: 1.25) {
+                confirmation = "tracking"
+            }
+            if confirmation == "none", let tone, nearVehicle(at: end), isPresent,
+               tone.strength > 0.019 && (tone.count >= 7 || abs(tone.end / tone.start - 1) > 0.017) {
+                confirmation = "partials"
+            }
+            if confirmation == "none", isPresent, sinceVehicle <= 2.0, evidence?.masked == true {
+                confirmation = "coast"
+            }
+            // A collision or a fusillade may temporarily hide a spinning
+            // vehicle. Follow its sustained low layer, not isolated LFE hits.
+            if confirmation == "none", isPresent, evidence?.steadyBass == true,
+               end - lastSpin <= 5.5, end - lastMask <= 2 {
+                confirmation = "underAction"
+            }
+            if confirmation == "none", evidence?.rolling == true, sinceVehicle <= 7 {
+                confirmation = "rolling"
             }
             // Two overlapping windows agree on the engine, revs AND a pass.
             // Open a soft layer once on entry. This never renews lastVehicle
@@ -762,6 +1129,20 @@ nonisolated final class PlaybackHapticAnalysis {
                 frames.insert(contentsOf: pickup, at: 0)
             }
             weakApproachEnd = nil
+            // The new anchor resolves the other side of a short gap. Read
+            // only unplayed, acoustically supported frames still in the ring.
+            // The timeline independently trims any elapsed playback time.
+            let underAction = evidence?.steadyBass == true && end - lastSpin <= 7.5
+            if let evidence, evidence.moving, anchored, sinceVehicle <= (underAction ? 7.5 : 3.75),
+               let start = frames.first?.time, start - filledUntil > 0.01,
+               start - filledUntil <= 2.35, filledUntil >= blockedUntil - 0.001 {
+                let gap = history.filter { $0.time >= filledUntil - 0.000_001 && $0.time < start - 0.000_001 }
+                if let head = gap.first, abs(head.time - filledUntil) < 0.01 {
+                    pickupDuration += Double(gap.count) * frameDuration
+                    frames.insert(contentsOf: gap, at: 0)
+                }
+            }
+            if evidence?.allowPickup != true { blockedUntil = end }
             // Weak evidence can bridge short gaps, but cannot renew itself.
             if confirmation != "none" {
                 if anchored { lastAnchor = window.upperBound }
@@ -787,16 +1168,35 @@ nonisolated final class PlaybackHapticAnalysis {
                     // The running floors describe sustained energy while foreground
                     // attacks keep their own pattern. The quiet limit gives a natural release.
                     let energy = max(frame.levelBed * 0.72, frame.effectsBassBed * 1.65)
-                    let gain: Float = confirmation == "masked" || confirmation == "approach"
+                    let gain: Float = confirmation == "underAction" ? 0.48
+                        : confirmation == "coast" || confirmation == "rolling" ? 0.58
+                        : confirmation == "masked" || confirmation == "approach" || confirmation == "tracking"
                         || frame.time < newSamplesStart - 0.000_001 ? 0.72 : 1
-                    let target = frame.time < confirmedUntil
-                        ? Float(min(1, max(0, (energy - 0.018) * 11))) * gain : 0
+                    var target = frame.time < confirmedUntil ? Self.driveLevel(energy: energy) * gain : 0
+                    if confirmation == "partials", let tone {
+                        target = Float(min(0.75, sqrt(tone.strength * 5.4)))
+                    }
                     level += (target - level) * (target > level ? rise : fall)
                     if level < 0.018 { level = 0 }
+                    // Track the signal for the next window, but never let a
+                    // switch from the isolated motor to louder music increase
+                    // the release, invent a gear change or brighten its tail.
+                    if confirmation == "none" {
+                        renderedLevel = min(renderedLevel * (target > 0 ? 1 : 1 - 0.55 * fall), level)
+                        levels.append(renderedLevel)
+                        sharpness.append(texture)
+                        continue
+                    }
                     let brightness = Float(min(1, frame.trebleBed / max(0.012, frame.levelBed)))
                     let previousShift = lastShift
-                    let tone = target > 0.11 ? followPitch(pitch, at: frame.time) : nil
+                    let tracked = self.tone.flatMap { track -> Double? in
+                        let relative = frame.time - (end - 0.5)
+                        guard relative >= 0 else { return nil }
+                        return track.start + (track.end - track.start) * min(1, relative / 0.45)
+                    }
+                    let tone = target > 0.11 ? followPitch(pitch, at: frame.time, tracked: tracked) : nil
                     if previousShift != lastShift, frame.time - lastAcceleration < 0.4,
+                       confirmation != "partials", confirmation != "coast",
                        level > 0.24, background < 0.65 {
                         shifts.append(.init(sourceTime: frame.sourceTime, kind: .engine, intensity: 0.25 + 0.17 * level,
                                             shape: .strikes([.init(offset: 0, level: 1)]), pan: frame.pan(for: .bassRise)))
@@ -819,6 +1219,7 @@ nonisolated final class PlaybackHapticAnalysis {
                     sharpness.append(texture)
                 }
                 guard levels.contains(where: { $0 > 0.035 }) else { continue }
+                filledUntil = coveredUntil
                 let meanPan = part.compactMap { $0.pan(for: .bassRise) }
                 let pan = meanPan.isEmpty ? nil : meanPan.reduce(0, +) / Float(meanPan.count)
                 events.append(PlaybackHapticEvent(sourceTime: first.sourceTime, kind: .engine, intensity: 0.32,
@@ -833,14 +1234,14 @@ nonisolated final class PlaybackHapticAnalysis {
             return events
         }
 
-        private mutating func followPitch(_ history: EnginePitchHistory?, at time: Double) -> Float? {
+        private mutating func followPitch(_ history: EnginePitchHistory?, at time: Double, tracked: Double?) -> Float? {
             if time - lastPitchTime > 0.12 {
                 frequency = nil
                 pitchSamples = 0
                 slope = 0
                 lastAcceleration = -.infinity
             }
-            if let history, let heard = history.frequency(at: time) {
+            if let history, let heard = tracked ?? history.frequency(at: time) {
                 if let frequency {
                     let ratio = heard / frequency
                     if pitchSamples >= 4, (0.60...0.83).contains(ratio), time - lastShift > 0.30,
@@ -875,6 +1276,13 @@ nonisolated final class PlaybackHapticAnalysis {
         mutating func append(_ sample: Float) {
             samples[count % samples.count] = sample
             count += 1
+        }
+
+        func recent(at time: Double, count length: Int) -> [Float] {
+            let end = min(count, Int((time * Double(Self.rate)).rounded()))
+            let start = end - length
+            guard start >= max(0, count - samples.count) else { return [] }
+            return (start..<end).map { samples[$0 % samples.count] }
         }
 
         func frequency(at time: Double) -> Double? {
@@ -916,6 +1324,12 @@ nonisolated final class PlaybackHapticAnalysis {
         var boom = 0.0
         var burst = 0.0
         var competing = 0.0
+        var gun = 0.0
+        var fireworks = 0.0
+        var artillery = 0.0
+        var contact = 0.0
+        var secondary = 0.0
+        var glass = 0.0
         var paired: Bool { min(boom, burst) >= 0.30 && max(boom, burst) >= 0.48 }
         var candidate: Bool { competing < 0.46 && (paired || max(boom, burst) >= 0.58) }
     }
@@ -957,9 +1371,23 @@ nonisolated final class PlaybackHapticAnalysis {
         var motor = MotorCues()
         var blast = BlastCues()
         for (identifier, confidence) in classifications {
+            motor.dominant = max(motor.dominant, confidence)
             switch identifier {
             case "boom": blast.boom = confidence
-            case "artillery_fire", "eruption": blast.burst = max(blast.burst, confidence)
+            case "door_slam", "wood_cracking", "slap_smack", "thump_thud", "bowling_impact",
+                 "crushing", "glass_breaking":
+                blast.secondary = max(blast.secondary, min(confidence, blast.contact))
+                blast.contact = max(blast.contact, confidence)
+                if identifier == "glass_breaking" { blast.glass = confidence }
+            case "truck", "bus": motor.truck = max(motor.truck, confidence)
+            case "vehicle_skidding": motor.skid = confidence
+            case "water": motor.water = confidence
+            case "liquid_sloshing", "liquid_splashing": motor.splash = max(motor.splash, confidence)
+            case "gunshot_gunfire": blast.gun = confidence
+            case "firecracker", "fireworks": blast.fireworks = max(blast.fireworks, confidence)
+            case "artillery_fire", "eruption":
+                blast.burst = max(blast.burst, confidence)
+                if identifier == "artillery_fire" { blast.artillery = confidence }
             case "speech", "drum", "drum_kit", "percussion", "clapping", "singing":
                 blast.competing = max(blast.competing, confidence)
             default: break
@@ -995,10 +1423,115 @@ nonisolated final class PlaybackHapticAnalysis {
     }
 
     struct Detection {
+        enum Source { case mix, effects, centre }
         let event: PlaybackHapticEvent
         let frameTime: Double
-        var isolated = false
+        var source = Source.mix
         var compactBlast: Bool { event.isCompactBlast }
+    }
+
+    /// Two independent, expiring anchors on the analysis clock. Delivered
+    /// attacks are reconciled on the source clock, including taps inside a burst.
+    struct EarlyAttacks {
+        private var gunUntil = -Double.infinity
+        private var carUntil = -Double.infinity
+        private var underScore = false
+        private var scanned = -Double.infinity
+        private var previousShot: Detection?
+        private var previousImpact = -Double.infinity
+        private var sent: [Double] = []
+
+        mutating func observe(end: Double, detections: [Detection], matches: [SoundMatch],
+                              motor: Bool, interference: Double, music: Double = 0) {
+            underScore = music >= 0.48
+            guard interference < 0.53 else {
+                gunUntil = -.infinity
+                carUntil = -.infinity
+                return
+            }
+            if underScore { carUntil = -.infinity }
+            else if motor { carUntil = end + 0.52 }
+            if music > 0.72 { gunUntil = -.infinity }
+            if let shot = detections.last(where: { $0.event.kind == .crack }) {
+                let last = shot.frameTime + shot.event.lastCrackOffset
+                if last > (previousShot.map { $0.frameTime + $0.event.lastCrackOffset } ?? -.infinity) {
+                    previousShot = shot
+                }
+                if last > end - 0.45 && matches.contains(where: {
+                    $0.kind == .crack && $0.confidence >= max(0.62, music + 0.13)
+                }) {
+                    gunUntil = min(end + 0.57, last + 0.70)
+                }
+            }
+            if let hit = detections.last(where: { $0.event.kind == .impact || $0.event.kind == .blast }) {
+                previousImpact = max(previousImpact, hit.frameTime)
+            }
+        }
+
+        mutating func scan(_ history: [Frame], rate: Double) -> [Event] {
+            guard let newest = history.last, newest.time > scanned else { return [] }
+            let old = scanned
+            defer { scanned = newest.time }
+            sent.removeAll { newest.sourceTime - $0 > 2 }
+            let gun = newest.time <= gunUntil
+            guard gun || newest.time <= carUntil else { return [] }
+            let frames = Array(history.suffix(32))
+            let end = newest.time + AudioEnvelope.frameDuration
+            if gun {
+                let start = max(end - 0.10, old - 0.03)
+                let shots = confirmCracks(in: frames, window: start..<end, after: previousShot,
+                                          rate: rate, prominence: underScore ? 2.25 : 1.65, fast: true)
+                guard let last = shots.last else { return [] }
+                previousShot = last
+                for shot in shots {
+                    if case .strikes(let taps) = shot.event.shape {
+                        sent += taps.map { shot.event.sourceTime + $0.offset }
+                    }
+                }
+                return shots.map(\.event)
+            }
+            // A bass impact needs a short body as well as an edge. Wait 25 ms
+            // for that evidence, leaving the actual tail to the second pass.
+            for i in frames.indices where i + 5 < frames.count {
+                let f = frames[i]
+                guard frames[i + 5].time > old, f.time > previousImpact + 0.20 * max(0.5, rate),
+                      f.isEngineImpactCandidate, f.edge >= 2.1, f.treble > max(0.014, f.trebleBed * 1.6),
+                      frames[i...i + 5].count(where: { $0.effectsBass > max(0.025, f.effectsBassBed * 1.45) }) >= 4,
+                      !dialogueDominates(frames, at: f.time) else { continue }
+                let first = frames[startOfRise(in: frames, peak: i, onset: .impact, earliest: f.time - 0.025)]
+                previousImpact = f.time
+                sent.append(first.sourceTime)
+                let strength = intensity(energy: f.effectsBass * 4.2, contrast: f.level / f.levelBed)
+                return [Event(sourceTime: first.sourceTime, kind: .impact, intensity: strength, pan: f.pan(for: .impact))]
+            }
+            return []
+        }
+
+        func reconcile(_ event: Event, rate: Double) -> [Event] {
+            guard !sent.isEmpty, !event.isBed, !event.isRoadTexture else { return [event] }
+            func emitted(_ offset: Double) -> Bool {
+                sent.contains { abs($0 - event.sourceTime - offset) < 0.043 * max(0.5, rate) }
+            }
+            switch event.shape {
+            case .strikes(let taps):
+                // An early command in the middle must split the run. Otherwise
+                // the scheduler rejects both sides as overlapping that command.
+                return taps.split(whereSeparator: { emitted($0.offset) }).compactMap { run in
+                    guard let first = run.first else { return nil }
+                    return Event(sourceTime: event.sourceTime + first.offset, kind: event.kind, intensity: event.intensity,
+                                 shape: .strikes(run.map { .init(offset: $0.offset - first.offset, level: $0.level,
+                                                                sharpness: $0.sharpness) }),
+                                 pan: event.pan)
+                }
+            case .contour(let wave):
+                let refined = Event.Contour(texture: wave.texture, isContinuation: wave.isContinuation || emitted(0),
+                    duration: wave.duration, levels: wave.levels, sharpness: wave.sharpness,
+                    taps: wave.taps.filter { !emitted($0.offset) })
+                return [Event(sourceTime: event.sourceTime, kind: event.kind, intensity: event.intensity,
+                              shape: .contour(refined), pan: event.pan, isCompactBlast: event.isCompactBlast)]
+            default: return emitted(0) ? [] : [event]
+            }
+        }
     }
 
     struct CompactBlastSelection {
@@ -1098,8 +1631,9 @@ nonisolated final class PlaybackHapticAnalysis {
             let crest = frames[peak.index]
             let band = crest.band(for: onset)
             let lowImpact = match.kind == .blast || match.kind == .impact && crest.effectsBass >= 0.028
-            let intensity = intensity(energy: lowImpact ? max(peak.level, crest.effectsBass * 3.8) : peak.level,
-                                      contrast: band.level / band.bed)
+            let intensity = lowImpact && crest.spatial != nil ? LowImpact.force(crest)
+                : intensity(energy: lowImpact ? max(peak.level, crest.effectsBass * 3.8) : peak.level,
+                            contrast: band.level / band.bed)
             let shape: PlaybackHapticEvent.Shape? = if match.kind == .blast {
                 explosionShape(in: frames, from: start, peak: peak.index)
             } else if lowImpact {
@@ -1119,7 +1653,8 @@ nonisolated final class PlaybackHapticAnalysis {
         // A crash in a racing mix is not always named by the classifier. Keep a strongly
         // corroborated low impact as an accent when the engine scene is already established.
         if enginePresent, background < 0.72,
-           let impact = impactOverEngine(in: frames, window: window, after: previous[.impact], rate: rate) {
+           let impact = impactOverEngine(in: frames, window: window, after: previous[.impact], rate: rate,
+                                         masked: background >= 0.50 || blast.competing >= 0.42) {
             add(impact)
         }
         // Recover a masked, isolated onset only. The previous classification
@@ -1178,19 +1713,27 @@ nonisolated final class PlaybackHapticAnalysis {
     }
 
     private static func impactOverEngine(in frames: [AudioEnvelope.Frame], window: Range<Double>,
-                                         after previous: Detection?, rate: Double) -> Detection? {
+                                         after previous: Detection?, rate: Double, masked: Bool) -> Detection? {
         let earliest = max(window.lowerBound, previous.map {
             $0.frameTime + PlaybackHapticTimeline.repeatSpacing(for: .impact) * rate
         } ?? -.infinity)
         let candidates = frames.indices.filter {
             let frame = frames[$0]
-            return frame.time >= earliest && frame.time < window.upperBound && frame.isEngineImpactCandidate
+            guard frame.time >= earliest, frame.time < window.upperBound, frame.isEngineImpactCandidate else { return false }
+            if masked, let s = frame.spatial {
+                // A loud kick in the score is often the largest bass rise in
+                // the mix. Require a second, independent physical cue.
+                return s.lfe >= max(0.060, s.lfeBed * 2.2)
+                    || (frame.treble > max(0.04, frame.trebleBed * 2.1) && frame.edge > 2.35)
+            }
+            return true
         }
         guard let peak = candidates.max(by: { frames[$0].effectsBass < frames[$1].effectsBass }) else { return nil }
         let start = startOfRise(in: frames, peak: peak, onset: .impact, earliest: earliest)
         guard let shape = heavyImpactShape(in: frames, start: start, peak: peak) else { return nil }
         let crest = frames[peak]
-        let force = intensity(energy: crest.effectsBass * 4.2, contrast: crest.level / crest.levelBed)
+        let force = crest.spatial != nil ? LowImpact.force(crest)
+            : intensity(energy: crest.effectsBass * 4.2, contrast: crest.level / crest.levelBed)
         let event = PlaybackHapticEvent(sourceTime: frames[start].sourceTime, kind: .impact,
                                        intensity: force, shape: shape, pan: crest.pan(for: .bassRise))
         return Detection(event: event, frameTime: frames[start].time)
@@ -1208,14 +1751,15 @@ nonisolated final class PlaybackHapticAnalysis {
         return Float(0.23 + energy * 0.46 + contrast * 0.22)
     }
 
-    private struct CrackAttack {
+    struct CrackAttack {
         let start: Int
         var peak: Int
         var intensity: Float
     }
 
     private static func confirmCracks(in frames: [AudioEnvelope.Frame], window: Range<Double>,
-                                      after previous: Detection?, rate: Double, prominence: Double) -> [Detection] {
+                                      after previous: Detection?, rate: Double, prominence: Double,
+                                      fast: Bool = false) -> [Detection] {
         var attacks: [CrackAttack] = []
         // Scan the overlap as well, so an earlier crest can rule out a second hit on its tail.
         for index in frames.indices where window.contains(frames[index].time) {
@@ -1225,6 +1769,11 @@ nonisolated final class PlaybackHapticAnalysis {
                                              previousTreble * 1.48, frame.trebleBed * prominence)
             let sharp = frame.evidence(for: .sharpImpact) != nil && frame.level >= frame.levelBed * prominence
             guard bright || sharp else { continue }
+            if fast {
+                guard frame.treble >= max(0.012, frame.trebleBed * 1.45),
+                      (bright && frame.edge > 1.16) || (sharp && frame.edge > 1.65),
+                      !dialogueDominates(frames, at: frame.time) else { continue }
+            }
 
             let band = frame.band(for: sharp ? .sharpImpact : .trebleImpact)
             let force = intensity(energy: max(2.8 * (sharp ? frame.level : 0), 4.2 * frame.treble),
@@ -1248,6 +1797,11 @@ nonisolated final class PlaybackHapticAnalysis {
             attacks.append(CrackAttack(start: start, peak: index, intensity: force))
         }
 
+        return groupCracks(attacks, in: frames, after: previous, rate: rate)
+    }
+
+    static func groupCracks(_ attacks: [CrackAttack], in frames: [Frame],
+                            after previous: Detection?, rate: Double) -> [Detection] {
         let speed = max(0.5, rate)
         let minGap = minimumCrackGap * speed
         let maxGap = maximumCrackRunGap * speed
@@ -1262,9 +1816,9 @@ nonisolated final class PlaybackHapticAnalysis {
         var run: [CrackAttack] = []
         for attack in attacks {
             let time = frames[attack.start].sourceTime
-            guard time >= latestTime else { continue }
+            guard time + 0.000_001 >= latestTime else { continue }
             if let first = run.first, let last = run.last,
-               time - frames[last.start].sourceTime > maxGap || time - frames[first.start].sourceTime > maxSpan {
+               run.count >= 9 || time - frames[last.start].sourceTime > maxGap || time - frames[first.start].sourceTime > maxSpan {
                 detections.append(crackDetection(in: frames, run: run))
                 run.removeAll(keepingCapacity: true)
             }
@@ -1280,7 +1834,8 @@ nonisolated final class PlaybackHapticAnalysis {
         let strongest = run.map(\.intensity).max() ?? 1
         let strikes = run.map { attack in
             PlaybackHapticEvent.Shape.Strike(offset: frames[attack.start].sourceTime - first.sourceTime,
-                                             level: attack.intensity / strongest)
+                                             level: attack.intensity / strongest,
+                                             sharpness: FireScene.sharpness(frames, at: attack.peak))
         }
         let event = PlaybackHapticEvent(sourceTime: first.sourceTime, kind: .crack,
                                        intensity: strongest, shape: .strikes(strikes),
@@ -1386,7 +1941,13 @@ nonisolated final class PlaybackHapticAnalysis {
                                         labels: labels)
             let speech = result.classifications.first { $0.identifier == "speech" }?.confidence ?? 0
             let music = result.classifications.first { $0.identifier == "music" }?.confidence ?? 0
-            let top = tracing ? result.classifications.prefix(8).map {
+            var count = 8
+            #if DEBUG
+            if tracing && PlaybackHapticAnalysis.featureTrace {
+                count = max(count, result.classifications.prefix(64).prefix { $0.confidence >= 0.02 }.count)
+            }
+            #endif
+            let top = tracing ? result.classifications.prefix(count).map {
                 $0.identifier + ":" + decimal($0.confidence)
             }.joined(separator: ",") : nil
             results.withLock {
@@ -1571,6 +2132,12 @@ nonisolated final class PlaybackHapticAnalysis {
             var front: Double = 0
             var surround: Double = 0
             var centre: Double = 0
+            var frontHigh: Double = 0
+            var surroundHigh: Double = 0
+            var frontBass: Double = 0
+            var surroundBass: Double = 0
+            var sidePeak: Double = 0
+            var sideHigh: Double = 0
 
             var depth: Double? {
                 guard front + surround >= 0.02 else { return nil }
@@ -1759,7 +2326,13 @@ nonisolated final class PlaybackHapticAnalysis {
                     lfe: lfe, lfeBed: max(0.006, lfeBed),
                     front: ((left.energy + right.energy) / count).squareRoot(),
                     surround: ((surroundLeft.energy + surroundRight.energy) / count).squareRoot(),
-                    centre: (centrePower / count).squareRoot()
+                    centre: (centrePower / count).squareRoot(),
+                    frontHigh: ((left.treble + right.treble) / count).squareRoot(),
+                    surroundHigh: ((surroundLeft.treble + surroundRight.treble) / count).squareRoot(),
+                    frontBass: ((left.bass + right.bass) / count).squareRoot(),
+                    surroundBass: ((surroundLeft.bass + surroundRight.bass) / count).squareRoot(),
+                    sidePeak: (max(left.energy, right.energy, surroundLeft.energy, surroundRight.energy) / count).squareRoot(),
+                    sideHigh: (max(left.treble, right.treble, surroundLeft.treble, surroundRight.treble) / count).squareRoot()
                 ) : nil
                 frames.append(Frame(
                     time: Double(position - samplesPerFrame + decimation) / sampleRate, sourceTime: frameSourceTime,

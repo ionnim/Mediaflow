@@ -47,9 +47,7 @@ struct CatalogDiscoverView: View {
                                 onOpenSection: { onSelectFilter(.browse(.trending)) }
                             )
                         }
-                        if let onOpenRequests, dependencies.seerrQueue.hasContent {
-                            QueueShelf(viewModel: viewModel, open: onOpenRequests, select: onSelect)
-                        }
+                        recentRequests
                         if !viewModel.upcomingMovies.items.isEmpty {
                             SeerrHorizontalMediaRow(
                                 title: "catalog.section.upcomingMovies",
@@ -162,12 +160,23 @@ struct CatalogDiscoverView: View {
         #endif
     }
 
+    private var hasRecentRequests: Bool {
+        dependencies.seerrQueue.hasContent || viewModel.hasRequestPosters
+    }
+
+    @ViewBuilder
+    private var recentRequests: some View {
+        if let onOpenRequests, hasRecentRequests {
+            QueueShelf(viewModel: viewModel, open: onOpenRequests, select: onSelect)
+        }
+    }
+
     #if os(tvOS)
     @ViewBuilder
     private var televisionDiscover: some View {
         let sections = viewModel.mobileSections
         let trending = sections[.trending] ?? []
-        if sections.isEmpty, viewModel.watchlist.isEmpty, viewModel.myRequests.isEmpty, !dependencies.seerrQueue.hasContent,
+        if sections.isEmpty, viewModel.watchlist.isEmpty, !hasRecentRequests,
            !viewModel.finishedFirstDiscover || viewModel.isLoadingDiscover {
             MobileLoadingGrid(rows: 2)
                 .padding(.leading, leadingInset)
@@ -177,7 +186,7 @@ struct CatalogDiscoverView: View {
                     TVCatalogHeaderActions(onSearch: onOpenSearch).padding(.trailing, metrics.rowInset)
                 }
         } else if let error = viewModel.errorMessage, sections.values.allSatisfy(\.isEmpty),
-                  viewModel.watchlist.isEmpty, viewModel.myRequests.isEmpty, !dependencies.seerrQueue.hasContent {
+                  viewModel.watchlist.isEmpty, !hasRecentRequests {
             errorState(message: error)
                 .overlay(alignment: .topTrailing) {
                     TVCatalogHeaderActions(onSearch: onOpenSearch).padding(.trailing, metrics.rowInset)
@@ -233,7 +242,7 @@ struct CatalogDiscoverView: View {
 
     @ViewBuilder
     private var watchlistPreview: some View {
-        if let onOpenWatchlist {
+        if let onOpenWatchlist, !viewModel.watchlist.isEmpty {
             let items = viewModel.watchlist.prefix(MobileBrowse.posterPreviewLimit)
             VStack(alignment: .leading, spacing: 12) {
                 MediaRowHeading(title: Text("catalog.mobile.watchlist"), subtitle: "catalog.mobile.watchlist.subtitle",
@@ -241,79 +250,17 @@ struct CatalogDiscoverView: View {
                     .accessibilityIdentifier("catalog.mobile.watchlist")
                     .padding(.leading, leadingInset)
                     .padding(.trailing, metrics.rowInset)
-                if items.isEmpty {
-                    if viewModel.watchlistIsReady || viewModel.watchlistLoadError != nil {
-                        emptyShelf(viewModel.watchlistLoadError == nil ? "catalog.mobile.watchlist.empty"
-                                   : "catalog.mobile.watchlist.unavailable")
-                    }
-                } else {
-                    RowScrollView(leading: leadingInset, trailing: metrics.rowInset,
-                                  vertical: metrics.rowVerticalPadding) {
-                        LazyHStack(spacing: metrics.itemSpacing) {
-                            ForEach(items, id: \.stableKey) { media in
-                                SeerrSavedCard(media: media, viewModel: viewModel, onSelect: onSelect)
-                            }
+                RowScrollView(leading: leadingInset, trailing: metrics.rowInset,
+                              vertical: metrics.rowVerticalPadding) {
+                    LazyHStack(spacing: metrics.itemSpacing) {
+                        ForEach(items, id: \.stableKey) { media in
+                            SeerrSavedCard(media: media, viewModel: viewModel, onSelect: onSelect)
                         }
                     }
-                    .focusSectionCompat()
                 }
+                .focusSectionCompat()
             }
         }
-    }
-
-    @ViewBuilder
-    private var recentRequests: some View {
-        if let onOpenRequests, dependencies.seerrQueue.hasContent {
-            QueueShelf(viewModel: viewModel, open: onOpenRequests, select: onSelect)
-        } else if let onOpenRequests {
-            let requests = viewModel.myRequests.lazy.filter { $0.media?.tmdbId != nil }
-                .prefix(MobileBrowse.posterPreviewLimit)
-            VStack(alignment: .leading, spacing: 12) {
-                MediaRowHeading(title: Text("catalog.mobile.requests"), subtitle: "catalog.mobile.requests.subtitle",
-                                action: onOpenRequests)
-                    .accessibilityIdentifier("catalog.mobile.requests")
-                    .padding(.leading, leadingInset)
-                    .padding(.trailing, metrics.rowInset)
-                if requests.isEmpty {
-                    if !viewModel.isLoadingRequests {
-                        emptyShelf(viewModel.myRequestsError == nil ? "catalog.empty.noRequests"
-                                   : "catalog.mobile.requests.unavailable")
-                    }
-                } else {
-                    RowScrollView(leading: leadingInset, trailing: metrics.rowInset,
-                                  vertical: metrics.rowVerticalPadding) {
-                        LazyHStack(spacing: metrics.itemSpacing) {
-                            ForEach(Array(requests)) { request in
-                                televisionRequestPreview(request)
-                            }
-                        }
-                    }
-                    .focusSectionCompat()
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func televisionRequestPreview(_ request: SeerrRequest) -> some View {
-        if let id = request.media?.tmdbId {
-            let title = viewModel.title(for: request) ?? String(localized: "catalog.request.loadingTitle")
-            let media = SeerrMedia.stub(tmdbID: id, mediaType: request.type, title: title)
-            let poster = viewModel.posterURL(for: request, using: dependencies.seerrImageURLs)
-            MobileCatalogPoster(media: media, width: metrics.posterSize.width, poster: poster, onSelect: onSelect)
-        }
-    }
-
-    private func emptyShelf(_ title: LocalizedStringKey) -> some View {
-        Text(title)
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 22)
-            .padding(.vertical, 15)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.primary.opacity(0.06), in: .rect(cornerRadius: 16))
-            .padding(.leading, leadingInset)
-            .padding(.trailing, metrics.rowInset)
     }
 
     @ViewBuilder
@@ -356,7 +303,7 @@ struct CatalogDiscoverView: View {
                     .focusSectionCompat()
                 }
             }
-        } else if section.isUpcoming {
+        } else if section.isUpcoming, viewModel.showsUpcomingRow(section) {
             CatalogUpcomingPlaceholder(section: section, subtitle: subtitle, viewModel: viewModel, onOpen: openSection)
         }
     }
@@ -992,14 +939,18 @@ private struct SeerrSavedCard: View {
             SeerrMediaCard(media: media, isFocused: isFocused, posterURL: poster,
                            presentation: .artworkOnly, artworkWidth: width)
             #else
-            SeerrMediaCard(media: media, isFocused: isFocused, posterURL: poster)
+            SeerrMediaCard(media: media, isFocused: isFocused, posterURL: poster, removeFromWatchlist: {
+                Task { await viewModel.toggleWatchlist(media) }
+            })
             #endif
         }
+        #if os(tvOS)
         .contextMenu {
             Button("catalog.mobile.watchlist.remove", systemImage: "star.slash") {
                 Task { await viewModel.toggleWatchlist(media) }
             }
         }
+        #endif
         .task(id: media.stableKey) {
             guard media.posterPath == nil, fallbackPosterPath == nil else { return }
             let service = dependencies.seerrMediaService
@@ -1030,8 +981,6 @@ struct CatalogUpcomingPlaceholder: View {
             nil
         } else if viewModel.upcomingLoadFailures.contains(section) {
             "error.unexpected"
-        } else if viewModel.mobileSections[section] != nil {
-            "search.empty.noResults"
         } else {
             nil
         }
@@ -1064,6 +1013,7 @@ struct MobileCatalogPoster: View {
     var poster: URL? = nil
     var showsRating = false
     var showsReleaseDetails = false
+    var removeFromWatchlist: (() -> Void)? = nil
     let onSelect: (SeerrMedia) -> Void
 
     var body: some View {
@@ -1081,7 +1031,7 @@ struct MobileCatalogPoster: View {
 
     private func artwork(isFocused: Bool) -> some View {
         SeerrMediaCard(media: media, isFocused: isFocused, posterURL: poster, presentation: .artworkOnly,
-                       artworkWidth: width, showsReleaseDetails: showsReleaseDetails)
+                       artworkWidth: width, showsReleaseDetails: showsReleaseDetails, removeFromWatchlist: removeFromWatchlist)
             .overlay(alignment: .bottomLeading) {
                 if showsRating, let rating = media.voteAverage, rating > 0 {
                     Text(rating, format: .number.precision(.fractionLength(1)))

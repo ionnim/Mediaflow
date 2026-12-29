@@ -41,9 +41,8 @@ struct MacPlayerScreen: View {
             MacSubtitleLayer(viewModel: viewModel, controlsVisible: controlsVisible)
 
             if viewModel.isLoading, viewModel.errorMessage == nil {
-                ProgressView()
+                PlayerLoadingSpinner()
                     .controlSize(.large)
-                    .tint(.white)
             }
 
             if let message = viewModel.errorMessage {
@@ -76,6 +75,7 @@ struct MacPlayerScreen: View {
         .animation(.easeInOut(duration: 0.25), value: viewModel.showStatsOverlay)
         .animation(.easeInOut(duration: 0.25), value: viewModel.subtitleSearchVisible)
         // The other platforms' delete prompt is a remote cursor; a pointer gets the system dialog.
+        .modifier(PlaybackConflictPrompt(model: viewModel, dismiss: onDismiss))
         .confirmationDialog(
             Text("player.subtitle.delete.title"),
             isPresented: Binding(

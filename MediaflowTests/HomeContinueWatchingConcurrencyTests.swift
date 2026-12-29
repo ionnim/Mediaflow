@@ -118,6 +118,38 @@ struct HomeContinueWatchingConcurrencyTests {
         HomeRowConfig(type: .continueWatching, isEnabled: true, sortOrder: 0)
     }
 
+    @Test func externalPlaybackUsesHomeResumeAndMergedNextUp() async throws {
+        for merged in [true, false] {
+            let (vm, server) = makeViewModel(service: makeService(), merged: merged)
+            defer { forget(serverID: server) }
+            let items = try await vm.resumeQueue()
+            #expect(items.map(\.id) == (merged ? ["resumed", "next"] : ["resumed"]))
+            #expect(items.allSatisfy { $0.serverID == server })
+        }
+    }
+
+    @Test func latestSkipsDroppedSeriesAndOnlyIncludesNextUpWhenMerged() async throws {
+        let hidden = try episode("hidden", series: "removed")
+        let next = try episode("next", series: "visible")
+        let movie = try movie("movie", 100)
+        for merged in [true, false] {
+            for hasMovie in [true, false] {
+                let service = PairedService(resumeItems: hasMovie ? [hidden, movie] : [hidden],
+                                            nextUpItems: [next], resumeDelay: .zero)
+                let (vm, server) = makeViewModel(service: service, merged: merged)
+                defer {
+                    forget(serverID: server)
+                    UserDefaults.standard.removeObject(forKey: "homeDroppedSeries.\(vm.homeScope)")
+                }
+                let dropped = DroppedSeries(seriesID: "removed", name: "Hidden", serverID: server)
+                DroppedSeriesStore.setRawData(try JSONEncoder().encode([dropped]), scope: vm.homeScope)
+                let queue = try await vm.resumeQueue()
+                let target = ResumeTarget.latest.select(in: queue)
+                #expect(target?.id == (hasMovie ? "movie" : merged ? "next" : nil))
+            }
+        }
+    }
+
     @Test func mobileHomeCombinesAndRestoresNextUpWithoutChangingSavedOrder() async {
         let server = "mobile-merge-\(UUID().uuidString)"
         defer { forget(serverID: server) }
@@ -545,5 +577,148 @@ extension HomeContinueWatchingConcurrencyTests {
         #expect(focus.replacement(in: [a.originKey, c.originKey]) == c.originKey)
         #expect(focus.replacement(in: [a.originKey]) == a.originKey)
         #expect(focus.replacement(in: []) == nil)
+    }
+}
+
+extension HomeContinueWatchingConcurrencyTests {
+    @Test func aSingleServerEventNeverReadsAnotherParticipantsRows() async throws {
+        let first = makeService()
+        let other = PairedService(resumeItems: [try movie("film", 750)], nextUpItems: [], resumeDelay: .zero)
+        let (vm, server) = makeViewModel(service: first, merged: true)
+        defer { forget(serverID: server) }
+        vm.sources.append(.init(serverID: "other", serverName: "", userID: "u2", libraryService: other, isActive: false))
+        vm.rowConfigs = [config]
+        let previous = try movie("other-film", 550, server: server)
+        vm.rows = [.init(type: .continueWatching, items: [previous])]
+        let monitor = HomePlaybackMonitor(vm, current: { true })
+        defer { monitor.stop() }
+        monitor.submit(.fallback, serverID: "other")
+        monitor.submit(.changed(["film"]), serverID: "other")
+        monitor.submit(.connected, serverID: "obsolete")
+        try await waitUntil { vm.rows.first?.items.count == 2 }
+        #expect(first.events.isEmpty)
+        #expect(other.events.filter { $0 == "resume:start" }.count == 1)
+        #expect(other.events.filter { $0 == "nextUp:start" }.count == 1)
+        #expect(vm.currentPlaybackItem(previous)?.userData?.playbackPositionTicks == 550)
+    }
+
+    @Test func sourceRemovalRevealsDuplicateWithoutRereadingItsServer() async throws {
+        let first = PairedService(resumeItems: [], nextUpItems: [], resumeDelay: .zero)
+        let other = makeService()
+        let (vm, server) = makeViewModel(service: first, merged: false)
+        defer { forget(serverID: server) }
+        vm.sources.append(.init(serverID: "other", serverName: "", userID: "u2", libraryService: other, isActive: false))
+        vm.rowConfigs = [config]
+        func copy(_ origin: String, date: String) throws -> JellyfinItem {
+            let json = #"{"Id":"\#(origin)","Name":"test","Type":"Movie","ProviderIds":{"Tmdb":"882"},"UserData":{"PlaybackPositionTicks":500,"LastPlayedDate":"\#(date)"}}"#
+            return try JSONDecoder().decode(JellyfinItem.self, from: Data(json.utf8)).stamped(serverID: origin)
+        }
+        let newest = try copy(server, date: "2026-01-02")
+        let older = try copy("other", date: "2026-01-01")
+        _ = vm.installPlaybackRows([.init(type: .continueWatching, items: [newest], serverID: server),
+                                    .init(type: .continueWatching, items: [older], serverID: "other")])
+        #expect(vm.rows.first?.items.map(\.id) == [server])
+        vm.applyPlaybackPosition(itemID: "other", ticks: 110, from: "other")
+        await vm.refreshPlaybackRows(changes: [server: [server]])
+        #expect(other.events.isEmpty)
+        #expect(vm.currentPlaybackItem(older)?.userData?.playbackPositionTicks == 110)
+        #expect(vm.currentPlaybackItem(newest) == nil)
+    }
+
+    @Test func burstDuringAReadFinishesItAndRunsOneTrailingBatch() async throws {
+        var batches: [Set<String>] = []
+        var gate: CheckedContinuation<Void, Never>?
+        var finished = false
+        let queue = UserDataRefreshQueue { ids in
+            batches.append(ids)
+            if batches.count == 1 {
+                await withCheckedContinuation { gate = $0 }
+                finished = !Task.isCancelled
+            }
+            return true
+        }
+        defer { queue.stop() }
+        queue.submit(.changed(["first"]))
+        try await waitUntil { gate != nil }
+        for index in 0..<100 { queue.submit(.changed(["id\(index % 2)"])) }
+        gate?.resume()
+        try await waitUntil { batches.count == 2 }
+        #expect(finished)
+        #expect(batches == [["first"], ["id0", "id1"]])
+    }
+
+    @Test func parallelEventsAndLocalWritesAreScopedToOneServer() async throws {
+        let local = PairedService(resumeItems: [try movie("film", 300)], nextUpItems: [], resumeDelay: .milliseconds(500))
+        let other = PairedService(resumeItems: [try movie("film", 400)], nextUpItems: [], resumeDelay: .milliseconds(90))
+        let (vm, server) = makeViewModel(service: local, merged: false)
+        defer { forget(serverID: server) }
+        vm.sources.append(.init(serverID: "other", serverName: "", userID: "u2", libraryService: other, isActive: false))
+        vm.rowConfigs = [config]
+        let first = try movie("film", 200, server: server)
+        let second = try movie("film", 100, server: "other")
+        vm.rows = [.init(type: .continueWatching, items: [first, second])]
+        let read = Task { await vm.refreshPlaybackRows() }
+        try await waitUntil { local.events.contains("resume:start") && other.events.contains("resume:start") }
+        vm.applyPlaybackPosition(itemID: "film", ticks: 650, from: server)
+        try await waitUntil { vm.currentPlaybackItem(second)?.userData?.playbackPositionTicks == 400 }
+        #expect(!local.events.contains("resume:end"))
+        _ = await read.value
+        #expect(vm.currentPlaybackItem(first)?.userData?.playbackPositionTicks == 650)
+        #expect(vm.currentPlaybackItem(second)?.userData?.playbackPositionTicks == 400)
+    }
+}
+
+extension HomeContinueWatchingConcurrencyTests {
+    @Test func homeAndDetailShareOneConnectionUntilTheLastReaderLeaves() async throws {
+        let suite = "feed-test-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let app = DependencyContainer(keychainService: InMemoryKeychain(), defaults: defaults)
+        let server = JellyfinServer(id: "s", name: "test", internalURL: URL(string: "https://example.invalid"), externalURL: nil)
+        app.sessionRegistry.apply(active: (server, "u"), secondaries: [], baseURL: { $0.url })
+        let session = app.sessionRegistry.active
+        session.client.baseURL = server.url
+        session.client.accessToken = "fixture-only"
+        let binding = try #require(UserDataBinding(session, app))
+        let welcome = try #require(JellyfinUserDataMessage.decode(.string(#"{"MessageType":"ForceKeepAlive","Data":60}"#)))
+        let event = try #require(JellyfinUserDataMessage.decode(.string(
+            #"{"MessageType":"UserDataChanged","MessageId":"1","Data":{"UserId":"u","UserDataList":[{"ItemId":"film"}]}}"#)))
+        var connections = 0
+        var disconnected = false
+        let (events, sender) = AsyncStream<JellyfinUserDataMessage>.makeStream()
+        let feed = JellyfinUserDataFeed { _, received in
+            connections += 1
+            _ = received(welcome)
+            for await event in events where !received(event) { break }
+            disconnected = true
+        }
+        var joined = 0
+        var delivered = 0
+        func reader() -> Task<Void, Never> {
+            Task {
+                await feed.follow(binding, session: session, dependencies: app) { signal in
+                    switch signal {
+                    case .connected: joined += 1
+                    case .changed(let ids) where ids == ["film"]: delivered += 1
+                    default: Issue.record("Unexpected signal")
+                    }
+                }
+            }
+        }
+        let home = reader()
+        let detail = reader()
+        defer { home.cancel(); detail.cancel(); sender.finish() }
+        try await waitUntil { joined >= 2 }
+        sender.yield(event)
+        sender.yield(event)
+        try await waitUntil { delivered >= 2 }
+        home.cancel()
+        await home.value
+        #expect(!disconnected)
+        detail.cancel()
+        await detail.value
+        try await waitUntil { disconnected }
+        #expect(connections == 1)
+        #expect(delivered == 2)
     }
 }

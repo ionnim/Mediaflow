@@ -1,8 +1,6 @@
 import SwiftUI
 
-/// When the resume indicator is drawn at all. One rule for both cards, like `TopShelfProgress` is
-/// for the shelf, because the two used to hold their own copies of it and only one of them read the
-/// live watched state.
+/// Resume progress for video cards.
 enum ResumeIndicator {
     /// nil means "draw nothing". Two cases earn that.
     ///
@@ -17,12 +15,10 @@ enum ResumeIndicator {
     /// partway through it NOW: on a stop between `MinResumePct` and `MaxResumePct` the server writes
     /// the new position and never touches `Played` (same branch in 10.9, 10.10 and master), so
     /// "seen, and three minutes in again" is a state it hands out on its own, and for a re-watched
-    /// children's series it is the normal one. Reading the flag hid the capsule on exactly those
-    /// episodes while the Top Shelf cell beside them drew it, `TopShelfProgress` never having
-    /// carried the gate.
+    /// children’s series it is normal.
     ///
     /// A CONTAINER, the case that changed in upstream #135. The bar says "you are partway through
-    /// this one thing", and a series, box set, album or playlist has no such point: its
+    /// this one thing", and a series, box set or playlist has no such point: its
     /// `playedPercentage` counts CHILDREN watched. Reading it as progress put a capsule under every
     /// favourited series for the share of its episodes seen, which looks like a resume point and is
     /// not one. `playbackPositionTicks` is what separates the two, and it is the same gate
@@ -57,9 +53,7 @@ enum ResumeIndicator {
     /// The episode card asks for a resume POINT: it shows the thing being watched, and a capsule
     /// there means "you stopped here". The poster asks a different question, and only when the
     /// viewer opted in (upstream #136): "how far through this am I", which for a series is the share
-    /// of its episodes seen and has no playback position behind it. Requiring one there left the
-    /// switch inert on exactly the rows it was asked for, since a Favourites row is series. The
-    /// album card answers neither question, having no per-item progress of its own at all.
+    /// of its episodes seen. Square cards never show progress.
     static func cardFraction(style: MediaCardStyle,
                              posterProgressEnabled: Bool,
                              playedPercentage: Double?,
@@ -102,7 +96,7 @@ struct ResumeProgressBar: View {
     let fraction: Double
 
     /// Remaining time, already formatted and localized. `nil` draws the capsule alone, which is what
-    /// a container item gets: a series or an album has a percentage but no resume point, so there is
+    /// a container item gets: a series has a percentage but no resume point, so there is
     /// no honest number to put beside it.
     var remaining: String?
 

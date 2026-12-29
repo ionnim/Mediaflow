@@ -1,4 +1,5 @@
 import Testing
+import Foundation
 @testable import Mediaflow
 
 struct PersonRouteTests {
@@ -50,5 +51,32 @@ struct PersonRouteTests {
     @Test func nameCarriesIdentityAsALastResort() {
         let route = PersonRoute(member: member(personID: nil, jellyfinPersonID: nil))
         #expect(route.id == "Owen Wilson")
+    }
+
+    @Test func castSelectionCarriesItsVisibleSpellingWithoutChangingTheLookup() {
+        let credit = CastMember(id: "actor", name: "Морган Фрееман", role: nil, imageURL: nil,
+                                personID: 192, jellyfinPersonID: "actor")
+        let route = PersonRoute(member: credit.selected(with: "Морган Фриман"), sourceTMDBID: 278)
+        #expect(route.name == "Морган Фрееман")
+        #expect(route.confirmedName == "Морган Фриман")
+        #expect(route.id == "actor")
+        #expect(route.sourceTMDBID == 278)
+    }
+
+    @Test @MainActor func castRouteKeepsThePortraitOnTheCreditAndItsCachedPreview() throws {
+        let credit = try JSONDecoder().decode(PersonInfo.self, from: Data(
+            #"{"Id":"p-credit","Name":"Matt Damon","Type":"Actor","PrimaryImageTag":"credit-photo"}"#.utf8))
+        let local = LibraryPerson(id: credit.id, name: credit.name, originalName: nil, birthDate: nil,
+                                  providers: ["Tmdb": "1892"], imageTag: "directory-photo")
+        let directory = PersonDirectory(.init(fetchedAt: .now, people: [local]))
+        let images = JellyfinImageService(baseURLProvider: { URL(string: "https://jellyfin.example") })
+        let member = try #require(jellyfinCastMembers(from: [credit], imageService: images, imageWidth: 300,
+                                                      directory: directory).first)
+        let route = PersonRoute(member: member)
+
+        #expect(route.portrait == .jellyfin(id: credit.id, tag: "credit-photo"))
+        #expect(route.portraitPreviewURL == images.personImageURL(personID: credit.id, tag: "credit-photo", maxWidth: 300))
+        #expect(route.portrait?.imageURL(jellyfin: images, maxWidth: 960) ==
+                images.personImageURL(personID: credit.id, tag: "credit-photo", maxWidth: 960))
     }
 }

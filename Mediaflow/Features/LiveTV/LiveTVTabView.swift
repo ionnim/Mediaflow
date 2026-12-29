@@ -41,7 +41,7 @@ struct LiveTVTabView: View {
     @Environment(\.horizontalSizeClass) private var hSizeClass
     @Environment(\.shellPaysLeadingInset) private var shellPaysLeading
     @Environment(\.scenePhase) private var scenePhase
-    // Late-bound once the active user is known, then stable across re-renders (matches MusicHomeView);
+    // Late-bound once the active user is known, then stable across re-renders;
     // an inline expression would hand State a fresh throwaway vm each render.
     @State private var guideModel: GuideViewModel?
     @State private var channelListModel: ChannelListViewModel?

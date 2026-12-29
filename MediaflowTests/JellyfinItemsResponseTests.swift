@@ -12,7 +12,7 @@ struct JellyfinItemsResponseTests {
     }
 
     @Test func aResponseWithoutTotalRecordCountKeepsItsItems() throws {
-        let response = try decode(#"{"Items":[{"Id":"a","Name":"A","Type":"MusicAlbum"}]}"#)
+        let response = try decode(#"{"Items":[{"Id":"a","Name":"A","Type":"Movie"}]}"#)
 
         #expect(response.items.map(\.id) == ["a"])
         #expect(response.totalRecordCount == 1)
@@ -20,7 +20,7 @@ struct JellyfinItemsResponseTests {
 
     @Test func aNullTotalRecordCountFallsBackToWhatArrived() throws {
         let response = try decode(
-            #"{"Items":[{"Id":"a","Name":"A","Type":"MusicAlbum"},{"Id":"b","Name":"B","Type":"MusicAlbum"}],"TotalRecordCount":null}"#
+            #"{"Items":[{"Id":"a","Name":"A","Type":"Movie"},{"Id":"b","Name":"B","Type":"Movie"}],"TotalRecordCount":null}"#
         )
 
         #expect(response.totalRecordCount == 2)
@@ -30,7 +30,7 @@ struct JellyfinItemsResponseTests {
     /// which is the pair of numbers that tells a dropped decode apart from an empty library.
     @Test func malformedElementsAreDroppedAndTheServerCountSurvives() throws {
         let response = try decode(
-            #"{"Items":[{"Id":"a","Name":"A","Type":"MusicAlbum"},{"Id":"b"}],"TotalRecordCount":2}"#
+            #"{"Items":[{"Id":"a","Name":"A","Type":"Movie"},{"Id":"b"}],"TotalRecordCount":2}"#
         )
 
         #expect(response.items.map(\.id) == ["a"])

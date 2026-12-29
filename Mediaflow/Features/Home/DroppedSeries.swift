@@ -56,19 +56,6 @@ enum DroppedSeriesStore {
         }
     }
 
-    /// What the Top Shelf extension gets: the profile's hidden shows on its own server, and on
-    /// every other one for a combined shelf (upstream #218).
-    static func shelfMirror(for profile: ProfileKey) -> TopShelfHiddenShows {
-        let list = load(scope: profile.storageScope)
-        let others = Dictionary(grouping: list.filter { $0.serverID != profile.serverID }, by: \.serverID)
-            .mapValues { $0.map(\.seriesID) }
-        return TopShelfHiddenShows(
-            userID: profile.userID,
-            seriesIDs: list.filter { $0.serverID == profile.serverID }.map(\.seriesID),
-            otherServers: others.isEmpty ? nil : others
-        )
-    }
-
     static func entry(for item: JellyfinItem, fallbackServerID: String) -> DroppedSeries? {
         guard let seriesID = item.seriesId else { return nil }
         return DroppedSeries(

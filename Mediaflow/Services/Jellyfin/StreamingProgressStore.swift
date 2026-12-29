@@ -110,7 +110,7 @@ final class StreamingProgressStore {
         return copy.userData
     }
 
-    private func userData(for key: Key) async -> UserItemData? {
+    func userData(for key: Key) async -> UserItemData? {
         guard let service = route(key.profile) else { return nil }
         // A route gate may still be waiting for connectivity and ignore cancellation. Opening
         // a card should stop waiting at the deadline even then.
@@ -166,7 +166,6 @@ final class StreamingProgressStore {
                     guard complete(entry, success: true) else { continue }
                     PlaybackProgressKey.notify(itemID: key.itemID, ticks: entry.reportedTicks, seriesID: entry.seriesID,
                                                serverID: key.profile.serverID, userID: key.profile.userID)
-                    TopShelfRefresher.invalidate()
                 } else {
                     complete(entry, success: true)
                 }

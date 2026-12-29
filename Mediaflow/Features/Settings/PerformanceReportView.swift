@@ -7,6 +7,9 @@ import UniformTypeIdentifiers
 struct PerformanceReportView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var reports: [PerformanceReport] = []
+    #if os(iOS)
+    @State private var delayedRuns: [InterfaceTrace] = []
+    #endif
     @State private var attachment: PerformanceAttachment?
     @State private var refresh = 0
     @State private var failed = false
@@ -33,7 +36,16 @@ struct PerformanceReportView: View {
                 guard !Task.isCancelled else { return }
                 reports = snapshot
                 do {
-                    let result = try await Self.prepare(PerformanceExport(reports: snapshot, platform: platform))
+                    #if os(iOS)
+                    let history = await InterfaceDiagnostics.shared.journal.snapshot()
+                    guard !Task.isCancelled else { return }
+                    delayedRuns = history.filter { $0.lastDelay?.last?.elapsedMS != nil }
+                    var export = PerformanceExport(reports: snapshot, platform: platform)
+                    export.interfaceHistory = history
+                    #else
+                    let export = PerformanceExport(reports: snapshot, platform: platform)
+                    #endif
+                    let result = try await Self.prepare(export)
                     guard !Task.isCancelled else { return }
                     attachment = result
                 } catch { failed = true }
@@ -123,6 +135,32 @@ struct PerformanceReportView: View {
         } footer: {
             Text("settings.performance.hint")
         }
+        #if os(iOS)
+        if !delayedRuns.isEmpty {
+            Section {
+                ForEach(delayedRuns.indices, id: \.self) { i in
+                    if let event = delayedRuns[i].lastDelay?.last, let ms = event.elapsedMS {
+                        VStack(alignment: .leading, spacing: 5) {
+                            LabeledContent {
+                                Text(Measurement(value: Double(ms), unit: UnitDuration.milliseconds),
+                                     format: .measurement(width: .abbreviated, usage: .asProvided))
+                            } label: {
+                                Text(event.time.formatted(date: .abbreviated, time: .standard))
+                            }
+                            if event.action == .mainLoopBusy {
+                                Text("settings.performance.interface.pending")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            } header: {
+                Text("settings.performance.interface")
+            } footer: {
+                Text("settings.performance.interface.hint")
+            }
+        }
+        #endif
         Section("MetricKit") {
             if !reports.contains(where: { $0.kind != .interval }) {
                 Text("settings.performance.noReports").foregroundStyle(.secondary)

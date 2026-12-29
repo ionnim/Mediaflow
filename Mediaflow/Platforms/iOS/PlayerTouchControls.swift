@@ -19,8 +19,11 @@ struct PlayerTouchControls: View {
     /// The channel strip, when the controls have their own panel below the iPhone Duo fold.
     var centerContent: AnyView? = nil
 
-    @AccessibilityFocusState private var musicButtonFocused: Bool
+    @AccessibilityFocusState private var musicTriggerFocused: Bool
     @State private var activePicker: PickerKind?
+    @State private var timelineDrag = PlayerTimelineDrag()
+    @GestureState private var timelineTouchX: CGFloat?
+    private enum Space: Hashable { case controls }
     @State private var audioRowsHeight: CGFloat?
     @State private var revealedItemID: String?
     @State private var synopsisContentHeight: CGFloat?
@@ -63,7 +66,9 @@ struct PlayerTouchControls: View {
 
     private var tint: Color { tintColor }
     private var controls: PlayerControlsLayout { viewModel.preferences.playerControls }
-    private var showsHaptics: Bool { PlaybackHaptics.isPhone && !viewModel.isLiveSession }
+    var showsHaptics: Bool {
+        PlaybackHaptics.isPhone && !viewModel.isLiveSession && controls.isVisible(.playbackHaptics, in: .transport)
+    }
     private var hapticsEnabled: Bool { viewModel.preferences.device.playbackHapticsEnabled }
     private var hapticsReason: LocalizedStringResource? {
         if !PlaybackHaptics.isSupported { return PlaybackHapticStatus.unsupportedHardware.reason }
@@ -96,7 +101,7 @@ struct PlayerTouchControls: View {
             if landscape && activePicker == .mediaOptions { activePicker = nil }
         }
         .onChange(of: activePicker) { oldValue, newValue in
-            if oldValue == .music && newValue == nil { musicButtonFocused = true }
+            if oldValue == .music && newValue == nil { musicTriggerFocused = true }
             viewModel.isTouchPickerOpen = newValue != nil
             viewModel.audioPanelOpen = newValue?.isAudioPicker == true
             if newValue == nil { viewModel.scheduleControlsHide() }
@@ -105,7 +110,10 @@ struct PlayerTouchControls: View {
         .onChange(of: showsControls) { _, visible in
             if !visible { activePicker = nil }
         }
-        .onChange(of: viewModel.item.id) { activePicker = nil }
+        .onChange(of: viewModel.item.id) { _, _ in
+            activePicker = nil
+            timelineDrag.finish(viewModel, commit: false)
+        }
         .onDisappear {
             viewModel.isTouchPickerOpen = false
             viewModel.audioPanelOpen = false
@@ -121,7 +129,7 @@ struct PlayerTouchControls: View {
 
     private var playerChrome: some View {
         ZStack {
-            if showsControls && !viewModel.isLoading && activePicker?.isInformation != true && centerContent == nil {
+            if showsControls && !viewModel.isLoading && activePicker?.isInformation != true && centerContent == nil && !showsScrubFrame {
                 PlayerCenterControls(viewModel: viewModel, size: UIDevice.current.userInterfaceIdiom == .pad ? .pad : .phone)
                     .offset(x: centerOffset.width, y: centerOffset.height)
             }
@@ -150,6 +158,7 @@ struct PlayerTouchControls: View {
                 }
             }
         }
+        .coordinateSpace(name: Space.controls)
     }
 
     private var pickerBackdrop: some View {
@@ -238,6 +247,7 @@ struct PlayerTouchControls: View {
 
     private var topActions: some View {
         HStack(spacing: 0) {
+            PlaybackShareAction(model: viewModel)
             ForEach(controls.visibleControls(in: .topBar), id: \.self) { control in
                 topBarButton(control)
             }
@@ -280,18 +290,8 @@ struct PlayerTouchControls: View {
         VStack(spacing: 6) {
             PlayerNoticeBanner(text: viewModel.transientNotice)
                 .allowsHitTesting(false)
-            if viewModel.isScrubbing, let image = viewModel.scrubPreview.previewImage {
-                Image(decorative: image, scale: 1.0)
-                    .resizable()
-                    .aspectRatio(contentMode: .fit)
-                    .frame(height: isLandscape ? (isPad ? 112 : 76) : (isPad ? 150 : 110))
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.Theme.hairline, lineWidth: 1))
-                    .frame(maxWidth: .infinity, alignment: isLandscape ? .leading : .center)
-                    .allowsHitTesting(false)
-            }
-
             title
+                .opacity(showsScrubFrame ? 0 : 1)
 
             // A pre-roll plays under the movie's item, whose duration belongs to the movie.
             if !viewModel.isPlayingPreroll {
@@ -312,7 +312,7 @@ struct PlayerTouchControls: View {
             LiveNextUpLine(viewModel: viewModel)
         }
 
-        if isLandscape && !viewModel.isLiveSession {
+        if inlineClocks {
             HStack(spacing: 10) {
                 timelineClock(positionLabel)
                 scrubber
@@ -353,17 +353,10 @@ struct PlayerTouchControls: View {
 
     private var visibleTransportControls: [PlayerControl] { controls.visibleControls(in: .transport) }
 
-    private var offersEpisodes: Bool {
-        viewModel.item.type == .episode && !viewModel.seasonEpisodes.isEmpty
-            && controls.isVisible(.episodes, in: .transport)
-    }
-
-    private var offersScenes: Bool {
-        viewModel.chapters.count > 1 && controls.isVisible(.chapters, in: .transport)
-    }
-
     var mediaOptions: [PlayerControl] {
-        visibleTransportControls.filter { mediaPicker(for: $0) != nil }
+        visibleTransportControls.filter {
+            mediaPicker(for: $0) != nil || ($0 == .playbackHaptics && isLandscape && showsHaptics)
+        }
     }
 
     private var movesUpscalingIntoMore: Bool {
@@ -428,13 +421,18 @@ struct PlayerTouchControls: View {
     @ViewBuilder
     private var informationButtons: some View {
         if !viewModel.isPlayingPreroll {
-            informationButton(.details)
-            if offersEpisodes { informationButton(.episodes) }
-            if offersScenes { informationButton(.scenes) }
-            if !viewModel.isLiveSession {
-                glassIcon("music.note", label: Text("recognition.action")) { activePicker = .music }
-                    .accessibilityIdentifier("player.recognizeMusic")
-                    .accessibilityFocused($musicButtonFocused)
+            ForEach(visibleTransportControls, id: \.self) { control in
+                switch control {
+                case .details: informationButton(.details)
+                case .episodes where viewModel.item.type == .episode && !viewModel.seasonEpisodes.isEmpty:
+                    informationButton(.episodes)
+                case .chapters where viewModel.chapters.count > 1: informationButton(.scenes)
+                case .musicRecognition where isLandscape && viewModel.showsMusicRecognitionButton:
+                    glassIcon("music.note", label: Text("recognition.action")) { activePicker = .music }
+                        .accessibilityIdentifier("player.recognizeMusic")
+                        .accessibilityFocused($musicTriggerFocused)
+                default: EmptyView()
+                }
             }
         }
     }
@@ -448,6 +446,7 @@ struct PlayerTouchControls: View {
                 }
                 if !options.isEmpty || showsHaptics {
                     glassIcon("ellipsis", label: Text("player.moreOptions")) { activePicker = .mediaOptions }
+                        .accessibilityFocused($musicTriggerFocused)
                 }
             }
         }
@@ -459,7 +458,6 @@ struct PlayerTouchControls: View {
             returnToLiveButton
         }
         if !viewModel.isPlayingPreroll {
-            if media.isEmpty && showsHaptics { mediaButtons(media) }
             ForEach(visibleTransportControls, id: \.self) { control in
                 if media.contains(control) {
                     if control == media.first { mediaButtons(media) }
@@ -472,12 +470,10 @@ struct PlayerTouchControls: View {
 
     @ViewBuilder
     private func mediaButtons(_ media: [PlayerControl]) -> some View {
-        let lastTrackPicker = media.last { $0 == .audio || $0 == .subtitles }
         HStack(spacing: 2) {
-            if showsHaptics && lastTrackPicker == nil { hapticsButton }
             ForEach(media, id: \.self) { control in
-                mediaPickerButton(control)
-                if showsHaptics && control == lastTrackPicker { hapticsButton }
+                if control == .playbackHaptics { hapticsButton }
+                else { mediaPickerButton(control) }
             }
         }
         .padding(.horizontal, 2)
@@ -491,14 +487,29 @@ struct PlayerTouchControls: View {
         }
     }
 
+    private var hapticStrengthPicker: some View {
+        Picker(selection: Bindable(viewModel.preferences.device).playbackHapticsStrength) {
+            ForEach(PlaybackHapticStrength.allCases, id: \.self) { strength in
+                Text(strength.title).tag(strength)
+            }
+        } label: {
+            Text("settings.playback.haptics.strength")
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .disabled(!PlaybackHaptics.isSupported)
+        .accessibilityIdentifier("playbackHaptics.playerStrength")
+    }
+
     private var hapticsButton: some View {
         let value = String(localized: hapticsEnabled ? "common.on" : "common.off")
+            + ". " + String(localized: viewModel.preferences.device.playbackHapticsStrength.title)
         let accessibilityValue = hapticsReason.map { value + ". " + String(localized: $0) } ?? value
         return glassIcon(PlaybackHaptics.symbol, label: Text("player.haptics"),
                          active: hapticsEnabled, grouped: true) {
             viewModel.setPlaybackHapticsEnabled(!hapticsEnabled)
             viewModel.showControlsTemporarily()
         }
+        .contextMenu { hapticStrengthPicker.pickerStyle(.inline) }
         .disabled(!PlaybackHaptics.isSupported)
         .opacity(PlaybackHaptics.isSupported ? 1 : 0.5)
         .accessibilityValue(Text(accessibilityValue))
@@ -507,6 +518,7 @@ struct PlayerTouchControls: View {
 
     private func mediaPicker(for control: PlayerControl) -> PickerKind? {
         switch control {
+        case .musicRecognition where !isLandscape && viewModel.showsMusicRecognitionButton: return .music
         case .audio:
             let hasTracks = !viewModel.mobileSourceAudioTracks.isEmpty
                 || (!viewModel.preparesMobileTracks && !viewModel.displayAudioTracks.isEmpty)
@@ -581,9 +593,48 @@ struct PlayerTouchControls: View {
 
     // MARK: - Scrubber
 
+    private var inlineClocks: Bool { isLandscape && !viewModel.isLiveSession }
+
+    private var showsScrubFrame: Bool {
+        viewModel.isScrubbing && viewModel.preferences.showScrubPreview &&
+        (viewModel.scrubPreview.previewImage != nil || viewModel.scrubPreview.showsPreviewView)
+    }
+
+    /// An overlay never changes the rail's layout as the first image arrives or
+    /// a timestamp changes width. Both touch and rail use the same inset space.
+    @ViewBuilder
+    private func scrubFrame(rail: CGRect, playheadX: CGFloat) -> some View {
+        if showsScrubFrame {
+            let preview = viewModel.scrubPreview
+            let aspect = preview.previewImage.map { CGFloat($0.width) / CGFloat($0.height) } ?? 16.0 / 9
+            let frame = PlayerTouchInput.previewFrame(
+                rail: rail, fingerX: timelineTouchX ?? rail.minX + playheadX, aspect: aspect,
+                pad: UIDevice.current.userInterfaceIdiom == .pad, landscape: isLandscape,
+                inlineClocks: inlineClocks)
+            if !frame.isEmpty {
+                let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+                Group {
+                    if let image = preview.previewImage {
+                        Image(decorative: image, scale: 1).resizable()
+                    } else if preview.showsPreviewView, let view = preview.previewView {
+                        ScrubPreviewViewHost(view: view)
+                    }
+                }
+                .frame(width: frame.width, height: frame.height)
+                .clipShape(shape)
+                .overlay(shape.strokeBorder(.white.opacity(0.5), lineWidth: 1))
+                .shadow(color: .black.opacity(0.5), radius: 7, y: 3)
+                .offset(x: frame.minX - rail.minX, y: frame.minY - rail.minY)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+        }
+    }
+
     private var scrubber: some View {
         GeometryReader { geo in
             let width = geo.size.width
+            let thickness: CGFloat = UIDevice.current.userInterfaceIdiom == .pad ? 10 : 8
             // upstream #104: on live the rail is a FIXED span of time ending at the live edge, and
             // what this session actually holds is drawn on it rather than used as its scale. Both
             // numbers come from the view model, so this bar and the tvOS one cannot drift apart.
@@ -597,50 +648,62 @@ struct PlayerTouchControls: View {
             let fillFrom = live ? availableX : 0
             ZStack(alignment: .leading) {
                 Capsule().fill(live ? Color.Theme.trackOnScrim : .white.opacity(0.25))
-                    .frame(height: 6)
+                    .frame(height: thickness)
                 if live {
                     // Before the recording starts: darkened, because a translucent white over the
                     // track composites brighter and would say the opposite of "you do not have this".
                     if availableX > 0 {
-                        Capsule().fill(.black.opacity(0.55)).frame(width: availableX, height: 6)
+                        Capsule().fill(.black.opacity(0.55)).frame(width: availableX, height: thickness)
                     }
                     // Recorded and not yet watched.
                     if edgeX > playheadX {
                         Capsule().fill(.white.opacity(0.4))
-                            .frame(width: edgeX - playheadX, height: 6)
+                            .frame(width: edgeX - playheadX, height: thickness)
                             .offset(x: playheadX)
                     }
                 } else if bufferedX > playheadX {
-                    Capsule().fill(.white.opacity(0.4)).frame(width: bufferedX, height: 6)
+                    Capsule().fill(.white.opacity(0.4)).frame(width: bufferedX, height: thickness)
                 }
                 if live {
                     // Quarter-hour marks sit under the played portion of the live rail.
                     ForEach(viewModel.liveRailBlock.quarterHourFractions, id: \.self) { fraction in
                         Capsule().fill(.white.opacity(0.55))
-                            .frame(width: 2, height: 10)
+                            .frame(width: 2, height: thickness + 4)
                             .offset(x: width * CGFloat(fraction) - 1)
                     }
                 }
                 Capsule().fill(.white)
-                    .frame(width: max(0, playheadX - fillFrom), height: 6)
+                    .frame(width: max(0, playheadX - fillFrom), height: thickness)
                     .offset(x: fillFrom)
                 if live {
                     // The live edge where it actually is inside the block.
-                    Capsule().fill(.white).frame(width: 3, height: 14)
+                    Capsule().fill(.white).frame(width: 3, height: thickness + 8)
                         .offset(x: max(0, min(edgeX, width - 3)))
                 }
             }
             .frame(maxHeight: .infinity)
+            .overlay(alignment: .topLeading) {
+                scrubFrame(rail: geo.frame(in: .named(Space.controls)), playheadX: playheadX)
+            }
             .contentShape(Rectangle())
             .gesture(
-                DragGesture(minimumDistance: 0)
+                DragGesture(minimumDistance: 0, coordinateSpace: .named(Space.controls))
+                    .updating($timelineTouchX) { touch, x, _ in x = touch.location.x }
                     .onChanged { value in
-                        viewModel.scrub(toFraction: Float(max(0, min(1, value.location.x / max(width, 1)))))
+                        timelineDrag.update(viewModel, translation: value.translation, width: width)
                     }
-                    .onEnded { _ in viewModel.commitScrub() }
+                    .onEnded { value in
+                        timelineDrag.update(viewModel, translation: value.translation, width: width)
+                        timelineDrag.finish(viewModel, commit: true)
+                    }
             )
         }
         .frame(height: 44)
+        .onChange(of: timelineTouchX != nil) { _, touching in
+            if !touching { timelineDrag.finish(viewModel, commit: false) }
+        }
+        .onDisappear { timelineDrag.finish(viewModel, commit: false) }
+        .accessibilityIdentifier("player.timeline")
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text("player.timeline"))
         .accessibilityValue(Text(verbatim: viewModel.isLiveSession
@@ -869,7 +932,7 @@ struct PlayerTouchControls: View {
         let panelRows = rows(for: picker)
         let showsHapticsToggle = picker == .mediaOptions && showsHaptics
         let rowHeight: CGFloat = 44
-        let estimatedHeight = CGFloat(panelRows.count + (showsHapticsToggle ? 2 : 0)) * (rowHeight + 3)
+        let estimatedHeight = CGFloat(panelRows.count + (showsHapticsToggle ? 3 : 0)) * (rowHeight + 3)
         let measuresAudio = picker == .audio
         let contentHeight = measuresAudio ? (audioRowsHeight ?? estimatedHeight) : estimatedHeight
         let parent = parentPicker(for: picker)
@@ -902,7 +965,17 @@ struct PlayerTouchControls: View {
                                           returnTo: returnTo)
                             }
                         }
-                        if showsHapticsToggle { hapticsToggle }
+                        if showsHapticsToggle {
+                            hapticsToggle
+                            LabeledContent {
+                                hapticStrengthPicker.pickerStyle(.menu).labelsHidden().tint(.primary)
+                            } label: {
+                                Text("settings.playback.haptics.strength")
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: 44)
+                        }
                     }
                     // Studio names can wrap, and the format occupies a separate line.
                     .onGeometryChange(for: CGFloat?.self) { proxy in
@@ -1315,10 +1388,10 @@ private struct PlayerVolumeSlider: View {
                     .frame(maxHeight: .infinity)
                     .contentShape(Rectangle())
                     .gesture(
-                        DragGesture(minimumDistance: PlayerTouchInput.volumeDragThreshold)
+                        DragGesture(minimumDistance: PlayerTouchInput.sliderDragThreshold)
                             .updating($drag) { touch, state, _ in
                                 let start = state?.start ?? value
-                                if let level = PlayerTouchInput.sliderVolume(
+                                if let level = PlayerTouchInput.sliderFraction(
                                     from: start, translation: touch.translation, width: width, dragging: state != nil) {
                                     state = (start, level)
                                 }

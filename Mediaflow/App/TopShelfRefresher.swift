@@ -10,9 +10,8 @@ enum TopShelfRefresher {
     /// Cheap and idempotent, so call sites fire it unconditionally rather than diffing against
     /// what the shelf currently shows.
     ///
-    /// Renders the cell artwork first and tells tvOS afterwards. The other order hands tvOS a row
-    /// the extension can only show with remote artwork and the system bar. `TopShelfPrerender`
-    /// coalesces, so the triggers that fire together still cost one pass.
+    /// Ask tvOS to reload when the artwork and previews are available. Concurrent changes
+    /// are coalesced by TopShelfPrerender.
     nonisolated static func invalidate() {
         #if os(tvOS)
         Task.detached(priority: .utility) {
@@ -31,11 +30,8 @@ enum TopShelfRefresher {
     }
 
     #if os(tvOS)
-    /// One last pass on every trip to the background, held open by a background task. tvOS asks the
-    /// extension for the shelf right after Home, and an `invalidate()` fired shortly before (a row
-    /// marked played, a profile or accent change) is a detached task the suspension freezes halfway.
-    /// The row then keeps remote artwork with the system's white bar until the app runs again.
-    /// Also picks up resume positions another device moved while the app sat in the foreground.
+    /// Keep a refresh alive briefly on the way to Home. Premiere dates may have changed
+    /// since launch and tvOS may have evicted cached artwork or previews.
     @MainActor private static var suspensionAssertion = UIBackgroundTaskIdentifier.invalid
 
     @MainActor static func refreshBeforeSuspension() {

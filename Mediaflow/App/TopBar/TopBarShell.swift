@@ -253,7 +253,7 @@ struct TopBarShell<Content: View>: View {
         // press does. Release the tab before UIKit requests its keyboard.
         if tab == .search && resetDefaultFocus { focus = nil }
         // Avoid competing with the page's explicit focus target on the same update.
-        if resetDefaultFocus && (tab == .profiles || tab == .downloads || tab == .music) {
+        if resetDefaultFocus && (tab == .profiles || tab == .downloads) {
             resetFocus(in: shellFocus)
         }
         pageFocusRequests[tab, default: 0] += 1

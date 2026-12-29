@@ -2,11 +2,7 @@ import Foundation
 
 /// One-line renderings of a failed HTTP round trip, for `LogTap`.
 ///
-/// Emitted from the `HTTPClient` funnel rather than per service (upstream #88). A caller that writes
-/// `try?` around a request removes the error from the code, and until this existed it removed the
-/// failure from the diagnostic log with it: an empty grid and a 400 read identically in
-/// Settings > Diagnostic Log, so "No albums found" could not be told apart from "the request threw".
-/// One place, so a service written tomorrow reports its failures without anyone remembering to.
+/// Record failed requests even when the caller can fall back to an empty grid.
 ///
 /// The whole URL including the query is logged on purpose: `Fields=` / `IncludeItemTypes=` is
 /// usually the answer to the question the failure raises, and credentials are stripped on the way

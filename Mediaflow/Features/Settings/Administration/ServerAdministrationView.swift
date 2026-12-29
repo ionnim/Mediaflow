@@ -41,13 +41,20 @@ extension JellyfinAdministration {
 }
 
 enum AdminSection: String, CaseIterable {
-    case general = "General", libraries = "Libraries", playback = "Playback", live = "Live TV"
+    case general = "General", libraries = "Libraries"
+    #if !os(tvOS)
+    case optimizer = "Mediaflow Optimizer"
+    #endif
+    case playback = "Playback", live = "Live TV"
     case keys = "API keys", backups = "Backups", logs = "Server logs", tasks = "Scheduled tasks"
 
     var style: (String, Color, String) {
         switch self {
         case .general: ("gearshape.fill", .gray, "settings")
         case .libraries: ("books.vertical.fill", .orange, "libraries")
+        #if !os(tvOS)
+        case .optimizer: ("magnifyingglass.circle.fill", .teal, "optimizer")
+        #endif
         case .playback: ("play.rectangle.fill", .blue, "playback/transcoding")
         case .live: ("dot.radiowaves.left.and.right", .indigo, "livetv")
         case .keys: ("key.fill", .yellow, "keys")
@@ -61,6 +68,9 @@ enum AdminSection: String, CaseIterable {
         switch self {
         case .general: AdminConfigurationView(service: service, tab: .general)
         case .libraries: AdminLibrariesView(service: service)
+        #if !os(tvOS)
+        case .optimizer: AdminOptimizerView(service: service)
+        #endif
         case .playback: AdminPlaybackView(service: service)
         case .live: AdminLiveTVView(service: service)
         case .keys: AdminKeysView(service: service)
@@ -240,12 +250,33 @@ final class AdminPageModel {
         do {
             let latest = try await service.load(resource)
             guard !Task.isCancelled, service.active, !poll || (!busy && before == original) else { return }
+            #if !os(tvOS)
+            let keepWarning = poll && optimizerConflict
+            #endif
             reset(latest)
+            #if !os(tvOS)
+            if keepWarning { failure = .conflict }
+            #endif
             if service.pending != nil { failure = .uncertain }
         } catch {
-            if !Task.isCancelled { failure = error as? AdminFailure ?? .connection }
+            if !Task.isCancelled, service.active, !poll || (!busy && before == original) {
+                #if !os(tvOS)
+                switch resource {
+                case .optimizerFinding, .optimizerFindings, .optimizerHistory, .optimizerFolders: reset(.null)
+                case .optimizer where !dirty: reset(.null)
+                default: break
+                }
+                #endif
+                failure = error as? AdminFailure ?? .connection
+            }
         }
     }
+
+    #if !os(tvOS)
+    var optimizerConflict: Bool {
+        resource == .optimizer && (failure == .conflict || failure == .rejected(409))
+    }
+    #endif
 
     func perform(_ action: AdminAction, message: String = adminText("Saved"), then: (() -> Void)? = nil) {
         guard !blocked, resource == action.resource else { return }
@@ -332,7 +363,21 @@ struct AdminStatus: View {
         if model.busy {
             ProgressView(adminText("Waiting for Jellyfin…"))
         } else if let error = model.failure {
+            #if !os(tvOS)
+            if model.resource == .optimizer && error == .unavailable {
+                Label(adminText("Mediaflow Optimizer is unavailable. Check that the plugin is installed and restart Jellyfin after installation."),
+                      systemImage: "puzzlepiece.extension")
+                    .foregroundStyle(.secondary)
+            } else if model.optimizerConflict {
+                Label(adminText("The scan or its settings changed. Refresh and check the current scan before trying again."),
+                      systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+            } else {
+                Label(error.message, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+            }
+            #else
             Label(error.message, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+            #endif
         } else if let notice = model.notice {
             Label(notice, systemImage: "checkmark.circle").foregroundStyle(.secondary)
         }

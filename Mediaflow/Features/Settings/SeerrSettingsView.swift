@@ -84,7 +84,7 @@ struct SeerrSettingsView: View {
                 Section {
                     connectedProfile.mobileSettingsRow()
                     myRequestsToggle
-                    if appState.activeSeerrUser?.canManageRequests == true {
+                    if appState.activeSeerrUser?.isAdmin == true {
                         notificationsToggle
                     }
                 }
@@ -610,7 +610,7 @@ struct SeerrSettingsView: View {
             }
             notifyDenied = false
             prefs.notifyPendingRequests = true
-            PendingRequestsBackgroundRefresh.schedule()
+            MediaflowBackgroundRefresh.schedule(dependencies)
             await dependencies.pendingRequestsMonitor.refresh()
             let count = dependencies.pendingRequestsMonitor.pendingApprovalCount ?? 0
             // Baseline so enabling never retro-notifies about already-pending requests; only future rises fire.
@@ -620,7 +620,7 @@ struct SeerrSettingsView: View {
             await dependencies.syncAppIconBadge()
         } else {
             prefs.notifyPendingRequests = false
-            PendingRequestsBackgroundRefresh.cancel()
+            MediaflowBackgroundRefresh.schedule(dependencies)
             await dependencies.syncAppIconBadge()
         }
     }

@@ -8,24 +8,10 @@ final class AppearancePreferences {
 
     // MARK: - Continue Watching image
 
-    enum ContinueWatchingImage: String, CaseIterable, Identifiable, Sendable {
+    enum ContinueWatchingImage: String, Sendable {
         case still     // the episode's own frame
         case backdrop  // the show's landscape backdrop
         case thumb     // the show's landscape Thumb promo art
-
-        var id: String { rawValue }
-
-        /// Literal keys/defaults so `String(localized:defaultValue:)` compile-time-literal requirement holds.
-        var title: String {
-            switch self {
-            case .still:
-                String(localized: "settings.appearance.cwImage.still", defaultValue: "Episode image")
-            case .backdrop:
-                String(localized: "settings.appearance.cwImage.backdrop", defaultValue: "Backdrop")
-            case .thumb:
-                String(localized: "settings.appearance.cwImage.thumb", defaultValue: "Thumb")
-            }
-        }
     }
 
     // MARK: - Upright artwork
@@ -195,12 +181,6 @@ final class AppearancePreferences {
         set { device.showTopShelfRow = newValue }
     }
 
-    /// Device value, see DevicePreferences.
-    var topShelfImage: ContinueWatchingImage {
-        get { device.topShelfImage }
-        set { device.topShelfImage = newValue }
-    }
-
     /// upstream #79. Off by default: the pills themselves are free, but filling them in costs a
     /// MediaStreams round trip per row, so only a viewer who wants them pays for them.
     var showPosterBadges: Bool {
@@ -223,7 +203,7 @@ final class AppearancePreferences {
         didSet { store.set(showLibraryNames, forKey: Keys.showLibraryNames) }
     }
 
-    /// upstream #136. Draws the resume capsule on poster and album cards too, not only on the episode
+    /// upstream #136. Draws the resume capsule on poster cards too, not only on the episode
     /// card. Off by default: a poster is a title rather than the thing being watched, and on a row
     /// where most series are partly watched a capsule under every one of them is noise with nothing
     /// to resume. A container still draws nothing even when this is on, because its percentage
@@ -275,6 +255,11 @@ final class AppearancePreferences {
     /// committed by the settings screen on the way out for the same reason as `navigationStyle`.
     var pinnedLibraryTabs: [PinnedLibraryTab] {
         didSet { store.set(try? JSONEncoder().encode(pinnedLibraryTabs), forKey: Keys.pinnedLibraryTabs) }
+    }
+
+    /// A legacy or synced pin can point at a library that has no video grid.
+    var visibleLibraryPins: [PinnedLibraryTab] {
+        pinnedLibraryTabs.filter { $0.library.libraryType != .music }
     }
 
     /// One assignment, and none for an unchanged list, so a commit rebuilds the bar at most once.

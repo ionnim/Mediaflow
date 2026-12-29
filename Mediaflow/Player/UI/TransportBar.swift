@@ -171,9 +171,8 @@ struct TransportBar: View {
 
             HStack(alignment: .bottom, spacing: 16) {
                 #if os(tvOS)
-                if controlsOrder.first == .detailsButton {
-                    controlButton(.detailsButton)
-                    controlButton(.musicButton)
+                ForEach(controlsOrder.prefix { $0 == .detailsButton || $0 == .musicButton }, id: \.self) { control in
+                    controlButton(control)
                 }
                 #endif
                 Spacer()
@@ -781,6 +780,14 @@ struct TransportBar: View {
                 isActive: isStatsOverlayOpen
             )
         #if os(tvOS)
+        case .shareMomentButton:
+            TransportTrackLabel(label: String(localized: "share.moment.action"), icon: "square.and.arrow.up",
+                                showsLabel: false, isFocused: controlsFocus == .shareMomentButton)
+                .sheet(isPresented: Bindable(viewModel).presentsSharedMoment, onDismiss: {
+                    viewModel.scheduleControlsHide()
+                }) {
+                    PlaybackShareAction(model: viewModel)
+                }
         case .musicButton:
             TransportTrackLabel(label: String(localized: "recognition.action"), icon: "music.note",
                                 showsLabel: false, isFocused: controlsFocus == .musicButton)
@@ -929,7 +936,7 @@ struct PausedGlyph: View {
     }
 }
 /// Hosts the engine's compositor preview view inside the scrub card.
-private struct ScrubPreviewViewHost: UIViewRepresentable {
+struct ScrubPreviewViewHost: UIViewRepresentable {
     let view: AetherScrubPreviewView
 
     func makeUIView(context: Context) -> AetherScrubPreviewView {

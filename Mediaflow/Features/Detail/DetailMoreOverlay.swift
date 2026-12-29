@@ -16,6 +16,7 @@ struct DetailMoreOverlay: View {
     var genres: [String] = []
     var summary: [String] = []
     var versionLabel: String?
+    var onReveal: (() -> Void)?
     @Binding var isPresented: Bool
 
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -64,7 +65,10 @@ struct DetailMoreOverlay: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
-                if let synopsis, !synopsis.isEmpty {
+                if let onReveal {
+                    Button("spoiler.reveal", systemImage: "eye", action: onReveal)
+                        .buttonStyle(.glass)
+                } else if let synopsis, !synopsis.isEmpty {
                     ForEach(Array(TextBlockSplitter.split(synopsis).enumerated()), id: \.offset) { _, block in
                         MoreDetailsBlock {
                             Text(verbatim: block)
@@ -127,6 +131,9 @@ struct TitleDetailAbout: View {
     var onReveal: (() -> Void)? = nil
 
     @State private var showsSynopsis = false
+    #if os(tvOS)
+    @FocusState private var synopsisFocused: Bool
+    #endif
     private var heading: LocalizedStringKey { isSeries ? "detail.title.aboutSeries" : "detail.title.aboutMovie" }
 
     @Environment(\.dependencies) private var dependencies
@@ -251,32 +258,50 @@ struct TitleDetailAbout: View {
     }
 
     private func synopsisCard(height: CGFloat? = nil) -> some View {
-        FocusableCard(action: {
-            if let onReveal { onReveal() } else { showsSynopsis = true }
-        }, exposesButtonSemantics: true) { focused in
-            VStack(alignment: .leading, spacing: 7) {
-                Text(verbatim: title).font(.headline).lineLimit(1)
-                if !genres.isEmpty {
-                    Text(verbatim: genres.joined(separator: ", "))
-                        .font(.caption2.weight(.semibold)).textCase(.uppercase)
-                        .foregroundStyle(.secondary).lineLimit(1)
-                }
-                if let synopsis, !synopsis.isEmpty {
-                    Text(verbatim: synopsis)
-                        .font(.subheadline)
-                        .lineLimit(height == nil ? 7 : 5)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .foregroundStyle(Color.primary.opacity(0.8))
-                }
-            }
-            .padding(16)
-            .frame(maxWidth: height == nil ? 760 : .infinity, minHeight: height, alignment: .leading)
-            .background(Color.Theme.titleDetailCardFill, in: .rect(cornerRadius: 14))
-            .focusStroke(RoundedRectangle(cornerRadius: 14), isFocused: focused)
-            .contentShape(Rectangle())
+        synopsisControl(height: height)
+            .accessibilityLabel(Text(onReveal == nil ? heading : "spoiler.reveal"))
+            .accessibilityIdentifier("title-detail.synopsis-card")
+    }
+
+    private func synopsisControl(height: CGFloat?) -> some View {
+        #if os(tvOS)
+        Button(action: openSynopsis) {
+            synopsisContent(height: height, focused: synopsisFocused)
         }
-        .accessibilityLabel(Text(onReveal == nil ? heading : "spoiler.reveal"))
-        .accessibilityIdentifier("title-detail.synopsis-card")
+        .buttonStyle(EpisodeCardButtonStyle())
+        .focused($synopsisFocused)
+        #else
+        FocusableCard(action: openSynopsis, exposesButtonSemantics: true) { focused in
+            synopsisContent(height: height, focused: focused)
+        }
+        #endif
+    }
+
+    private func openSynopsis() {
+        if let onReveal { onReveal() } else { showsSynopsis = true }
+    }
+
+    private func synopsisContent(height: CGFloat?, focused: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text(verbatim: title).font(.headline).lineLimit(1)
+            if !genres.isEmpty {
+                Text(verbatim: genres.joined(separator: ", "))
+                    .font(.caption2.weight(.semibold)).textCase(.uppercase)
+                    .foregroundStyle(.secondary).lineLimit(1)
+            }
+            if let synopsis, !synopsis.isEmpty {
+                Text(verbatim: synopsis)
+                    .font(.subheadline)
+                    .lineLimit(height == nil ? 7 : 5)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .foregroundStyle(Color.primary.opacity(0.8))
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: height == nil ? 760 : .infinity, minHeight: height, alignment: .leading)
+        .background(Color.Theme.titleDetailCardFill, in: .rect(cornerRadius: 14))
+        .focusStroke(RoundedRectangle(cornerRadius: 14), isFocused: focused)
+        .contentShape(Rectangle())
     }
 
     private var cardHeight: CGFloat {

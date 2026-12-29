@@ -22,7 +22,8 @@ struct MacPlayerMenus: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            if !viewModel.isLiveSession && !viewModel.isPlayingPreroll {
+            PlaybackShareAction(model: viewModel)
+            if viewModel.showsMusicRecognitionButton {
                 Button { viewModel.presentsMusic = true } label: {
                     Label("recognition.action", systemImage: "music.note").labelStyle(.iconOnly)
                 }

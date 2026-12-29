@@ -13,6 +13,7 @@ struct PlayerLauncher: View {
     var measurement: PlayMeasurement?
     let item: JellyfinItem?
     let startFromBeginning: Bool
+    var sharedStartSeconds: Int? = nil
     let playbackService: JellyfinPlaybackServiceProtocol
     var itemService: JellyfinItemServiceProtocol?
     let userID: String
@@ -28,6 +29,7 @@ struct PlayerLauncher: View {
     var localDownload: DownloadedItem?
     var downloadStore: DownloadStore?
     var onFinishedMovie: ((JellyfinItem) -> Void)?
+    var directResume: (() -> Bool)?
 
     @Environment(\.appearanceTheme) private var appearanceTheme
     @Environment(\.appState) private var appState
@@ -48,7 +50,10 @@ struct PlayerLauncher: View {
             .modifier(MacPlayerSessionPresenter(
                 isPresented: $isPresented, session: $session, theme: appearanceTheme,
                 launchKey: item?.id,
-                makeViewModel: { item.map(makeViewModel(for:)) }))
+                makeViewModel: {
+                    guard directResume?() != false else { return nil }
+                    return item.map(makeViewModel(for:))
+                }))
     }
 
     private func makeViewModel(for item: JellyfinItem) -> PlayerViewModel {
@@ -75,8 +80,11 @@ struct PlayerLauncher: View {
             localDownload: localDownload,
             downloadStore: downloadStore
         )
+        viewModel.resumeOverrideSeconds = sharedStartSeconds.map(Double.init)
         if let serverID = serverSession?.server?.id ?? state.activeServer?.id, localDownload == nil, libraryPlayback == nil {
-            viewModel.streamingProgress = (dependencies.streamingProgress, ProfileKey(serverID: serverID, userID: userID))
+            let profile = ProfileKey(serverID: serverID, userID: userID)
+            viewModel.streamingProgress = (dependencies.streamingProgress, profile)
+            viewModel.playbackUserRoute = PlaybackUserRoute(profile, dependencies: dependencies)
         }
         viewModel.measurements.play = measurement?.take()
         viewModel.onFinishedMovie = onFinishedMovie

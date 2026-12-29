@@ -34,8 +34,8 @@ final class SeerrRequestEditModel {
     var isReady: Bool { didSeed && loadError == nil && !isLoading && !isLoadingDetails }
 
     /// The body to send, or nil while ``isReady`` is false.
-    func updateBody(canChooseRootFolder: Bool) -> SeerrRequestUpdateBody? {
-        isReady ? buildUpdateBody(canChooseRootFolder: canChooseRootFolder) : nil
+    func updateBody(canChooseQualityAndFolder: Bool) -> SeerrRequestUpdateBody? {
+        isReady ? buildUpdateBody(canChooseQualityAndFolder: canChooseQualityAndFolder) : nil
     }
 
     init(request: SeerrRequest, configService: SeerrServiceConfigServiceProtocol) {
@@ -86,6 +86,11 @@ final class SeerrRequestEditModel {
             ?? servers.first?.id
     }
 
+    /// A 4K server would also change quality, even with the profile picker hidden.
+    func availableServers(canChooseQuality: Bool) -> [SeerrServiceServer] {
+        canChooseQuality ? servers : servers.filter { ($0.is4k ?? false) == (request.is4k ?? false) }
+    }
+
     /// Cycling the picker fast starts several of these; only the newest one may fill the lists (CAT-208).
     func selectServer(_ id: Int) async {
         serverID = id
@@ -130,17 +135,23 @@ final class SeerrRequestEditModel {
     /// The request's complete state with the edits applied (see `SeerrRequestUpdateBody`). Language profile
     /// and tags are not edited here and their ids belong to one instance, so they stay on the request's own
     /// server and fall back to that server's defaults on another.
-    func buildUpdateBody(canChooseRootFolder: Bool) -> SeerrRequestUpdateBody {
-        let sameServer = serverID == seededServerID
-        let folder = if sameServer && (!canChooseRootFolder || rootFolder == seededRootFolder) {
+    func buildUpdateBody(canChooseQualityAndFolder: Bool) -> SeerrRequestUpdateBody {
+        let sameServer = serverID == seededServerID ||
+            !availableServers(canChooseQuality: canChooseQualityAndFolder).contains { $0.id == serverID }
+        let profile = if sameServer && (!canChooseQualityAndFolder || profileID == seededProfileID) {
+            request.profileId
+        } else {
+            canChooseQualityAndFolder ? profileID : nil
+        }
+        let folder = if sameServer && (!canChooseQualityAndFolder || rootFolder == seededRootFolder) {
             request.rootFolder
         } else {
-            canChooseRootFolder ? rootFolder : nil
+            canChooseQualityAndFolder ? rootFolder : nil
         }
         return SeerrRequestUpdateBody(
             mediaType: request.type,
             serverId: sameServer ? request.serverId : serverID,
-            profileId: sameServer && profileID == seededProfileID ? request.profileId : profileID,
+            profileId: profile,
             rootFolder: folder,
             languageProfileId: request.type == .tv && sameServer ? request.languageProfileId : nil,
             tags: sameServer ? request.tags : nil,
@@ -159,7 +170,7 @@ struct SeerrRequestEditSheet: View {
 
     @State private var model: SeerrRequestEditModel?
 
-    private var canChooseRootFolder: Bool { appState.activeSeerrUser?.isAdmin == true }
+    private var canChooseQualityAndFolder: Bool { appState.activeSeerrUser?.isAdmin == true }
 
     var body: some View {
         Group {
@@ -208,8 +219,8 @@ struct SeerrRequestEditSheet: View {
     private func pickerSection(model: SeerrRequestEditModel) -> some View {
         VStack(alignment: .leading, spacing: 16) {
             serverPicker(model: model)
-            profilePicker(model: model)
-            if canChooseRootFolder {
+            if canChooseQualityAndFolder {
+                profilePicker(model: model)
                 rootFolderPicker(model: model)
             }
             if request.type == .tv {
@@ -269,7 +280,7 @@ struct SeerrRequestEditSheet: View {
             title: request.type == .movie
                 ? "catalog.allRequests.edit.server.radarr"
                 : "catalog.allRequests.edit.server.sonarr",
-            options: model.servers,
+            options: model.availableServers(canChooseQuality: canChooseQualityAndFolder),
             selected: model.servers.first(where: { $0.id == model.serverID }),
             label: { $0.name },
             onSelect: { server in
@@ -319,7 +330,7 @@ struct SeerrRequestEditSheet: View {
     private func save(model: SeerrRequestEditModel) async {
         model.isSaving = true
         defer { model.isSaving = false }
-        guard let body = model.updateBody(canChooseRootFolder: canChooseRootFolder) else { return }
+        guard let body = model.updateBody(canChooseQualityAndFolder: canChooseQualityAndFolder) else { return }
         let updated = await viewModel.updateRequest(request, body: body)
         if updated != nil {
             dismiss()

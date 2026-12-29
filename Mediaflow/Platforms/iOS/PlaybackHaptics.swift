@@ -141,17 +141,11 @@ final class PlaybackHaptics {
     private let environment = PlaybackHapticEnvironment()
     private var sourceFailure: PlaybackHapticStatus?
     private weak var nativeFallbackItem: AVPlayerItem?
-    // The pinned public tap only exports mono. An optional local build also
-    // exposes the decoded loopback planes before the speech downmix.
     private var usesDiscreteTap: Bool {
-        #if MEDIAFLOW_DISCRETE_TAP
         #if DEBUG
         if let trial = viewModel?.hapticSceneRun, trial.probe != nil || trial.monoControl { return false }
         #endif
-        return player.videoRoute == .loopback
-        #else
-        return false
-        #endif
+        return player.videoRoute == .loopback && PlaybackPCM.loopbackMix != .downmix
     }
     private var retriedEmptyStream = false
     private var lastBuffer: (end: Double, received: ContinuousClock.Instant)?
@@ -248,7 +242,7 @@ final class PlaybackHaptics {
         }
         let measurement = PlaybackHapticTimingMeasurement()
         timingMeasurement = measurement
-        measurement.start()
+        measurement.start(playerMuted: mutedDiagnosticPlayer)
         viewModel.playbackHapticTimingStatus = .sampling
         finishMeasurementTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(12))
@@ -257,16 +251,25 @@ final class PlaybackHaptics {
         }
     }
 
+    private var mutedDiagnosticPlayer: Bool {
+        #if DEBUG
+        return viewModel?.hapticSceneRun?.mutedMotion == true && player.volume == 0
+        #else
+        return false
+        #endif
+    }
+
     private func finishTimingMeasurement() {
         guard let measurement = timingMeasurement else { return }
         measurement.stop()
         timingMeasurement = nil
         finishMeasurementTask = nil
-        let report = measurement.report()
+        let report = measurement.report(playerMuted: mutedDiagnosticPlayer)
         #if DEBUG
         if let log = sceneLog {
             var window = report.motion.levels
             window["type"] = "motion"
+            window["motorMuted"] = motor?.isMutedForHaptics == true ? "1" : "0"
             window["pts"] = String(player.sourceTime)
             window["count"] = String(report.measuredCount)
             window["scheduled"] = String(report.scheduledCount)
@@ -411,10 +414,7 @@ final class PlaybackHaptics {
         }
         guard route != .remoteBypass else { show(.preparing); return }
 
-        var selection: AudioTapChannels = .downmix
-        #if MEDIAFLOW_DISCRETE_TAP
-        if usesDiscreteTap { selection = .discrete }
-        #endif
+        let selection: AudioTapChannels = usesDiscreteTap ? PlaybackPCM.loopbackMix : .downmix
         performance.begin(generation: timeline.generation)
         guard let hub = viewModel?.playbackPCM else { return }
         let subscription = hub.tap(player, channels: selection)
@@ -604,6 +604,10 @@ final class PlaybackHaptics {
                 var previousEnd: Double?
                 var previousFormat: AVAudioFormat?
                 var reportedEnd = -Double.infinity
+                #if DEBUG
+                var work = 0.0, duration = 0.0, peak = 0.0
+                var buffers = 0
+                #endif
                 for await audio in stream {
                     try Task.checkCancellation()
                     guard let end = audio.endTime else { continue }
@@ -616,7 +620,28 @@ final class PlaybackHaptics {
                         reportedEnd = -.infinity
                     }
                     previousEnd = end
+                    #if DEBUG
+                    let tick = trace == nil ? 0 : ProcessInfo.processInfo.systemUptime
+                    #endif
                     let events = try detector.consume(audio.buffer, sourceTime: audio.timestamp)
+                    #if DEBUG
+                    if let trace {
+                        let dt = ProcessInfo.processInfo.systemUptime - tick
+                        work += dt
+                        duration += end - audio.timestamp
+                        peak = max(peak, dt)
+                        buffers += 1
+                        if duration >= 1 {
+                            trace(["type": "work", "pts": String(end), "span": String(duration),
+                                   "elapsedMs": String(1000 * work), "peakMs": String(1000 * peak),
+                                   "buffers": String(buffers)])
+                            work = 0
+                            duration = 0
+                            peak = 0
+                            buffers = 0
+                        }
+                    }
+                    #endif
                     if gap || !events.isEmpty || end - reportedEnd >= 0.4 {
                         let readyAt = events.isEmpty ? nil : ProcessInfo.processInfo.systemUptime
                         reportedEnd = end
@@ -885,6 +910,12 @@ final class PlaybackHaptics {
             motorGeneration += 1
             let generation = motorGeneration
             engine.playsHapticsOnly = true
+            #if DEBUG
+            if viewModel?.hapticSceneRun?.mutedMotion == true,
+               ProcessInfo.processInfo.environment["MEDIAFLOW_HAPTIC_MOTOR_CONTROL"] == "1" {
+                engine.isMutedForHaptics = true
+            }
+            #endif
             engine.isAutoShutdownEnabled = true
             engine.stoppedHandler = { [weak self] reason in
                 let idle = reason == .idleTimeout
@@ -961,7 +992,7 @@ final class PlaybackHaptics {
     private func ducks(for bed: PlaybackHapticEvent, startingAt start: ContinuousClock.Instant,
                        rate: Double) -> [PlaybackHapticMix.Duck] {
         let scheduled = playing.compactMap {
-            PlaybackHapticMix.Duck(event: $0.event, start: seconds(start.duration(to: $0.start)), rate: rate)
+            PlaybackHapticMix.Duck(event: $0.event, start: seconds(start.duration(to: $0.start)), rate: rate, bed: bed)
         }
         let pending = timeline.pendingAccents.compactMap {
             PlaybackHapticMix.Duck(event: $0, start: ($0.sourceTime - bed.sourceTime) / rate, rate: rate)
@@ -971,12 +1002,13 @@ final class PlaybackHaptics {
 
     private func updateEngineDuck(for accent: PlaybackHapticEvent, startingAt start: ContinuousClock.Instant,
                                   rate: Double, motor: CHHapticEngine) {
-        guard PlaybackHapticMix.Duck(event: accent, start: 0, rate: rate) != nil else { return }
+        guard accent.isBed || PlaybackHapticMix.Duck(event: accent, start: 0, rate: rate) != nil else { return }
         let now = ContinuousClock.now
         let begins = max(now, start.advanced(by: .seconds(-PlaybackHapticMix.attack)))
         for bed in playing where bed.end > begins {
             guard case .engineBed(let sourceDuration, let levels, _) = bed.event.shape,
-                  let duck = PlaybackHapticMix.Duck(event: accent, start: seconds(bed.start.duration(to: start)), rate: rate),
+                  let duck = PlaybackHapticMix.Duck(event: accent, start: seconds(bed.start.duration(to: start)),
+                                                    rate: rate, bed: bed.event),
                   duck.ends > 0 else { continue }
             let updateAt = max(bed.start, begins)
             let offset = seconds(bed.start.duration(to: updateAt))
@@ -1007,14 +1039,25 @@ final class PlaybackHaptics {
                   let delay = PlaybackHapticTimeline.startDelay(for: event, sourceTime: clock.sourceTime, rate: clock.rate)
             else { dropped("clock"); return }
             let start = clock.instant.advanced(by: .seconds(delay))
-            let hasStrongerAccent = playing.contains {
-                !$0.event.isBed && !$0.event.isRoadTexture && !$0.event.isContinuation
-                    && $0.end > start && $0.event.intensity >= event.intensity
-            }
-            let mixGain: Float = !event.isBed && !event.isRoadTexture && hasStrongerAccent ? 0.72 : 1
+            let mixGain = PlaybackHapticMix.foregroundGain(event, overlapping: playing.compactMap {
+                $0.start <= start && $0.end > start ? $0.event : nil
+            })
             let engineDucks = event.isBed ? ducks(for: event, startingAt: start, rate: rate) : []
-            let mixed = event.isRoadTexture ? PlaybackHapticMix.roadTexture(
-                event, accents: playing.map(\.event) + timeline.pendingAccents, rate: rate) : event
+            let mixed: PlaybackHapticEvent
+            if event.isRoadTexture || event.isLowBody {
+                let accents = playing.map(\.event) + timeline.pendingAccents
+                if event.isRoadTexture {
+                    guard let texture = PlaybackHapticMix.roadTexture(event, accents: accents, rate: rate) else {
+                        dropped("duplicateRhythm")
+                        return
+                    }
+                    mixed = texture
+                } else {
+                    mixed = PlaybackHapticMix.lowBody(event, accents: accents, rate: rate)
+                }
+            } else {
+                mixed = event
+            }
             let pattern = try PlaybackHapticPattern.make(for: mixed, rate: rate, strength: strength,
                                                          mixGain: mixGain, engineDucks: engineDucks)
             let end = start.advanced(by: .seconds(max(0.035, pattern.duration)))
@@ -1051,12 +1094,23 @@ final class PlaybackHaptics {
             #if DEBUG
             if let log = sceneLog {
                 let offset = seconds(clock.instant.duration(to: start)) - (event.sourceTime - clock.sourceTime) / clock.rate
-                log.event(event, "scheduled", [
+                var details = [
                     "offsetMs": String((offset + max(0, -remaining)) * 1000),
                     "duration": String(pattern.duration), "gain": String(mixGain),
                     "intensity": String(strength.intensity(for: event.intensity) * mixGain),
-                    "duckCount": String(engineDucks.count), "headroomMs": String(remaining * 1000)])
-                for index in replace { log.event(playing[index].event, "interrupted", ["reason": "replace"]) }
+                    "duckCount": String(engineDucks.count), "headroomMs": String(remaining * 1000)]
+                if case .engineBed(let span, let levels, _) = mixed.shape {
+                    let curve = PlaybackHapticMix.bedCurve(levels: levels, duration: span / rate, ducks: engineDucks)
+                    let area = zip(curve, curve.dropFirst()).reduce(0.0) { result, pair in
+                        result + (pair.1.time - pair.0.time) * Double(pair.0.level + pair.1.level) * 0.5
+                    }
+                    details["mixedMean"] = String(area * rate / max(0.001, span))
+                }
+                log.event(mixed, "scheduled", details)
+                for index in replace {
+                    log.event(playing[index].event, "interrupted", ["reason": "replace",
+                              "cutAt": String(event.sourceTime)])
+                }
             }
             #endif
             if let timingMeasurement, let commandUptime {
@@ -1096,18 +1150,20 @@ private final class PlaybackHapticTimingMeasurement {
     private var volumeObservation: NSKeyValueObservation?
     var trace = PlaybackHapticTimingTrace()
 
-    func start() {
+    func start(playerMuted: Bool) {
         let audioSession = AVAudioSession.sharedInstance()
         // A loudspeaker can move the phone too. Keep the software trace at any
         // volume and use acceleration only while the media output is silent.
         guard motion.isAccelerometerAvailable else { return }
-        guard audioSession.outputVolume == 0 else {
+        guard playerMuted || audioSession.outputVolume == 0 else {
             capture.audiblePlayback.withLock { $0 = true }
             return
         }
-        volumeObservation = audioSession.observe(\.outputVolume, options: [.initial, .new]) { @Sendable [capture] _, change in
-            if let volume = change.newValue, volume > 0 {
-                capture.audiblePlayback.withLock { $0 = true }
+        if !playerMuted {
+            volumeObservation = audioSession.observe(\.outputVolume, options: [.initial, .new]) { @Sendable [capture] _, change in
+                if let volume = change.newValue, volume > 0 {
+                    capture.audiblePlayback.withLock { $0 = true }
+                }
             }
         }
         let queue = OperationQueue()
@@ -1134,11 +1190,11 @@ private final class PlaybackHapticTimingMeasurement {
         volumeObservation = nil
     }
 
-    func report() -> PlaybackHapticTimingTrace.Report {
+    func report(playerMuted: Bool) -> PlaybackHapticTimingTrace.Report {
         let samples = capture.samples.withLock { $0 }
         let recent = samples.last.map { abs(ProcessInfo.processInfo.systemUptime - $0.time) < 0.5 } == true
         let audible = capture.audiblePlayback.withLock { $0 }
-        let quiet = AVAudioSession.sharedInstance().outputVolume == 0 && !audible
+        let quiet = (playerMuted || AVAudioSession.sharedInstance().outputVolume == 0) && !audible
         let issue: String?
         if !motion.isAccelerometerAvailable { issue = "noSensor" }
         else if !quiet { issue = "audible" }

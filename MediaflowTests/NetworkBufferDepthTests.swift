@@ -7,6 +7,26 @@ struct NetworkBufferDepthTests {
 
     @Test func systemMapsToEngineDefault() {
         #expect(PlaybackPreferences.NetworkBufferDepth.system.forwardBufferSegments == nil)
+        #expect(PlaybackPreferences.NetworkBufferDepth.system.transcodeBufferSeconds(duration: 7200) == nil)
+    }
+
+    @Test func fixedTranscodeRequestsDoNotDependOnDuration() {
+        typealias Depth = PlaybackPreferences.NetworkBufferDepth
+        for duration in [0.0, 7200.0] {
+            #expect(Depth.oneMinute.transcodeBufferSeconds(duration: duration) == 60)
+            #expect(Depth.fiveMinutes.transcodeBufferSeconds(duration: duration) == 300)
+            #expect(Depth.maximum.transcodeBufferSeconds(duration: duration) == 300)
+        }
+    }
+
+    @Test func unlimitedTranscodeUsesTheWholeTitleOnceDurationIsKnown() {
+        let depth = PlaybackPreferences.NetworkBufferDepth.unlimited
+        for duration in [0.0, -1.0, .nan, .infinity] {
+            #expect(depth.transcodeBufferSeconds(duration: duration) == nil)
+        }
+        for duration in [42.25, 735.0, 7200.0, 14_400.5] {
+            #expect(depth.transcodeBufferSeconds(duration: duration) == duration)
+        }
     }
 
     @Test func stagesMapToSegmentCounts() {
@@ -42,11 +62,16 @@ struct NetworkBufferDepthTests {
         #expect(PlaybackPreferences.NetworkBufferDepth.oneMinute.titleKey == "settings.playback.buffer.oneMinute")
     }
 
-    @Test func defaultsToSystem() {
+    @Test func defaultsToFiveMinutesButKeepsAnExplicitSystemChoice() {
         let suite = UserDefaults(suiteName: "NetworkBufferDepthTests.default")!
         suite.removePersistentDomain(forName: "NetworkBufferDepthTests.default")
         let prefs = PlaybackPreferences(store: suite)
-        #expect(prefs.networkBufferDepth == .system)
+        #expect(prefs.networkBufferDepth == .fiveMinutes)
+        #expect(prefs.networkBufferDepth.forwardBufferSegments == 75)
+        #expect(prefs.networkBufferDepth.transcodeBufferSeconds(duration: 7200) == 300)
+        prefs.networkBufferDepth = .system
+        #expect(PlaybackPreferences(store: suite).networkBufferDepth == .system)
+        suite.removePersistentDomain(forName: "NetworkBufferDepthTests.default")
     }
 
     @Test func persistsAcrossInstances() {
@@ -65,5 +90,6 @@ struct NetworkBufferDepthTests {
         a.networkBufferDepth = .unlimited
         let b = PlaybackPreferences(store: suite)
         #expect(b.networkBufferDepth == .unlimited)
+        #expect(b.networkBufferDepth.transcodeBufferSeconds(duration: 7200) == 7200)
     }
 }

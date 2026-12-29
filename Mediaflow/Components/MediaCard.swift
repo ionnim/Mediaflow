@@ -3,7 +3,7 @@ import SwiftUI
 enum MediaCardStyle: Sendable {
     case poster    // Vertical 2:3 (movies, series)
     case landscape // Horizontal 16:9 (episodes, continue watching)
-    case square    // 1:1 (album / music covers)
+    case square
 
 }
 
@@ -152,7 +152,7 @@ struct MediaCard: View {
             }
         }
         .overlay(alignment: .topLeading) {
-            // Music cards are excluded: an album has no picture to describe (upstream #79).
+            // Square cards do not carry video badges.
             if presentation.showsOverlays, style != .square {
                 PosterBadgeOverlay(item: item, fontSize: badgeFontSize)
             }
@@ -257,7 +257,6 @@ struct MediaCard: View {
         case .series: "tv"
         case .episode: "play.rectangle"
         case .season: "tv"
-        case .musicAlbum, .audio: "music.note"
         case .video: "play.rectangle"
         case .folder: "folder"
         default: "photo"

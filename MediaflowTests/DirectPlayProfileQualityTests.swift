@@ -9,6 +9,17 @@ struct DirectPlayProfileQualityTests {
         return list.first { $0["Type"] as? String == "Video" } ?? [:]
     }
 
+    @Test func videoProfilesStillAdvertiseAudioCodecs() throws {
+        let profile = DirectPlayProfile.baseProfile()
+        for key in ["DirectPlayProfiles", "TranscodingProfiles"] {
+            let entries = try #require(profile[key] as? [[String: Any]])
+            #expect(!entries.contains { $0["Type"] as? String == "Audio" })
+            let video = try #require(entries.first { $0["Type"] as? String == "Video" })
+            let codecs = try #require(video["AudioCodec"] as? String)
+            #expect(codecs.split(separator: ",").contains("aac"))
+        }
+    }
+
     @Test func withoutACapTheCeilingStaysAt200() {
         let profile = DirectPlayProfile.baseProfile()
         #expect(profile["MaxStreamingBitrate"] as? Int == 200_000_000)

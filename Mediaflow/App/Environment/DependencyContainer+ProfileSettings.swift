@@ -6,6 +6,15 @@ extension DependencyContainer {
 
     var activeProfileKey: ProfileKey? { appState?.profileKey }
 
+    /// Background shelf reads can predate the first scene. Keep UI navigation
+    /// and mutations bound to activeProfileKey, including at the profile picker.
+    func matchesReadProfile(_ profile: ProfileKey, headless: Bool) -> Bool {
+        guard headless else { return activeProfileKey == profile }
+        guard let appState, appState.isLoading, !appState.isAuthenticated, appState.profileKey == nil,
+              !parentalControlsPreferences.hasAnyLockedProfile, parentalGate.activeRequest == nil else { return false }
+        return isActiveProfile(ProfileRef(serverID: profile.serverID, userID: profile.userID))
+    }
+
     /// Every profile this device knows on every known server: the remembered ones plus the one
     /// each server was last signed in with, which may not be remembered yet.
     func profileKeysOnThisDevice() -> [ProfileKey] {

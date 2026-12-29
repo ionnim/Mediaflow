@@ -60,6 +60,7 @@ struct StatisticsMethodBadge: View {
 struct StatisticsPoster: View {
     let url: URL?
     let width: CGFloat
+    var fallback = "film"
 
     var body: some View {
         AsyncCachedImage(url: url) { image in
@@ -67,11 +68,12 @@ struct StatisticsPoster: View {
         } placeholder: {
             ZStack {
                 Rectangle().fill(.primary.opacity(0.08))
-                Image(systemName: "film")
+                Image(systemName: fallback)
                     .font(.system(size: width * 0.32))
                     .foregroundStyle(.secondary)
             }
         }
+        .id(url)
         .frame(width: width, height: width * 1.5)
         .clipShape(.rect(cornerRadius: min(12, width * 0.14)))
         .overlay {
@@ -86,22 +88,61 @@ struct StatisticsSessionPosters<Content: View>: View {
     let model: StatisticsViewModel
     let itemIDs: [String]
     @ViewBuilder let content: ([String: URL]) -> Content
+
+    var body: some View {
+        StatisticsSessionArtwork(model: model, itemIDs: itemIDs) { items in
+            content(items.compactMapValues(\.poster))
+        }
+    }
+}
+
+struct StatisticsSessionArtwork<Content: View>: View {
+    let model: StatisticsViewModel
+    let itemIDs: [String]
+    @ViewBuilder let content: ([String: StatisticsSessionItem]) -> Content
     @State private var resolved = Set<String>()
-    @State private var posters: [String: URL] = [:]
+    @State private var artwork: [String: StatisticsSessionItem] = [:]
 
     var body: some View {
         let ids = Set(itemIDs.compactMap(JellyfinStatisticsService.posterItemKey))
-        content(posters)
+        content(artwork)
             .task(id: ids) {
                 resolved.formIntersection(ids)
-                posters = posters.filter { ids.contains($0.key) }
+                artwork = artwork.filter { ids.contains($0.key) }
                 let pending = ids.subtracting(resolved)
                 guard !pending.isEmpty,
-                      let loaded = try? await model.sessionPosters(itemIDs: pending.sorted()),
+                      let loaded = try? await model.sessionArtwork(itemIDs: pending.sorted()),
                       !Task.isCancelled else { return }
-                posters.merge(loaded) { _, latest in latest }
+                artwork.merge(loaded) { _, latest in latest }
                 resolved.formUnion(pending)
             }
+    }
+}
+
+extension ProfileAvatar {
+    static func statistics(name: String?, url: URL?) -> ProfileAvatar {
+        #if os(tvOS)
+        let side: CGFloat = 58
+        #else
+        let side: CGFloat = 36
+        #endif
+        return ProfileAvatar(name: name ?? "", url: url, diameter: side,
+                             font: .system(size: side * 0.4, weight: .semibold, design: .rounded))
+    }
+}
+
+struct StatisticsHeading: View {
+    let title: String
+    let symbol: String
+    let tint: StatisticsTint
+    var avatar: ProfileAvatar?
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if let avatar { avatar.accessibilityHidden(true) }
+            else { StatisticsAccentIcon(symbol: symbol, tint: tint) }
+            Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+        }
     }
 }
 
@@ -110,14 +151,12 @@ struct StatisticsPanel<Content: View>: View {
     var symbol: String = "chart.bar.xaxis"
     var note: String? = nil
     var tint: StatisticsTint = .violet
+    var avatar: ProfileAvatar?
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            HStack(spacing: 10) {
-                StatisticsAccentIcon(symbol: symbol, tint: tint)
-                Text(title).font(.headline).accessibilityAddTraits(.isHeader)
-            }
+            StatisticsHeading(title: title, symbol: symbol, tint: tint, avatar: avatar)
             if let note { Text(note).font(.footnote).foregroundStyle(.secondary) }
             content()
         }
@@ -140,13 +179,18 @@ struct StatisticsAccentIcon: View {
     let symbol: String
     let tint: StatisticsTint
     @Environment(\.colorScheme) private var colorScheme
+    #if os(tvOS)
+    private let side: CGFloat = 56
+    #else
+    @ScaledMetric(relativeTo: .subheadline) private var side: CGFloat = 32
+    #endif
 
     var body: some View {
         let color = tint.color(in: colorScheme)
         Image(systemName: symbol)
-            .font(.subheadline.weight(.semibold))
+            .font(.system(size: side * 0.48, weight: .semibold))
             .foregroundStyle(color)
-            .padding(8)
+            .frame(width: side, height: side)
             .background(color.opacity(0.14), in: .rect(cornerRadius: 9))
             .accessibilityHidden(true)
     }
@@ -158,26 +202,53 @@ struct StatisticsMetricGrid: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        LazyVGrid(columns: columns, alignment: .leading, spacing: 14) {
-            ForEach(metrics) { metric in
-                VStack(alignment: .leading, spacing: 12) {
-                    StatisticsAccentIcon(symbol: metric.symbol, tint: metric.tint)
-                    Text(metric.value).font(.system(.title2, design: .rounded, weight: .bold)).monospacedDigit()
-                    Text(metric.title).font(.subheadline).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+        let columns = typeSize.isAccessibilitySize ? 1 : sizeClass == .compact ? 2 : 4
+        if columns == 4 && metrics.count == 5 {
+            // Five traffic values fit in landscape. Give the two bitrates their own row
+            // in narrower windows so the units stay visible.
+            ViewThatFits(in: .horizontal) {
+                grid(metrics, columns: 5).frame(minWidth: 1020)
+                VStack(spacing: 12) {
+                    grid(Array(metrics.prefix(3)), columns: 3)
+                    grid(Array(metrics.suffix(2)), columns: 2)
                 }
-                .frame(maxWidth: .infinity, minHeight: 100, alignment: .topLeading)
-                .padding(20)
-                .background(Color.primary.opacity(0.055), in: .rect(cornerRadius: 22))
-                .overlay { RoundedRectangle(cornerRadius: 22).strokeBorder(.primary.opacity(0.08), lineWidth: 0.5) }
-                .accessibilityElement(children: .combine)
             }
+        } else {
+            grid(metrics, columns: columns)
         }
     }
-    private var columns: [GridItem] {
-        let limit = typeSize.isAccessibilitySize ? 1 : sizeClass == .compact ? 2 : 4
-        let count = max(1, min(metrics.count, limit))
-        return Array(repeating: GridItem(.flexible(), spacing: 14, alignment: .top), count: count)
+
+    private func grid(_ metrics: [StatisticsMetric], columns: Int) -> some View {
+        let count = max(1, min(metrics.count, columns))
+        return Grid(alignment: .topLeading, horizontalSpacing: 12, verticalSpacing: 12) {
+            ForEach(Array(stride(from: 0, to: metrics.count, by: count)), id: \.self) { start in
+                GridRow {
+                    ForEach(metrics[start..<min(start + count, metrics.count)]) { metric in
+                        VStack(alignment: .leading, spacing: 7) {
+                            HStack(spacing: 8) {
+                                StatisticsAccentIcon(symbol: metric.symbol, tint: metric.tint)
+                                Text(metric.value)
+                                    .font(.system(.title2, design: .rounded, weight: .bold))
+                                    .monospacedDigit().lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                                    .minimumScaleFactor(0.65)
+                            }
+                            Text(metric.title).font(.subheadline).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .padding(sizeClass == .compact ? 12 : 16)
+                        .background(Color.primary.opacity(0.055), in: .rect(cornerRadius: 18))
+                        .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(.primary.opacity(0.08), lineWidth: 0.5) }
+                        .gridCellColumns(metrics.count - start == 1 ? count : 1)
+                        .accessibilityElement(children: .combine)
+                        #if os(tvOS)
+                        .focusable()
+                        #endif
+                    }
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -328,15 +399,17 @@ enum StatisticsChartDates: Equatable {
         return ISODateParser.parse(key + (self == .month ? "-01T00:00:00Z" : "T00:00:00Z"))
     }
 
-    func label(_ date: Date) -> String {
+    func label(_ date: Date, multipleYears: Bool = true) -> String {
         var style = Date.FormatStyle().month(.abbreviated)
+        if self == .day { style = style.day() }
+        else if multipleYears { style = .init().month(.twoDigits).year(.twoDigits) }
         style.timeZone = calendar.timeZone
-        return date.formatted(self == .month ? style.year(.twoDigits) : style.day())
+        return date.formatted(style)
     }
 }
 
 extension View {
-    func statisticsChartXAxis(dates: StatisticsChartDates?, categories: [String]) -> some View {
+    func statisticsChartXAxis(dates: StatisticsChartDates?, categories: [String], hourly: Bool = false) -> some View {
         chartXAxis {
             if let dates {
                 let timestamps = categories.compactMap(dates.parse)
@@ -345,17 +418,31 @@ extension View {
                         dates.calendar.dateComponents([dates.unit], from: earliest, to: latest).value(for: dates.unit)
                     }
                 } ?? 0
+                let multipleYears = Set(timestamps.map { dates.calendar.component(.year, from: $0) }).count > 1
                 AxisMarks(values: .stride(by: dates.unit, count: max(1, (span + 4) / 5), calendar: dates.calendar)) { value in
                     AxisTick()
                     AxisValueLabel {
-                        if let date = value.as(Date.self) { Text(dates.label(date)) }
+                        if let date = value.as(Date.self) {
+                            Text(dates.label(date, multipleYears: multipleYears)).font(.caption2).fixedSize()
+                        }
+                    }
+                }
+            } else if !hourly {
+                AxisMarks(values: categories) { value in
+                    AxisTick()
+                    AxisValueLabel {
+                        if let label = value.as(String.self) { Text(label).font(.caption2) }
                     }
                 }
             } else {
-                let step = max(1, (categories.count + 5) / 6)
-                AxisMarks(values: stride(from: 0, to: categories.count, by: step).map { categories[$0] }) {
+                // Numeric positions let labels span several narrow hourly bars.
+                AxisMarks(values: Array(stride(from: 0, to: categories.count, by: 4))) { value in
                     AxisTick()
-                    AxisValueLabel()
+                    AxisValueLabel(centered: false) {
+                        if let index = value.as(Int.self), categories.indices.contains(index) {
+                            Text(categories[index]).font(.caption2).fixedSize()
+                        }
+                    }
                 }
             }
         }
@@ -375,20 +462,24 @@ struct StatisticsCountChart: View {
     let values: [GenreCount]
     var tint: StatisticsTint = .violet
     var dates: StatisticsChartDates? = nil
+    var hourly = false
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        Chart(values) { point in
+        Chart(values.indices, id: \.self) { index in
+            let point = values[index]
             let period = String(localized: "stats.chart.period", defaultValue: "Period")
             if let dates {
                 if let date = dates.parse(point.name) {
                     bar(x: .value(period, date, unit: dates.unit, calendar: dates.calendar), point: point)
                 }
-            } else {
+            } else if !hourly {
                 bar(x: .value(period, point.name), point: point)
+            } else {
+                bar(x: .value(period, index), point: point)
             }
         }
-        .statisticsChartXAxis(dates: dates, categories: values.map(\.name))
+        .statisticsChartXAxis(dates: dates, categories: values.map(\.name), hourly: hourly)
         .statisticsCountYAxis()
         .frame(height: 220)
     }
@@ -406,7 +497,7 @@ struct StatisticsDashboardSessionMetrics: View {
 
     var body: some View {
         StatisticsMetricGrid(metrics: [
-            .init(title: String(localized: "stats.history.sessions", defaultValue: "Recorded sessions"),
+            .init(title: String(localized: "stats.history.sessions", defaultValue: "Sessions"),
                   value: totals.sessions.formatted(), symbol: "play.rectangle"),
             .init(title: String(localized: "stats.history.viewingTime", defaultValue: "Viewing time"),
                   value: StatisticsFormatting.duration(totals.viewingMs.map { $0 / 1000 }), symbol: "clock", tint: .blue)

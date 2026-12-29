@@ -9,6 +9,40 @@ struct CastMember: Identifiable, Hashable, Sendable {
     let personID: Int?
     /// Jellyfin person id (resolved to TMDB on tap); nil for Seerr-sourced cast, which set `personID` directly.
     let jellyfinPersonID: String?
+    var nameLookup: NameLookup? = nil
+    /// A provided or resolved spelling, separate from the fallback used for matching a route.
+    var confirmedName: String? = nil
+    var portrait: PersonPortrait? = nil
+
+    func selected(with resolvedName: String?) -> Self {
+        var selection = self
+        selection.confirmedName = resolvedName ?? confirmedName
+        return selection
+    }
+
+    /// Evidence for the portrait label only. Navigation and credit merging keep
+    /// the IDs and name supplied by the existing cast mapping.
+    struct NameLookup: Hashable, Sendable {
+        let people: [LibraryPerson]
+        let catalogID: Int?
+        let profile: ProfileRef?
+
+        init?(names: [String], people: [LibraryPerson], catalogID: Int? = nil,
+              profile: ProfileRef? = nil, russian: Bool = PersonName.usesRussian) {
+            guard russian, !names.contains(where: PersonName.isRussian) else { return nil }
+            let identified = people.filter { !$0.identity.keys.isEmpty }
+            guard !identified.isEmpty || catalogID != nil else { return nil }
+            self.people = identified
+            self.catalogID = catalogID
+            self.profile = profile
+        }
+
+        @MainActor
+        func resolve(spotlightName: ((LibraryPerson) async -> String?)? = nil) async -> String? {
+            let catalog = catalogID.map { PersonProviderIDs(tmdbID: $0) }
+            return await PersonRussianNames.preferred(people: people, catalog: catalog, spotlightName: spotlightName)
+        }
+    }
 }
 
 extension CastMember {
@@ -29,7 +63,10 @@ extension CastMember {
             role: jobs.isEmpty ? nil : jobs.joined(separator: ", "),
             imageURL: imageURL ?? other.imageURL,
             personID: personID ?? other.personID,
-            jellyfinPersonID: jellyfinPersonID ?? other.jellyfinPersonID
+            jellyfinPersonID: jellyfinPersonID ?? other.jellyfinPersonID,
+            nameLookup: nameLookup,
+            confirmedName: confirmedName,
+            portrait: imageURL == nil ? other.portrait : portrait
         )
     }
 }
@@ -98,7 +135,7 @@ struct MediaCastRow: View {
                                 member: member,
                                 portrait: metrics.castPortrait,
                                 labelWidth: metrics.castLabelWidth,
-                                onSelect: onSelect.map { cb in { cb(member) } }
+                                onSelect: onSelect
                             ),
                             to: member.id
                         )
@@ -126,20 +163,52 @@ struct MediaCastCard: View {
     let member: CastMember
     let portrait: CGFloat
     let labelWidth: CGFloat
-    var onSelect: (() -> Void)? = nil
+    var onSelect: ((CastMember) -> Void)? = nil
     @FocusState private var isFocused: Bool
+    @Environment(\.dependencies) private var dependencies
+    @State private var resolvedName: (lookup: CastMember.NameLookup, name: String?)?
+    #if os(tvOS)
+    @State private var focusAcquiredAt: Date?
+    #endif
 
     var body: some View {
+        let lookup = member.nameLookup
+        interactiveCard.task(id: lookup) {
+            if let lookup { await loadName(for: lookup) }
+        }
+    }
+
+    @ViewBuilder private var interactiveCard: some View {
         if let onSelect {
+            #if os(tvOS)
+            // A short Select can miss the long-press gesture on a row with parent focus.
+            Button {
+                guard let focusAcquiredAt,
+                      Date().timeIntervalSince(focusAcquiredAt) >= StableTapModifier.stableFocusWindow
+                else { return }
+                onSelect(member.selected(with: currentSpelling))
+            } label: {
+                artwork(isFocused: focusAcquiredAt != nil)
+            }
+            .buttonStyle(CastButtonStyle(focusAcquiredAt: $focusAcquiredAt))
+            #else
             card
                 .accessibilityAddTraits(.isButton)
-                .accessibilityAction { onSelect() }
+                .accessibilityAction { onSelect(member.selected(with: currentSpelling)) }
+            #endif
         } else {
             card
         }
     }
 
     private var card: some View {
+        artwork(isFocused: isFocused)
+            .focusableSurface()
+            .focused($isFocused)
+            .stableTap(isFocused: isFocused) { onSelect?(member.selected(with: currentSpelling)) }
+    }
+
+    private func artwork(isFocused: Bool) -> some View {
         VStack(spacing: 8) {
             AsyncCachedImage(url: member.imageURL) { image in
                 image
@@ -148,7 +217,7 @@ struct MediaCastCard: View {
             } placeholder: {
                 ZStack {
                     Circle().fill(.ultraThinMaterial)
-                    Text(initials)
+                    Text(displayName.profileInitials)
                         .font(.title3)
                         .fontWeight(.semibold)
                         .foregroundStyle(.secondary)
@@ -171,10 +240,11 @@ struct MediaCastCard: View {
             VStack(spacing: 2) {
                 // Four of the 24 measured cast names still overrun the tvOS label at 25pt;
                 // shrinking those beats an ellipsis after seven characters.
-                Text(member.name)
+                Text(displayName)
                     .font(.caption)
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
+                    .redacted(reason: isResolvingSpelling ? .placeholder : [])
                 if let role = member.role, !role.isEmpty {
                     Text(role)
                         .font(.caption2)
@@ -188,10 +258,46 @@ struct MediaCastCard: View {
         .accessibilityElement(children: .combine)
         // Own shadow: a 180pt circular portrait does not carry a rectangular card's r20/y10 throw.
         .focusResponse(.card.withShadow(opacity: 0.3, radius: 10, y: 5), isFocused: isFocused)
-        .focusableSurface()
-        .focused($isFocused)
-        .stableTap(isFocused: isFocused) { onSelect?() }
     }
 
-    private var initials: String { member.name.profileInitials }
+    private var currentSpelling: String? {
+        guard let resolvedName, resolvedName.lookup == member.nameLookup else { return member.confirmedName }
+        return resolvedName.name ?? member.confirmedName
+    }
+
+    private var displayName: String { currentSpelling ?? member.name }
+
+    private var isResolvingSpelling: Bool {
+        guard let lookup = member.nameLookup else { return false }
+        return resolvedName?.lookup != lookup
+    }
+
+    private func loadName(for lookup: CastMember.NameLookup) async {
+        var spotlightName: ((LibraryPerson) async -> String?)?
+        #if !os(tvOS)
+        if let profile = lookup.profile {
+            spotlightName = { [spotlight = dependencies.spotlight] person in
+                await spotlight.russianName(for: person, profile: profile)
+            }
+        }
+        #endif
+        let name = await lookup.resolve(spotlightName: spotlightName)
+        guard !Task.isCancelled else { return }
+        resolvedName = (lookup, name)
+    }
 }
+
+#if os(tvOS)
+/// Read the button's focus without competing with the row's focused member ID.
+private struct CastButtonStyle: ButtonStyle {
+    @Environment(\.isFocused) private var isFocused
+    @Binding var focusAcquiredAt: Date?
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .onChange(of: isFocused, initial: true) { _, focused in
+                focusAcquiredAt = focused ? Date() : nil
+            }
+    }
+}
+#endif

@@ -61,6 +61,9 @@ struct CachedDataView: View {
             } footer: {
                 Text("settings.cachedData.footnote")
             }
+            Section("settings.assistant.storage.title") {
+                InstalledAssistantModelRows()
+            }
             Section("home.mobile.assistant") {
                 assistantSizeRows
                 MobileSettingsAction(icon: "trash", title: "settings.cachedData.assistant.clear.title",
@@ -87,6 +90,9 @@ struct CachedDataView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 22)
+            TVSettingsGroup("settings.assistant.storage.title") {
+                InstalledAssistantModelRows()
+            }
             TVSettingsGroup("home.mobile.assistant", separatorLeading: 104) {
                 assistantSizeRows
                 clearRow(scope: .assistant)

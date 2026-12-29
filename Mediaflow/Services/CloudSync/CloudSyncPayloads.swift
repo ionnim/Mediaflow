@@ -292,8 +292,7 @@ struct AppearanceSettingsPayload: Codable, Equatable {
     /// Box values, optional since a sender that predates them makes no statement about this box:
     /// defaulting them turned the row back on for an Apple TV that had switched it off.
     var showTopShelfRow: Bool?
-    /// nil from a build without the Top Shelf artwork choice. Defaults to the same value a fresh
-    /// install picks, so an older record cannot quietly move a receiver off the current default.
+    /// Pass through the artwork choice for older receivers only. The release carousel ignores it.
     var topShelfImage: String?
     /// nil from a build without the library name switch (upstream #84); false is what those builds
     /// drew, so a plain default matches what the sender was actually showing.

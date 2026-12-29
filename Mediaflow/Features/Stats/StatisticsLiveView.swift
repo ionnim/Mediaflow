@@ -1,9 +1,9 @@
 import SwiftUI
-import MapKit
 import Charts
 
 struct StatisticsLiveView: View {
     let model: StatisticsViewModel
+    let openMap: () -> Void
     let openSession: (StatisticsLivePlaybackTarget) -> Void
 
     var body: some View {
@@ -15,14 +15,9 @@ struct StatisticsLiveView: View {
                     .init(title: String(localized: "stats.live.paused", defaultValue: "Paused"), value: String(streams.filter { $0.paused == true }.count), symbol: "pause.fill", tint: .amber),
                     .init(title: "Direct Play", value: String(streams.filter { $0.method == .directPlay }.count), symbol: "checkmark.circle", tint: .mint)
                 ])
-                HStack {
-                    if let updatedAt = model.updatedAt {
-                        Text("stats.live.updated \(updatedAt.formatted(date: .omitted, time: .standard))")
-                    }
-                    Spacer()
-                    Text(model.failure != nil ? "stats.live.stale" : "stats.live.refreshInterval")
+                if model.failure != nil {
+                    Text("stats.live.stale").font(.footnote).foregroundStyle(.secondary)
                 }
-                .font(.footnote).foregroundStyle(.secondary)
 
                 if streams.isEmpty {
                     StatisticsUnavailable(title: String(localized: "stats.live.empty", defaultValue: "No active streams"),
@@ -34,7 +29,8 @@ struct StatisticsLiveView: View {
                             ForEach(streams) { stream in
                                 let key = stream.itemID.flatMap(JellyfinStatisticsService.posterItemKey)
                                 Button { openSession(stream.target) } label: {
-                                    StatisticsStreamCard(stream: stream, poster: key.flatMap { posters[$0] })
+                                    StatisticsStreamCard(stream: stream, poster: key.flatMap { posters[$0] },
+                                                         area: model.liveMap?.areas[stream.id])
                                 }
                                 #if os(tvOS)
                                 .buttonStyle(.card)
@@ -45,29 +41,11 @@ struct StatisticsLiveView: View {
                                 .accessibilityIdentifier("statistics.live.session")
                             }
                         }
+                        if let map = model.liveMap {
+                            StatisticsLiveMapView(snapshot: map, posters: posters, openMap: openMap, openSession: openSession)
+                        }
                     }
                 }
-                StatisticsPanel(title: String(localized: "stats.live.map", defaultValue: "Stream locations"), symbol: "map") {
-                    Map(initialPosition: .region(MKCoordinateRegion(center: .init(latitude: 25, longitude: 0),
-                        span: .init(latitudeDelta: 130, longitudeDelta: 300))), interactionModes: [])
-                        .mapStyle(.standard(pointsOfInterest: .excludingAll, showsTraffic: false))
-                        .frame(height: 230)
-                        .clipShape(.rect(cornerRadius: 16))
-                        .overlay {
-                            Text("stats.live.mapNoLocations")
-                                .font(.subheadline)
-                                .multilineTextAlignment(.center)
-                                .padding(16)
-                                .background(.regularMaterial, in: .rect(cornerRadius: 16))
-                                .padding()
-                        }
-                        .allowsHitTesting(false)
-                        .accessibilityLabel(Text("stats.live.mapNoLocations"))
-                    StatisticsNotice(text: String(localized: "stats.live.mapPrivacy", defaultValue:
-                        "Jellyfin does not supply city or region coordinates. Local connections are identified on this device. Remote IP addresses are never sent to a geolocation service. A city-level source is needed for map pins."))
-                }
-                StatisticsNotice(text: String(localized: "stats.live.sourceNote", defaultValue:
-                    "Source: Jellyfin active sessions, including other clients. Position is the last client report, not active watch time. Missing reports may leave a stale session; a closed Mediaflow does not collect history."))
             }
         }
     }
@@ -80,14 +58,82 @@ struct StatisticsLiveView: View {
     }
 }
 
+/// When the sheet containing Statistics is covered, polling moves here with the same profile-bound model.
+struct StatisticsLiveMapScreen: View {
+    let model: StatisticsViewModel
+    let serverName: String
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dismiss) private var dismiss
+    @State private var selectedSession: StatisticsLivePlaybackTarget?
+    @State private var selectedViewer: StatisticsLiveMap.ViewerChoice?
+
+    private func chooseViewer(_ choice: StatisticsLiveMap.ViewerChoice) {
+        guard model.role == .administrator, let sessions = model.liveMap?.sessions(for: choice) else { return }
+        if sessions.count == 1 {
+            selectedSession = sessions.first?.target
+        } else if sessions.count > 1 {
+            selectedViewer = choice
+        }
+    }
+
+    var body: some View {
+        Group {
+            if model.role == .administrator, let map = model.liveMap, !map.pins.isEmpty {
+                StatisticsSessionPosters(model: model, itemIDs: model.streams?.compactMap(\.itemID) ?? []) { posters in
+                    StatisticsLiveMapView(snapshot: map, posters: posters, openMap: nil, chooseViewer: chooseViewer) {
+                        selectedSession = $0
+                    }
+                }
+            } else {
+                VStack(spacing: 16) {
+                    ProgressView()
+                    Button("common.close") { dismiss() }
+                }
+            }
+        }
+        .detailDestination(item: $selectedSession) { target in
+            StatisticsLiveSessionView(model: model, target: target, serverName: serverName)
+        }
+        .confirmationDialog("stats.live.mapChooseSession", isPresented: Binding(
+            get: { selectedViewer != nil }, set: { if !$0 { selectedViewer = nil } }
+        ), titleVisibility: .visible) {
+            if let selectedViewer, let map = model.liveMap, model.role == .administrator {
+                ForEach(map.sessions(for: selectedViewer)) { stream in
+                    let label = [stream.title, stream.client, stream.device].compactMap { $0 }.joined(separator: " · ")
+                    Button(label) {
+                        guard model.role == .administrator,
+                              model.liveMap?.sessions(for: selectedViewer).contains(where: {
+                                  $0.target.matches(stream.target)
+                              }) == true else { return }
+                        selectedSession = stream.target
+                    }
+                }
+            }
+            Button("common.cancel", role: .cancel) {}
+        }
+        .opacity(model.requiresRevalidation || scenePhase == .background ? 0 : 1)
+        .allowsHitTesting(!model.requiresRevalidation)
+        .accessibilityHidden(model.requiresRevalidation || scenePhase == .background)
+        .task(id: scenePhase == .background) {
+            guard scenePhase != .background else { model.enterBackground(); return }
+            await model.followSelection()
+        }
+        .onChange(of: !model.isLoading && (model.role != .checking || model.failure != nil)
+                  && (model.liveMap?.pins.isEmpty ?? true), initial: true) { _, empty in
+            if empty { dismiss() }
+        }
+    }
+}
+
 private struct StatisticsStreamCard: View {
     let stream: StatisticsLiveStream
     let poster: URL?
+    let area: StatisticsGeoArea?
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         StatisticsPanel(title: stream.userName ?? String(localized: "stats.user.unknown", defaultValue: "Unknown user"),
-                        symbol: "person.crop.circle", tint: .blue) {
+                        avatar: .statistics(name: stream.userName, url: stream.avatarURL)) {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(alignment: .center, spacing: 14) {
                     StatisticsPoster(url: poster, width: 72)
@@ -119,12 +165,9 @@ private struct StatisticsStreamCard: View {
                 LabeledContent("stats.live.device", value: stream.device ?? "—")
                 LabeledContent(stream.bitrateIsSource ? "stats.live.sourceBitrate" : "stats.live.streamBitrate",
                                value: StatisticsFormatting.bitrate(stream.bitrate))
-                Label(stream.network.title, systemImage: stream.network == .local ? "network" : "location.slash")
+                Label(area?.title ?? stream.network.title,
+                      systemImage: area?.symbol ?? (stream.network == .local ? "network" : "location.slash"))
                     .foregroundStyle(.secondary)
-                if let checkIn = stream.lastCheckIn {
-                    Text("stats.live.lastReport \(checkIn.formatted(date: .abbreviated, time: .standard))")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
             }
             .font(.subheadline)
             .accessibilityElement(children: .combine)
@@ -163,6 +206,7 @@ struct StatisticsLiveSessionView: View {
     @State private var feedback: LocalizedStringResource?
     @State private var showingStop = false
     @State private var showingMessage = false
+    @State private var showingMap = false
     @State private var message = ""
 
     private enum Phase { case loading, current, stale, ended, denied }
@@ -181,12 +225,17 @@ struct StatisticsLiveSessionView: View {
     var body: some View {
         page
             .background { pageBackground.ignoresSafeArea() }
-            .task(id: Refresh(revision: reload, active: scenePhase == .active)) {
-                guard scenePhase == .active else { return }
-                while !Task.isCancelled {
-                    await refresh()
-                    if phase == .ended || phase == .denied { return }
-                    do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            .task(id: Refresh(revision: reload, active: scenePhase == .active && !showingMap)) {
+                if scenePhase == .active && !showingMap { await followSession() }
+            }
+            .statisticsMapDestination(isPresented: $showingMap) {
+                if let details, let area = details.access?.area, area.point != nil {
+                    StatisticsSessionMap(area: area, stream: details.stream, openMap: nil)
+                        .task(id: scenePhase == .active) {
+                            if scenePhase == .active { await followSession() }
+                        }
+                } else {
+                    Color.clear.onAppear { showingMap = false }
                 }
             }
             .task(id: scenePhase == .active ? pendingAction?.id : nil) {
@@ -229,7 +278,7 @@ struct StatisticsLiveSessionView: View {
                 mediaHeader(details.stream)
                 controls(details)
                 playback(details)
-                connection(details.stream)
+                connection(details.stream, area: details.access?.area)
                 streamDetails(details)
             } else if phase == .stale {
                 refreshNotice
@@ -250,7 +299,7 @@ struct StatisticsLiveSessionView: View {
         StatisticsSessionPosters(model: model, itemIDs: stream.itemID.map { [$0] } ?? []) { posters in
             let poster = stream.itemID.flatMap(JellyfinStatisticsService.posterItemKey).flatMap { posters[$0] }
             StatisticsPanel(title: stream.userName ?? String(localized: "stats.user.unknown", defaultValue: "Unknown user"),
-                            symbol: "person.crop.circle", tint: .blue) {
+                            avatar: .statistics(name: stream.userName, url: stream.avatarURL)) {
                 HStack(alignment: .center, spacing: 18) {
                     StatisticsPoster(url: poster, width: 96)
                     VStack(alignment: .leading, spacing: 8) {
@@ -353,20 +402,20 @@ struct StatisticsLiveSessionView: View {
             LabeledContent("stats.live.activeTime", value: StatisticsFormatting.duration(observation?.activeMs.map { $0 / 1000 }))
             LabeledContent("stats.live.mediaPosition", value: StatisticsFormatting.duration(stream.positionTicks.map { $0 / 10_000_000 }))
             LabeledContent("stats.live.mediaDuration", value: StatisticsFormatting.duration(stream.runtimeTicks.map { $0 / 10_000_000 }))
-            if let checkIn = stream.lastCheckIn {
-                Text("stats.live.lastReport \(date(checkIn))").font(.caption).foregroundStyle(.secondary)
-            }
         }
     }
 
-    private func connection(_ stream: StatisticsLiveStream) -> some View {
+    private func connection(_ stream: StatisticsLiveStream, area: StatisticsGeoArea?) -> some View {
         StatisticsPanel(title: String(localized: "stats.live.connection", defaultValue: "Server and device"), symbol: "server.rack", tint: .blue) {
             LabeledContent("stats.live.server", value: serverName)
             LabeledContent("stats.live.client", value: stream.client ?? "—")
             if let version = stream.clientVersion { LabeledContent("stats.live.clientVersion", value: version) }
             LabeledContent("stats.live.device", value: stream.device ?? "—")
             if let type = stream.deviceType { LabeledContent("stats.live.deviceType", value: type) }
-            LabeledContent("stats.live.location", value: stream.network.title)
+            LabeledContent("stats.live.location", value: area?.title ?? stream.network.title)
+            if let area, area.point != nil {
+                StatisticsSessionMap(area: area, stream: stream) { showingMap = true }
+            }
         }
     }
 
@@ -403,6 +452,14 @@ struct StatisticsLiveSessionView: View {
     }
 
     private func date(_ date: Date?) -> String { date?.formatted(date: .abbreviated, time: .standard) ?? "—" }
+
+    private func followSession() async {
+        while !Task.isCancelled {
+            await refresh()
+            if phase == .ended || phase == .denied { return }
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+        }
+    }
 
     private func refresh() async {
         do {
@@ -490,7 +547,7 @@ private struct StatisticsLiveTrackComparison: View {
         if video {
             fields += [
                 Field("detail.tech.resolution", Self.resolution(source), Self.resolution(output)),
-                Field("detail.tech.framerate", source?.framesPerSecond.map { $0.formatted() }, output?.framesPerSecond.map { $0.formatted() }),
+                Field("detail.tech.framerate", Self.frameRate(source), Self.frameRate(output)),
                 Field("stats.live.dynamicRange", source?.range, output?.range),
                 Field("stats.live.profile", source?.profile, output?.profile),
                 Field("stats.live.color", Self.color(source), Self.color(output))
@@ -502,8 +559,7 @@ private struct StatisticsLiveTrackComparison: View {
                 Field("stats.live.sampleRate", Self.sampleRate(source), Self.sampleRate(output))
             ]
         }
-        fields.append(Field("detail.tech.bitrate", source?.bitrate.map { StatisticsFormatting.bitrate($0) },
-                            output?.bitrate.map { StatisticsFormatting.bitrate($0) }))
+        fields.append(Field("detail.tech.bitrate", Self.bitrate(source), Self.bitrate(output)))
         self.init(title: title, fields: fields)
     }
 
@@ -513,25 +569,72 @@ private struct StatisticsLiveTrackComparison: View {
             if fields.isEmpty {
                 Text("stats.value.unavailable").foregroundStyle(.secondary)
             } else {
-                Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 8) {
-                    GridRow {
-                        if showsFieldName { Color.clear.frame(width: 0, height: 0).accessibilityHidden(true) }
-                        Text("stats.live.sourceTrack").font(.caption).foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        Text("stats.live.outputTrack").font(.caption).foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                let paired = fields.filter { $0.source != nil && $0.output != nil }
+                if !paired.isEmpty {
+                    ViewThatFits(in: .horizontal) {
+                        comparison(paired, stacked: false).fixedSize(horizontal: showsFieldName, vertical: false)
+                        comparison(paired, stacked: true)
                     }
-                    ForEach(fields) { field in
-                        GridRow {
-                            if showsFieldName { Text(LocalizedStringKey(field.id)).foregroundStyle(.secondary) }
-                            Text(field.source ?? "—").monospacedDigit()
-                            Text(field.output ?? "—").monospacedDigit()
+                }
+                singleColumn(fields.filter { $0.output == nil }, title: "stats.live.sourceTrack", value: \.source)
+                singleColumn(fields.filter { $0.source == nil }, title: "stats.live.outputTrack", value: \.output)
+            }
+        }
+    }
+
+    private func comparison(_ fields: [Field], stacked: Bool) -> some View {
+        Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 8) {
+            GridRow {
+                if showsFieldName && !stacked { Color.clear.frame(width: 0, height: 0).accessibilityHidden(true) }
+                Text("stats.live.sourceTrack").font(.caption).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text("stats.live.outputTrack").font(.caption).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            ForEach(fields) { field in
+                if showsFieldName && stacked {
+                    Text(LocalizedStringKey(field.id)).font(.caption).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                GridRow {
+                    if showsFieldName && !stacked { Text(LocalizedStringKey(field.id)).foregroundStyle(.secondary) }
+                    Text(field.source ?? "").monospacedDigit()
+                    Text(field.output ?? "").monospacedDigit()
+                }
+            }
+        }
+        .font(.subheadline)
+    }
+
+    @ViewBuilder private func singleColumn(_ rows: [Field], title: LocalizedStringKey, value: KeyPath<Field, String?>) -> some View {
+        if !rows.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(title).font(.caption).foregroundStyle(.secondary)
+                ForEach(rows) { field in
+                    if let text = field[keyPath: value] {
+                        if showsFieldName {
+                            LabeledContent { Text(text).monospacedDigit() } label: {
+                                Text(LocalizedStringKey(field.id)).foregroundStyle(.secondary)
+                            }
+                        } else {
+                            Text(text)
                         }
                     }
                 }
-                .font(.subheadline)
             }
+            .font(.subheadline)
         }
+    }
+
+    private static func frameRate(_ track: StatisticsLiveMedia.Track?) -> String? {
+        track?.framesPerSecond.map { $0.formatted(.number.precision(.fractionLength(0...3))) }
+    }
+
+    private static func bitrate(_ track: StatisticsLiveMedia.Track?) -> String? {
+        guard let bits = track?.bitrate, bits > 0 else { return nil }
+        let value = bits < 1_000_000 ? (Double(bits) / 1000).formatted(.number.precision(.fractionLength(0...1))) + " kbps"
+                                    : StatisticsFormatting.bitrate(bits)
+        return (track?.sampledBitrate == true ? "≈ " : "") + value
     }
 
     private static func resolution(_ track: StatisticsLiveMedia.Track?) -> String? {
@@ -552,34 +655,30 @@ private struct StatisticsLiveTrackComparison: View {
 struct StatisticsTrafficView: View {
     let streams: [StatisticsLiveStream]?
     var body: some View {
-        VStack(spacing: 24) {
-            StatisticsPanel(title: String(localized: "stats.traffic.history", defaultValue: "Traffic history"), symbol: "network") {
-                StatisticsUnavailable(title: String(localized: "stats.traffic.notMeasured", defaultValue: "Bytes are not measured"),
-                    message: String(localized: "stats.traffic.explanation", defaultValue:
-                        "Jellyfin and Playback Reporting do not return transferred bytes per session. Total traffic, its trend and usage per user require a continuous server source. Missing data does not mean zero traffic."), symbol: "network.slash")
-            }
+        VStack(alignment: .leading, spacing: 18) {
             if let streams {
                 let bitrates = streams.compactMap(\.bitrate)
-                StatisticsPanel(title: String(localized: "stats.traffic.current", defaultValue: "Current reported bitrates"), symbol: "speedometer") {
-                    StatisticsMetricGrid(metrics: [
-                        .init(title: String(localized: "stats.traffic.known", defaultValue: "Streams with a reported bitrate"), value: "\(bitrates.count) / \(streams.count)", symbol: "play.rectangle"),
-                        .init(title: String(localized: "stats.traffic.mean", defaultValue: "Mean in this snapshot"), value: StatisticsFormatting.bitrate(bitrates.isEmpty ? nil : Int(bitrates.reduce(Int64(0)) { $0 + Int64($1) } / Int64(bitrates.count))), symbol: "waveform.path"),
-                        .init(title: String(localized: "stats.traffic.peak", defaultValue: "Maximum in this snapshot"), value: StatisticsFormatting.bitrate(bitrates.max()), symbol: "arrow.up.right")
-                    ])
-                    StatisticsNotice(text: String(localized: "stats.traffic.bitrateNote", defaultValue:
-                        "Encoded source or transcode bitrate, when reported; not measured network speed or a historical peak. No byte estimate is made from the playback position."))
-                }
+                StatisticsHeading(title: String(localized: "stats.traffic.current"), symbol: "speedometer", tint: .blue)
+                StatisticsMetricGrid(metrics: [
+                    .init(title: String(localized: "stats.traffic.known", defaultValue: "Streams with a reported bitrate"), value: "\(bitrates.count) / \(streams.count)", symbol: "play.rectangle"),
+                    .init(title: String(localized: "stats.traffic.mean", defaultValue: "Mean in this snapshot"), value: StatisticsFormatting.bitrate(bitrates.isEmpty ? nil : Int(bitrates.reduce(Int64(0)) { $0 + Int64($1) } / Int64(bitrates.count))), symbol: "speedometer", tint: .mint),
+                    .init(title: String(localized: "stats.traffic.peak", defaultValue: "Maximum in this snapshot"), value: StatisticsFormatting.bitrate(bitrates.max()), symbol: "arrow.up.right", tint: .pink)
+                ])
+                StatisticsNotice(text: String(localized: "stats.traffic.bitrateNote", defaultValue:
+                    "Encoded source or transcode bitrate, when reported; not measured network speed or a historical peak. No byte estimate is made from the playback position."))
             }
+            StatisticsUnavailable(title: String(localized: "stats.traffic.notMeasured", defaultValue: "Bytes are not measured"),
+                    message: String(localized: "stats.traffic.explanation", defaultValue:
+                        "Jellyfin and Playback Reporting do not return transferred bytes per session. Total traffic, its trend and usage per user require a continuous server source. Missing data does not mean zero traffic."), symbol: "network.slash")
         }
     }
 }
 
 struct StatisticsDashboardTrafficView: View {
     let page: StatisticsDashboardPage<StatisticsDashboardTraffic>
-    var personal = false
-    var isLoading = false
-    var userName: ((String) -> String)?
-    var loadMore: (() -> Void)?
+    var admin: StatisticsViewModel?
+    @State private var sort: StatisticsTrafficSort = .estimate
+    @State private var ascending = false
     @Environment(\.colorScheme) private var colorScheme
 
     private let measured = String(localized: "stats.traffic.measuredBytes", defaultValue: "Measured bytes")
@@ -588,10 +687,12 @@ struct StatisticsDashboardTrafficView: View {
     private var showsMeasurement: Bool { data.meterEnabled || data.totals.measuredBytes != nil }
 
     var body: some View {
-        VStack(spacing: 24) {
-            StatisticsPanel(title: personal ? String(localized: "stats.personal.traffic", defaultValue: "Your traffic")
-                            : String(localized: "stats.traffic.history", defaultValue: "Traffic history"), symbol: "network", tint: .blue) {
-                totals
+        VStack(alignment: .leading, spacing: 20) {
+            if admin == nil {
+                StatisticsHeading(title: String(localized: "stats.personal.traffic"), symbol: "arrow.up.arrow.down.circle", tint: .blue)
+            }
+            totals
+            VStack(alignment: .leading, spacing: 8) {
                 if showsMeasurement, let available = data.totals.eligibleRequests, let measured = data.totals.measuredRequests {
                     Text("stats.traffic.requestCoverage \(measured) \(available)")
                         .font(.footnote).foregroundStyle(.secondary)
@@ -612,26 +713,75 @@ struct StatisticsDashboardTrafficView: View {
                     trend
                 }
             }
-            if let users = data.users, !users.isEmpty {
-                StatisticsPanel(title: String(localized: "stats.traffic.byUser", defaultValue: "Traffic by user"), symbol: "person.2") {
-                    ForEach(users) { user in
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(user.name ?? user.userId.flatMap { userName?($0) }
-                                ?? String(localized: "stats.user.unknown", defaultValue: "Unknown user")).font(.headline)
-                            LabeledContent(estimated, value: StatisticsFormatting.bytes(user.combinedEstimate))
-                            if showsMeasurement {
-                                LabeledContent(measured, value: StatisticsFormatting.bytes(user.measuredBytes))
-                            }
-                        }
-                        .font(.subheadline)
-                        .accessibilityElement(children: .combine)
-                        Divider()
+            if let admin, admin.role == .administrator, let users = data.users, !users.isEmpty {
+                StatisticsPanel(title: String(localized: "stats.traffic.byUser", defaultValue: "Traffic by user"),
+                                symbol: "person.2", tint: .violet) {
+                    let sorted = sort.sorted(users, ascending: ascending) { $0.name ?? admin.userName($0.userId ?? "") }
+                    trafficSorting
+                    if data.nextUser != nil {
+                        Text("stats.traffic.loadedUsers").font(.caption).foregroundStyle(.secondary)
                     }
-                    if data.nextUser != nil, let loadMore {
-                        Button("stats.dashboard.moreUsers", action: loadMore)
-                            .foregroundStyle(.primary).disabled(isLoading)
+                    VStack(spacing: 12) {
+                        ForEach(sorted) { user in
+                            if user.id != sorted.first?.id { Divider() }
+                            trafficRow(user, admin: admin)
+                        }
                     }
                 }
+                if data.nextUser != nil {
+                    StatisticsLoadMore(isLoading: admin.isLoading) { await admin.loadMoreTrafficUsers() }
+                }
+            }
+        }
+    }
+
+    private var trafficSorting: some View {
+        statisticsGlassMenu(selected: sort != .estimate || ascending) {
+            Picker("stats.sort.titleLabel", selection: $sort) {
+                ForEach(StatisticsTrafficSort.allCases.filter { $0 != .measured || showsMeasurement }, id: \.self) {
+                    Text($0.title).tag($0)
+                }
+            }
+            .pickerStyle(.inline)
+            Divider()
+            Picker("stats.traffic.order", selection: $ascending) {
+                Label("stats.traffic.descending", systemImage: "arrow.down").tag(false)
+                Label("stats.traffic.ascending", systemImage: "arrow.up").tag(true)
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Label(sort.title, systemImage: ascending ? "arrow.up" : "arrow.down")
+        }
+        .onChange(of: showsMeasurement) { if !showsMeasurement && sort == .measured { sort = .estimate } }
+    }
+
+    private func trafficRow(_ user: StatisticsTrafficSample, admin: StatisticsViewModel) -> some View {
+        let name = user.name ?? admin.userName(user.userId ?? "")
+        return HStack(alignment: .top, spacing: 12) {
+            StatisticsUserAvatar(userID: user.userId, name: name, users: admin.users)
+            VStack(alignment: .leading, spacing: 8) {
+                Text(name).font(.subheadline.weight(.semibold))
+                volume(estimated, bytes: user.combinedEstimate, total: data.totals.combinedEstimate, tint: .amber)
+                if showsMeasurement {
+                    volume(measured, bytes: user.measuredBytes, total: data.totals.measuredBytes, tint: .blue)
+                }
+            }
+        }
+        .accessibilityElement(children: .combine)
+        #if os(tvOS)
+        .focusable()
+        #endif
+    }
+
+    private func volume(_ title: String, bytes: Int64?, total: Int64?, tint: StatisticsTint) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            LabeledContent(title) {
+                Text(StatisticsFormatting.bytes(bytes)).fontWeight(.semibold).monospacedDigit()
+                    .foregroundStyle(tint.color(in: colorScheme))
+            }
+            .font(.caption)
+            if let bytes, let total, total > 0, bytes >= 0, bytes <= total {
+                StatisticsMeter(fraction: Double(bytes) / Double(total), color: tint.color(in: colorScheme))
             }
         }
     }
@@ -639,7 +789,7 @@ struct StatisticsDashboardTrafficView: View {
     private var totals: some View {
         let total = data.totals
         var metrics: [StatisticsMetric] = [
-            .init(title: estimated, value: StatisticsFormatting.bytes(total.combinedEstimate), symbol: "waveform.path", tint: .amber)
+            .init(title: estimated, value: StatisticsFormatting.bytes(total.combinedEstimate), symbol: "arrow.up.arrow.down.circle", tint: .amber)
         ]
         if showsMeasurement {
             metrics.append(.init(title: measured, value: StatisticsFormatting.bytes(total.measuredBytes), symbol: "arrow.down.to.line", tint: .blue))

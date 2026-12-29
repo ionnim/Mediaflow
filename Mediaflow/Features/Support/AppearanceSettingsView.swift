@@ -35,7 +35,6 @@ struct AppearanceSettingsView: View {
         MobileSettingsForm(title: "settings.appearance.title") {
             interfaceAppearanceSection
             appIconSection
-            carouselSection
             cardsSection
             detailPagesSection
             spoilersSection
@@ -182,22 +181,6 @@ struct AppearanceSettingsView: View {
         }
         .frame(maxWidth: .infinity)
     }
-
-    #if os(iOS)
-    private var carouselSection: some View {
-        @Bindable var device = dependencies.devicePreferences
-        return group("home.customize.carousel") {
-            SettingsToggleRow(
-                icon: "leaf",
-                title: "settings.appearance.carouselEnergySaving",
-                subtitle: "settings.appearance.carouselEnergySaving.subtitle",
-                value: $device.carouselEnergySaving
-            )
-            .settingsValueScope(.device)
-            .accessibilityIdentifier("settings.appearance.carouselEnergySaving")
-        }
-    }
-    #endif
 
     // MARK: - Cards
 
@@ -356,8 +339,7 @@ struct AppearanceSettingsView: View {
         group("settings.appearance.section.system") {
 
             #if os(tvOS)
-            // The row can show another household member's Continue Watching, because the shelf
-            // extension is stuck on the Default user (Apple bug, see TopShelfEnabled).
+            // tvOS may serve one user's shelf to the whole household (see TopShelfEnabled).
             SettingsToggleRow(
                 icon: "menubar.dock.rectangle",
                 title: "settings.appearance.topShelf",
@@ -367,18 +349,6 @@ struct AppearanceSettingsView: View {
             )
             .settingsValueScope(.device)
 
-            // A shelf cell is around 800pt wide, and an episode still is capped at the server's
-            // image-extraction width. The shelf keeps its own artwork choice.
-            ValuePickerRow(
-                icon: "photo.on.rectangle",
-                title: "settings.appearance.topShelfImage",
-                subtitle: "settings.appearance.topShelfImage.subtitle",
-                options: AppearancePreferences.ContinueWatchingImage.allCases,
-                selection: Binding(get: { appearance.topShelfImage },
-                                   set: { appearance.topShelfImage = $0 }),
-                label: { $0.title }
-            )
-            .settingsValueScope(.device)
             #endif
 
             SettingsToggleRow(

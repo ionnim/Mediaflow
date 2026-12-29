@@ -2,13 +2,52 @@ import SwiftUI
 
 enum QueueText {
     nonisolated static func text(_ key: String) -> String { NSLocalizedString("queue." + key, comment: "") }
-    nonisolated static func reason(_ reason: String) -> String {
+    nonisolated static func reason(_ reason: String, kind: SeerrMediaType? = nil) -> String {
         switch reason {
         case "quota": text("automatic")
         case "settings", "rejected": text("options")
+        case "release": text(kind == .movie ? "release.movie" : kind == .tv ? "release.tv" : "release")
         case "identity", "permission", "blocked", "whole", "tooLarge", "requested", "closed", "available",
-             "release", "options", "uncertain", "partial", "offline", "changed": text(reason)
+             "options", "uncertain", "partial", "offline", "changed": text(reason)
         default: text("invalid")
+        }
+    }
+
+    static func mediaLabel(_ kind: SeerrMediaType) -> String {
+        kind == .tv ? String(localized: "catalog.request.tv") : String(localized: "catalog.request.movie")
+    }
+
+    static func name(_ raw: String?, kind: SeerrMediaType, id: Int, titles: [SeerrMedia: String] = [:]) -> String {
+        // Old plugins return "#<tmdb id>" for failures in a batch. A real title such
+        // as "#Alive" must survive, and movie and series identifiers can coincide.
+        let label = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !label.isEmpty && label != "#\(id)" { return label }
+        let local = titles[.stub(tmdbID: id, mediaType: kind)]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return local.isEmpty || local == "#\(id)" ? mediaLabel(kind) : local
+    }
+
+    static func seasonLabel(_ seasons: [Int]?) -> String? {
+        guard let seasons, !seasons.isEmpty else { return nil }
+        let values = Set(seasons).sorted()
+        return text(values.count > 1 ? "seasons" : "season") + " " + numbers(values)
+    }
+
+    static func metadata(_ kind: SeerrMediaType, year: String?, seasons: [Int]?) -> String {
+        [seasonLabel(seasons) ?? mediaLabel(kind), year].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    static func delivery(_ estimate: SeerrDelivery) -> String {
+        switch estimate {
+        case .download(let date, let episode):
+            let time = date.formatted(date: .abbreviated, time: .shortened)
+            if let episode { return String(format: text("episodeDownload"), episode, time) }
+            return String(format: text("movieDownload"), time)
+        case .movieRelease(let date):
+            var format = Date.FormatStyle(date: .abbreviated, time: .omitted)
+            format.timeZone = .gmt
+            return String(format: text("movieRelease"), date.formatted(format))
+        case .episodeRelease(let date, let episode):
+            return String(format: text("episodeRelease"), episode, date.formatted(date: .abbreviated, time: .omitted))
         }
     }
 
@@ -55,22 +94,37 @@ enum QueueText {
         }
     }
 
-    static func result(_ snapshot: SeerrQueueSnapshot, command: UUID) -> String {
-        var lines = snapshot.events.reversed().filter { $0.commandId == command }.map { event in
-            let status: String
-            switch event.status {
-            case 1: status = text("pending")
-            case 2: status = text("approved")
-            case 5: status = text("available")
-            default: status = reason(event.reason)
-            }
-            return event.name + (event.seasons.map { " · " + numbers($0) } ?? "") + " — " + status
+    static func eventStatus(_ event: SeerrQueueSnapshot.Event) -> String {
+        switch event.status {
+        case 1: text("pending")
+        case 2: text("approved")
+        case 5: text("available")
+        default: reason(event.reason, kind: event.mediaType)
+        }
+    }
+
+    static func eventText(_ event: SeerrQueueSnapshot.Event, titles: [SeerrMedia: String]) -> String {
+        let title = name(event.name, kind: event.mediaType, id: event.mediaId, titles: titles)
+        let label = [title, seasonLabel(event.seasons)].compactMap { $0 }.joined(separator: " · ")
+        return label + " — " + eventStatus(event)
+    }
+
+    static func result(_ snapshot: SeerrQueueSnapshot, command: UUID, titles: [SeerrMedia: String] = [:]) -> String? {
+        // Only silence approvals in the submission response. Pending requests,
+        // queue positions and failures in the same batch still need feedback.
+        let events = snapshot.events.reversed().filter { $0.commandId == command }
+        var lines = events.compactMap { event -> String? in
+            if event.reason == "sent", event.status == SeerrRequestStatus.approved.rawValue { return nil }
+            return eventText(event, titles: titles)
         }
         lines += snapshot.entries.filter { $0.commandId == command }.map { entry in
-            let title = entry.title.name + (entry.seasons.map { " · " + numbers($0) } ?? "")
-            return title + " — " + state(entry) + (entry.attention ? " · " + reason(entry.reason ?? "") : " · \(snapshot.position(entry))")
+            let name = Self.name(entry.title.name, kind: entry.mediaType, id: entry.mediaId, titles: titles)
+            let title = [name, seasonLabel(entry.seasons)].compactMap { $0 }.joined(separator: " · ")
+            return title + " — " + state(entry) + (entry.attention
+                ? " · " + reason(entry.reason ?? "", kind: entry.mediaType) : " · \(snapshot.position(entry))")
         }
-        return lines.isEmpty ? text("duplicate") : lines.joined(separator: "\n")
+        if lines.isEmpty { return events.isEmpty ? text("duplicate") : nil }
+        return lines.joined(separator: "\n")
     }
 }
 
@@ -159,23 +213,81 @@ private struct QueueSelectionForecast: View {
 
 private struct QueueSelectionList: View {
     let queue: SeerrRequestQueue
+    @Environment(\.dependencies) private var dependencies
+
     var body: some View {
         if !queue.picks.isEmpty {
             Text("queue.picked").font(.headline)
             ForEach(queue.picks) { pick in
-                HStack {
-                    Text(verbatim: pick.title + (pick.body.seasons.map { " · " + QueueText.numbers($0) } ?? ""))
-                    Spacer()
+                let poster = dependencies.seerrImageURLs.poster(path: pick.posterPath, size: .w342)
+                HStack(spacing: 12) {
+                    SeerrRequestArtwork(url: poster, type: pick.body.mediaType, width: 44)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(verbatim: pick.title).font(.callout.weight(.semibold))
+                        Text(verbatim: QueueText.metadata(pick.body.mediaType, year: pick.year, seasons: pick.body.seasons))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    .accessibilityElement(children: .combine)
+                    Spacer(minLength: 0)
                     Button("queue.clear", systemImage: "xmark.circle") { queue.unstage(pick.id) }
                         .labelStyle(.iconOnly)
+                        .accessibilityValue(Text(verbatim: pick.title))
+                        .frame(minWidth: 44, minHeight: 44)
                         .disabled(queue.isWriting)
-                }.font(.callout)
+                }.padding(.vertical, 4)
             }
         }
     }
 }
 
+private struct QueueNoticeRow: View {
+    @Environment(\.dependencies) private var dependencies
+    let event: SeerrQueueSnapshot.Event
+    @State private var details: SeerrQueueSnapshot.Entry.Title?
+
+    var body: some View {
+        let queue = dependencies.seerrQueue
+        let title = QueueText.name(details?.name ?? event.name, kind: event.mediaType, id: event.mediaId, titles: queue.titles)
+        let poster = dependencies.seerrImageURLs.poster(path: details?.posterPath, size: .w342)
+        HStack(spacing: 12) {
+            if poster != nil {
+                SeerrRequestArtwork(url: poster, type: event.mediaType, width: 52)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: title).font(.headline)
+                if let seasons = QueueText.seasonLabel(event.seasons) {
+                    Text(verbatim: seasons).font(.caption).foregroundStyle(.secondary)
+                }
+                Text(verbatim: QueueText.eventStatus(event)).font(.subheadline).foregroundStyle(.secondary)
+            }
+            .accessibilityElement(children: .combine)
+            Spacer(minLength: 0)
+            Button("queue.accept", systemImage: "xmark.circle") { queue.dismissNotice() }
+                .labelStyle(.iconOnly)
+                .frame(minWidth: 44, minHeight: 44)
+        }
+        .task {
+            // After a restart a rejected batch from an older plugin can have only a TMDB ID.
+            guard event.reason == "release", details == nil, queue.sessionIsCurrent() else { return }
+            let service = dependencies.seerrMediaService
+            let item: SeerrQueueSnapshot.Entry.Title
+            switch event.mediaType {
+            case .movie:
+                guard let movie = try? await service.movieDetail(tmdbID: event.mediaId) else { return }
+                item = .init(name: movie.title, year: movie.displayYear, posterPath: movie.posterPath)
+            case .tv:
+                guard let series = try? await service.tvDetail(tmdbID: event.mediaId) else { return }
+                item = .init(name: series.name, year: series.displayYear, posterPath: series.posterPath)
+            default: return
+            }
+            guard !Task.isCancelled, queue.notice?.id == event.id, queue.sessionIsCurrent() else { return }
+            details = item
+        }
+    }
+}
+
 struct SeerrQueueBlock: View {
+    let viewModel: CatalogViewModel
     @Environment(\.dependencies) private var dependencies
     @State private var selected = SeerrMediaType.tv
     @State private var showAll = false
@@ -188,7 +300,7 @@ struct SeerrQueueBlock: View {
     var body: some View {
         if queue.hasContent {
             VStack(alignment: .leading, spacing: 14) {
-                if showsTitle {
+                if showsTitle, queue.snapshot?.entries.isEmpty == false {
                     Text("queue.title").font(.title3.bold()).accessibilityAddTraits(.isHeader)
                 }
                 QueueFeedback(queue: queue)
@@ -200,12 +312,7 @@ struct SeerrQueueBlock: View {
                             .labelStyle(.iconOnly)
                     }
                 } else if let event = queue.notice {
-                    HStack {
-                        Text(verbatim: event.name + " — " + QueueText.reason(event.reason))
-                        Spacer()
-                        Button("queue.accept", systemImage: "xmark.circle") { queue.dismissNotice() }
-                            .labelStyle(.iconOnly)
-                    }.font(.subheadline)
+                    QueueNoticeRow(event: event).id(event.id)
                 }
                 if let data = queue.snapshot {
                     selection(data)
@@ -227,6 +334,8 @@ struct SeerrQueueBlock: View {
             Button("queue.confirm") {
                 Task { await queue.confirmSelection() }
             }
+            .buttonStyle(.glass)
+            .buttonBorderShape(.capsule)
             .disabled(!queue.ready)
         }
     }
@@ -245,19 +354,83 @@ struct SeerrQueueBlock: View {
             .onChange(of: selected) { _, _ in showAll = false; moving = nil }
         }
         Text(verbatim: QueueText.quota(data, kind: kind)).font(.subheadline).foregroundStyle(.secondary)
+        let displayed = Array(reordered(rows).prefix(showAll ? rows.count : 4))
+        let dates = data.submissionDates(kind, requests: viewModel.myRequests)
+        #if os(tvOS)
         if moving != nil { Text("queue.moveHint").font(.caption) }
-        let displayed = reordered(rows)
+        #endif
         VStack(spacing: 0) {
-            ForEach(Array(displayed.prefix(showAll ? rows.count : 4).enumerated()), id: \.element.id) { index, row in
-                if index > 0 { Divider() }
-                item(row, position: index + 1, active: active)
+            #if os(tvOS)
+            ForEach(displayed) { row in
+                item(row, position: position(of: row, in: displayed), active: active, submission: dates[row.id])
             }
+            #else
+            let visible = displayed.filter { !$0.attention }
+            // SwiftUI still owns the lifted row until the drop animation finishes.
+            // Keep the drag source mounted while the server acknowledges the move.
+            let reorderEnabled = visible.count > 1 && (moving != nil || queue.ready)
+            if #available(iOS 27, macOS 27, *), !visible.contains(where: \.locked) {
+                VStack(spacing: 0) {
+                    ForEach(visible) { row in
+                        item(row, position: position(of: row, in: visible), active: active, submission: dates[row.id])
+                    }
+                    .reorderable()
+                }
+                .reorderContainer(for: SeerrQueueSnapshot.Entry.self, isEnabled: reorderEnabled) { change in
+                    guard change.sources.count == 1, let id = change.sources.first else { return }
+                    switch change.destination.position {
+                    case .before(let target): move(id, before: target, in: visible)
+                    case .end: move(id, before: nil, in: visible)
+                    }
+                }
+            } else {
+                ForEach(visible) { row in
+                    let index = position(of: row, in: visible)
+                    let content = item(row, position: index, active: active, submission: dates[row.id])
+                    if !row.locked && reorderEnabled {
+                        content
+                            .draggable(row.id.uuidString)
+                            .dropDestination(for: String.self) { ids, _ in
+                                guard let raw = ids.first, let id = UUID(uuidString: raw),
+                                      let from = visible.firstIndex(where: { $0.id == id }),
+                                      id != row.id else { return false }
+                                let next = from < index - 1 ? index : index - 1
+                                return move(id, before: next < visible.count ? visible[next].id : nil, in: visible)
+                            }
+                    } else { content }
+                }
+            }
+            ForEach(displayed.filter(\.attention)) { row in
+                item(row, position: position(of: row, in: displayed), active: active, submission: nil)
+            }
+            #endif
+        }
+        .task(id: Set(displayed.map(\.id))) {
+            guard queue.sessionIsCurrent() else { return }
+            await viewModel.loadQueueDetails(displayed)
         }
         .onChange(of: data.version) { _, _ in moving = nil }
         if rows.count > 4 {
             Button(showAll ? "queue.collapse" : "queue.showAll") { showAll.toggle() }
                 .font(.subheadline.weight(.semibold))
         }
+    }
+
+    private func position(of row: SeerrQueueSnapshot.Entry, in rows: [SeerrQueueSnapshot.Entry]) -> Int {
+        (rows.firstIndex { $0.id == row.id } ?? 0) + 1
+    }
+
+    @discardableResult
+    private func move(_ id: UUID, before destination: UUID?, in rows: [SeerrQueueSnapshot.Entry]) -> Bool {
+        guard moving == nil, queue.ready, let source = rows.first(where: { $0.id == id }),
+              let target = SeerrQueueSnapshot.movePosition(in: rows, source: id, before: destination) else { return false }
+        proposed = target
+        moving = id
+        Task {
+            await queue.edit(source, position: target)
+            if moving == id { moving = nil }
+        }
+        return true
     }
 
     private func reordered(_ items: [SeerrQueueSnapshot.Entry]) -> [SeerrQueueSnapshot.Entry] {
@@ -269,39 +442,46 @@ struct SeerrQueueBlock: View {
         return rows
     }
 
-    private func item(_ row: SeerrQueueSnapshot.Entry, position: Int, active: [SeerrQueueSnapshot.Entry]) -> some View {
+    private func item(_ row: SeerrQueueSnapshot.Entry, position: Int, active: [SeerrQueueSnapshot.Entry], submission: Date?) -> some View {
         let poster = dependencies.seerrImageURLs.poster(path: row.title.posterPath, size: .covering(ImageWidth.card))
         let editable = !row.locked && queue.ready
-        let movable = editable && !row.attention
-        let secondary = row.seasons.map { QueueText.text($0.count > 1 ? "seasons" : "season") + " " + QueueText.numbers($0) } ?? row.title.year ?? ""
+        let movable = !row.locked && !row.attention
+        let secondary = QueueText.metadata(row.mediaType, year: row.title.year, seasons: row.seasons)
+        let title = queue.name(for: row)
+        let estimate = viewModel.delivery(for: row)
         return HStack(spacing: 12) {
             Text(row.attention ? "!" : "\(position)").font(.headline.monospacedDigit()).foregroundStyle(.secondary)
-            Color.Theme.titleDetailCardFill
-                .frame(width: 48, height: 72)
-                .overlay {
-                    AsyncCachedImage(url: poster) { image in image.resizable().scaledToFill() }
-                        placeholder: { Image(systemName: row.mediaType == .tv ? "tv" : "film").foregroundStyle(.secondary) }
-                }
-                .clipShape(.rect(cornerRadius: 9))
-                .accessibilityHidden(true)
+            SeerrRequestArtwork(url: poster, type: row.mediaType, width: 50)
             VStack(alignment: .leading, spacing: 3) {
-                Text(verbatim: row.title.name).font(.headline).lineLimit(2)
+                Text(verbatim: title).font(.headline).lineLimit(2)
                 if !secondary.isEmpty { Text(verbatim: secondary).font(.subheadline).foregroundStyle(.secondary) }
+                if let estimate {
+                    Text(verbatim: QueueText.delivery(estimate)).font(.caption.weight(.medium))
+                }
+                if case .download = estimate {
+                    // A running transfer already has a more useful estimate.
+                } else if let submission {
+                    Text(verbatim: String(format: QueueText.text("submission"), submission.formatted(date: .abbreviated, time: .shortened)))
+                        .font(.caption).foregroundStyle(.secondary)
+                } else if estimate == nil && !row.attention && !row.locked {
+                    Text("queue.downloadUnknown").font(.caption).foregroundStyle(.secondary)
+                }
                 if row.attention || row.locked {
                     Text(verbatim: QueueText.state(row)).font(.caption.bold())
                 } else if position == 1 { Text("queue.next").font(.caption.bold()) }
-                if let reason = row.reason { Text(verbatim: QueueText.reason(reason)).font(.caption).foregroundStyle(.secondary) }
+                if let reason = row.reason { Text(verbatim: QueueText.reason(reason, kind: row.mediaType)).font(.caption).foregroundStyle(.secondary) }
             }
             .accessibilityElement(children: .combine)
             Spacer(minLength: 0)
             if movable {
                 handle(row, position: position, total: active.count)
+                    .disabled(!editable)
             }
             #if !os(tvOS)
             Menu {
                 QueueActions(row: row, queue: queue)
             } label: { Image(systemName: "ellipsis.circle").frame(minWidth: 34, minHeight: 44) }
-            .accessibilityLabel(Text(verbatim: row.title.name))
+            .accessibilityLabel(Text(verbatim: title))
             .disabled(!editable)
             #else
             Button("queue.remove", systemImage: "trash", role: .destructive) {
@@ -313,14 +493,11 @@ struct SeerrQueueBlock: View {
         }
         .padding(.vertical, 9)
         .contentShape(Rectangle())
+        .overlay(alignment: .top) { if position > 1 { Divider() } }
+        #if os(tvOS)
         .contextMenu { QueueActions(row: row, queue: queue) }
-        #if !os(tvOS)
-        .dropDestination(for: String.self) { ids, _ in
-            guard movable, let id = ids.first, let source = active.first(where: { $0.id.uuidString == id }),
-                  !source.locked, source.id != row.id else { return false }
-            Task { await queue.edit(source, position: position) }
-            return true
-        }
+        #else
+        .contentShape(.dragPreview, .rect(cornerRadius: 14))
         #endif
     }
 
@@ -350,7 +527,6 @@ struct SeerrQueueBlock: View {
             .font(.title3).foregroundStyle(.secondary)
             .frame(width: 36, height: 44)
             .contentShape(Rectangle())
-            .draggable(row.id.uuidString) { Text(verbatim: row.title.name).padding() }
             .accessibilityLabel("queue.reorder")
             .accessibilityAction(named: Text("queue.top")) { Task { await queue.edit(row, position: 1) } }
             .accessibilityAction(named: Text("queue.higher")) { Task { await queue.edit(row, position: max(1, position - 1)) } }
@@ -400,62 +576,83 @@ struct QueueShelf: View {
     var body: some View {
         let count = queue.snapshot?.entries.count ?? 0
         let previews = expanded ? [] : queue.snapshot?.previews ?? []
-        let recent = viewModel.myRequests.lazy.filter { $0.media?.tmdbId != nil }
+        let recent = viewModel.myRequests.lazy.filter { $0.catalogMedia != nil }
             .prefix(MobileBrowse.posterPreviewLimit - previews.count)
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                MediaRowHeading(title: Text("catalog.mobile.requests"), subtitle: "catalog.mobile.requests.subtitle", action: open)
-                    .accessibilityIdentifier("catalog.mobile.requests")
-                if count > 0 {
-                    Button {
-                        withAnimation(.snappy) { expanded.toggle() }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: expanded ? "chevron.up" : "list.number")
-                            Text(verbatim: String(format: QueueText.text("queuedNumber"), count))
+            // Feedback can outlive the last card. Keep it actionable without an empty shelf title.
+            if count > 0 || !recent.isEmpty || !queue.picks.isEmpty {
+                HStack(alignment: .top, spacing: 8) {
+                    MediaRowHeading(title: Text("catalog.mobile.requests"), subtitle: "catalog.mobile.requests.subtitle", action: open)
+                        .accessibilityIdentifier("catalog.mobile.requests")
+                    if count > 0 {
+                        Button {
+                            withAnimation(.snappy) { expanded.toggle() }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: expanded ? "chevron.up" : "list.number")
+                                Text(verbatim: String(format: QueueText.text("queuedNumber"), count))
+                            }
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
                         }
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
+                        .buttonStyle(.glass)
+                        .buttonBorderShape(.capsule)
+                        .fixedSize()
+                        .accessibilityIdentifier("catalog.queue.toggle")
                     }
-                    .buttonStyle(.glass)
-                    .buttonBorderShape(.capsule)
-                    .fixedSize()
-                    .accessibilityIdentifier("catalog.queue.toggle")
                 }
+                .padding(.leading, leading)
+                .padding(.trailing, metrics.rowInset)
             }
-            .padding(.leading, leading)
-            .padding(.trailing, metrics.rowInset)
             if !expanded && count > 0 && queue.error != nil {
                 QueueFeedback(queue: queue)
                     .padding(.leading, leading)
                     .padding(.trailing, metrics.rowInset)
             }
             if expanded || count == 0 {
-                SeerrQueueBlock(showsTitle: false)
+                SeerrQueueBlock(viewModel: viewModel, showsTitle: false)
                     .padding(.leading, leading)
                     .padding(.trailing, metrics.rowInset)
             }
             if !recent.isEmpty || !previews.isEmpty {
                 ScrollView(.horizontal) {
-                    LazyHStack(spacing: metrics.itemSpacing) {
+                    LazyHStack(alignment: .top, spacing: metrics.itemSpacing) {
                         ForEach(previews) { entry in
                             let number = queue.snapshot?.position(entry) ?? 1
                             let label = QueueText.state(entry) + (entry.attention ? "" : " · \(number)")
-                            let title = entry.title.name + (entry.seasons.map { " · " + QueueText.numbers($0) } ?? "")
+                            let title = queue.name(for: entry)
+                            let poster = dependencies.seerrImageURLs.poster(path: entry.title.posterPath, size: .covering(ImageWidth.card))
                             card(.stub(tmdbID: entry.mediaId, mediaType: entry.mediaType, title: title),
-                                 poster: dependencies.seerrImageURLs.poster(path: entry.title.posterPath, size: .covering(ImageWidth.card)))
-                                .overlay(alignment: .bottomLeading) {
-                                    Text(verbatim: label).font(.caption.bold()).foregroundStyle(.white)
-                                        .padding(7).background(.black.opacity(0.78), in: Capsule())
-                                        .padding(7).allowsHitTesting(false)
+                                 poster: poster, year: entry.title.year, seasons: entry.seasons, queued: true) {
+                                if let estimate = viewModel.delivery(for: entry) {
+                                    Text(verbatim: QueueText.delivery(estimate)).foregroundStyle(.secondary)
                                 }
-                                .accessibilityValue(Text(verbatim: label))
-                                .contextMenu { QueueActions(row: entry, queue: queue) }
+                                Label {
+                                    Text(verbatim: label)
+                                } icon: {
+                                    Image(systemName: entry.attention ? "exclamationmark.circle" : "clock")
+                                }
+                                .foregroundStyle(entry.attention ? Color.orange : Color.secondary)
+                            }
+                            .contextMenu { QueueActions(row: entry, queue: queue) }
                         }
                         ForEach(Array(recent)) { request in
-                            if let id = request.media?.tmdbId {
-                                card(.stub(tmdbID: id, mediaType: request.type, title: viewModel.title(for: request)),
-                                     poster: viewModel.posterURL(for: request, using: dependencies.seerrImageURLs))
+                            if let id = request.media?.tmdbId, let media = request.media {
+                                let name = QueueText.name(viewModel.title(for: request), kind: request.type, id: id)
+                                let stub = SeerrMedia.stub(tmdbID: id, mediaType: request.type, title: name,
+                                                           mediaInfo: SeerrMediaInfo(requestMedia: media))
+                                card(stub, poster: viewModel.posterURL(for: request, using: dependencies.seerrImageURLs),
+                                     year: viewModel.year(for: request), seasons: request.seasons?.map(\.seasonNumber)) {
+                                    if let estimate = viewModel.delivery(for: request) {
+                                        switch estimate {
+                                        case .episodeRelease where media.status == .partiallyAvailable:
+                                            EmptyView()
+                                        default:
+                                            Text(verbatim: QueueText.delivery(estimate)).foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    SeerrEffectiveRequestBadge(request: request, usesSubtleStyle: true, isCaption: true)
+                                }
                             }
                         }
                     }
@@ -465,17 +662,39 @@ struct QueueShelf: View {
                 }
                 .scrollIndicators(.hidden)
                 .focusSectionCompat()
+                .task(id: Set(previews.map(\.id))) {
+                    guard queue.sessionIsCurrent() else { return }
+                    await viewModel.loadQueueDetails(previews)
+                }
             }
         }
     }
 
-    @ViewBuilder private func card(_ media: SeerrMedia, poster: URL?) -> some View {
-        #if os(macOS)
-        Button { select(media) } label: {
-            SeerrMediaCard(media: media, posterURL: poster, presentation: .artworkOnly, artworkWidth: metrics.posterSize.width)
-        }.buttonStyle(.plain)
-        #else
-        MobileCatalogPoster(media: media, width: metrics.posterSize.width, poster: poster, onSelect: select)
-        #endif
+    private func card<Status: View>(_ media: SeerrMedia, poster: URL?, year: String?, seasons: [Int]?,
+                                    queued: Bool = false, @ViewBuilder status: () -> Status) -> some View {
+        let width = metrics.posterSize.width
+        let caption = status()
+        return FocusableCard(opensMenuOnHold: queued, action: { select(media) }, exposesButtonSemantics: true) { focused in
+            VStack(alignment: .leading, spacing: 5) {
+                SeerrMediaCard(media: media, isFocused: focused, posterURL: poster,
+                               presentation: .artworkOnly, artworkWidth: width)
+                    .accessibilityHidden(true)
+                    .padding(.bottom, 3)
+                Text(verbatim: media.displayTitle)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                Text(verbatim: QueueText.metadata(media.mediaType, year: year, seasons: seasons))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                caption
+                    .font(.caption.weight(.medium))
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.86)
+            }
+            .frame(width: width, alignment: .leading)
+            .contentShape(Rectangle())
+            .accessibilityElement(children: .combine)
+        }
     }
 }

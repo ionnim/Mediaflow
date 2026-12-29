@@ -45,7 +45,10 @@ final class JellyfinMetadataService: JellyfinMetadataServiceProtocol {
     func saveMetadata(userID: String, itemID: String, from original: MetadataDraft, to edited: MetadataDraft) async throws {
         guard !edited.changedFields(from: original).isEmpty else { return }
         let item = try await fullItem(userID: userID, itemID: itemID)
-        let updated = JellyfinMetadataMapping.applying(edited, over: original, to: item)
+        var updated = JellyfinMetadataMapping.applying(edited, over: original, to: item)
+        // Jellyfin 12.4 returns generated seek previews on GET but fails to deserialize
+        // TrickplayInfoDto on POST. Omit only this read-only manifest from the write.
+        updated["Trickplay"] = nil
         try await client.request(endpoint: JellyfinMetadataEndpoint.update(itemID: itemID, payload: .object(updated)),
                                  sessionIsCurrent: sessionIsCurrent)
     }

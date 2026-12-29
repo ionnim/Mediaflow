@@ -63,6 +63,19 @@ struct CombinedSearchTests {
         try? await Task.sleep(for: .milliseconds(1200))
     }
 
+    @Test func pastedTitleBypassesRemoteSearchAndCannotStartPlayback() throws {
+        let vm = model(FakeItems(), FakeItems())
+        var opened = [SharedTitleLink]()
+        vm.openSharedTitle = { opened.append($0) }
+        vm.query = " mediaflow://share/v1/movie?tmdb=42&t=20 "
+        vm.scheduleSearch()
+        #expect(vm.query.isEmpty && !vm.isSearching)
+        #expect(opened.count == 1 && opened.first?.seconds == 20)
+        vm.query = "mediaflow://play/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        vm.scheduleSearch()
+        #expect(opened.count == 1 && !vm.isSearching && vm.errorMessage != nil)
+    }
+
     @Test func emptyParticipantsWhileRestoringTheProfileCanRecover() async throws {
         let library = FakeItems()
         library.items = [try item("1", server: "a", sort: "Alpha")]

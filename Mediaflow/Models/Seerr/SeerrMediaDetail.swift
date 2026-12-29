@@ -128,7 +128,7 @@ struct SeerrGenre: Codable, Sendable, Identifiable, Equatable, Hashable {
     let name: String
 }
 
-/// Per-season detail from `/tv/{id}/season/{n}` for episode browsing and request eligibility.
+/// Per-season detail from `/tv/{id}/season/{n}` for episode browsing and release warnings.
 nonisolated struct SeerrSeasonDetail: Codable, Sendable, Equatable {
     let id: Int
     let seasonNumber: Int
@@ -187,7 +187,7 @@ enum SeerrSeasonRelease: Equatable {
         return .airing(finale: dates[finale])
     }
 
-    private static func airDate(_ raw: String?, timeZone: TimeZone) -> Date? {
+    static func airDate(_ raw: String?, timeZone: TimeZone = .current) -> Date? {
         guard let raw else { return nil }
         if raw.count == 10 {
             // TMDB supplies a calendar day without an airing time.

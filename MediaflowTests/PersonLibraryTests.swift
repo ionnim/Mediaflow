@@ -374,6 +374,9 @@ struct PersonLibraryTests {
     }
 
     final class ItemsSpy: JellyfinItemServiceProtocol, @unchecked Sendable {
+        var directoryGate: AsyncStream<Void>?
+        var directoryRefreshGate: AsyncStream<Void>?
+        var episodesGate: AsyncStream<Void>?
         var persons: [JellyfinItem] = []
         var throwOnPersonSearch = false
         var personSearches: [String] = []
@@ -385,6 +388,7 @@ struct PersonLibraryTests {
         var itemsByPerson: [String: [ItemType: [JellyfinItem]]] = [:]
         var directory: PersonDirectory?
         var directoryOnRefresh: PersonDirectory?
+        private(set) var favoriteWrites: [(itemID: String, isFavorite: Bool)] = []
 
         func getItemDetail(userID: String, itemID: String) async throws -> JellyfinItem {
             guard let item = details[itemID] else { throw Boom() }
@@ -396,13 +400,16 @@ struct PersonLibraryTests {
         func getEpisodes(seriesID: String, seasonID: String, userID: String) async throws -> JellyfinItemsResponse { throw Boom() }
         func getSimilarItems(itemID: String, userID: String, limit: Int) async throws -> JellyfinItemsResponse { throw Boom() }
         func getPlaylistItems(playlistID: String, userID: String, startIndex: Int, limit: Int) async throws -> JellyfinItemsResponse { throw Boom() }
-        func setFavorite(userID: String, itemID: String, isFavorite: Bool) async throws {}
+        func setFavorite(userID: String, itemID: String, isFavorite: Bool) async throws {
+            favoriteWrites.append((itemID, isFavorite))
+        }
         func setPlayed(userID: String, itemID: String, isPlayed: Bool) async throws {}
         func setRating(userID: String, itemID: String, rating: Double?) async throws {}
         func clearPlaybackPosition(userID: String, itemID: String) async throws {}
         func getCollectionItems(userID: String, query: ItemQuery) async throws -> JellyfinItemsResponse {
             queries.append(query)
             let type = query.includeItemTypes?.first
+            if type == .episode, let episodesGate { for await _ in episodesGate {} }
             if let type, throwForTypes.contains(type) { throw Boom() }
             let personItems = type.map { type in
                 (query.personIDs ?? []).flatMap { itemsByPerson[$0]?[type] ?? [] }
@@ -420,7 +427,8 @@ struct PersonLibraryTests {
             return persons
         }
         func peopleDirectory(userID: String, serverID: String, refresh: Bool) async -> PersonDirectory? {
-            refresh ? directoryOnRefresh ?? directory : directory
+            if let gate = refresh ? directoryRefreshGate : directoryGate { for await _ in gate {} }
+            return refresh ? directoryOnRefresh ?? directory : directory
         }
         func deleteItem(itemID: String) async throws {}
 

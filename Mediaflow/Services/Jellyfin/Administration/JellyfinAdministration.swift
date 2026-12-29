@@ -16,7 +16,7 @@ final class JellyfinAdministration {
     private(set) var version: String
     private(set) var webBase: URL?
     private(set) var pending: AdminResource?
-    private var reconcile: ((AdminJSON) -> Bool)?
+    private var reconcile: ((AdminJSON) throws -> Bool)?
     private var exports: Set<URL> = []
 
     init(serverID: String, userID: String, name: String, version: String, session: URLSession,
@@ -130,7 +130,7 @@ final class JellyfinAdministration {
         if resource == .configuration, !value["ServerName"].string.isEmpty {
             serverName = value["ServerName"].string
         }
-        if pending == resource, reconcile?(value) == true {
+        if pending == resource, try reconcile?(value) == true {
             pending = nil
             reconcile = nil
         }
@@ -148,7 +148,21 @@ final class JellyfinAdministration {
         try await verify()
         let request = try await makeRequest(change.request)
         pending = action.resource
-        reconcile = { change.observed($0, nil) }
+        var acknowledgement: AdminJSON?
+        reconcile = { [weak self] value in
+            // Once the target has changed, never accept or wait for a different operation's result.
+            if change.superseded(value) {
+                self?.pending = nil
+                self?.reconcile = nil
+                throw AdminFailure.conflict
+            }
+            return change.observed(value, acknowledgement)
+        }
+        func readBack() async throws -> AdminJSON? {
+            do { return try await load(action.resource) }
+            catch AdminFailure.conflict where pending == nil { throw AdminFailure.conflict }
+            catch { return nil }
+        }
         let response: AdminJSON
         do {
             response = try await send(request)
@@ -164,7 +178,7 @@ final class JellyfinAdministration {
                 }
             }
             // Never replay even an apparently timed-out DELETE or a long backup.
-            let latest = try? await load(action.resource)
+            let latest = try await readBack()
             try check()
             guard let latest, pending == nil else { throw AdminFailure.uncertain }
             return latest
@@ -174,10 +188,10 @@ final class JellyfinAdministration {
             revoke()
             return .null
         }
-        reconcile = { change.observed($0, response) }
+        acknowledgement = response
         for delay in [0, 400, 1200] {
             if delay > 0 { try await Task.sleep(for: .milliseconds(delay)) }
-            if let latest = try? await load(action.resource), pending == nil { return latest }
+            if let latest = try await readBack(), pending == nil { return latest }
             try check()
         }
         throw AdminFailure.uncertain

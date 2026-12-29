@@ -11,7 +11,6 @@ struct PlayerLockOverlay: View {
 
     @State private var showHint = false
     @State private var showBanner = true
-    @State private var holdFraction: Double = 0
     @State private var isHolding = false
     @State private var hintHideTask: Task<Void, Never>?
 
@@ -74,9 +73,11 @@ struct PlayerLockOverlay: View {
                 Circle()
                     .stroke(.white.opacity(0.25), lineWidth: 3)
                 Circle()
-                    .trim(from: 0, to: holdFraction)
+                    .trim(from: 0, to: isHolding ? 1 : 0)
                     .stroke(tint, style: StrokeStyle(lineWidth: 3, lineCap: .round))
                     .rotationEffect(.degrees(-90))
+                    .animation(isHolding ? .linear(duration: PlayerLockProgress.holdDuration)
+                                         : .easeOut(duration: 0.2), value: isHolding)
                 Image(systemName: "lock.fill")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(.white)
@@ -92,37 +93,19 @@ struct PlayerLockOverlay: View {
         .padding(.horizontal, 12)
         .glassEffect(.regular.interactive(), in: .capsule)
         .environment(\.colorScheme, .dark)
-        // Hold anywhere on the pill (not just the icon) to drive the ring and release the lock.
+        // The gesture owns the deadline, so delayed ring rendering cannot delay unlocking.
         .contentShape(Capsule())
-        .gesture(holdGesture)
+        .onLongPressGesture(minimumDuration: PlayerLockProgress.holdDuration, maximumDistance: .infinity) {
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            viewModel.unlockInput()
+        } onPressingChanged: { pressing in
+            isHolding = pressing
+            if pressing { revealHint() }
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text("player.lock.hint"))
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { viewModel.unlockInput() }
-    }
-
-    /// Press starts a linear fill to 1 over the remaining hold time; release before completion
-    /// reverses it. The completion closure only releases if still holding, so an interrupted or
-    /// stale animation can never unlock (the guard is the source of truth, not the animation timing).
-    private var holdGesture: some Gesture {
-        DragGesture(minimumDistance: 0)
-            .onChanged { _ in
-                guard !isHolding else { return }
-                isHolding = true
-                revealHint() // keep the pill up while holding
-                let remaining = PlayerLockProgress.holdDuration * (1 - holdFraction)
-                withAnimation(.linear(duration: remaining)) {
-                    holdFraction = 1
-                } completion: {
-                    guard isHolding, PlayerLockProgress.isComplete(holdFraction) else { return }
-                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    viewModel.unlockInput()
-                }
-            }
-            .onEnded { _ in
-                isHolding = false
-                withAnimation(.easeOut(duration: 0.2)) { holdFraction = 0 }
-            }
     }
 
     private func revealHint() {

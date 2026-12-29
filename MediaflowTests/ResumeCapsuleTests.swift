@@ -132,11 +132,7 @@ struct ResumeCapsuleTests {
         #expect(ResumeIndicator.fraction(playedPercentage: 0, playbackPositionTicks: 5) == nil)
     }
 
-    /// A container carries a percentage that counts its CHILDREN, never a resume position, and the
-    /// bar means "you are partway through this one thing". Drawing it on a series poster advertises
-    /// a resume point that does not exist: #99 said as much when it excluded music albums on exactly
-    /// this ground, but the exclusion never reached the code, so every favourited series wore a
-    /// capsule for the share of its episodes watched (upstream #135).
+    /// A series percentage counts episodes, not a resume position.
     @Test func aContainerDrawsNothing() throws {
         let series = try decodeItem(#"{"Id":"s","Name":"S","Type":"Series","UserData":{"PlayedPercentage":85,"Played":false}}"#)
         #expect(series.userData?.playedPercentage == 85)
@@ -177,9 +173,7 @@ struct ResumeCapsuleTests {
     /// A watched item that is being watched AGAIN keeps its resume point. Jellyfin's
     /// `UpdatePlayState` writes the position and never touches `Played` when the stop lands between
     /// `MinResumePct` and `MaxResumePct`, so "seen once, three minutes in again" is a state the
-    /// server hands out on its own, and for a children's series it is the normal one. The card drew
-    /// nothing for it while the Top Shelf cell beside it drew the bar, because `TopShelfProgress`
-    /// never had the watched gate this rule carried.
+    /// server hands out on its own.
     @Test func aRewatchedEpisodeKeepsItsResumePoint() {
         #expect(ResumeIndicator.fraction(playedPercentage: 49, playbackPositionTicks: 2_060_000_000) == 0.49)
         #expect(card(.landscape, posterProgress: false, percentage: 49,
@@ -195,8 +189,7 @@ struct ResumeCapsuleTests {
         #expect(card(.poster, posterProgress: true, percentage: 100, played: true) == nil)
     }
 
-    /// The album card answers neither question, having no per-item progress of its own (#135).
-    @Test func theAlbumCardNeverCarriesProgress() {
+    @Test func aSquareCardNeverCarriesProgress() {
         #expect(card(.square, posterProgress: false, position: 420) == nil)
         #expect(card(.square, posterProgress: true, position: 420) == nil)
     }
@@ -208,16 +201,14 @@ struct ResumeCapsuleTests {
 
     // MARK: - The label
 
-    /// A series or an album carries a percentage that counts children, never a resume position.
-    /// Subtracting the missing position from the runtime would have advertised a whole album as
-    /// left to play.
+    /// A series percentage alone cannot determine a remaining duration.
     @Test func aContainerItemGetsNoLabel() throws {
-        let album = try decodeItem(#"""
-        {"Id":"a","Name":"A","Type":"MusicAlbum","RunTimeTicks":24000000000,
+        let series = try decodeItem(#"""
+        {"Id":"a","Name":"A","Type":"Series","RunTimeTicks":24000000000,
          "UserData":{"PlayedPercentage":60}}
         """#)
-        #expect(album.userData?.playedPercentage == 60)
-        #expect(album.resumeRemainingTicks == nil)
+        #expect(series.userData?.playedPercentage == 60)
+        #expect(series.resumeRemainingTicks == nil)
     }
 
     @Test func aStartedItemGetsItsRemainder() throws {

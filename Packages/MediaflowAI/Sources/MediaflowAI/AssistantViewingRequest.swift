@@ -25,7 +25,8 @@ public enum AssistantMovieMood: String, Codable, Hashable, Sendable {
 }
 
 public struct AssistantViewingRequest: Equatable, Sendable {
-    public static let textLimit = 200
+    public static let textLimit = 512
+    public static let queryWordLimit = 25
     public static let moodLimit = 2
 
     public let moods: [AssistantMovieMood]
@@ -53,6 +54,8 @@ public struct AssistantViewingRequest: Equatable, Sendable {
 
         public let wantedMoods: Set<AssistantMovieMood>
         public let unwantedMoods: Set<AssistantMovieMood>
+        public let retrievalText: String
+        public let excludesOnly: Bool
         private let wanted: [String]
         private let unwanted: [String]
         private let wantedPhrases: [[String]]
@@ -96,6 +99,8 @@ public struct AssistantViewingRequest: Equatable, Sendable {
         init(_ request: AssistantViewingRequest) {
             var wantedMoods = Set(request.moods)
             var unwantedMoods = Set<AssistantMovieMood>()
+            var positive: [String] = []
+            var negativeTerms: [String] = []
             var wanted: [String] = []
             var unwanted: [String] = []
             var wantedPhrases: [[String]] = []
@@ -110,6 +115,8 @@ public struct AssistantViewingRequest: Equatable, Sendable {
                     phrase.removeAll(keepingCapacity: true)
                 }
                 for word in Self.words(clause) {
+                    // In “не хочу ужасы” the verb belongs to the negation, unlike “без ужасов, хочу комедию”.
+                    if negative && phrase.isEmpty && word == "хочу" { continue }
                     if Self.negatives.contains(word) || Self.boundaries.contains(word) {
                         finishPhrase()
                         negative = Self.negatives.contains(word)
@@ -124,6 +131,11 @@ public struct AssistantViewingRequest: Equatable, Sendable {
                     } else {
                         wantedMoods.formUnion(recognized)
                     }
+                    // Typed moods and short names are useful to Harrier even when the lexical scorer skips them.
+                    if word.count >= 2 && !Self.stopWords.contains(word) {
+                        if negative { negativeTerms.append(word) }
+                        else { positive.append(word) }
+                    }
                     let isGenre = Self.genreTerms.contains { word.hasPrefix($0) }
                     guard (recognized.isEmpty || isGenre), word.count >= 3, !Self.stopWords.contains(word) else { continue }
                     if negative {
@@ -136,15 +148,18 @@ public struct AssistantViewingRequest: Equatable, Sendable {
             }
             self.wantedMoods = wantedMoods.subtracting(unwantedMoods)
             self.unwantedMoods = unwantedMoods
-            self.wanted = Array(wanted.prefix(12))
+            self.wanted = Array(wanted.prefix(AssistantViewingRequest.queryWordLimit))
+            // For an exclusion alone we demote semantic matches. Never send mood buttons or profile data.
+            excludesOnly = positive.isEmpty && !negativeTerms.isEmpty
+            let terms = excludesOnly ? negativeTerms : (positive.isEmpty ? Self.words(request.text) : positive)
+            let query = terms.prefix(AssistantViewingRequest.queryWordLimit).joined(separator: " ")
+            retrievalText = String(decoding: query.utf16.prefix(AssistantViewingRequest.textLimit), as: UTF16.self)
             self.unwanted = Array(unwanted.prefix(8))
             self.wantedPhrases = Self.creditSpellings(wantedPhrases)
             self.unwantedPhrases = Self.creditSpellings(unwantedPhrases)
         }
 
         public var hasTextTerms: Bool { !wanted.isEmpty || !unwanted.isEmpty }
-
-        public var retrievalText: String { wanted.joined(separator: " ") }
 
         public func creditMention(_ credit: String, character: Bool = false) -> CreditMention {
             let name = Self.words(credit).filter { $0.count > 1 }.map(Self.creditWord)
@@ -222,7 +237,7 @@ public struct AssistantViewingRequest: Equatable, Sendable {
         }
 
         var embeddingText: String {
-            if !wanted.isEmpty { return retrievalText }
+            if !wanted.isEmpty { return wanted.joined(separator: " ") }
             return AssistantMovieMood.choices.filter { wantedMoods.contains($0) }.map(\.phrase).joined(separator: ", ")
         }
 

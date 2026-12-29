@@ -1,5 +1,20 @@
 import Foundation
 
+nonisolated enum PersonPortrait: Hashable, Sendable {
+    case jellyfin(id: String, tag: String)
+    case tmdb(path: String)
+
+    init?(jellyfinID: String, tag: String?) {
+        guard let tag, !tag.isEmpty else { return nil }
+        self = .jellyfin(id: jellyfinID, tag: tag)
+    }
+
+    init?(tmdbPath: String?) {
+        guard let tmdbPath, !tmdbPath.isEmpty else { return nil }
+        self = .tmdb(path: tmdbPath)
+    }
+}
+
 nonisolated struct LibraryPerson: Codable, Hashable, Sendable {
     let id: String
     let name: String
@@ -26,6 +41,7 @@ nonisolated struct LibraryPerson: Codable, Hashable, Sendable {
 
     var names: [String] { [name] + (originalName.map { [$0] } ?? []) }
     var identity: PersonProviderIDs { PersonProviderIDs(providers) }
+    var portrait: PersonPortrait? { PersonPortrait(jellyfinID: id, tag: imageTag) }
 }
 
 nonisolated struct PersonProviderIDs: Hashable, Sendable {
@@ -75,6 +91,10 @@ nonisolated enum PersonName {
     static func isRussian(_ name: String) -> Bool {
         name.range(of: #"\p{Cyrillic}"#, options: .regularExpression) != nil
             && name.range(of: #"\p{Latin}"#, options: .regularExpression) == nil
+    }
+
+    static func russianSpelling(in names: [String]) -> String? {
+        names.first(where: isRussian)?.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     static func key(_ name: String) -> String {
@@ -231,14 +251,15 @@ nonisolated struct PersonSearchHit: Identifiable, Sendable {
 
     var person: LibraryPerson? { PersonLibrary.preferred(people, russian: russian) }
     var photo: LibraryPerson? {
-        if let person, person.imageTag != nil { return person }
-        return people.first { $0.imageTag != nil }
+        if let person, person.portrait != nil { return person }
+        return people.first { $0.portrait != nil }
     }
+    var portrait: PersonPortrait? { photo?.portrait ?? PersonPortrait(tmdbPath: catalog?.profilePath) }
     var tmdbID: Int? { catalog?.id ?? PersonLibrary.unambiguousTMDBID(people) }
     var id: String { person.map { "jellyfin-\($0.id)" } ?? "tmdb-\(tmdbID ?? 0)" }
-    var name: String {
-        PersonName.display((person?.names ?? []) + people.flatMap(\.names) + (catalog.map { [$0.name] } ?? []), russian: russian)
-    }
+    private var names: [String] { (person?.names ?? []) + people.flatMap(\.names) + (catalog.map { [$0.name] } ?? []) }
+    var name: String { PersonName.display(names, russian: russian) }
+    var confirmedName: String? { russian ? PersonName.russianSpelling(in: names) : nil }
 
     static func merge(local: [LibraryPerson], catalog: [SeerrPersonSearchResult], directory: PersonDirectory?,
                       russian: Bool = PersonName.usesRussian) -> [Self] {
@@ -354,17 +375,18 @@ enum PersonLibrary {
     static func load(
         itemService: JellyfinItemServiceProtocol,
         userID: String,
-        personIDs: [String]
+        personIDs: [String],
+        onFirstPage: (@MainActor (ItemType, [JellyfinItem]) -> Void)? = nil
     ) async -> PersonLibraryResults {
         let ids = Set(personIDs.filter { !$0.isEmpty }).sorted()
         guard !ids.isEmpty else { return .empty }
         async let movies = items(
             itemService: itemService, userID: userID, personIDs: ids,
-            type: .movie, sortBy: "PremiereDate,SortName", sortOrder: "Descending"
+            type: .movie, sortBy: "PremiereDate,SortName", sortOrder: "Descending", onFirstPage: onFirstPage
         )
         async let series = items(
             itemService: itemService, userID: userID, personIDs: ids,
-            type: .series, sortBy: "PremiereDate,SortName", sortOrder: "Descending"
+            type: .series, sortBy: "PremiereDate,SortName", sortOrder: "Descending", onFirstPage: onFirstPage
         )
         // Guest spots scatter across shows, so episodes read best grouped by series and in order.
         async let episodes = items(
@@ -377,9 +399,7 @@ enum PersonLibrary {
         let parents = Set(appearances.compactMap(\.seriesId))
         let roles = Set(ids)
         let regularShows = shows.filter { show in
-            guard parents.contains(show.id), let people = show.people else { return true }
-            let credits = people.filter { roles.contains($0.id) }
-            return credits.isEmpty || !credits.allSatisfy { $0.type?.lowercased() == "gueststar" }
+            !parents.contains(show.id) || !guestOnly(show, roles: roles)
         }
         let regularIDs = Set(regularShows.map(\.id))
         let guests = appearances.filter { episode in
@@ -389,13 +409,19 @@ enum PersonLibrary {
         return PersonLibraryResults(movies: films, series: regularShows, episodes: guests)
     }
 
+    private static func guestOnly(_ show: JellyfinItem, roles: Set<String>) -> Bool {
+        let credits = (show.people ?? []).filter { roles.contains($0.id) }
+        return !credits.isEmpty && credits.allSatisfy { $0.type?.lowercased() == "gueststar" }
+    }
+
     private static func items(
         itemService: JellyfinItemServiceProtocol,
         userID: String,
         personIDs: [String],
         type: ItemType,
         sortBy: String,
-        sortOrder: String
+        sortOrder: String,
+        onFirstPage: (@MainActor (ItemType, [JellyfinItem]) -> Void)? = nil
     ) async -> [JellyfinItem] {
         var query = ItemQuery(
             includeItemTypes: [type],
@@ -415,6 +441,12 @@ enum PersonLibrary {
               let response = try? await itemService.getCollectionItems(userID: userID, query: query) {
             let nextPage = response.items.filter { seen.insert($0.id).inserted }
             guard !nextPage.isEmpty else { break }
+            if items.isEmpty, let onFirstPage, !Task.isCancelled {
+                // Guest credits need the episode results before we can place them.
+                let roles = Set(personIDs)
+                let preview = presentable(nextPage).filter { type != .series || !guestOnly($0, roles: roles) }
+                if !preview.isEmpty { onFirstPage(type, preview) }
+            }
             items += nextPage
             let offset = (query.startIndex ?? 0) + response.items.count
             guard offset < response.totalRecordCount else { break }

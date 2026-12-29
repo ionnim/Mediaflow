@@ -10,7 +10,7 @@ import AppKit
 @MainActor
 @Observable
 final class DependencyContainer {
-    /// Single instance (App `@State` + `@Environment` default both resolve here). A second container spawns a zombie MusicPlaybackCoordinator that clears system Now-Playing on every engine state change.
+    /// Shared by the app and the SwiftUI environment.
     static let shared = DependencyContainer()
 
     @MainActor static let playerEngine: AetherEngine = {
@@ -22,9 +22,6 @@ final class DependencyContainer {
         // upstream #220: the software host has no AVPlayer, so AVKit publishes no Now Playing for it and
         // headphone or Control Center play/pause would land nowhere. The native path stays with AVKit.
         engine.ownsSoftwareNowPlaying = true
-        // AetherEngine#1041: music Now Playing (card, clock and transport commands) on both audio hosts.
-        // The music coordinator only stages the track's identity and the queue's next/previous.
-        engine.ownsAudioNowPlaying = true
         #if os(macOS)
         // The Mac player draws its own transport over a bare AVPlayer, so AVKit publishes nothing and
         // the play/pause key opened Music instead of reaching the player (bvsveera, Discord). The
@@ -53,7 +50,6 @@ final class DependencyContainer {
     let jellyfinAuthService: JellyfinAuthServiceProtocol
     let jellyfinLibraryService: JellyfinLibraryServiceProtocol
     let jellyfinLiveTvService: JellyfinLiveTvServiceProtocol
-    let jellyfinMusicService: JellyfinMusicServiceProtocol
     let jellyfinItemService: JellyfinItemServiceProtocol
     let jellyfinImageService: JellyfinImageService
     let jellyfinPlaybackService: JellyfinPlaybackServiceProtocol
@@ -146,7 +142,6 @@ final class DependencyContainer {
     /// File-deletion service fronting Jellyfin + Seerr; gated on JellyfinUser.canDeleteContent.
     let mediaDeletionService: any MediaDeletionServiceProtocol
 
-    let musicPlaybackCoordinator: MusicPlaybackCoordinator
     /// upstream #219, the detail pages' theme song.
     let themeSongPlayer: ThemeSongPlayer
 
@@ -285,10 +280,6 @@ final class DependencyContainer {
         self.jellyfinAuthService = JellyfinAuthService(client: jellyfinClient)
         self.jellyfinLibraryService = JellyfinLibraryService(client: jellyfinClient)
         self.jellyfinLiveTvService = JellyfinLiveTvService(client: jellyfinClient)
-        self.jellyfinMusicService = JellyfinMusicService(
-            client: jellyfinClient,
-            libraryService: jellyfinLibraryService
-        )
         self.jellyfinItemService = JellyfinItemService(client: jellyfinClient)
         self.jellyfinPlaybackService = JellyfinPlaybackService(client: jellyfinClient)
         let sessionRegistry = ServerSessionRegistry(
@@ -297,8 +288,7 @@ final class DependencyContainer {
             libraryService: jellyfinLibraryService,
             itemService: jellyfinItemService,
             playbackService: jellyfinPlaybackService,
-            liveTvService: jellyfinLiveTvService,
-            musicService: jellyfinMusicService
+            liveTvService: jellyfinLiveTvService
         )
         sessionRegistry.verifiesServerIdentity = verifiesServerIdentity
         self.sessionRegistry = sessionRegistry
@@ -366,37 +356,7 @@ final class DependencyContainer {
             }
         )
 
-        // userIDProvider captures keychainService strongly (safe: coordinator lifetime is scoped to the container). Replicates activeUserID without closing over self, forbidden pre-init.
-        let capturedKeychain = keychainService
-        self.musicPlaybackCoordinator = MusicPlaybackCoordinator(
-            engine: DependencyContainer.playerEngine,
-            playbackService: jellyfinPlaybackService,
-            imageService: jellyfinImageService,
-            userIDProvider: {
-                guard let serverID = try? capturedKeychain.loadString(for: KeychainKeys.activeServerID)
-                else { return nil }
-                return try? capturedKeychain.loadString(for: KeychainKeys.userID(serverID: serverID))
-            },
-            secondaryRoute: { [weak sessionRegistry] item in
-                guard let session = sessionRegistry?.resolve(serverID: item.serverID), !session.isActive else { return nil }
-                return (session.playbackService, session.userID)
-            },
-            isRoutable: { [weak sessionRegistry] item in
-                sessionRegistry?.resolve(serverID: item.serverID) != nil
-            }
-        )
-
         let capturedSettings = profileSettings
-        musicPlaybackCoordinator.normalizationModeProvider = { [weak capturedSettings] in
-            capturedSettings?.current.playback.musicNormalization ?? .off
-        }
-        musicPlaybackCoordinator.audioDeliveryProvider = { [weak capturedSettings] in
-            guard let playback = capturedSettings?.current.playback else { return (.off, .surroundCompat, false) }
-            return (playback.objectAudioRendering, playback.audioBridgeMode, playback.speakerLayout.binaural)
-        }
-        musicPlaybackCoordinator.skipSecondsProvider = { [weak capturedSettings] direction in
-            capturedSettings?.current.playback.skipSeconds(direction: direction) ?? 10
-        }
         self.themeSongPlayer = ThemeSongPlayer(
             output: AVThemeSongOutput(),
             isEnabled: { [weak capturedSettings] in capturedSettings?.current.playback.playThemeSongs ?? false },
@@ -434,7 +394,6 @@ final class DependencyContainer {
             self?.jellyfinCredentialGeneration &+= 1
         }
         seerrClient.onSessionCookieSet = { LogSecrets.registerCookie($0) }
-        musicPlaybackCoordinator.bindActiveReporter = { [weak self] in self?.boundPlaybackReporter() ?? { nil } }
 
         sessionRegistry.onSessionsChanged = { [weak sessionRegistry] in
             SharedSessionMirror.writeParticipants(sessionRegistry?.shelfParticipants)
@@ -462,12 +421,8 @@ final class DependencyContainer {
         #endif
     }
 
-    /// Trims the filter cache to its identity limit off the main actor (synchronous directory IO),
-    /// keeping the session being switched to. Doubles as the filename-format migration: it deletes
-    /// what the previous format wrote wherever it runs.
-    /// Background music belongs to the session it started in. Every path that changes who is signed
-    /// in stops it first, synchronously, so no later hop can see the new identity (audit LTM-201).
-    func stopSessionScopedMusic() {
+    /// End playback tied to the outgoing account before changing its credentials.
+    func endSessionPlayback() {
         #if os(iOS)
         // Video can outlive its launch screen in the mini-player or PiP; close it before identity changes.
         MobilePlayerCoordinator.shared.close()
@@ -480,9 +435,6 @@ final class DependencyContainer {
             PiPSessionCoordinator.shared.endActiveSession()
         }
         #endif
-        if musicPlaybackCoordinator.currentItem != nil {
-            musicPlaybackCoordinator.stop()
-        }
         // The segments the last player kept for a Resume (AE#1095) belong to this identity. The next
         // one could never reuse them (its token makes a different URL), they would only hold disk.
         AetherEngine.discardRetainedSessionCache()
@@ -499,7 +451,7 @@ final class DependencyContainer {
     func wirePendingRequestsMonitor() {
         pendingRequestsMonitor.isEligible = { [weak self] in
             guard let self, let user = self.appState?.activeSeerrUser else { return false }
-            return (self.appState?.isSeerrConnected ?? false) && user.canManageRequests
+            return (self.appState?.isSeerrConnected ?? false) && user.isAdmin
                 && self.appState?.activeSeerrProfile == self.activeProfileRef()
         }
         pendingRequestsMonitor.identity = { [weak self] in
@@ -509,7 +461,8 @@ final class DependencyContainer {
             return "\(profile.serverID):\(profile.userID):\(user.id)"
         }
         pendingRequestsMonitor.fetchPendingCount = { [weak self] in
-            guard let self else { return 0 }
+            guard let self, self.appState?.activeSeerrUser?.isAdmin == true,
+                  self.myRequestsSeerrUserID != nil else { return 0 }
             let result = try await self.seerrRequestService.allRequests(filter: .pending, take: 0, skip: 0)
             return result.pageInfo.results
         }
@@ -664,7 +617,7 @@ final class DependencyContainer {
         password: String? = nil
     ) throws {
         if activeSessionIdentity() != CacheIdentity(serverID: server.id, userID: user.id) {
-            stopSessionScopedMusic()
+            endSessionPlayback()
             detachSeerrForProfileSwitch()
         }
         try addServer(server)
@@ -821,8 +774,9 @@ final class DependencyContainer {
     /// active server. nil when there is no active session.
     /// upstream #50. `userID` comes from `AppState.activeUser?.id`, not from `activeUserID`
     /// below: that one reads the keychain, and this is evaluated once per card body.
-    func spoilerPolicy(userID: String?) -> SpoilerPolicy {
-        SpoilerPolicy(
+    func spoilerPolicy(userID: String?, appearance: AppearancePreferences? = nil) -> SpoilerPolicy {
+        let appearancePreferences = appearance ?? self.appearancePreferences
+        return SpoilerPolicy(
             hideEpisodes: appearancePreferences.spoilerHideEpisodes,
             hideMovies: appearancePreferences.spoilerHideMovies,
             userID: userID ?? "",
@@ -932,13 +886,7 @@ final class DependencyContainer {
             throw ServerSwitchError.missingToken
         }
 
-        // Stop session-scoped background music at the source, before the session changes. The AppRouter
-        // activeSessionIdentity onChange only catches the completed setAuthenticated, which lags the async
-        // probe on a server switch, so the previous server's track would keep playing. Covers removeServer's
-        // active-server promotion (it calls this).
-        // Synchronous, and the stop report is built from a snapshot of the session as it is right now,
-        // so the token swap that follows in this same turn cannot redirect it (R-W2-1).
-        stopSessionScopedMusic()
+        endSessionPlayback()
 
         if let resumable {
             sessionNote("switch to \(label(for: server)): no token slot here, resuming remembered profile \(resumable.name).")
@@ -1047,10 +995,7 @@ final class DependencyContainer {
                     // bump then routes AppRouter to the successor's profile picker.
                     sessionNote("promoted \(label(for: successor)) without a session; routing to its picker.")
                     try? keychainService.save(successor.id, for: KeychainKeys.activeServerID)
-                    // The stop switchServer would have done on its way through: the picker route leaves
-                    // appState.activeServer standing, so activeSessionIdentity never moves and the
-                    // deleted server's track would play on under the successor's picker.
-                    stopSessionScopedMusic()
+                    endSessionPlayback()
                     jellyfinClient.baseURL = preferredURL(for: successor)
                     jellyfinClient.accessToken = nil
                     SharedSessionMirror.clear()
@@ -1058,7 +1003,7 @@ final class DependencyContainer {
                 }
             } else {
                 sessionNote("removed the last server; no session left on this device.")
-                stopSessionScopedMusic()
+                endSessionPlayback()
                 try? keychainService.delete(for: KeychainKeys.activeServerID)
                 jellyfinClient.baseURL = nil
                 jellyfinClient.accessToken = nil
@@ -1213,9 +1158,8 @@ final class DependencyContainer {
         defer { if !committed { span?.finish(.failed) } }
         let previousIdentity = activeSessionIdentity()
         sessionNote("profile -> \(remembered.name) on \(label(for: server)).")
-        // Before the token swaps: AppRouter's identity onChange runs a render later (audit LTM-201).
         if previousIdentity != CacheIdentity(serverID: server.id, userID: remembered.id) {
-            stopSessionScopedMusic()
+            endSessionPlayback()
             detachSeerrForProfileSwitch()
         }
         try addServer(server)
@@ -1493,7 +1437,7 @@ final class DependencyContainer {
         #if !os(tvOS)
         spotlight.forgetAll()
         #endif
-        stopSessionScopedMusic()
+        endSessionPlayback()
         // Full logout is local-only per spec; disabling cloud sync first means the
         // per-server deletes below never mark (else a device-local logout would
         // propagate as a server deletion to every other synced device).

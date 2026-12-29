@@ -2,9 +2,6 @@ import Foundation
 
 /// Jellyseerr's POST /request signals some failures inside the 2xx range: NoSeasonsAvailableError comes back as 202 + `{status, message}` when every selected season is already requested, processing, or available. Without dedicated handling those bodies die in the SeerrRequest decode as a generic "could not process server response".
 enum SeerrRequestError: LocalizedError, Equatable {
-    case movieNotReleased(Date?)
-    case seasonNotStarted(firstEpisode: Date)
-    case seasonReleaseUnconfirmed
     case noSeasonSelected
     case noSeasonsAvailable
     /// 201 whose body is a request object without a top-level `id`: Jellyseerr auto-approved, failed the Sonarr/Radarr handover (e.g. the series has no TVDB entry yet), and removed the just-created request before serializing it (TypeORM's remove() strips the id).
@@ -13,17 +10,6 @@ enum SeerrRequestError: LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case .movieNotReleased(let date?):
-            Self.upcomingMovieReleaseMessage(date)
-        case .movieNotReleased(nil):
-            String(
-                localized: "catalog.request.release.unconfirmed",
-                defaultValue: "Seerr has no confirmed digital or disc release for this movie. You can request it once a release is confirmed."
-            )
-        case .seasonNotStarted(let date):
-            String(localized: "catalog.request.seasonRelease.upcoming \(date.formatted(date: .long, time: .omitted))")
-        case .seasonReleaseUnconfirmed:
-            String(localized: "catalog.request.seasonRelease.unconfirmed")
         case .noSeasonSelected:
             String(localized: "catalog.request.seasonRelease.selectSeason")
         case .noSeasonsAvailable:
@@ -38,23 +24,6 @@ enum SeerrRequestError: LocalizedError, Equatable {
             )
         case .serverRejected(let message):
             message
-        }
-    }
-
-    private static func upcomingMovieReleaseMessage(_ date: Date) -> String {
-        var format = Date.FormatStyle(date: .long, time: .omitted)
-        format.timeZone = .gmt
-        let day = date.formatted(format)
-        return String(localized: "catalog.request.release.upcoming \(day)")
-    }
-}
-
-extension SeerrSeasonRelease {
-    var requestBlock: SeerrRequestError? {
-        switch self {
-        case .notStarted(let date): .seasonNotStarted(firstEpisode: date)
-        case .unconfirmed: .seasonReleaseUnconfirmed
-        case .airing, .complete: nil
         }
     }
 }
@@ -166,22 +135,75 @@ final class SeerrRequestService: SeerrRequestServiceProtocol {
     }
 
     func myRequests(userID: Int, take: Int = 50, skip: Int = 0, sort: SeerrRequestSort = .added) async throws -> SeerrRequestsResult {
+        try await myRequests(userID: userID, take: take, skip: skip, sort: sort, fresh: false)
+    }
+
+    func myRequests(userID: Int, take: Int, skip: Int, sort: SeerrRequestSort, fresh: Bool) async throws -> SeerrRequestsResult {
         try await client.request(
-            endpoint: SeerrEndpoint.myRequests(userID: userID, take: take, skip: skip, sort: sort),
+            endpoint: SeerrEndpoint.myRequests(userID: userID, take: take, skip: skip, sort: sort, fresh: fresh),
             responseType: SeerrRequestsResult.self
         )
     }
 
-    @MainActor
+    nonisolated struct RecapSummary: Sendable {
+        var count = 0
+        var available = 0
+        var known = true
+        var matches: [YearRecapMatch] = []
+        fileprivate var head: [Head] = []
+    }
+
+    private struct RecapKey: Equatable {
+        let profile: ProfileKey?
+        let server: String?
+        let generation: UInt64
+        let author: Int
+        let from: Date
+        let until: Date
+    }
+
+    fileprivate nonisolated struct Head: Equatable, Sendable {
+        let id: Int
+        let author: Int?
+        let updated: String?
+        let status: Int
+        let media: Int?
+        init(_ value: SeerrRequest) {
+            id = value.id
+            author = value.requestedBy?.id
+            updated = value.updatedAt
+            status = value.status.rawValue
+            media = value.media?.status?.rawValue
+        }
+    }
+
+    private var recapRevision = 0
+    private var recapCache: (key: RecapKey, total: Int, head: [Head], summary: RecapSummary, expires: ContinuousClock.Instant)?
+
+    func invalidateYearRecap() {
+        recapRevision &+= 1
+        recapCache = nil
+    }
+
     func yearRecapRequestCount(
         userID: Int, from: Date, until: Date, sessionIsCurrent: @escaping @MainActor () -> Bool
     ) async throws -> Int? {
+        try await yearRecapSummary(userID: userID, from: from, until: until, sessionIsCurrent: sessionIsCurrent)?.count
+    }
+
+    @MainActor
+    func yearRecapSummary(
+        userID: Int, from: Date, until: Date, profile: ProfileKey? = nil, sessionIsCurrent: @escaping @MainActor () -> Bool
+    ) async throws -> RecapSummary? {
         guard userID > 0, from < until else { return nil }
         let pageSize = 100
         var seen = Set<Int>()
         var total: Int?
         var oldest: Date?
-        var count = 0
+        let revision = recapRevision
+        let key = RecapKey(profile: profile, server: client.serverID, generation: client.sessionGeneration,
+                           author: userID, from: from, until: until)
+        var summary = RecapSummary()
 
         // Pages are ordered by creation time. Bound the work for accounts with a large archive.
         for _ in 0..<12 {
@@ -197,15 +219,35 @@ final class SeerrRequestService: SeerrRequestServiceProtocol {
                   page.results.count <= pageSize, seen.count + page.results.count <= currentTotal else { return nil }
             total = currentTotal
 
+            guard revision == recapRevision, sessionIsCurrent() else { throw CancellationError() }
+            // Revalidate access and the newest page even on a hit. Never keep the raw list.
+            if seen.isEmpty, let cache = recapCache, cache.key == key, cache.total == currentTotal,
+               cache.head == page.results.map({ Head($0) }), cache.expires > .now { return cache.summary }
+            if seen.isEmpty { summary.head = page.results.map { Head($0) } }
+
             // A foreign author, missing date or overlapping page makes a precise count unavailable.
             for request in page.results {
                 guard request.requestedBy?.id == userID, seen.insert(request.id).inserted,
                       let date = request.createdAt.flatMap(SeerrDate.parse),
                       oldest.map({ date <= $0 }) ?? true else { return nil }
                 oldest = date
-                if date >= from && date < until { count += 1 }
+                if date >= from && date < until {
+                    summary.count += 1
+                    let ready = request.status == .completed ||
+                        (request.is4k != true && request.media?.status == .available)
+                    if ready { summary.available += 1 }
+                    if request.status != .completed && (request.is4k == true || request.media?.status == nil) { summary.known = false }
+                    let seasons = request.type == .tv ? (request.seasons ?? []).map(\.seasonNumber) : []
+                    guard let id = request.media?.tmdbId, id > 0, request.media?.mediaType.map({ $0 == request.type }) ?? true,
+                          request.type == .movie || (request.type == .tv && !seasons.isEmpty && seasons.count <= 256) else { continue }
+                    summary.matches.append(.init(tmdbId: id, type: request.type.rawValue, seasons: seasons,
+                                                 createdUtcMs: Int64((date.timeIntervalSince1970 * 1000).rounded())))
+                }
             }
-            if seen.count == currentTotal || oldest.map({ $0 < from }) == true { return count }
+            if seen.count == currentTotal || oldest.map({ $0 < from }) == true {
+                recapCache = (key, currentTotal, summary.head, summary, .now + .seconds(45))
+                return summary
+            }
             guard !page.results.isEmpty else { return nil }
         }
         return nil

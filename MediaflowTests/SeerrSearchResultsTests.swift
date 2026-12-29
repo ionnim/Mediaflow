@@ -148,6 +148,51 @@ struct MobileSearchPremiereTests {
         SeerrDiscoverResult(page: number, totalPages: total, totalResults: total * 20, results: results)
     }
 
+    private func movieIDs(_ releases: [MobileSearchPremiere]) -> [Int] {
+        releases.map {
+            guard case .movie(let media) = $0.source else {
+                Issue.record("Expected only movie releases")
+                return -1
+            }
+            return media.id
+        }
+    }
+
+    @Test func releaseFeedKeepsBothTitlesAndRoutesToTheSeries() async throws {
+        let series = JellyfinItem(seriesStub: "series", name: "Маяк").stamped(serverID: "host")
+        let episode = JellyfinItem(upcomingEpisodeOf: series, seasonNumber: 2, episodeNumber: 7,
+                                   name: "Зимний рейс", airDate: "2099-12-10T00:00:00Z")
+        let feed = MobileSearchPremiere.Feed()
+        await feed.load(.preview, whileCurrent: { true }) { number in page(number, [movie(1), movie(2)]) }
+        feed.setEpisodes([episode, episode])
+        #expect(feed.visibleItems.count == 3 && feed.preview.count == 2)
+        let release = try #require(feed.preview.last)
+        #expect(release.day == "2099-12-10")
+        #expect(release.title == "Маяк")
+        #expect(release.episodeDetail(policy: .disabled) == "S2, E7 · Зимний рейс")
+        guard case .episode(_, let target) = release.source else { Issue.record("Expected episode"); return }
+        #expect(target.type == .series && target.id == series.id && target.serverID == "host")
+        let hidden = SpoilerPolicy(hideEpisodes: true, hideMovies: false, userID: "profile",
+                                   revealedKeys: [], hideEpisodeTitles: true)
+        #expect(release.episodeDetail(policy: hidden) == "S2, E7")
+        #expect(feed.preview.first?.episodeDetail(policy: .disabled) == nil)
+        await feed.load(.section, whileCurrent: { true }) { number in page(number, [movie(3)], total: 2) }
+        #expect(feed.visibleItems.count == 4 && feed.visibleItems[1].id == release.id)
+    }
+
+    @Test func releasesDoNotRepeatShowNamesOrUseUnknownAndPastDates() throws {
+        let series = JellyfinItem(seriesStub: "series", name: "Маяк")
+        func episode(_ number: Int, _ date: String) -> JellyfinItem {
+            JellyfinItem(upcomingEpisodeOf: series, seasonNumber: 2, episodeNumber: number, name: "Маяк", airDate: date)
+        }
+        let feed = MobileSearchPremiere.Feed()
+        feed.setEpisodes([episode(4, "2099-12-31"), episode(1, "2000-01-01"),
+                          episode(2, "2099-02-29"), episode(3, "2099-11-30")])
+        #expect(feed.visibleItems.map(\.day) == ["2099-11-30", "2099-12-31"])
+        #expect(feed.visibleItems.first?.episodeDetail(policy: .disabled) == "S2, E3")
+        #expect(feed.showsShelf)
+    }
+
     @Test func previewStopsAfterOnePageAndSectionPreservesItsRemainingMovies() async {
         let feed = MobileSearchPremiere.Feed()
         var requests: [Int] = []
@@ -156,14 +201,14 @@ struct MobileSearchPremiereTests {
             return page(number, [movie(1), movie(2), movie(3)])
         }
         #expect(requests == [1])
-        #expect(feed.preview.map(\.media.id) == [1, 2])
+        #expect(movieIDs(feed.preview) == [1, 2])
 
         await feed.load(.section, whileCurrent: { true }) { number in
             requests.append(number)
             return page(number, (3...35).map { movie($0) })
         }
         #expect(requests == [1, 2])
-        #expect(feed.items.map(\.media.id) == Array(1...30))
+        #expect(movieIDs(feed.items) == Array(1...30))
         #expect(feed.nextPage == nil)
     }
 
@@ -185,14 +230,14 @@ struct MobileSearchPremiereTests {
             return page(number, [movie(5)])
         }
         #expect(requests == Array(1...7))
-        #expect(feed.items.map(\.media.id) == [5])
+        #expect(movieIDs(feed.items) == [5])
         #expect(feed.nextPage == 8)
         await feed.load(.section, whileCurrent: { true }) { number in
             requests.append(number)
             return page(number, [movie(6)], total: 8)
         }
         #expect(requests == Array(1...8))
-        #expect(feed.items.map(\.media.id) == [5, 6])
+        #expect(movieIDs(feed.items) == [5, 6])
         #expect(feed.nextPage == nil)
     }
 
@@ -207,7 +252,7 @@ struct MobileSearchPremiereTests {
             }
         }
         await task.value
-        #expect(feed.items.map(\.media.id) == [1, 2])
+        #expect(movieIDs(feed.items) == [1, 2])
         #expect(feed.nextPage == 2)
         #expect(!feed.isLoading)
 
@@ -216,10 +261,10 @@ struct MobileSearchPremiereTests {
             current = false
             return page(number, [movie(4)], total: 2)
         }
-        #expect(feed.items.map(\.media.id) == [1, 2])
+        #expect(movieIDs(feed.items) == [1, 2])
         #expect(feed.nextPage == 2)
         await feed.load(.section, whileCurrent: { true }) { number in page(number, [movie(5)], total: 2) }
-        #expect(feed.items.map(\.media.id) == [1, 2, 5])
+        #expect(movieIDs(feed.items) == [1, 2, 5])
         #expect(feed.nextPage == nil)
     }
 }

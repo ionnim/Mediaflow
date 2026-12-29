@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the distribution gate without installing or signing an application."""
 import contextlib
+import gzip
 import io
 import plistlib
 import unittest
@@ -27,13 +28,17 @@ def fixture(platform, extra=None, schemes=('mediaflow',), app_override=None, ext
         archive.writestr(root + ('Contents/Info.plist' if mac else 'Info.plist'),
                          plistlib.dumps(info, fmt=plistlib.FMT_BINARY))
         archive.writestr(root + ('Contents/MacOS/' if mac else '') + 'Mediaflow', b'Mediaflow')
-        if not mac:
-            name = 'MediaflowTopShelf' if platform == 'tvOS' else 'MediaflowDownloadActivity'
-            path = root + 'PlugIns/' + name + '.appex/'
-            ext = {**numbers, 'CFBundleExecutable': name}
-            ext.update(extension_override or {})
-            archive.writestr(path + 'Info.plist', plistlib.dumps(ext))
-            archive.writestr(path + name, b'extension')
+        name, suffix = {
+            'iOS': ('MediaflowDownloadActivity', 'DownloadActivity'),
+            'tvOS': ('MediaflowTopShelf', 'TopShelf'),
+            'macOS': ('MediaflowWidgets', 'Widgets'),
+        }[platform]
+        contents = 'Contents/' if mac else ''
+        path = root + contents + 'PlugIns/' + name + '.appex/' + contents
+        ext = {**numbers, 'CFBundleExecutable': name, 'CFBundleIdentifier': 'com.ionnim.mediaflow.' + suffix}
+        ext.update(extension_override or {})
+        archive.writestr(path + 'Info.plist', plistlib.dumps(ext))
+        archive.writestr(path + ('MacOS/' if mac else '') + name, b'extension')
         for name, payload in (extra or {}).items():
             archive.writestr(root + name, payload)
     data.seek(0)
@@ -52,10 +57,9 @@ class PublicArchiveTests(unittest.TestCase):
                 with self.subTest(key=key, platform=platform, product='app'):
                     with self.assertRaisesRegex(SystemExit, 'application version'):
                         check(fixture(platform, app_override={key: 'stale'}), platform)
-                if platform != 'macOS':
-                    with self.subTest(key=key, platform=platform, product='extension'):
-                        with self.assertRaisesRegex(SystemExit, 'Mediaflow.* version'):
-                            check(fixture(platform, extension_override={key: 'stale'}), platform)
+                with self.subTest(key=key, platform=platform, product='extension'):
+                    with self.assertRaisesRegex(SystemExit, 'Mediaflow.* version'):
+                        check(fixture(platform, extension_override={key: 'stale'}), platform)
 
     def test_extra_url_scheme(self):
         with self.assertRaisesRegex(SystemExit, 'URL registrations'):
@@ -67,6 +71,7 @@ class PublicArchiveTests(unittest.TestCase):
             ('PlugIns/MediaflowTopShelf.appex/ru.lproj/InfoPlist.strings', 'SODALITE'.encode('utf-16')),
             ('Metadata.appintents/extract.actionsdata', b'OpenSodaliteIntent'),
             ('Frameworks/Test', b'\0' * (1024 * 1024 - 2) + b'sOdAlItE'),
+            ('Wikidata.ru.tsv.gz', gzip.compress(b'123\t456\t\tSodalite\n')),
             ('ar.lproj/Localizable.strings', 'Sodalite'.encode('utf-32-be')),
         ]:
             with self.subTest(path=path), self.assertRaisesRegex(SystemExit, 'brand check failed'):

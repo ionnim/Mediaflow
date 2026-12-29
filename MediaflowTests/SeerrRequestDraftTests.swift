@@ -1,12 +1,87 @@
 import Testing
 import Foundation
 @testable import Mediaflow
+#if os(iOS)
+import SwiftUI
+import Synchronization
+import UIKit
+import XCTest
+#endif
 
 /// The request draft is what the request sheet edits and submits, pulled out of CatalogDetailView so
 /// the rules (what may be submitted, what goes in the payload, what gets preselected) are checkable
 /// without a view (upstream #132).
 @MainActor
 struct SeerrRequestDraftTests {
+
+    @Test func librarySeasonsKeepLocalFilesAndOfferMissingNumbersOnce() throws {
+        let local = try JSONDecoder().decode([JellyfinItem].self, from: Data("""
+        [{"Id":"extras","Name":"Specials","Type":"Season","IndexNumber":0},
+         {"Id":"s1","Name":"Season 1","Type":"Season","IndexNumber":1,"ChildCount":7},
+         {"Id":"s3","Name":"Season 3","Type":"Season","IndexNumber":3},
+         {"Id":"s4","Name":"Season 4","Type":"Season","IndexNumber":4,"ChildCount":0},
+         {"Id":"s5","Name":"Season 5","Type":"Season","IndexNumber":5,"LocationType":"Virtual"}]
+        """.utf8))
+        let options = SeriesSeasonChoice.merge(local, catalog: [5, 1, 0, 4, 2, 2].map { season($0) })
+        #expect(options.map(\.id) == [.library("extras"), .library("s1"), .catalog(2),
+                                     .library("s3"), .catalog(4), .catalog(5)])
+        #expect(SeriesSeasonChoice.merge(local, catalog: []).map(\.id) == local.map { .library($0.id) })
+        let draft = SeerrRequestDraft(mediaType: .tv, tmdbID: 42)
+        draft.prepareSeasons(options.compactMap(\.missing), preferredSeason: 4)
+        draft.applySeasonReleases([:]) { _ in nil }
+        #expect(draft.seasonsPayload == [4])
+        draft.updateQueuedSeasons([4])
+        #expect(!draft.canSubmit)
+    }
+
+    @Test func catalogDetailCannotMixEpisodesAndMoviesWithTheSameNumber() throws {
+        let series = SeerrMedia.stub(tmdbID: 42, mediaType: .tv)
+        let movie = SeerrMedia.stub(tmdbID: 42, mediaType: .movie)
+        let otherSeries = SeerrMedia.stub(tmdbID: 43, mediaType: .tv)
+        let old = CatalogDetailPayload.series(try JSONDecoder().decode(SeerrTVDetail.self, from: Data(
+            #"{"id":42,"name":"Гарри Поттер","seasons":[{"id":7,"seasonNumber":1,"episodeCount":8}]}"#.utf8
+        )))
+        let new = CatalogDetailPayload.movie(try JSONDecoder().decode(SeerrMovieDetail.self, from: Data(
+            #"{"id":42,"title":"Знакомство с Факерами"}"#.utf8
+        )))
+
+        var visible = try old.validated(for: series)
+        #expect(visible.series(for: series)?.seasons?.first?.episodeCount == 8)
+        #expect(visible.series(for: movie) == nil)
+        #expect(visible.series(for: otherSeries) == nil)
+        visible = try new.validated(for: movie)
+        // Simulate a late completion from the replaced page.
+        #expect(throws: APIError.self) { visible = try old.validated(for: movie) }
+        #expect(throws: APIError.self) { _ = try old.validated(for: otherSeries) }
+        #expect(visible.movie(for: movie)?.title == "Знакомство с Факерами")
+        #expect(visible.series(for: series) == nil)
+        #expect(visible.movie(for: series) == nil)
+    }
+
+    @Test func catalogDetailCancelsLateResponsesAndSeparatesProfiles() async throws {
+        let media = SeerrMedia.stub(tmdbID: 12, mediaType: .tv)
+        func page(_ item: SeerrMedia, profile: String = "a", server: String = "one", user: Int = 1) -> CatalogDetailIdentity {
+            .init(media: item, profile: .init(serverID: "home", userID: profile), server: server, user: user)
+        }
+        let current = page(media)
+        #expect(current == page(.stub(tmdbID: 12, mediaType: .tv, title: "Обновлённое название")))
+        #expect(current != page(.stub(tmdbID: 12, mediaType: .movie)))
+        #expect(current != page(.stub(tmdbID: 13, mediaType: .tv)))
+        #expect(current != page(media, profile: "b"))
+        #expect(current != page(media, server: "two"))
+        #expect(current != page(media, user: 2))
+
+        let detail = try JSONDecoder().decode(SeerrTVDetail.self, from: Data(#"{"id":12,"name":"Сериал"}"#.utf8))
+        let cancelled = Task { @MainActor in
+            do {
+                _ = try CatalogDetailPayload.series(detail).validated(for: media)
+                return false
+            } catch { return error is CancellationError }
+        }
+        // This actor has not yielded to the child yet.
+        cancelled.cancel()
+        #expect(await cancelled.value)
+    }
 
     // MARK: - Fixtures
 
@@ -137,22 +212,20 @@ struct SeerrRequestDraftTests {
     @Test func aReleasedMovieNeedsNoSelection() {
         let draft = SeerrRequestDraft(mediaType: .movie, tmdbID: 42, movieReleaseDate: .distantPast)
         #expect(draft.canSubmit)
+        #expect(draft.movieReleaseWarning == nil)
         #expect(draft.seasonsPayload == nil)
     }
 
     @Test(arguments: [nil, Date.distantFuture])
-    func aMovieWithoutAnArrivedReleaseNeverPosts(_ date: Date?) async {
+    func aMovieBeforeReleaseWarnsAndCanBeRequested(_ date: Date?) async {
         let draft = SeerrRequestDraft(mediaType: .movie, tmdbID: 42, movieReleaseDate: date)
         let spy = CreateSpy()
 
-        #expect(!draft.canSubmit)
-        #expect(draft.movieReleaseBlock == .movieNotReleased(date))
-        #expect(await draft.submit(service: spy) == false)
-        #expect(draft.error != nil)
-        await #expect(throws: SeerrRequestError.movieNotReleased(date)) {
-            try await draft.send(using: spy)
-        }
-        #expect(spy.calls.isEmpty)
+        #expect(draft.canSubmit)
+        #expect(draft.movieReleaseWarning != nil)
+        #expect(await draft.submit(service: spy))
+        #expect(draft.error == nil)
+        #expect(spy.calls.map(\.tmdbID) == [42])
     }
 
     @Test func aSeriesWithNoSeasonPickedCannotBeSubmitted() {
@@ -280,7 +353,7 @@ struct SeerrRequestDraftTests {
         #expect(onTheDay == .complete)
     }
 
-    @Test func onlySeasonsWithAiredEpisodesAreSelectedAndPosted() async throws {
+    @Test func upcomingAndUndatedSeasonsCanBeSelectedAndPosted() async throws {
         let draft = SeerrRequestDraft(mediaType: .tv, tmdbID: 42)
         let spy = CreateSpy()
         let releases: [Int: SeerrSeasonRelease] = [
@@ -290,6 +363,8 @@ struct SeerrRequestDraftTests {
         draft.prepareSeasons((1...4).map { season($0) }, preferredSeason: 3)
         #expect(!draft.canSubmit)
         draft.applySeasonReleases(releases, status: { _ in nil })
+        #expect(draft.selectedSeasons == [3])
+        #expect(draft.canSubmit)
         draft.toggle(3)
         #expect(draft.selectedSeasons.isEmpty)
         #expect(!draft.canSubmit)
@@ -303,7 +378,7 @@ struct SeerrRequestDraftTests {
         draft.selectAll()
         #expect(draft.allSeasonsSelected)
         #expect(await draft.submit(service: spy))
-        #expect(spy.calls.map(\.seasons) == [[1, 2]])
+        #expect(spy.calls.map(\.seasons) == [[1, 2, 3, 4]])
     }
 
     // MARK: - Submitting
@@ -334,10 +409,13 @@ struct SeerrRequestDraftTests {
         #expect(call.rootFolder == "/tv-4k")
         #expect(call.languageProfileID == nil)
         #expect(call.tags == [1, 2])
+
+        draft.didCancelRequest()
+        #expect(!draft.didSubmit)
     }
 
     @Test(arguments: [false, true])
-    func nonAdminsSendTheirPreselectedTagAndNoFolder(_ managesRequests: Bool) async throws {
+    func nonAdminsSendTheirPreselectedTagWithoutProfileOrFolder(_ managesRequests: Bool) async throws {
         let config = taggedConfig([])
         config.sonarrDetailsToReturn = details(tags: [
             .init(id: 1, label: "quality"),
@@ -349,15 +427,18 @@ struct SeerrRequestDraftTests {
         let permissions: SeerrPermissions = managesRequests ? .manageRequests : .request
         draft.options.setRequester(try user(permissions: permissions.rawValue))
         await draft.options.load(service: config, mediaType: .tv)
+        draft.options.profileID = 8
         draft.options.rootFolder = "/tv-4k"
         prepareReleasedSeasons([1], in: draft)
         draft.toggle(1)
 
-        #expect(!draft.options.canChooseRootFolder)
+        #expect(!draft.options.canChooseQualityAndFolder)
+        #expect(draft.selection.profileId == nil)
         #expect(draft.options.tagIDs == [1, 14])
         let spy = CreateSpy()
         #expect(await draft.submit(service: spy))
         let call = try #require(spy.calls.first)
+        #expect(call.profileID == nil)
         #expect(call.rootFolder == nil)
         #expect(call.tags == [1, 14])
     }
@@ -377,7 +458,7 @@ struct SeerrRequestDraftTests {
         prepareReleasedSeasons([1], in: draft)
         draft.toggle(1)
 
-        #expect(draft.options.canChooseRootFolder)
+        #expect(draft.options.canChooseQualityAndFolder)
         #expect(draft.options.tagIDs == [1, 14])
         let spy = CreateSpy()
         #expect(await draft.submit(service: spy))
@@ -407,7 +488,7 @@ struct SeerrRequestDraftTests {
         requester = try user(permissions: SeerrPermissions.admin.rawValue)
         requester.jellyfinUsername = "media-viewer"
         options.setRequester(requester)
-        #expect(options.canChooseRootFolder)
+        #expect(options.canChooseQualityAndFolder)
         #expect(options.tagIDs == [1])
     }
 
@@ -456,8 +537,9 @@ struct SeerrRequestDraftTests {
         #expect(call.languageProfileID == nil)
     }
 
-    @Test func onlyWhatTheUserChangedIsSent() async {
+    @Test func onlyWhatTheAdministratorChangedIsSent() async throws {
         let draft = SeerrRequestDraft(mediaType: .tv, tmdbID: 42, options: await resolvedOptions(defaultConfig()))
+        draft.options.setRequester(try user(permissions: SeerrPermissions.admin.rawValue))
         draft.options.profileID = 8
         prepareReleasedSeasons([1], in: draft)
         draft.toggle(1)
@@ -471,7 +553,7 @@ struct SeerrRequestDraftTests {
     }
 
     /// A stale configured profile would fail in Sonarr, so the validated fallback does go out.
-    @Test func aValidatedFallbackIsStillSent() async {
+    @Test func aValidatedFallbackIsOnlySentForAnAdmin() async throws {
         let config = defaultConfig()
         config.servers = [SeerrServiceServer(
             id: 3, name: "Sonarr", isDefault: true, is4k: false,
@@ -479,8 +561,60 @@ struct SeerrRequestDraftTests {
         )]
         config.sonarrDetailsToReturn = details(activeProfileID: 999)
         let options = await resolvedOptions(config)
+        #expect(options.profileIDPayload == nil)
+        options.setRequester(try user(permissions: SeerrPermissions.request.rawValue))
+        #expect(options.profileIDPayload == nil)
+        options.setRequester(try user(permissions: SeerrPermissions.admin.rawValue))
         #expect(options.profileIDPayload == 7)
         #expect(options.rootFolderPayload == nil)
+    }
+
+    @Test func aSharedMovieSelectionLosesQualityOverridesWhenAdminRightsChange() throws {
+        let options = SeerrRequestOptions(details: details(), profileID: 8, rootFolder: "/movies")
+        let movie = SeerrRequestDraft(mediaType: .movie, tmdbID: 100, movieReleaseDate: .distantPast, options: options)
+        options.setRequester(try user(permissions: 2))
+        #expect(movie.selection.profileId == 8)
+        options.setRequester(try user(permissions: 32))
+        for id in [100, 101] {
+            let draft = SeerrRequestDraft(mediaType: .movie, tmdbID: id, movieReleaseDate: .distantPast, options: options)
+            let object = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(draft.selection)) as? [String: Any])
+            #expect(object["profileId"] == nil)
+            #expect(object["rootFolder"] == nil)
+        }
+    }
+
+    @Test func sonarrCanCreateTheAccountTagAfterPreloading() async throws {
+        let config = taggedConfig([1])
+        let options = await resolvedOptions(config)
+        options.setRequester(try user(permissions: 32))
+        #expect(options.isRequesterTagMissing)
+        #expect(options.tagsPayload == nil)
+        config.sonarrDetailsToReturn = details(tags: [.init(id: 1, label: "kids"), .init(id: 14, label: "17-viewer")])
+        await options.refreshMissingTag(service: config, mediaType: .tv)
+        #expect(!options.isRequesterTagMissing)
+        #expect(options.tagsPayload == [1, 14])
+        options.tagIDs.remove(14)
+        await options.refreshMissingTag(service: config, mediaType: .tv)
+        #expect(config.sonarrDetailCalls == 2)
+        #expect(options.tagIDs == [1])
+    }
+
+    @Test func anUnlistedSonarrAccountDoesNotBorrowATagOrLoseAnExplicitSelection() async throws {
+        let config = taggedConfig([])
+        let options = await resolvedOptions(config)
+        options.setRequester(try user(permissions: 32))
+        await options.refreshMissingTag(service: config, mediaType: .tv)
+        #expect(options.isRequesterTagMissing)
+        #expect(options.tagsPayload == nil)
+        #expect(!options.isLoading)
+        options.tagIDs = [2]
+        config.sonarrDetailsToReturn = details(serverID: 999, tags: [.init(id: 88, label: "17-viewer")])
+        await options.refreshMissingTag(service: config, mediaType: .tv)
+        #expect(options.isRequesterTagMissing)
+        config.sonarrDetailsToReturn = details(tags: [.init(id: 2, label: "german"), .init(id: 14, label: "17-viewer")])
+        await options.refreshMissingTag(service: config, mediaType: .tv)
+        #expect(!options.isRequesterTagMissing)
+        #expect(options.tagsPayload == [2])
     }
 
     /// The request goes out without `is4k`, so the 4K default listed first must not be the server whose
@@ -648,6 +782,77 @@ struct SeerrQueueTests {
         #expect(QueueText.numbers([1, 2, 4, 6, 7, 8]) == "1–2, 4, 6–8")
     }
 
+    @Test func reorderingUsesVisiblePositionsAndNeverCrossesLockedRows() {
+        let data = snapshot()
+        let movies = data.rows(.movie)
+        let a = movies[0], b = movies[1]
+        let c = data.rows(.tv)[0]
+        let locked = SeerrQueueSnapshot.Entry(id: UUID(), commandId: UUID(), mediaType: .movie, mediaId: 99,
+            seasons: nil, title: a.title, state: "sending", reason: nil)
+        #expect(SeerrQueueSnapshot.movePosition(in: movies, source: a.id, before: nil) == 2)
+        #expect(SeerrQueueSnapshot.movePosition(in: movies, source: b.id, before: a.id) == 1)
+        #expect(SeerrQueueSnapshot.movePosition(in: movies, source: a.id, before: b.id) == nil)
+        #expect(SeerrQueueSnapshot.movePosition(in: [a, locked, b], source: b.id, before: a.id) == nil)
+        #expect(SeerrQueueSnapshot.movePosition(in: [a, c], source: a.id, before: nil) == nil)
+        #expect(SeerrQueueSnapshot.movePosition(in: data.rows(.tv), source: c.id, before: nil) == nil)
+    }
+
+    @Test func rollingEstimatesUseOnlyMatchingHistoryAndRecalculateAfterMoves() throws {
+        let now = try #require(ISODateParser.parse("2026-06-05T00:00:00Z"))
+        let sample = snapshot()
+        let movies = sample.rows(.movie)
+        let request = try JSONDecoder().decode([SeerrRequest].self, from: Data("""
+        [
+          {"id":1,"type":"movie","status":2,"requestedBy":{"id":7},"createdAt":"2026-06-04T00:00:00Z"},
+          {"id":2,"type":"movie","status":3,"requestedBy":{"id":7},"createdAt":"2026-06-04T04:00:00Z"},
+          {"id":3,"type":"movie","status":2,"requestedBy":{"id":7},"ignoreQuota":true,"createdAt":"2026-06-04T06:00:00Z"},
+          {"id":4,"type":"movie","status":2,"requestedBy":{"id":9},"createdAt":"2026-06-04T08:00:00Z"},
+          {"id":5,"type":"tv","status":5,"requestedBy":{"id":7},"createdAt":"2026-06-03T07:00:00Z",
+            "seasons":[{"id":1,"seasonNumber":1},{"id":2,"seasonNumber":2}]}
+        ]
+        """.utf8))
+        func schedule(_ rows: [SeerrQueueSnapshot.Entry]) -> SeerrQueueSnapshot {
+            .init(binding: "sample", seerrUserId: 7, version: 3, sentVersion: 0, partialRequestsEnabled: true,
+                  quota: .init(movie: .init(limit: 1, remaining: 0, days: 2, used: 1),
+                               tv: .init(limit: 2, remaining: 0, days: 3, used: 2)),
+                  entries: rows, events: [])
+        }
+        let data = schedule(sample.entries)
+        let dates = data.submissionDates(.movie, requests: request, now: now)
+        #expect(dates[movies[0].id] == ISODateParser.parse("2026-06-06T00:00:00Z"))
+        #expect(dates[movies[1].id] == ISODateParser.parse("2026-06-08T00:00:00Z"))
+        let reordered = schedule(movies.reversed()).submissionDates(.movie, requests: request, now: now)
+        #expect(reordered[movies[0].id] == dates[movies[1].id])
+        let television = data.submissionDates(.tv, requests: request, now: now)
+        #expect(television.count == 1)
+        #expect(television[data.rows(.tv)[0].id] == ISODateParser.parse("2026-06-06T07:00:00Z"))
+        #expect(data.submissionDates(.movie, requests: [], now: now).isEmpty)
+        #expect(sample.submissionDates(.movie, requests: request, now: now).isEmpty)
+    }
+
+    @Test func deliveryFiltersPausedStaleAndOtherSeasonsAndPrefersActiveTransfer() throws {
+        let now = try #require(ISODateParser.parse("2026-06-05T00:00:00Z"))
+        let info = try JSONDecoder().decode(SeerrRequestMedia.self, from: Data("""
+        {"tmdbId":33,"downloadStatus":[
+          {"status":"paused","estimatedCompletionTime":"2026-06-05T00:02:00Z","episode":{"seasonNumber":1,"episodeNumber":1}},
+          {"status":"downloading","estimatedCompletionTime":"2026-06-04T03:02:00Z","episode":{"seasonNumber":1,"episodeNumber":2}},
+          {"status":"downloading","estimatedCompletionTime":"2026-06-05T00:03:00Z","episode":{"seasonNumber":2,"episodeNumber":3}},
+          {"status":"downloading","estimatedCompletionTime":"2026-06-05T00:07:00Z","episode":{"seasonNumber":1,"episodeNumber":5}},
+          {"status":"downloading","estimatedCompletionTime":"2026-06-05T00:05:00Z","episode":{"seasonNumber":1,"episodeNumber":4}}
+        ],"downloadStatus4k":[{"status":"downloading","estimatedCompletionTime":"2026-06-05T00:09:00Z"}]}
+        """.utf8))
+        let series = try JSONDecoder().decode(SeerrTVDetail.self, from: Data("""
+        {"id":33,"name":"Show","nextEpisodeToAir":{"id":7,"seasonNumber":1,"episodeNumber":6,"airDate":"2026-06-20"}}
+        """.utf8))
+        let eta = try #require(ISODateParser.parse("2026-06-05T00:05:00Z"))
+        let filmETA = try #require(ISODateParser.parse("2026-06-05T00:09:00Z"))
+        let airDate = try #require(SeerrSeasonRelease.airDate("2026-06-20"))
+        #expect(SeerrDelivery.next(.tv, seasons: [1], downloads: info.downloadStatus, movie: nil, series: series, now: now) == .download(eta, episode: 4))
+        #expect(SeerrDelivery.next(.movie, seasons: nil, downloads: info.downloadStatus4k, movie: nil, series: nil, now: now) == .download(filmETA, episode: nil))
+        #expect(SeerrDelivery.next(.tv, seasons: [1], downloads: nil, movie: nil, series: series, now: now) == .episodeRelease(airDate, episode: 6))
+        #expect(SeerrDelivery.next(.tv, seasons: [3], downloads: info.downloadStatus, movie: nil, series: series, now: now) == nil)
+    }
+
     @Test func queuedSeasonCannotBeReconfirmed() throws {
         let draft = SeerrRequestDraft(mediaType: .tv, tmdbID: 1)
         let seasons = (1...3).map { SeerrSeason(id: $0, seasonNumber: $0, name: nil, overview: nil,
@@ -667,6 +872,49 @@ struct SeerrQueueTests {
         draft.selectAll()
         #expect(draft.selection.seasons == [1,2,3])
     }
+
+    @Test func immediateApprovalsAreSilentWithoutHidingOtherResults() throws {
+        let command = UUID()
+        let other = UUID()
+        func event(_ id: Int, _ status: SeerrRequestStatus, commandID: UUID, reason: String = "sent") -> SeerrQueueSnapshot.Event {
+            .init(id: UUID(), commandId: commandID, name: "Title \(id)", mediaType: id == 2 ? .tv : .movie,
+                  mediaId: id, seasons: id == 2 ? [1] : nil, reason: reason, requestId: id, status: status.rawValue)
+        }
+        func result(_ events: [SeerrQueueSnapshot.Event]) -> String? {
+            QueueText.result(.init(binding: "sample", seerrUserId: 7, version: 1, sentVersion: 1,
+                                   partialRequestsEnabled: true, quota: nil, entries: [], events: events),
+                             command: command)
+        }
+
+        let approved = event(1, .approved, commandID: command)
+        let show = event(2, .approved, commandID: command)
+        #expect(result([approved]) == nil)
+        #expect(result([show, approved, event(3, .pendingApproval, commandID: other)]) == nil)
+        let mixed = try #require(result([approved, show, event(4, .pendingApproval, commandID: command)]))
+        #expect(mixed.contains("Title 4") && !mixed.contains("Title 1") && !mixed.contains("Title 2"))
+        #expect(result([event(1, .approved, commandID: command, reason: "existing")]) != nil)
+        #expect(result([event(5, .approved, commandID: other)]) == QueueText.text("duplicate"))
+    }
+
+    @Test func resultExplainsTheFailedReleaseForEachTitleAndSeason() throws {
+        let command = UUID()
+        let movie = SeerrMedia.stub(tmdbID: 11, mediaType: .movie)
+        let series = SeerrMedia.stub(tmdbID: 11, mediaType: .tv)
+        let snapshot = SeerrQueueSnapshot(binding: "sample", seerrUserId: 7, version: 1, sentVersion: 0,
+            partialRequestsEnabled: true, quota: nil, entries: [], events: [
+                .init(id: UUID(), commandId: command, name: "#11", mediaType: .tv, mediaId: 11,
+                      seasons: [3, 1, 2], reason: "release", requestId: nil, status: nil),
+                .init(id: UUID(), commandId: command, name: "#11", mediaType: .movie, mediaId: 11,
+                      seasons: nil, reason: "release", requestId: nil, status: nil)
+            ])
+        let text = try #require(QueueText.result(snapshot, command: command, titles: [movie: "Sinners", series: "Reacher"]))
+        #expect(text.contains("Sinners — " + QueueText.text("release.movie")))
+        #expect(text.contains("Reacher · " + QueueText.text("seasons") + " 1–3 — " + QueueText.text("release.tv")))
+        #expect(!text.contains("#11"))
+        #expect(QueueText.result(snapshot, command: command)?.contains("#11") == false)
+        #expect(QueueText.name("#Alive", kind: .movie, id: 11) == "#Alive")
+        #expect(QueueText.name("  ", kind: .tv, id: 11) == QueueText.mediaLabel(.tv))
+    }
 }
 
 #if os(iOS)
@@ -684,6 +932,8 @@ extension SeerrQueueTests {
         var batches: [[Int]] = []
         var conflict = false
         var sendAll = false
+        var sentStatus = SeerrRequestStatus.pendingApproval
+        var oldBatchRejection = false
         var reads = 0
 
         func requestData(baseURL: URL, endpoint: APIEndpoint, headers: [String: String]) async throws -> (Data, HTTPURLResponse) {
@@ -721,8 +971,13 @@ extension SeerrQueueTests {
                 var events: [[String: Any]] = []
                 if sendAll, let command = commands.last, let batch = batches.last {
                     for id in batch {
+                        if oldBatchRejection {
+                            events.append(["id": UUID().uuidString, "commandId": command, "mediaType": "movie",
+                                           "mediaId": id, "name": "#\(id)", "reason": "release"])
+                            continue
+                        }
                         events.append(["id": UUID().uuidString, "commandId": command, "mediaType": "movie",
-                                       "mediaId": id, "name": "Film \(id)", "reason": "sent", "requestId": id, "status": 1])
+                                       "mediaId": id, "name": "Film \(id)", "reason": "sent", "requestId": id, "status": sentStatus.rawValue])
                     }
                 }
                 payload = try JSONSerialization.data(withJSONObject: [
@@ -748,8 +1003,12 @@ extension SeerrQueueTests {
         state.setAuthenticated(server: server, user: user)
         let actor = try JSONDecoder().decode(SeerrUser.self, from: Data(
             #"{"id":7,"jellyfinUserId":"\#(user.id)","permissions":32}"#.utf8))
-        state.setSeerrConnected(server: SeerrServer(url: URL(string: "https://seerr.example.invalid/prefix")!),
-                                user: actor, publicSettings: nil, for: deps.activeProfileRef())
+        let url = URL(string: "https://seerr.example.invalid/prefix")!
+        let catalog = SeerrServer(url: url)
+        deps.seerrClient.serverID = catalog.id
+        deps.seerrClient.baseURL = url
+        let settings = SeerrPublicSettings(localLogin: true, mediaServerLogin: true, mediaServerType: 2, cacheImages: true)
+        state.setSeerrConnected(server: catalog, user: actor, publicSettings: settings, for: deps.activeProfileRef())
         return (deps, state)
     }
 
@@ -787,6 +1046,20 @@ extension SeerrQueueTests {
         #expect(queue.snapshot == nil)
     }
 
+    @Test func approvedSelectionClearsWithoutResultPopup() async throws {
+        let wire = QueueWire()
+        wire.sendAll = true
+        wire.sentStatus = .approved
+        let (deps, state) = try session(wire)
+        defer { withExtendedLifetime(state) {} }
+        let queue = deps.seerrQueue
+        await queue.refresh()
+        queue.stage(.init(mediaType: .movie, mediaId: 14), title: "Film 14")
+        await queue.confirmSelection()
+        #expect(wire.batches == [[14]])
+        #expect(queue.picks.isEmpty && queue.selectionSummary == nil && !queue.hasContent)
+    }
+
     @Test func selectionResultSurvivesAnImmediatelyEmptiedQueue() async throws {
         let wire = QueueWire()
         wire.sendAll = true
@@ -820,6 +1093,27 @@ extension SeerrQueueTests {
         #expect(wire.batches == [[12, 14, 13]])
     }
 
+    @Test func oldPluginBatchKeepsBothTitlesThroughRetryAndForgetsThemAtLogout() async throws {
+        let wire = QueueWire()
+        wire.sendAll = true
+        wire.oldBatchRejection = true
+        let (deps, state) = try session(wire)
+        let queue = deps.seerrQueue
+        await queue.refresh()
+        queue.stage(.init(mediaType: .movie, mediaId: 1400837), title: "Чужая мама")
+        wire.offline = true
+        await #expect(throws: QueueFailure.self) {
+            try await queue.submit([.init(mediaType: .movie, mediaId: 1233413)]) { _ in "Грешники" }
+        }
+        wire.offline = false
+        await queue.retry()
+        let message = try #require(queue.selectionSummary)
+        #expect(message.contains("Чужая мама") && message.contains("Грешники"))
+        #expect(!message.contains("#") && !message.contains("1400837") && !message.contains("1233413"))
+        state.disconnectSeerr()
+        #expect(queue.titles.isEmpty && queue.selectionSummary == nil)
+    }
+
     @Test func conflictRefreshesOrderWithoutReplayingMove() async throws {
         let wire = QueueWire()
         let (deps, state) = try session(wire)
@@ -836,6 +1130,72 @@ extension SeerrQueueTests {
     }
 
     #if os(iOS)
+    @Test func requestOptionsShowExtraRowsOnlyForAdmins() throws {
+        let (deps, state) = try session(QueueWire())
+        let details = SeerrServiceDetails(
+            server: .init(id: 1, name: "Sonarr", isDefault: true, is4k: false, activeProfileId: 7,
+                          activeDirectory: "/tv", activeLanguageProfileId: nil),
+            profiles: [.init(id: 7, name: "HD")], rootFolders: [.init(id: 1, path: "/tv", freeSpace: nil)],
+            languageProfiles: nil, tags: [.init(id: 8, label: "7-viewer")]
+        )
+        func height(_ permissions: Int, width: CGFloat) throws -> CGFloat {
+            let options = SeerrRequestOptions(details: details, profileID: 7, rootFolder: "/tv")
+            options.setRequester(try JSONDecoder().decode(SeerrUser.self, from: Data(
+                #"{"id":7,"permissions":\#(permissions)}"#.utf8)))
+            #expect(options.tagIDs == [8])
+            let view = SeerrRequestOptionsForm(options: options, mediaType: .tv)
+                .environment(\.dependencies, deps).environment(\.appState, state)
+            let size = UIHostingController(rootView: view).sizeThatFits(in: CGSize(width: width, height: 1000))
+            #expect(size.width <= width + 1)
+            return size.height
+        }
+        for width: CGFloat in [375, 1024] {
+            let viewer = try height(32, width: width)
+            let manager = try height(32 | 16, width: width)
+            let admin = try height(2, width: width)
+            #expect(viewer > 0 && viewer == manager)
+            #expect(admin > viewer)
+        }
+    }
+
+    @Test func personalHistoryRendersFilmAndSeasonMetadataThroughSeerr() async throws {
+        let wire = QueueWire()
+        wire.sendAll = true
+        let (deps, state) = try session(wire)
+        await deps.seerrQueue.refresh()
+        let vm = CatalogViewModel(discoverService: deps.seerrDiscoverService,
+            requestService: deps.seerrRequestService, mediaService: deps.seerrMediaService, requestAccess: .personal(7))
+        let decode = JSONDecoder()
+        let inputs = [
+            #"{"id":1,"type":"movie","createdAt":"2026-12-24T05:10:30Z","media":{"tmdbId":1,"status":5},"status":5}"#,
+            #"{"id":2,"type":"tv","createdAt":"2026-12-22T13:21:30Z","media":{"tmdbId":2,"status":2},"seasons":[{"id":3,"seasonNumber":3}],"status":1}"#,
+            #"{"id":3,"type":"movie","createdAt":"2026-12-21T11:10:12Z","media":{"tmdbId":3,"status":2},"status":2}"#
+        ]
+        vm.myRequests = try inputs.map { try decode.decode(SeerrRequest.self, from: Data($0.utf8)) }
+        vm.requestMovieDetails[1] = try decode.decode(SeerrMovieDetail.self, from: Data(
+            #"{"id":1,"title":"Грешники","posterPath":"/cover0.jpg","releaseDate":"2025-01-01"}"#.utf8))
+        vm.requestTVDetails[2] = try decode.decode(SeerrTVDetail.self, from: Data(
+            #"{"id":2,"name":"Ричер","posterPath":"/cover1.jpg","firstAirDate":"2022-01-01"}"#.utf8))
+        vm.requestMovieDetails[3] = try decode.decode(SeerrMovieDetail.self, from: Data(
+            #"{"id":3,"title":"Чужая мама","posterPath":"/cover2.jpg","releaseDate":"2026-01-01"}"#.utf8))
+        #expect(QueueText.metadata(.tv, year: vm.year(for: vm.myRequests[1]), seasons: [3])
+                == QueueText.text("season") + " 3 · 2022")
+        #expect(QueueText.metadata(.movie, year: vm.year(for: vm.myRequests[0]), seasons: nil)
+                == QueueText.mediaLabel(.movie) + " · 2025")
+        for (index, request) in vm.myRequests.enumerated() {
+            let poster = try #require(vm.posterURL(for: request, using: deps.seerrImageURLs))
+            #expect(SeerrImageURL.isProxyURL(poster) && poster.path.hasPrefix("/prefix/imageproxy/"))
+            #expect(poster.lastPathComponent == "cover\(index).jpg")
+            let row = SeerrRequestRow(request: request, title: vm.title(for: request),
+                                      year: vm.year(for: request), posterURL: poster, onSelect: {})
+                .environment(\.dependencies, deps).environment(\.appState, state)
+            for width: CGFloat in [288, 358, 460] {
+                let size = UIHostingController(rootView: row).sizeThatFits(in: CGSize(width: width, height: 800))
+                #expect(size.width <= width + 1 && size.height >= 120)
+            }
+        }
+    }
+
     @Test func queueCanRenderWithoutSentRequests() async throws {
         let (deps, state) = try session(QueueWire())
         await deps.seerrQueue.refresh()
@@ -844,7 +1204,7 @@ extension SeerrQueueTests {
         #expect(vm.myRequests.isEmpty && deps.seerrQueue.hasContent)
         let view = VStack {
             QueueShelf(viewModel: vm, open: {}, select: { _ in })
-            SeerrQueueBlock()
+            SeerrQueueBlock(viewModel: vm)
         }.environment(\.dependencies, deps).environment(\.appState, state)
         let controller = UIHostingController(rootView: view)
         for width in [375, 1024] {
@@ -855,3 +1215,114 @@ extension SeerrQueueTests {
     }
     #endif
 }
+
+#if os(iOS)
+/// Change the destination in a mounted hierarchy, as a second external link can do.
+/// Checking the season endpoint also catches reuse of a draft indexed by season number.
+nonisolated final class CatalogDetailTransitionTests: XCTestCase {
+    @MainActor @Observable fileprivate final class Selection {
+        var media = SeerrMedia.stub(tmdbID: 42, mediaType: .tv)
+    }
+
+    private struct Page: View {
+        let selection: Selection
+        @Environment(\.colorScheme) private var colorScheme
+        @Environment(\.dependencies) private var dependencies
+
+        var body: some View {
+            // A standalone hosting window does not inherit MediaflowWindowTheme.
+            let theme = dependencies.appearancePreferences.resolvedTheme(for: colorScheme)
+            CatalogDetailView(media: selection.media)
+                .environment(\.appearanceTheme, theme)
+                .tint(theme.palette.control.color)
+        }
+    }
+
+    @MainActor
+    func testReplacesSeriesWithMovieAndThenAnotherSeriesInPlace() async throws {
+        let suite = "CatalogDetailTransition-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [CatalogDetailFixture.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let http = HTTPClient(session: session, recordsDiagnostics: false)
+        let dependencies = DependencyContainer(httpClient: http, seerrHTTPClient: http, defaults: defaults)
+        let app = AppState()
+        dependencies.appState = app
+        dependencies.seerrClient.baseURL = URL(string: "https://catalog.fixture.test")
+        CatalogDetailFixture.received.withLock { $0.removeAll() }
+        let selection = Selection()
+        let root = NavigationStack { Page(selection: selection) }
+        .environment(\.appState, app)
+        .environment(\.dependencies, dependencies)
+        .environment(\.locale, Locale(identifier: "ru"))
+
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        let host = UIHostingController(rootView: root)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            previous?.makeKey()
+        }
+        for (item, path, title) in [
+            (selection.media, "/api/v1/tv/42/season/1", "Series A"),
+            (SeerrMedia.stub(tmdbID: 42, mediaType: .movie), "/api/v1/movie/42", "Movie"),
+            (SeerrMedia.stub(tmdbID: 43, mediaType: .tv), "/api/v1/tv/43/season/1", "Series B")
+        ] {
+            selection.media = item
+            let deadline = ContinuousClock.now + .seconds(8)
+            while !CatalogDetailFixture.received.withLock({ $0.contains(path) }) {
+                guard ContinuousClock.now < deadline else {
+                    return XCTFail("No fresh detail request for \(path)")
+                }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            try await Task.sleep(for: .milliseconds(350))
+            let bounds = host.view.bounds
+            let image = UIGraphicsImageRenderer(bounds: bounds).image { _ in
+                XCTAssertTrue(host.view.drawHierarchy(in: bounds, afterScreenUpdates: true))
+            }
+            let attachment = XCTAttachment(image: image)
+            attachment.name = title
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+    }
+}
+
+private nonisolated final class CatalogDetailFixture: URLProtocol, @unchecked Sendable {
+    static let received = Mutex(Set<String>())
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url, let response = HTTPURLResponse(url: url, statusCode: 200,
+                                                                   httpVersion: nil, headerFields: nil) else { return }
+        let json: String
+        switch url.path {
+        case "/api/v1/tv/42":
+            json = #"{"id":42,"name":"Гарри Поттер","seasons":[{"id":7,"seasonNumber":1,"episodeCount":1}]}"#
+        case "/api/v1/tv/43":
+            json = #"{"id":43,"name":"Другой сериал","seasons":[{"id":8,"seasonNumber":1,"episodeCount":1}]}"#
+        case "/api/v1/tv/42/season/1":
+            json = #"{"id":7,"seasonNumber":1,"episodes":[{"id":71,"episodeNumber":1,"seasonNumber":1,"name":"Первая серия о Гарри"}]}"#
+        case "/api/v1/tv/43/season/1":
+            json = #"{"id":8,"seasonNumber":1,"episodes":[{"id":81,"episodeNumber":1,"seasonNumber":1,"name":"Эпизод другого сериала"}]}"#
+        case "/api/v1/movie/42":
+            json = #"{"id":42,"title":"Знакомство с Факерами","overview":"Описание фильма"}"#
+        default:
+            json = #"{"results":[]}"#
+        }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(json.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+        Self.received.withLock { _ = $0.insert(url.path) }
+    }
+    override func stopLoading() {}
+}
+#endif

@@ -35,6 +35,11 @@ struct MobileMiniPlayerControls: View {
         .environment(\.colorScheme, .dark)
         .padding(Self.edgeInset)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .overlay {
+            if viewModel.isLoading, viewModel.loadingBackdrop == .buffering {
+                PlayerLoadingSpinner()
+            }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityAction(named: Text("player.mini.expand")) { onExpand() }
     }

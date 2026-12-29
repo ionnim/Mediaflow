@@ -78,7 +78,8 @@ extension PlayerViewModel {
     typealias SavedPosition = (store: StreamingProgressStore, entry: StreamingProgressStore.Entry)
 
     @discardableResult
-    func saveStreamingPosition(ticks: Int64, sendingReport: Bool) -> SavedPosition? {
+    func saveStreamingPosition(ticks: Int64, sendingReport: Bool, pause: PlaybackPause? = nil) -> SavedPosition? {
+        guard playbackPause === pause else { return nil }
         guard let (store, profile) = streamingProgress, !isLiveSession, !isLocalSession,
               libraryChannel == nil, !isPlayingPreroll, !stopReportVetoed else { return nil }
         let date = lastStreamingPosition.flatMap { $0.key.itemID == item.id && $0.reportedTicks == ticks ? $0.date : nil }
@@ -155,10 +156,11 @@ extension PlayerViewModel {
     /// `whileHeld` is for the one report that belongs to the suspension itself, the position sent on
     /// the way out (`progressReportsHeldForSuspension`).
     /// `allowsZero` is for the restart, whose whole point is to move the resume point to 0.
-    func reportProgress(whileHeld: Bool = false, allowsZero: Bool = false) async {
+    func reportProgress(whileHeld: Bool = false, allowsZero: Bool = false, pause: PlaybackPause? = nil) async {
         #if DEBUG && os(iOS)
         if hapticSceneRun != nil { return }
         #endif
+        guard playbackPause === pause, playbackUserRoute?.isCurrent != false else { return }
         // The item is the movie while a pre-roll plays, and nothing about the movie happened yet.
         guard !isPlayingPreroll, !isTearingDown, !Task.isCancelled, !stopReportVetoed else { return }
         let isLibraryChannel = libraryChannel != nil
@@ -167,7 +169,7 @@ extension PlayerViewModel {
         if !isLibraryChannel, !isLiveSession, !allowsZero {
             guard !isAwaitingBackgroundReload, playbackTime.isFinite, playbackTime > 0 else { return }
         }
-        let ticks = allowsZero ? 0 : currentPositionTicks
+        let ticks = allowsZero ? 0 : (pause?.ticks ?? currentPositionTicks)
         guard isLibraryChannel || ticks > 0 || allowsZero else { return }
         if !isLibraryChannel {
             recordLocalProgress(positionTicks: ticks, played: false, allowsZero: allowsZero)
@@ -177,14 +179,14 @@ extension PlayerViewModel {
             mediaSourceId: mediaSourceID,
             playSessionId: playSessionID,
             positionTicks: ticks,
-            isPaused: !isPlaying,
+            isPaused: pause != nil || !isPlaying,
             canSeek: !isLibraryChannel,
             playMethod: activePlayMethod,
             audioStreamIndex: nil,
             subtitleStreamIndex: nil,
             sessionItem: isLibraryChannel ? PlaybackSessionItem(item) : nil
         )
-        let saved = saveStreamingPosition(ticks: ticks, sendingReport: true)
+        let saved = saveStreamingPosition(ticks: ticks, sendingReport: true, pause: pause)
         let service = DependencyContainer.shared.sessionBoundReportService(for: playbackService)
         let send: @Sendable () async -> Void = {
             do {
@@ -201,11 +203,10 @@ extension PlayerViewModel {
         else { await send() }
     }
 
-    /// Sends one stop report and tells the rest of the app about it. Every session close ends here
-    /// (audit PCORE-R201), so the notification shape and the shelf refresh cannot drift again.
+    /// Send the stop report and notify observers once the position is saved.
     @MainActor static func deliverStop(
         _ report: PlaybackStopReport, seriesID: String?, serverID: String?,
-        service: JellyfinPlaybackServiceProtocol, userID: String? = nil, refreshesShelf: Bool = true,
+        service: JellyfinPlaybackServiceProtocol, userID: String? = nil,
         saved: SavedPosition? = nil
     ) async {
         do {
@@ -214,10 +215,6 @@ extension PlayerViewModel {
             guard let itemID = report.itemId else { return }
             PlaybackProgressKey.notify(itemID: itemID, ticks: report.positionTicks, seriesID: seriesID,
                                        serverID: serverID, userID: userID)
-            // Inside the do: a failed report means the server never learned the new
-            // position, so the shelf has nothing new to fetch.
-            // Not at an auto-advance seam: Home defers its reload there on purpose (#12).
-            if refreshesShelf { TopShelfRefresher.invalidate() }
         } catch {
             if let saved { saved.store.complete(saved.entry, success: false) }
             #if DEBUG
@@ -251,6 +248,7 @@ extension PlayerViewModel {
     /// Report progress on pause/seek. Task handle is tracked so stopPlayback()
     /// can cancel an orphaned report after dismiss on a slow CDN.
     func reportProgressIfNeeded() {
+        guard playbackPause == nil else { return }
         progressReportOnDemandTask?.cancel()
         progressReportOnDemandTask = Task { @MainActor [weak self] in
             await self?.reportProgress()
@@ -282,5 +280,85 @@ extension PlayerViewModel {
         guard let server else { return nil }
         return SuspendedSessionReturn.serverMovedOn(server: server, suspendedAt: suspendedAt,
                                                     positionTicks: positionTicks)
+    }
+}
+
+extension PlayerViewModel {
+    /// One final pause report, then no paused heartbeats. A heartbeat every ten
+    /// seconds would keep overwriting progress made on another device.
+    func beginPlaybackPause() {
+        guard playbackPause == nil, let (store, profile) = streamingProgress,
+              hasStartedPlaying, !isTearingDown, !isPlayingPreroll, !isLiveSession, !isLocalSession,
+              libraryChannel == nil, !progressReportsHeldForSuspension, !isAwaitingBackgroundReload,
+              !isScrubbing, item.type == .movie || item.type == .episode else { return }
+        let pause = PlaybackPause(store: store, profile: profile, itemID: item.id, ticks: currentPositionTicks)
+        playbackPause = pause
+        progressReportOnDemandTask?.cancel()
+        let generation = sessionGeneration
+        progressReportOnDemandTask = Task { [weak self] in
+            guard let self, playbackPause === pause, generation == sessionGeneration else { return }
+            await reportProgress(pause: pause)
+            guard !Task.isCancelled, playbackPause === pause, generation == sessionGeneration else { return }
+            await pause.capture()
+        }
+    }
+
+    func clearPlaybackPause() {
+        resumeCheck?.cancel()
+        resumeCheck = nil
+        playbackConflict = nil
+        playbackPause = nil
+    }
+
+    /// Intercept Play from the app and from system transport. Repeated presses
+    /// share a check. A cancelled alert leaves the old session read-only.
+    @discardableResult
+    func checkPausedPlayback() -> Bool {
+        guard let pause = playbackPause else { return false }
+        guard resumeCheck == nil, playbackConflict == nil, !progressReportsHeldForSuspension else { return true }
+        let generation = sessionGeneration
+        resumeCheck = Task { [weak self] in
+            let remote = await pause.check()
+            guard let self, !Task.isCancelled, playbackPause === pause, generation == sessionGeneration,
+                  !isTearingDown, item.id == pause.key.itemID, streamingProgress?.profile == pause.key.profile else { return }
+            resumeCheck = nil
+            guard !progressReportsHeldForSuspension, playbackUserRoute?.isCurrent != false else { return }
+            if let remote {
+                playbackConflict = PlaybackConflict(localTicks: currentPositionTicks, server: remote)
+            } else {
+                resumeAfterCheck()
+            }
+        }
+        return true
+    }
+
+    func resolvePlaybackConflict(_ conflict: PlaybackConflict, useServer: Bool) {
+        guard let pause = playbackPause, pause.detected == conflict.server, !isTearingDown,
+              pause.key.itemID == item.id, streamingProgress?.profile == pause.key.profile,
+              playbackUserRoute?.isCurrent != false, !progressReportsHeldForSuspension else { return }
+        playbackConflict = nil
+        guard useServer else { resumeAfterCheck(); return }
+        guard !conflict.finished else { return }
+        let seconds = Double(conflict.remoteTicks) / 10_000_000
+        let generation = sessionGeneration
+        resumeCheck = Task { [weak self] in
+            guard let self, playbackPause === pause, generation == sessionGeneration else { return }
+            await player.seek(to: seconds, exact: true)
+            guard !Task.isCancelled, !isTearingDown, playbackPause === pause, generation == sessionGeneration,
+                  playbackUserRoute?.isCurrent != false, !progressReportsHeldForSuspension else { return }
+            item.userData = conflict.server
+            resumePositionTicks = conflict.remoteTicks
+            lastPlaybackTicks = conflict.remoteTicks
+            playbackTime = seconds
+            resumeAfterCheck()
+        }
+    }
+
+    private func resumeAfterCheck() {
+        playbackPause = nil
+        resumeCheck = nil
+        resumePressPending = true
+        player.play()
+        showControlsTemporarily()
     }
 }

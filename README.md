@@ -4,7 +4,7 @@
 
 <h3 align="center">Ваша медиатека Jellyfin на iPhone, iPad, Apple TV и Mac</h3>
 
-<p align="center"><b>Версия проекта · 0.9.0</b> &nbsp;·&nbsp; Сборка 17</p>
+<p align="center"><b>Версия проекта · 0.9.1</b> &nbsp;·&nbsp; Сборка 18</p>
 
 <p align="center">
   <a href="https://github.com/ionnim/Mediaflow/actions?query=workflow%3A%22Mediaflow+Debug%22"><b>Сборки приложения</b></a> &nbsp;·&nbsp;
@@ -17,6 +17,8 @@
 ![Каталог Mediaflow на Apple TV с подборкой «В тренде»](.github/media/showcase/apple-tv-catalog.jpg)
 
 Начните фильм на телевизоре, продолжите с того же момента на планшете и скачайте следующую серию на телефон перед поездкой. **Mediaflow** сохраняет позицию просмотра в вашем профиле Jellyfin. Если фильма ещё нет на сервере, его можно запросить из карточки через [Seerr](https://github.com/seerr-team/seerr).
+
+**В 0.9.1** появились виджеты для iPhone, iPad и Mac, расширенные настройки Spotlight и карта активных просмотров для серверов Jellyfin с поддержкой этой функции.
 
 ## Возможности
 
@@ -126,3 +128,5 @@ open Mediaflow.xcodeproj
 ---
 
 Mediaflow развивается на основе [Sodalite](https://github.com/superuser404notfound/Sodalite) Винсента Хербста. [Лицензия GPLv3 с исключением для Apple Store и DRM](LICENSE).
+
+Словарь русских имён использует [структурированные данные Wikidata (CC0)](https://www.wikidata.org/wiki/Wikidata:Licensing).

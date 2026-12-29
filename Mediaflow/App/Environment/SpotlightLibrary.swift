@@ -31,7 +31,7 @@ final class SpotlightLibrary {
         let isCurrent: () -> Bool
         let user: () async throws -> JellyfinUser
         let page: (ItemQuery) async throws -> SpotlightCatalog.Page
-        var directory: (() async -> PersonDirectory?)?
+        var directory: ((_ refresh: Bool) async -> PersonDirectory?)?
         var poster: ((SpotlightPoster) async throws -> Data?)?
         var plugin: SpotlightServer?
         var serverName: String?
@@ -52,25 +52,30 @@ final class SpotlightLibrary {
     }
 
     enum Refresh {
-        case ifNeeded, foreground, scheduled, manual
+        case ifNeeded, foreground, scheduled, manual, retry
     }
 
-    nonisolated struct Statistics: Equatable, Sendable {
+    nonisolated struct Statistics: Codable, Equatable, Sendable {
         var movies = 0, series = 0, actors = 0
+        var collections: Int?, directors: Int?, dualRoles: Int?
         var posters = 0, photos = 0
         var availablePosters = 0, availablePhotos = 0
         var posterBytes = 0, photoBytes = 0, textBytes = 0
         var unmeasuredPosters = 0, unmeasuredPhotos = 0
         var mergedActors = 0, avoidedDownloads = 0
 
-        var count: Int { movies + series + actors }
+        var count: Int { movies + series + actors + (collections ?? 0) + (directors ?? 0) - (dualRoles ?? 0) }
         var totalBytes: Int { textBytes + posterBytes + photoBytes }
 
         mutating func record(_ entry: SpotlightCatalog.Entry) {
             switch entry.route.kind {
             case .movie: movies += 1
             case .series: series += 1
-            case .person: actors += 1
+            case .collection: collections = (collections ?? 0) + 1
+            case .person:
+                if entry.credits != .directing { actors += 1 }
+                if entry.credits != nil { directors = (directors ?? 0) + 1 }
+                if entry.credits == .actingAndDirecting { dualRoles = (dualRoles ?? 0) + 1 }
             }
             mergedActors += entry.mergedActors
             avoidedDownloads += entry.duplicatePhotos
@@ -104,8 +109,8 @@ final class SpotlightLibrary {
     private static let disabledKey = "mediaflow.spotlight.disabledProfiles"
     private static let publishedKey = "mediaflow.spotlight.published"
     private let defaults: UserDefaults
-    private let index: any SpotlightIndexing
-    private let snapshots: SpotlightSnapshots?
+    let index: any SpotlightIndexing
+    let snapshots: SpotlightSnapshots?
     private(set) var grants: [String: Grant]
     private var disabled: Set<String>
     private(set) var status = Status.off
@@ -113,9 +118,32 @@ final class SpotlightLibrary {
     @ObservationIgnored private var work: Task<Void, Never>?
     @ObservationIgnored private var activeSources: [Source] = []
     @ObservationIgnored private var accessChecks: [UUID: (id: UUID, source: Source, task: Task<JellyfinUser, Error>)] = [:]
-    @ObservationIgnored private var verifyBeforeArtwork = false
-    @ObservationIgnored private var lastRefresh: Date?
-    private(set) var statistics: Statistics?
+    @ObservationIgnored var verifyBeforeArtwork = false
+    @ObservationIgnored var lastRefresh: Date?
+    @ObservationIgnored private var retryTask: Task<Void, Never>?
+    @ObservationIgnored private var publicationCheck: Task<Void, Never>?
+    @ObservationIgnored private var retryCount = 0
+    @ObservationIgnored var checkpoint: SpotlightCheckpoint?
+    @ObservationIgnored private var needsReplacement: Bool
+    @ObservationIgnored var allowsParallelImages: () -> Bool = { true }
+    @ObservationIgnored var cancelTransfers: () -> Void = {}
+    private static let stagingKey = "mediaflow.spotlight.staging"
+    private static let replacementKey = "mediaflow.spotlight.needsReplacement"
+    private static let textProgressKey = "mediaflow.spotlight.textProgress"
+    nonisolated static let checkInterval: TimeInterval = 15 * 60
+    // Spread periodic requests from devices that opened the same library together.
+    nonisolated static var scheduledInterval: TimeInterval { checkInterval + .random(in: 0...30) }
+    static let reconciliationInterval: TimeInterval = 60 * 60
+
+    enum Pause: Equatable { case busy, server, retry, unavailable, index, stopped }
+    var pause: Pause?
+    var nextRetry: Date?
+    var lastChecked: Date?
+    var remainingImages: Int {
+        guard let statistics else { return 0 }
+        return max(0, statistics.availablePhotos + statistics.availablePosters - statistics.posters - statistics.photos)
+    }
+    var statistics: Statistics?
     private(set) var loadingArtwork = false
     private(set) var progress = 0
     private(set) var progressLimit = 0
@@ -129,10 +157,17 @@ final class SpotlightLibrary {
         self.defaults = defaults
         self.index = index
         self.snapshots = snapshots
+        needsReplacement = defaults.bool(forKey: Self.replacementKey)
         publishedScope = defaults.stringArray(forKey: Self.publishedKey)
         disabled = Set(defaults.stringArray(forKey: Self.disabledKey) ?? [])
         let data = defaults.data(forKey: Self.consentKey) ?? Data()
         grants = (try? JSONDecoder().decode([String: Grant].self, from: data)) ?? [:]
+    }
+
+    func russianName(for person: LibraryPerson, profile: ProfileRef) async -> String? {
+        guard let grant = grants[profile.id], let snapshots else { return nil }
+        let name = await snapshots.russianName(for: person, grant: grant.id)
+        return grants[profile.id] == grant ? name : nil
     }
 
     func enable(_ profile: ProfileRef, user: JellyfinUser) {
@@ -222,10 +257,12 @@ final class SpotlightLibrary {
     }
 
     /// Removal and access checks never wait behind playback or an idle timer.
-    private func waitForIdle() async throws {
+    func waitForIdle() async throws {
         try Task.checkCancellation()
         var delay = 1
+        defer { if pause == .busy { pause = nil } }
         while isBusy() {
+            if loadingArtwork { pause = .busy }
             if status == .updating { status = .waiting }
             try await Task.sleep(for: .seconds(delay))
             delay = min(delay * 2, 8)
@@ -239,44 +276,58 @@ final class SpotlightLibrary {
     func synchronize(_ sources: [Source], reason: Refresh = .ifNeeded) -> Task<Void, Never>? {
         let ids = sources.map(\.grant.id)
         let changed = target != ids
-        let recent = !changed && (lastRefresh.map { Date().timeIntervalSince($0) < 900 } ?? false)
-        if reason != .manual && !changed {
+        let recent = !changed && (lastRefresh.map { (0..<Self.checkInterval).contains(Date().timeIntervalSince($0)) } ?? false)
+        if !changed {
             if let work, !work.isCancelled, activeSources.allSatisfy({ isCurrent($0) }) {
-                if status == .updating || status == .waiting { return work }
-                // Brief app switches during a long photo pass must not restart paging Jellyfin.
-                if recent {
-                    if reason == .foreground { verifyBeforeArtwork = true }
-                    return work
-                }
+                if reason == .foreground || reason == .scheduled { verifyBeforeArtwork = true }
+                return work
             }
             if sources.isEmpty, status == .off, publishedScope == nil, snapshots == nil { return nil }
             if reason == .ifNeeded && recent && work == nil { return nil }
+        }
+        publicationCheck?.cancel()
+        publicationCheck = nil
+        let permissionsOnly = reason == .foreground && recent && work == nil && (nextRetry.map { $0 > .now } ?? true)
+        if !permissionsOnly {
+            retryTask?.cancel()
+            nextRetry = nil
+            pause = nil
         }
         target = ids
         for (key, check) in accessChecks where !ids.contains(key) || !isCurrent(check.source) {
             check.task.cancel()
             accessChecks[key] = nil
         }
-        if changed || ids.isEmpty { statistics = nil }
+        if changed || ids.isEmpty {
+            statistics = nil
+            checkpoint = nil
+            lastChecked = nil
+            retryCount = 0
+            if !activeSources.isEmpty || ids.isEmpty { cancelTransfers() }
+        }
         loadingArtwork = false
         activeSources = sources
         verifyBeforeArtwork = false
         let old = work
-        // If a poster pass was interrupted, resume from the versions in Spotlight.
-        let permissionsOnly = reason == .foreground && recent && old == nil
         old?.cancel()
-        if !permissionsOnly {
+        if !permissionsOnly && (changed || reason == .manual || statistics == nil) {
             indexSources = sources.map { IndexSource(id: $0.grant.id, serverName: $0.serverName) }
-            progress = 0
+            let staging = defaults.stringArray(forKey: Self.stagingKey)
+            progress = (staging ?? publishedScope) == ids.map(\.uuidString) ? defaults.integer(forKey: Self.textProgressKey) : 0
             progressLimit = sources.isEmpty ? 0 : 3
             refreshID = UUID()
+            status = .updating
         }
-        status = .updating
         let task = Task(priority: .utility) { [weak self] in
             await old?.value
             guard let self, !Task.isCancelled else { return }
             await AsyncSemaphore.Lane.$requestContext.withValue(.background) {
                 await self.refresh(sources, force: reason == .manual, permissionsOnly: permissionsOnly)
+                if !permissionsOnly, await self.completeDirectories(sources) {
+                    // Revalidate access and the catalog. A directory can never
+                    // authorize a new person or replay a previous profile's data.
+                    await self.refresh(sources, force: false, permissionsOnly: false)
+                }
             }
             if !Task.isCancelled {
                 self.activeSources = []
@@ -287,7 +338,30 @@ final class SpotlightLibrary {
         return task
     }
 
+    // The full directory can be large. Publish the cast and deliver images first.
+    // Share search's existing per-viewer cache, in-flight request and retry policy.
+    private func completeDirectories(_ sources: [Source]) async -> Bool {
+        // A missing image may be deferred for hours. Don't defer its name with it.
+        guard case .ready = status, nextRetry == nil || pause == .unavailable, !Task.isCancelled,
+              let missing = checkpoint?.missingDirectories, !missing.isEmpty else { return false }
+        var updated = false
+        for source in sources where missing.contains(source.grant.id) {
+            do { try await waitForIdle() } catch { return false }
+            guard isCurrent(source) else { return false }
+            if await source.directory?(true)?.isFresh == true { updated = true }
+            guard !Task.isCancelled, isCurrent(source) else { return false }
+        }
+        return updated && sources.allSatisfy { isCurrent($0) }
+    }
+
     private func clear() async throws {
+        cancelTransfers()
+        checkpoint = nil
+        lastChecked = nil
+        needsReplacement = false
+        defaults.removeObject(forKey: Self.replacementKey)
+        defaults.removeObject(forKey: Self.stagingKey)
+        defaults.removeObject(forKey: Self.textProgressKey)
         lastRefresh = nil
         statistics = nil
         // Clear both stores even if one of them is temporarily unavailable.
@@ -305,27 +379,213 @@ final class SpotlightLibrary {
         catch { return false }
     }
 
+    // The OS may keep the client state after the searchable rows have gone
+    // missing. Read one known version before reusing a nonempty local snapshot.
+    private func canReuse(_ saved: SpotlightCheckpoint, token: Data) async -> Bool {
+        guard await index.currentCommit() == token else { return false }
+        return (try? await hasVisibleSample(saved)) == true
+    }
+
+    private func hasVisibleSample(_ saved: SpotlightCheckpoint) async throws -> Bool {
+        if saved.stats.count == 0 { return true }
+        guard let (id, row) = await snapshots?.confirmed(firstOnly: true)?.first,
+              let version = row.version else { return false }
+        return try await index.visible(id, version: version, original: row.hasOriginal, within: .seconds(12))
+    }
+
+    /// A fast response is never permission to publish a saved catalog. Check the user
+    /// and verify the revision of each server before consuming the saved queue.
+    private func resume(_ sources: [Source], from saved: SpotlightCheckpoint,
+                        prefetched: inout [UUID: SpotlightServer.Page]) async throws -> Bool {
+        guard let snapshots, let token = saved.token, !needsReplacement,
+              saved.format == SpotlightCheckpoint.currentFormat,
+              saved.scope == sources.map(\.grant.id),
+              (0..<Self.reconciliationInterval).contains(Date().timeIntervalSince(saved.reconciled)) else { return false }
+        var deliveries = [UUID: Delivery]()
+        for source in sources {
+            try await waitForIdle()
+            guard isCurrent(source) else { throw CancellationError() }
+            let key = source.grant.id
+            // A directory can finish between launches even with the same plugin revision.
+            if saved.missingDirectories?.contains(key) == true,
+               await source.directory?(false)?.isFresh == true { return false }
+            guard let revision = saved.revisions[key] else {
+                // Jellyfin has no cheap version check. Always re-list before resuming images.
+                guard saved.pending == 0, lastRefresh != nil else { return false }
+                setProvider(.jellyfin, for: source)
+                continue
+            }
+            guard let plugin = source.plugin else { return false }
+            let page: SpotlightServer.Page
+            do {
+                guard try await plugin.supported() else { return false }
+                page = try await plugin.page(.init(since: revision, revision: nil, offset: 0))
+            } catch is CancellationError { throw CancellationError() }
+            catch let error as APIError where error.isUnauthorized {
+                if isCurrent(source) { disable(source.profile) }
+                throw error
+            } catch { return false }
+            guard page.serverId == source.profile.serverID, page.userId == source.profile.userID else {
+                throw SpotlightServer.Failure.wrongViewer
+            }
+            prefetched[key] = page
+            guard page.validSchema, page.people?.isEmpty != false, page.revision == revision, page.baseline == revision,
+                  page.changeCount == 0, page.offset == 0, page.items.isEmpty, page.removed.isEmpty,
+                  page.total == saved.totals?[key], (page.groupedCast == true) == saved.grouped?[key] else { return false }
+            setProvider(.plugin(version: page.displayVersion), for: source)
+            deliveries[key] = Delivery(page)
+        }
+        try Task.checkCancellation()
+        guard await canReuse(saved, token: token) else { return false }
+        let pending = saved.pending == 0 ? [] : await snapshots.pending()
+        guard let pending, pending.count == saved.pending,
+              pending.allSatisfy({ $0.route.owner == saved.scope.first && saved.scope.contains($0.route.source) }) else { return false }
+        try Task.checkCancellation()
+        guard sources.allSatisfy({ isCurrent($0) }) else { throw CancellationError() }
+        var current = saved
+        current.checked = .now
+        checkpoint = current
+        await snapshots.commit(current)
+        try Task.checkCancellation()
+        statistics = current.stats
+        retryCount = current.failures
+        if let until = current.retryAfter, until > Date(), !pending.isEmpty {
+            ready()
+            scheduleRetry(sources, reason: .retry, after: until.timeIntervalSinceNow,
+                          pause: (current.unavailable?.count == pending.count) ? .unavailable : .retry)
+            retryCount = current.failures
+        } else {
+            try await deliver(pending, sources: sources, deliveries: deliveries)
+        }
+        return true
+    }
+
+    // A delayed system purge after reinstall can land just after a successful
+    // search. Check once after the first pass, without holding up foreground work.
+    private func verifyFirstPublication(_ sources: [Source]) {
+        guard let snapshots, let state = checkpoint, let token = state.token, state.stats.count > 0 else { return }
+        publicationCheck = Task(priority: .utility) { [weak self] in
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            // An earlier instance must not restart work after its persistent
+            // checkpoint has been replaced, invalidated or removed on sign-out.
+            guard let self, self.work == nil, !self.isBusy(), !Task.isCancelled,
+                  sources.allSatisfy({ self.isCurrent($0) }),
+                  let current = await snapshots.checkpoint(), current.token == token,
+                  current.scope == state.scope, current.checked == state.checked else { return }
+            let visible = try? await self.hasVisibleSample(current)
+            guard !Task.isCancelled, self.work == nil, !self.isBusy(),
+                  sources.allSatisfy({ self.isCurrent($0) }) else { return }
+            self.publicationCheck = nil
+            if visible == false {
+                // Re-check the live account and catalog. Never republish a saved
+                // row directly, even if the user was authorized five seconds ago.
+                self.synchronize(sources, reason: .retry)
+            } else if visible == nil {
+                self.lastRefresh = nil
+                self.scheduleRetry(sources, pause: .index)
+            }
+        }
+    }
+
+    private func ready() {
+        lastRefresh = Date()
+        lastChecked = lastRefresh
+        progress = 100
+        defaults.removeObject(forKey: Self.textProgressKey)
+        defaults.removeObject(forKey: Self.stagingKey)
+        status = .ready(statistics?.count ?? 0)
+    }
+
+    func scheduleRetry(_ sources: [Source], reason: Refresh = .retry, after: TimeInterval? = nil, pause: Pause) {
+        let delay = max(1, after ?? min(900, 5 * pow(2, Double(min(8, retryCount)))))
+        retryCount = min(9, retryCount + 1)
+        self.pause = pause
+        nextRetry = Date(timeIntervalSinceNow: delay)
+        retryTask?.cancel()
+        retryTask = Task(priority: .utility) { [weak self] in
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            guard let self, !Task.isCancelled, sources.allSatisfy({ self.isCurrent($0) }) else { return }
+            self.synchronize(sources, reason: reason)
+        }
+    }
+
+    private func deliver(_ pending: [SpotlightCatalog.Entry], sources: [Source],
+                         deliveries: [UUID: Delivery]) async throws {
+        ready()
+        loadingArtwork = !pending.isEmpty
+        defer { loadingArtwork = false }
+        if !pending.isEmpty { try await addPosters(pending, sources: sources, deliveries: deliveries) }
+        try Task.checkCancellation()
+        if nextRetry == nil { retryCount = 0; pause = nil }
+        if var state = checkpoint {
+            state.failures = retryCount
+            state.retryAfter = nextRetry
+            checkpoint = state
+            await snapshots?.commit(state)
+        }
+    }
+
+    var hasActivePass: Bool { work?.isCancelled == false }
+
+    func stopFromActivity() {
+        work?.cancel()
+        publicationCheck?.cancel()
+        cancelTransfers()
+        retryTask?.cancel()
+        nextRetry = nil
+        pause = .stopped
+        loadingArtwork = false
+        status = .ready(statistics?.count ?? 0)
+        lastRefresh = nil
+    }
+
     private func refresh(_ sources: [Source], force: Bool, permissionsOnly: Bool) async {
         let scope = sources.map { $0.grant.id.uuidString }
+        var verifiedUnchanged = false
         do {
-            if scope.isEmpty || scope != publishedScope {
+            let currentScope = publishedScope ?? defaults.stringArray(forKey: Self.stagingKey)
+            if scope.isEmpty || scope != currentScope {
                 try await clear()
             }
             try Task.checkCancellation()
             guard let owner = sources.first else { status = .off; return }
+            for source in sources {
+                guard try await validate(source) else { return }
+            }
+            try Task.checkCancellation()
             if permissionsOnly {
-                for source in sources {
-                    guard try await validate(source) else { return }
+                // Spotlight can purge the domain while the app is in the background.
+                // Keep the normal server interval if one local row is still visible.
+                var visible = true
+                if let checkpoint, snapshots != nil, !isBusy() {
+                    do { visible = try await hasVisibleSample(checkpoint) }
+                    catch is CancellationError { throw CancellationError() }
+                    catch { throw PublicationPending() }
                 }
                 try Task.checkCancellation()
-                progress = 100
-                status = .ready(statistics?.count ?? 0)
-                return
+                if visible {
+                    progress = 100
+                    status = .ready(statistics?.count ?? 0)
+                    return
+                }
+                lastRefresh = nil
             }
+            let saved = await snapshots?.checkpoint()
+            var prefetched = [UUID: SpotlightServer.Page]()
+            if let saved, saved.scope == sources.map(\.grant.id), !needsReplacement {
+                lastChecked = saved.checked
+                if !force, try await resume(sources, from: saved, prefetched: &prefetched) { return }
+            }
+            try Task.checkCancellation()
+            if status != .updating {
+                status = .updating
+                progress = defaults.integer(forKey: Self.textProgressKey)
+                refreshID = UUID()
+            }
+            defaults.set(scope, forKey: Self.stagingKey)
             var catalog = SpotlightCatalog()
             var deliveries: [UUID: Delivery] = [:]
             for (position, source) in sources.enumerated() {
-                guard try await validate(source) else { return }
                 try await waitForIdle()
                 func percent(_ fraction: Double) -> Int {
                     3 + Int(67 * (Double(position) + min(1, fraction)) / Double(sources.count))
@@ -339,12 +599,15 @@ final class SpotlightLibrary {
                 // is available. Bound the estimate to this source's share.
                 let preparation = 0.38
                 progressLimit = percent(preparation)
-                let snapshot = try await pluginCatalog(source, usingPlugin: { page in
+                let snapshot = try await pluginCatalog(source, first: prefetched[source.grant.id], usingPlugin: { page in
                     self.setProvider(.plugin(version: page?.displayVersion), for: source)
                     // Capabilities can change without a new library revision.
                     if let page { deliveries[source.grant.id] = Delivery(page) }
                 }) { fraction in
-                    if fraction > 0 { advance(preparation + (0.7 - preparation) * fraction) }
+                    if fraction > 0 {
+                        advance(preparation + (0.7 - preparation) * fraction)
+                        defaults.set(progress, forKey: Self.textProgressKey)
+                    }
                 }
                 try Task.checkCancellation()
                 guard isCurrent(source) else { throw CancellationError() }
@@ -352,9 +615,9 @@ final class SpotlightLibrary {
                     deliveries[source.grant.id] = nil
                     setProvider(.jellyfin, for: source)
                 }
-                let directory = await source.directory?()
+                let directory = await source.directory?(false)
                 try await catalog.collect(owner: owner.grant.id, source: source.grant.id, directory: directory,
-                                          groupedCast: snapshot?.groupedCast == true) { query in
+                                          groupedCast: snapshot?.groupedCast == true, separatePeople: snapshot?.people) { query in
                     try await self.waitForIdle()
                     guard self.isCurrent(source) else { throw CancellationError() }
                     let offset = query.startIndex ?? 0
@@ -386,22 +649,71 @@ final class SpotlightLibrary {
             }
             try Task.checkCancellation()
             guard sources.allSatisfy({ isCurrent($0) }) else { throw CancellationError() }
-            progress = 73
-            let missing = try await publish(catalog.entries, sources: sources, scope: scope,
-                                            force: force, incremental: Set(deliveries.keys))
+            verifiedUnchanged = deliveries.count == sources.count && saved?.revisions == deliveries.mapValues(\.revision)
+            progress = max(progress, 73)
+            defaults.set(progress, forKey: Self.textProgressKey)
+            let firstPublication = publishedScope == nil
+            let plan = try await publish(catalog.entries, sources: sources, scope: scope,
+                                         force: force, incremental: Set(deliveries.keys), saved: saved)
+            let missing = plan.images
             try Task.checkCancellation()
             guard sources.allSatisfy({ isCurrent($0) }) else { throw CancellationError() }
-            lastRefresh = Date()
-            progress = 100
-            status = .ready(catalog.entries.count)
-            loadingArtwork = !missing.isEmpty
-            defer { loadingArtwork = false }
-            try await addPosters(missing, sources: sources, deliveries: deliveries)
+            let now = Date()
+            var state = SpotlightCheckpoint(scope: sources.map(\.grant.id),
+                                            revisions: deliveries.mapValues(\.revision),
+                                            reconciled: plan.reconciled, checked: now,
+                                            stats: statistics ?? .init(), token: await index.lastCommit(),
+                                            pending: missing.count)
+            state.totals = deliveries.mapValues(\.total)
+            state.grouped = deliveries.mapValues(\.grouped)
+            state.missingDirectories = sources.compactMap {
+                $0.directory != nil && catalog.missingDirectories.contains($0.grant.id) ? $0.grant.id : nil
+            }
+            if !force, let previous = saved?.unavailable, !previous.isEmpty {
+                // A different image tag creates a different key and bypasses the cooldown.
+                state.unavailable = previous.filter { plan.artworkKeys.contains($0.key) && $0.value > now }
+            }
+            if state.token == nil { state.token = await index.currentCommit() }
+            checkpoint = state
+            await snapshots?.begin(state, queue: missing, records: plan.confirmed)
+            try Task.checkCancellation()
+            try await deliver(missing, sources: sources, deliveries: deliveries)
+            try Task.checkCancellation()
+            if firstPublication { verifyFirstPublication(sources) }
         } catch {
             guard !Task.isCancelled else { return }
+            lastRefresh = nil
+            // Access has been revalidated and required deletions have succeeded.
+            // Keep searchable items, but never checkpoint an unconfirmed text pass.
+            if error is PublicationPending, sources.allSatisfy({ isCurrent($0) }) {
+                status = .failed
+                scheduleRetry(sources, pause: .index)
+                LogTap.shared.note("[Spotlight] publicationPending retry=scheduled")
+                return
+            }
+            let transient = (error as? APIError).map(Self.isTemporary) == true
+            let readFailure = error is ReadFailure
+            // A missed /Users/Me check must hide public results. Keep only the
+            // protected local cache, bound to this exact grant, for a verified replay.
+            if (transient || readFailure), !sources.isEmpty, sources.allSatisfy({ isCurrent($0) }) {
+                do {
+                    if publishedScope != nil, !needsReplacement, !(readFailure && verifiedUnchanged) {
+                        try await index.clear()
+                        needsReplacement = true
+                        defaults.set(true, forKey: Self.replacementKey)
+                        await snapshots?.invalidate()
+                        checkpoint = nil
+                    }
+                    guard !Task.isCancelled else { return }
+                    status = .failed
+                    scheduleRetry(sources, pause: readFailure ? .index : .retry)
+                } catch {
+                    status = .cleanupFailed
+                    scheduleRetry(sources, pause: .index)
+                }
+                return
+            }
             indexSources = []
-            // A partial response, a lost session or an unverifiable policy must never leave
-            // a possibly unauthorized catalog visible on a shared device.
             do {
                 try await clear()
                 if !Task.isCancelled { status = sources.isEmpty ? .off : .failed }
@@ -411,17 +723,23 @@ final class SpotlightLibrary {
         }
     }
 
+    private struct PublicationPending: Error {}
+
+    private struct ReadFailure: LocalizedError {
+        nonisolated var errorDescription: String? { String(localized: "error.unexpected") }
+    }
+
     private func setProvider(_ provider: IndexSource.Provider, for source: Source) {
         guard !Task.isCancelled, isCurrent(source),
               let i = indexSources.firstIndex(where: { $0.id == source.grant.id }) else { return }
         indexSources[i].provider = provider
     }
 
-    private func pluginCatalog(_ source: Source, usingPlugin: (SpotlightServer.Page?) -> Void,
+    private func pluginCatalog(_ source: Source, first: SpotlightServer.Page?, usingPlugin: (SpotlightServer.Page?) -> Void,
                                advance: (Double) -> Void) async throws -> SpotlightSnapshots.Snapshot? {
         guard let plugin = source.plugin else { return nil }
         do {
-            let result = try await plugin.sync(profile: source.profile, grant: source.grant.id, cache: snapshots,
+            let result = try await plugin.sync(profile: source.profile, grant: source.grant.id, cache: snapshots, prefetched: first,
                                                usingPlugin: usingPlugin) { fraction in
                 try await self.waitForIdle()
                 guard self.isCurrent(source) else { throw CancellationError() }
@@ -447,37 +765,67 @@ final class SpotlightLibrary {
     }
 
     private func publish(_ entries: [String: SpotlightCatalog.Entry], sources: [Source], scope: [String],
-                         force: Bool, incremental: Set<UUID>) async throws -> [SpotlightCatalog.Entry] {
-        // Reconcile against what Spotlight actually retained, even after a cold launch.
-        // Never tear down a valid domain just because the process restarted.
+                         force: Bool, incremental: Set<UUID>, saved: SpotlightCheckpoint?) async throws -> Changes {
+        // Use the acknowledged versions for a delta only. Reconcile against the OS
+        // every hour even if the server changes on every check, and on any mismatch.
         try await waitForIdle()
-        let old = publishedScope == nil ? [:] : try await index.records()
+        let old: [String: SpotlightCatalog.Record]
+        var reconciled = Date()
+        if publishedScope == nil || needsReplacement {
+            old = [:]
+        } else if !force, incremental.count == sources.count, let saved, let token = saved.token,
+                  saved.scope == sources.map(\.grant.id), saved.format == SpotlightCheckpoint.currentFormat,
+                  (0..<Self.reconciliationInterval).contains(reconciled.timeIntervalSince(saved.reconciled)),
+                  await canReuse(saved, token: token), let versions = await snapshots?.confirmed(),
+                  versions.count == saved.stats.count {
+            old = versions
+            reconciled = saved.reconciled
+        } else {
+            do { old = try await index.records() }
+            catch is CancellationError { throw CancellationError() }
+            catch { throw ReadFailure() }
+        }
         try await waitForIdle()
-        progress = 78
+        progress = max(78, progress)
+        await snapshots?.invalidate()
+        checkpoint = nil
+        needsReplacement = false
+        defaults.removeObject(forKey: Self.replacementKey)
         publishedScope = scope
         defaults.set(scope, forKey: Self.publishedKey)
-        let plan = try await Self.changes(entries, old: old, force: force, incremental: incremental)
+        let plan = try await Self.changes(entries, old: old, force: force, incremental: incremental,
+                                          reconciled: reconciled)
         try Task.checkCancellation()
-        progress = 83
+        progress = max(83, progress)
         try await snapshots?.pruneArtwork(keeping: plan.artworkKeys)
         try Task.checkCancellation()
         if !plan.removed.isEmpty { try await index.remove(plan.removed) }
         for start in stride(from: 0, to: plan.text.count, by: 150) {
             try await waitForIdle()
             guard sources.allSatisfy({ isCurrent($0) }) else { throw CancellationError() }
-            try await index.write(Array(plan.text.dropFirst(start).prefix(150)))
+            do { try await index.write(Array(plan.text.dropFirst(start).prefix(150))) }
+            catch is CancellationError { throw CancellationError() }
+            catch { throw PublicationPending() }
             try Task.checkCancellation()
-            progress = 83 + 16 * min(start + 150, plan.text.count) / plan.text.count
+            progress = max(progress, 83 + 16 * min(start + 150, plan.text.count) / plan.text.count)
+            defaults.set(progress, forKey: Self.textProgressKey)
+        }
+        if let last = plan.text.last {
+            do { try await index.confirm(last) }
+            catch is CancellationError { throw CancellationError() }
+            catch { throw PublicationPending() }
         }
         try Task.checkCancellation()
         guard sources.allSatisfy({ isCurrent($0) }) else { throw CancellationError() }
         statistics = plan.statistics
         let counts = plan.statistics
-        LogTap.shared.note("[Spotlight] movies=\(counts.movies) series=\(counts.series) actors=\(counts.actors) indexedBeforeSync=\(old.count) added=\(plan.added) removed=\(plan.removed.count) postersPending=\(plan.images.count)")
-        return plan.images
+        LogTap.shared.note("[Spotlight] movies=\(counts.movies) series=\(counts.series) collections=\(counts.collections ?? 0) actors=\(counts.actors) directors=\(counts.directors ?? 0) dualRoles=\(counts.dualRoles ?? 0) indexedBeforeSync=\(old.count) added=\(plan.added) removed=\(plan.removed.count) postersPending=\(plan.images.count)")
+        return plan
     }
 
     nonisolated private struct Changes: Sendable {
+        let reconciled: Date
+        var confirmed = [String: SpotlightCatalog.Record]()
         var removed: [String] = []
         var text: [SpotlightCatalog.Entry] = []
         var images: [SpotlightCatalog.Entry] = []
@@ -488,8 +836,10 @@ final class SpotlightLibrary {
 
     @concurrent private static func changes(_ entries: [String: SpotlightCatalog.Entry],
                                             old: [String: SpotlightCatalog.Record], force: Bool,
-                                            incremental: Set<UUID>) async throws -> Changes {
-        var plan = Changes()
+                                            incremental: Set<UUID>, reconciled: Date) async throws -> Changes {
+        var plan = Changes(reconciled: reconciled)
+        plan.confirmed.reserveCapacity(entries.count)
+        let expiration = Date().addingTimeInterval(SpotlightCatalog.Entry.lifetime)
         plan.removed = old.keys.filter { entries[$0] == nil }
         var photos: [SpotlightCatalog.Entry] = []
         let cutoff = Date().addingTimeInterval(86400)
@@ -519,230 +869,34 @@ final class SpotlightLibrary {
             }
             plan.statistics.record(entry)
             if entry.keepPoster { entry.isUpdate = true }
+            let version = entry.version
             if !force || incremental.contains(entry.route.source),
-               record?.version == entry.version, !renew || entry.keepPoster { continue }
+               let record, record.version == version, !renew || entry.keepPoster {
+                plan.confirmed[id] = record
+                continue
+            }
+            plan.confirmed[id] = .init(version: version, expiration: entry.isUpdate ? record?.expiration ?? expiration : expiration,
+                                       hasOriginal: entry.hasOriginal)
             plan.text.append(entry)
         }
         plan.images += photos
         return plan
     }
 
-    private struct Delivery {
+    struct Delivery {
         let revision: String
+        let total: Int
+        let grouped: Bool
         var limit: Int
 
         init(_ page: SpotlightServer.Page) {
             revision = page.revision
+            total = page.total
+            grouped = page.groupedCast == true
             let advertised = page.imageBatchLimit ?? 0
             limit = advertised > 0 ? min(advertised, SpotlightServer.Batch.maximum) : SpotlightServer.Batch.legacyLimit
         }
     }
 
-    /// Two requests at a time on the background lane. Keep at most one small batch
-    /// of JPEGs in memory, and never let failed artwork hide an indexed title.
-    private func addPosters(_ entries: [SpotlightCatalog.Entry], sources: [Source],
-                            deliveries: [UUID: Delivery]) async throws {
-        var plugins = deliveries
-        var batch: [SpotlightCatalog.Entry] = []
-        // Keep posters ahead of portraits without mixing grants in a request.
-        let grouped = deliveries.isEmpty ? entries : [false, true].flatMap { portrait in
-            sources.flatMap { source in
-                entries.filter { $0.route.source == source.grant.id && ($0.route.kind == .person) == portrait }
-            }
-        }
-        var remaining = grouped[...]
-        var written = 0
-        var failures: [UUID: Int] = [:]
-        var deferred = 0
-        while let first = remaining.first {
-            try await waitForIdle()
-            if verifyBeforeArtwork {
-                verifyBeforeArtwork = false
-                for source in sources {
-                    guard try await validate(source) else { return }
-                }
-                try await waitForIdle()
-            }
-            guard !Task.isCancelled, sources.allSatisfy({ isCurrent($0) }) else { return }
-            let key = first.route.source
-            let results: [ArtworkResult]
-            if failures[key, default: 0] >= 3 {
-                let count = remaining.prefix { $0.route.source == key }.count
-                deferred += count
-                remaining = remaining.dropFirst(count)
-                results = []
-            } else if let delivery = plugins[key], let source = sources.first(where: { $0.grant.id == key }),
-                      let plugin = source.plugin {
-                let chunk = Array(remaining.prefix(delivery.limit).prefix { $0.route.source == key })
-                do {
-                    results = try await loadBatch(chunk, plugin: plugin, revision: delivery.revision, source: source)
-                } catch let error as APIError where error.isUnauthorized {
-                    if !Task.isCancelled, isCurrent(source) { disable(source.profile) }
-                    return
-                } catch APIError.httpError(409, _) {
-                    // This snapshot no longer proves access to its cast. Check policy
-                    // again, and let the next catalog pass pick up the new revision.
-                    guard try await validate(source) else { return }
-                    lastRefresh = nil
-                    results = [.throttled(key)]
-                } catch APIError.httpError(429, _) {
-                    results = [.throttled(key)]
-                } catch is CancellationError {
-                    throw CancellationError()
-                } catch where chunk.count > SpotlightServer.Batch.legacyLimit && Self.retrySmaller(error) {
-                    // A proxy may have a lower body size or timeout than Jellyfin.
-                    // Retry the same IDs and keep this grant on smaller batches.
-                    plugins[key]?.limit = SpotlightServer.Batch.legacyLimit
-                    continue
-                } catch let error as APIError where Self.isTemporary(error) {
-                    results = [.unavailable(key)]
-                } catch {
-                    // Unsupported or malformed binary response. Retry the same IDs
-                    // through normal Jellyfin for this grant only.
-                    plugins[key] = nil
-                    continue
-                }
-                remaining = remaining.dropFirst(chunk.count)
-            } else {
-                remaining = remaining.dropFirst()
-                let second = remaining.first?.route.source == key ? remaining.popFirst() : nil
-                async let a = loadPoster(first, sources: sources)
-                async let b = loadPoster(second, sources: sources)
-                results = await [a, b]
-            }
-            guard !Task.isCancelled, sources.allSatisfy({ isCurrent($0) }) else { return }
-            for result in results {
-                switch result {
-                case .loaded(let image):
-                    if failures[image.route.source] != 3 { failures[image.route.source] = nil }
-                    batch.append(image)
-                case .unavailable(let server):
-                    failures[server] = min(3, failures[server, default: 0] + 1)
-                case .throttled(let server):
-                    failures[server] = 3
-                case .missing: break
-                }
-            }
-            if failures.values.filter({ $0 >= 3 }).count == sources.count {
-                deferred += remaining.count
-                remaining = []
-            }
-            if !batch.isEmpty && (batch.count >= 24 || remaining.isEmpty) {
-                do {
-                    try await waitForIdle()
-                    guard sources.allSatisfy({ isCurrent($0) }) else { return }
-                    try await index.write(batch)
-                    await snapshots?.store(batch)
-                    guard !Task.isCancelled, sources.allSatisfy({ isCurrent($0) }) else { return }
-                } catch { return }
-                if var counts = statistics {
-                    for entry in batch { counts.wroteImage(entry) }
-                    statistics = counts
-                }
-                written += batch.count
-                batch.removeAll(keepingCapacity: true)
-            }
-        }
-        if !entries.isEmpty { LogTap.shared.note("[Spotlight] postersSent=\(written) pendingAtStart=\(entries.count) deferred=\(deferred)") }
-    }
-
-    private enum ArtworkResult: Sendable {
-        case loaded(SpotlightCatalog.Entry), missing, unavailable(UUID), throttled(UUID)
-    }
-
-    private static func isTemporary(_ error: APIError) -> Bool {
-        switch error {
-        case .httpError(500...599, _), .networkError, .timeout, .serverUnreachable,
-             .certificateUntrusted, .localNetworkDenied: true
-        default: false
-        }
-    }
-
-    private static func retrySmaller(_ error: Error) -> Bool {
-        switch error {
-        case APIError.httpError(400, _), APIError.httpError(413, _), APIError.timeout, SpotlightServer.Failure.invalid:
-            return true
-        default: return false
-        }
-    }
-
-    private func loadBatch(_ entries: [SpotlightCatalog.Entry], plugin: SpotlightServer,
-                           revision: String, source: Source) async throws -> [ArtworkResult] {
-        var results: [ArtworkResult] = []
-        var missing: [SpotlightCatalog.Entry] = []
-        for entry in entries {
-            try await waitForIdle()
-            guard isCurrent(source) else { throw CancellationError() }
-            if let local = await localArtwork(entry, source: source) {
-                results.append(.loaded(local))
-            } else { missing.append(entry) }
-        }
-        if missing.isEmpty { return results }
-        try await waitForIdle()
-        guard isCurrent(source) else { throw CancellationError() }
-        let request = SpotlightServer.Batch(revision: revision, ids: missing.map(\.route.itemID))
-        let frames = try request.frames(try await plugin.pictures(request))
-        for var entry in missing {
-            try await waitForIdle()
-            guard isCurrent(source) else { throw CancellationError() }
-            if let frame = frames[entry.route.itemID],
-               let bytes = await SpotlightPoster.thumbnail(frame, portrait: entry.route.kind == .person) {
-                entry.thumbnail = bytes
-                results.append(.loaded(entry))
-            } else {
-                // A missing derivative (e.g. GIF) can still work via Jellyfin's
-                // single-image route. Preserve the same local size/format checks.
-                let fallback = await loadPoster(entry, sources: [source], checkedCache: true)
-                results.append(fallback)
-                if case .throttled = fallback { break }
-                if case .unavailable = fallback { break }
-            }
-        }
-        return results
-    }
-
-    private func localArtwork(_ entry: SpotlightCatalog.Entry, source: Source) async -> SpotlightCatalog.Entry? {
-        guard let tag = entry.posterTag else { return nil }
-        var local = entry
-        if let bytes = await snapshots?.thumbnail(entry) {
-            local.thumbnail = bytes
-            local.localThumbnail = true
-        } else if let bytes = await source.plugin?.cached?(.init(
-            itemID: entry.route.itemID, tag: tag, portrait: entry.route.kind == .person
-        )) {
-            local.thumbnail = bytes
-        } else { return nil }
-        local.reusedThumbnail = true
-        return local
-    }
-
-    private func loadPoster(_ entry: SpotlightCatalog.Entry?, sources: [Source], checkedCache: Bool = false) async -> ArtworkResult {
-        guard !Task.isCancelled, var entry, let tag = entry.posterTag,
-              let source = sources.first(where: { $0.grant.id == entry.route.source }),
-              isCurrent(source) else { return .missing }
-        if !checkedCache, let local = await localArtwork(entry, source: source) { return .loaded(local) }
-        guard !Task.isCancelled, isCurrent(source), let fetch = source.poster else { return .missing }
-        do {
-            guard let bytes = try await fetch(.init(itemID: entry.route.itemID, tag: tag,
-                                                     portrait: entry.route.kind == .person)) else { return .missing }
-            entry.thumbnail = bytes
-            return .loaded(entry)
-        } catch let error as APIError where error.isUnauthorized {
-            if !Task.isCancelled, isCurrent(source) {
-                disable(source.profile)
-            }
-        } catch let error as APIError {
-            // Defer this server until the next refresh after throttling or a run of
-            // transient failures. An individual missing portrait is not an outage.
-            switch error {
-            case .httpError(429, _): return .throttled(source.grant.id)
-            default:
-                if Self.isTemporary(error) { return .unavailable(source.grant.id) }
-            }
-        } catch {
-            return .missing
-        }
-        return .missing
-    }
 }
 #endif

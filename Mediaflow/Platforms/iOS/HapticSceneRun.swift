@@ -92,6 +92,7 @@ nonisolated final class HapticSceneLog: Sendable {
         if event.kind == .blast { values["compactBlast"] = event.isCompactBlast ? "1" : "0" }
         values["state"] = stage
         values["level"] = String(event.intensity)
+        if let pan = event.pan { values["pan"] = String(pan) }
         values["phase"] = event.isRotor ? "rotor" : event.isEngineBed ? "bed" : event.isContinuation ? "tail" : "accent"
         switch event.shape {
         case .engineBed(let duration, let levels, _):
@@ -102,10 +103,20 @@ nonisolated final class HapticSceneLog: Sendable {
             values["shape"] = event.kind == .vehicle ? "curb" : event.kind == .engine ? "shift" : "strikes"
             values["taps"] = String(taps.count)
             values["offsets"] = taps.map { String($0.offset) }.joined(separator: ",")
+            values["levels"] = taps.map { String($0.level) }.joined(separator: ",")
+            if event.isRoadTexture {
+                values["surface"] = taps.contains { ($0.sharpness ?? 0) > 0.60 } ? "rough" : "regular"
+            }
+            if taps.contains(where: { $0.sharpness != nil }) {
+                values["sharpness"] = taps.map { $0.sharpness.map { String($0) } ?? "" }.joined(separator: ",")
+            }
         case .contour(let wave):
             values["shape"] = String(describing: wave.texture)
             values["span"] = String(wave.duration)
             values["taps"] = String(wave.taps.count)
+            values["tapOffsets"] = wave.taps.map { String($0.offset) }.joined(separator: ",")
+            values["peak"] = String(wave.levels.max() ?? 0)
+            values["mean"] = String(wave.levels.reduce(0, +) / Float(max(1, wave.levels.count)))
         default: break
         }
         write(values)
@@ -135,6 +146,14 @@ final class HapticSceneRun {
         }
     }()
     var stereoProbe: Bool { probe == "stereo" }
+    // The disabled half of a performance comparison must skip the complete
+    // analysis path. Muting the haptic engine alone still incurs its cost.
+    var effectsOff: Bool {
+        pairedQuality == .original && ProcessInfo.processInfo.environment["MEDIAFLOW_HAPTIC_OFF"] == "1"
+    }
+    var mutedMotion: Bool {
+        pairedQuality == .original && ProcessInfo.processInfo.environment["MEDIAFLOW_HAPTIC_MUTED_MOTION"] == "1"
+    }
     var itemID: String?
     var isResolving = false
     var isF1: Bool { clip == .start || clip == .pass }
@@ -159,6 +178,21 @@ final class HapticSceneRun {
 
     func note(_ code: String) {
         log.write(["type": "note", "reason": code], state: code)
+    }
+
+    func recordEnvironment(serverVersion: String?) {
+        let bundle = Bundle.main
+        var fields = ["type": "environment", "iOS": UIDevice.current.systemVersion,
+                      "effectsOff": effectsOff ? "1" : "0",
+                      "app": bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
+                      "build": bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""]
+        // Only retain a numeric version from server discovery. No endpoint,
+        // server name, account, device identifier or extra network request.
+        if let version = serverVersion,
+           version.wholeMatch(of: /[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,4}/) != nil {
+            fields["jellyfinCached"] = version
+        }
+        log.write(fields)
     }
 
     func fail(_ reason: String) { finish(reason) }
@@ -186,6 +220,8 @@ final class HapticSceneRun {
         guard itemID == vm.item.id, !attached, !finished else { return }
         attached = true
         vm.hapticSceneRun = self
+        let savedVolume = mutedMotion ? vm.player.volume : nil
+        if savedVolume != nil { vm.player.volume = 0 }
         // Keep the original stream's decoded lookahead outside the measured interval.
         // This override belongs to the player instance only, never to preferences.
         let preRoll: Double = switchTo4Mbps ? 18 : 12
@@ -197,6 +233,9 @@ final class HapticSceneRun {
         vm.resumeOverrideSeconds = clip.range.lowerBound - preRoll
         note("opening")
         Task { [weak vm] in
+            defer {
+                if let savedVolume, let vm, vm.player.volume == 0 { vm.player.volume = savedVolume }
+            }
             let began = ProcessInfo.processInfo.systemUptime
             var lastSample = -Double.infinity
             var measurement = -Double.infinity
@@ -211,6 +250,7 @@ final class HapticSceneRun {
                 if vm.errorMessage != nil { fail("playbackError"); break }
                 if now - began > clip.range.upperBound - clip.range.lowerBound + 105 { fail("timeout"); break }
                 if vm.hasStartedPlaying, t.isFinite, t > 0, !vm.isPlayingPreroll {
+                    if savedVolume != nil && vm.player.volume != 0 { fail("playerNotMuted"); break }
                     pts = t
                     if first == nil && t >= clip.range.lowerBound - preRoll - 3 { first = t }
                     if switchTo4Mbps {
@@ -258,7 +298,8 @@ final class HapticSceneRun {
                         break
                     }
                     if t >= clip.range.lowerBound - 0.5, now - measurement > 12.25,
-                       vm.playbackHapticStatus == .active, AVAudioSession.sharedInstance().outputVolume == 0 {
+                       vm.playbackHapticStatus == .active,
+                       savedVolume != nil || AVAudioSession.sharedInstance().outputVolume == 0 {
                         vm.beginPlaybackHapticTimingMeasurement()
                         measurement = now
                     }
@@ -303,6 +344,7 @@ final class HapticSceneRun {
             row["source"] = SHA256.hash(data: Data(vm.mediaSourceID.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
         }
         let session = AVAudioSession.sharedInstance()
+        row["playerVolume"] = String(p.volume)
         row["output"] = session.currentRoute.outputs.first?.portType.rawValue
         row["outputLatency"] = String(session.outputLatency)
         row["ioBufferDuration"] = String(session.ioBufferDuration)

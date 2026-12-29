@@ -4,7 +4,6 @@ enum AppTab: String, CaseIterable, Sendable {
     case home
     case mediaLibrary
     case liveTV
-    case music
     case catalog
     case search
     /// Also used to request the Downloads sheet from the mobile shell.
@@ -19,19 +18,13 @@ enum AppTab: String, CaseIterable, Sendable {
     var isHideable: Bool {
         switch self {
         case .home, .mediaLibrary, .settings, .profiles: false
-        case .liveTV, .catalog, .search, .music, .downloads: true
+        case .liveTV, .catalog, .search, .downloads: true
         }
     }
 
     /// The switchable tabs, in the order the settings screen lists them.
     static var hideableCases: [AppTab] {
-        #if os(iOS)
-        allCases.filter(\.isHideable)
-        #elseif os(tvOS)
         baseTabs.filter(\.isHideable)
-        #else
-        allCases.filter { $0.isHideable && $0 != .downloads }
-        #endif
     }
 
     var labelKey: LocalizedStringKey {
@@ -41,7 +34,6 @@ enum AppTab: String, CaseIterable, Sendable {
         case .liveTV: "tab.liveTV"
         case .catalog: "tab.catalog"
         case .search: "tab.search"
-        case .music: "tab.music"
         case .downloads: "tab.downloads"
         case .settings: "tab.settings"
         case .profiles: "settings.profile.switchTo"
@@ -55,7 +47,6 @@ enum AppTab: String, CaseIterable, Sendable {
         case .liveTV: "tv"
         case .catalog: "film.stack"
         case .search: "magnifyingglass"
-        case .music: "music.note"
         case .downloads: "arrow.down.circle"
         case .settings: "gearshape"
         case .profiles: "person.crop.circle"
@@ -63,28 +54,17 @@ enum AppTab: String, CaseIterable, Sendable {
     }
 }
 
-// MARK: - Optional tabs
+// MARK: - Platform navigation
 
-/// Personal channels are available on every server.
 extension AppTab {
-    /// The tabs every server has. The probed set is built by inserting into this.
     static var baseTabs: [AppTab] {
         #if os(tvOS)
         [.home, .mediaLibrary, .catalog, .liveTV, .search, .settings]
+        #elseif os(iOS)
+        [.home, .mediaLibrary, .catalog, .liveTV, .search]
         #else
-        allCases.filter { $0 != .mediaLibrary && $0 != .music && $0 != .downloads && $0 != .profiles }
+        [.home, .liveTV, .catalog, .search]
         #endif
-    }
-
-    /// Music sits with the other Jellyfin media tabs when the server offers it.
-    static func probedTabs(hasMusic: Bool) -> [AppTab] {
-        var tabs = baseTabs
-        #if !os(tvOS)
-        if hasMusic, let index = tabs.firstIndex(of: .catalog) {
-            tabs.insert(.music, at: index)
-        }
-        #endif
-        return tabs
     }
 
     /// The remembered-profile count is independent of the server probe.

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The Live TV and Music server switcher (upstream #85), shaped like the guide's filter chips.
+/// The Live TV server switcher (upstream #85), shaped like the guide's filter chips.
 struct ServerChip: View {
     let name: String
     let tint: Color

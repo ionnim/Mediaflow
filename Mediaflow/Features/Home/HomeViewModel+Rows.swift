@@ -15,7 +15,7 @@ extension HomeViewModel {
     func lastEpisodeDates(source: HomeSource, limit: Int) async throws -> [String: String] {
         let count = max(80, limit * 2)
         let key = EpisodeHistoryRead(scope: ProfileKey(serverID: source.serverID, userID: source.userID).storageScope,
-                                     generation: loadGeneration, playbackRead: playbackRead, limit: count)
+                                     generation: loadGeneration, playbackRead: playbackReads[source.serverID] ?? 0, limit: count)
         if let read = episodeHistoryReads[key] { return try await read.value }
         let task = Task {
             let query = ItemQuery(includeItemTypes: [.episode], sortBy: "DatePlayed", sortOrder: "Descending",
@@ -185,7 +185,8 @@ extension HomeViewModel {
                     do {
                         nextUp = try await nextUpResponse.items
                     } catch {
-                        let previous = rows.first { $0.type == .continueWatching }?.nextUpItems ?? []
+                        let previous = playbackRows[config.id]?[source.serverID]?.nextUpItems
+                            ?? rows.first { $0.type == .continueWatching }?.nextUpItems ?? []
                         nextUp = previous.filter { ($0.serverID ?? serverID) == source.serverID }
                     }
                     var seen = Set(response.items.map(\.id))

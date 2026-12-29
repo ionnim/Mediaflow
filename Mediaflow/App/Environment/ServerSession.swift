@@ -7,11 +7,11 @@ import Observation
 @Observable
 final class ServerSession {
     let client: JellyfinClient
+    let userDataFeed = JellyfinUserDataFeed()
     let libraryService: JellyfinLibraryServiceProtocol
     let itemService: JellyfinItemServiceProtocol
     let playbackService: JellyfinPlaybackServiceProtocol
     let liveTvService: JellyfinLiveTvServiceProtocol
-    let musicService: JellyfinMusicServiceProtocol
     let isActive: Bool
     private(set) var server: JellyfinServer?
     private(set) var userID: String
@@ -272,7 +272,6 @@ final class ServerSession {
         itemService: JellyfinItemServiceProtocol,
         playbackService: JellyfinPlaybackServiceProtocol,
         liveTvService: JellyfinLiveTvServiceProtocol,
-        musicService: JellyfinMusicServiceProtocol,
         isActive: Bool,
         server: JellyfinServer?,
         userID: String
@@ -282,7 +281,6 @@ final class ServerSession {
         self.itemService = itemService
         self.playbackService = playbackService
         self.liveTvService = liveTvService
-        self.musicService = musicService
         self.isActive = isActive
         self.server = server
         self.userID = userID
@@ -311,7 +309,6 @@ final class ServerSession {
             itemService: JellyfinItemService(client: client),
             playbackService: JellyfinPlaybackService(client: client),
             liveTvService: JellyfinLiveTvService(client: client),
-            musicService: JellyfinMusicService(client: client, libraryService: libraryService),
             isActive: false,
             server: candidate.server,
             userID: candidate.credential.userID

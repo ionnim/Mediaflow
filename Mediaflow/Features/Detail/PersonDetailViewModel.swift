@@ -1,44 +1,28 @@
 import Foundation
+import NaturalLanguage
 import Observation
 
 /// Source-neutral person header. TMDB supplies the richer version through Seerr, Jellyfin's own
 /// person item supplies the reduced one when Seerr is absent or unreachable (upstream #57).
 struct PersonProfile: Equatable, Sendable {
-    var name: String
-    var biography: String?
     var knownForDepartment: String?
     /// TMDB profile path, set only on the Seerr-sourced profile.
     var tmdbProfilePath: String?
     /// Also available when Seerr supplied the biography and Jellyfin knows this person.
     var jellyfinPersonID: String?
-    var jellyfinPhotoID: String?
-    var jellyfinImageTag: String?
 
     init(seerr detail: SeerrPersonDetail, libraryPerson: JellyfinItem?) {
-        name = detail.name
-        biography = detail.biography.flatMap { biography in
-            biography.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : biography
-        } ?? libraryPerson?.overview
         knownForDepartment = detail.knownForDepartment
         tmdbProfilePath = detail.profilePath
         jellyfinPersonID = libraryPerson?.id
-        jellyfinPhotoID = libraryPerson?.id
-        jellyfinImageTag = libraryPerson?.imageTags?.primary
     }
 
     init(jellyfin item: JellyfinItem) {
-        name = item.name
-        biography = item.overview
         jellyfinPersonID = item.id
-        jellyfinPhotoID = item.id
-        jellyfinImageTag = item.imageTags?.primary
     }
 
     init(library person: LibraryPerson) {
-        name = person.name
         jellyfinPersonID = person.id
-        jellyfinPhotoID = person.id
-        jellyfinImageTag = person.imageTag
     }
 }
 
@@ -69,6 +53,11 @@ enum PersonFilmographyEntry: Identifiable, Hashable {
 @Observable
 final class PersonDetailViewModel {
     private(set) var profile: PersonProfile?
+    private(set) var headingName: String?
+    private(set) var biography: String?
+    private(set) var isResolvingBiography = false
+    private(set) var portrait: PersonPortrait?
+    private(set) var isResolvingPortrait = true
     private(set) var filmography: [PersonFilmographyEntry] = []
     private(set) var library: PersonLibraryResults = .empty
     private(set) var isLoading = true
@@ -76,6 +65,7 @@ final class PersonDetailViewModel {
     private(set) var filmographyState: FilmographyState = .loaded
     private(set) var isFavorite = false
     private(set) var isUpdatingFavorite = false
+    var canFavorite: Bool { userID != nil && profile?.jellyfinPersonID != nil }
 
     /// What the page can say about the TMDB half. `hidden` is Seerr not connected:
     /// there is no filmography to be missing, so the heading goes rather than claiming the person
@@ -94,8 +84,10 @@ final class PersonDetailViewModel {
     private let userID: String?
     private let serverID: String
     private let russian: Bool
+    @ObservationIgnored var spotlightName: ((LibraryPerson) async -> String?)?
     /// Kept so a retry does not pay for the id translation a second time.
     private var resolvedTMDBID: Int?
+    private var fallbackBiography: String?
     private var favoriteIDs: Set<String> = []
     private var readFavoriteIDs: Set<String> = []
 
@@ -120,11 +112,39 @@ final class PersonDetailViewModel {
     /// `tmdbID` from a Seerr-sourced entry point, `jellyfinPersonID` from a library cast row; the
     /// page is opened with whichever one the caller had and resolves the other side here.
     /// `sourceTMDBID` is the title the tap came from, used only to tell same-named people apart.
-    func load(tmdbID: Int?, jellyfinPersonID: String?, name: String, sourceTMDBID: Int? = nil) async {
+    func load(tmdbID: Int?, jellyfinPersonID: String?, name: String, confirmedName: String? = nil,
+              sourceTMDBID: Int? = nil, sourcePortrait: PersonPortrait? = nil) async {
+        if errorMessage != nil {
+            headingName = nil
+            biography = nil
+            fallbackBiography = nil
+            if case .tmdb = portrait { portrait = nil }
+        }
         isLoading = true
         errorMessage = nil
         filmographyState = .loaded
+        setHeading(confirmedName)
+        isResolvingBiography = russian && biography == nil
+        isResolvingPortrait = portrait == nil
+        setLibraryPortrait(sourcePortrait)
+        var fallbackNames = [name]
+        defer {
+            if !Task.isCancelled {
+                if headingName == nil {
+                    setHeading(PersonName.display(fallbackNames, russian: russian))
+                }
+                if russian, biography == nil { biography = fallbackBiography }
+                isResolvingBiography = false
+                // Allow the catalog photo once the server and its refreshed person matches have been checked.
+                if portrait == nil {
+                    portrait = sourcePortrait ?? PersonPortrait(tmdbPath: profile?.tmdbProfilePath)
+                }
+                isResolvingPortrait = false
+            }
+        }
         let catalogID = tmdbID ?? resolvedTMDBID
+        // A Jellyfin link identifies the person before the directory and catalog are available.
+        async let directTitles = loadDirectTitles(personID: jellyfinPersonID)
         async let snapshot = lookupDirectory(refresh: false)
         let directory: PersonDirectory?
         let libraryPersonID: String?
@@ -134,12 +154,8 @@ final class PersonDetailViewModel {
             // live detail request while the cached directory is still being decoded.
             libraryPersonID = jellyfinPersonID
             person = await loadLibraryPerson(personID: jellyfinPersonID)
+            await publishLibraryHeader(person)
             guard !Task.isCancelled else { return }
-            if let person, person.id == jellyfinPersonID, person.type == .person {
-                var header = PersonProfile(jellyfin: person)
-                header.name = PersonName.display(LibraryPerson(person).names + [name], russian: russian)
-                profile = header
-            }
             directory = await snapshot
         } else {
             directory = await snapshot
@@ -152,25 +168,32 @@ final class PersonDetailViewModel {
                 libraryPersonID = await resolveLibraryPersonID(jellyfinPersonID: nil, tmdbID: catalogID, name: name)
             }
             person = await loadLibraryPerson(personID: libraryPersonID)
+            await publishLibraryHeader(person)
         }
         guard !Task.isCancelled else { return }
         let seed = person.map(LibraryPerson.init) ?? libraryPersonID.flatMap { directory?.byID[$0] }
         let provider = PersonProviderIDs(tmdbID: catalogID ?? seed?.identity.tmdbID)
         let rawName = seed?.name ?? name
+        fallbackNames = [rawName, name]
         let initialMatches = knownPeople(seed: seed, provider: provider, catalog: nil, directory: directory, searched: [])
-        let initialIDs = personIDs(matches: initialMatches, fallback: libraryPersonID)
-        async let libraryTitles = loadLibrary(personIDs: initialIDs)
+        setLibraryPortrait(initialMatches.lazy.compactMap(\.portrait).first)
+        let initialIDs = jellyfinPersonID.map { [$0] } ?? personIDs(matches: initialMatches, fallback: libraryPersonID)
         async let seerrSide = loadSeerr(tmdbID: provider.tmdbID, people: initialMatches, name: rawName,
                                        sourceTMDBID: sourceTMDBID, directory: directory)
-        let titles = await libraryTitles
-        guard !Task.isCancelled else { return }
-        // Avoid exposing a namesake while Seerr is still checking multiple aliases.
-        if let jellyfinPersonID, profile != nil, initialIDs == [jellyfinPersonID] {
-            library = titles
+        let initialNames = russian && isSeerrConnected ? [] : initialMatches.flatMap(\.names)
+        await resolveHeading(names: initialNames, people: initialMatches, catalog: nil)
+        let titles: PersonLibraryResults
+        if jellyfinPersonID != nil {
+            titles = await directTitles
+        } else {
+            // Wait for identity checks before showing name-based results.
+            titles = await loadLibrary(personIDs: initialIDs)
         }
+        guard !Task.isCancelled else { return }
         let seerr = await seerrSide
         guard !Task.isCancelled else { return }
         let catalog = seerr.detail
+        fallbackNames += catalog?.names ?? []
         let identified = PersonProviderIDs(tmdbID: catalog?.id ?? provider.tmdbID, imdbID: catalog?.imdbId)
 
         var matches = initialMatches
@@ -187,7 +210,8 @@ final class PersonDetailViewModel {
         let hydratedTitles = hydratedIDs == initialIDs ? titles : await loadLibrary(personIDs: hydratedIDs)
         var details = (person.map { [$0] } ?? []) + (await extraDetails)
         guard !Task.isCancelled else { return }
-        publish(titles: hydratedTitles, details: details, matches: matches, seerr: seerr)
+        await publish(titles: hydratedTitles, details: details, matches: matches, seerr: seerr)
+        guard !Task.isCancelled else { return }
         isLoading = false
 
         if directory?.isFresh != true, seed != nil || identified.tmdbID != nil,
@@ -196,37 +220,110 @@ final class PersonDetailViewModel {
                                        directory: refreshed, searched: matches)
             let ids = personIDs(matches: resolved, fallback: libraryPersonID)
             guard !Task.isCancelled else { return }
+            setLibraryPortrait(resolved.lazy.compactMap { refreshed.byID[$0.id]?.portrait ?? $0.portrait }.first)
+            await resolveHeading(names: resolved.flatMap(\.names) + (catalog?.names ?? []),
+                                 people: resolved, catalog: catalog)
+            guard !Task.isCancelled else { return }
             var updated = hydratedTitles
             if ids != hydratedIDs {
                 async let newDetails = loadDetails(personIDs: ids.filter { !hydratedIDs.contains($0) })
                 updated = await loadLibrary(personIDs: ids)
                 details += await newDetails
                 guard !Task.isCancelled, !updated.isEmpty || library.isEmpty else { return }
-                publish(titles: updated, details: details, matches: resolved, seerr: seerr)
+                await publish(titles: updated, details: details, matches: resolved, seerr: seerr)
             }
 
             if isSeerrConnected, catalog == nil || (ids != hydratedIDs && catalog?.imdbId == nil) {
                 // Refresh can resolve an IMDb collision even if the actor's library IDs stay the same.
                 let recovered = await loadSeerr(tmdbID: provider.tmdbID, people: resolved, name: rawName,
                                                 sourceTMDBID: sourceTMDBID, directory: refreshed)
-                if !Task.isCancelled, recovered.detail != nil {
-                    publish(titles: updated, details: details, matches: resolved, seerr: recovered)
+                if !Task.isCancelled, let detail = recovered.detail {
+                    fallbackNames += detail.names
+                    await publish(titles: updated, details: details, matches: resolved, seerr: recovered)
                 }
             }
         }
     }
 
-    private func publish(titles: PersonLibraryResults, details: [JellyfinItem],
-                         matches: [LibraryPerson], seerr: SeerrOutcome) {
-        library = titles
+    private func setHeading(_ name: String?) {
+        guard !Task.isCancelled, headingName == nil,
+              let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return }
+        headingName = name
+    }
+
+    private func setLibraryPortrait(_ candidate: PersonPortrait?) {
+        guard !Task.isCancelled, portrait == nil, case .jellyfin = candidate else { return }
+        portrait = candidate
+        isResolvingPortrait = false
+    }
+
+    private func publishBiography(_ candidates: [String?]) {
+        guard !Task.isCancelled, !russian || biography == nil else { return }
+        let texts = candidates.compactMap { candidate -> String? in
+            let text = candidate?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return text?.isEmpty == false ? text : nil
+        }
+        if !russian {
+            biography = texts.first
+        } else if let translated = texts.first(where: { NLLanguageRecognizer.dominantLanguage(for: $0) == .russian }) {
+            biography = translated
+            isResolvingBiography = false
+        } else if let original = texts.first {
+            // Hold the original while Seerr and the other verified Jellyfin records are checked.
+            fallbackBiography = original
+        }
+    }
+
+    /// Keep a spelling already shown by the selected credit or confirmed while loading.
+    /// A transliteration is only a fallback after the available metadata has been checked.
+    private func resolveHeading(names: [String], people: [LibraryPerson], catalog: SeerrPersonDetail?) async {
+        guard headingName == nil, !Task.isCancelled else { return }
+        if !russian {
+            setHeading(names.first { !$0.isEmpty && !PersonName.isRussian($0) })
+            return
+        }
+        if let russianName = PersonName.russianSpelling(in: names) {
+            setHeading(russianName)
+            return
+        }
+        let catalogIDs = catalog.map { PersonProviderIDs(tmdbID: $0.id, imdbID: $0.imdbId) }
+        let spelling = await PersonRussianNames.preferred(people: people, catalog: catalogIDs,
+                                                          catalogBirthday: catalog?.birthday, spotlightName: spotlightName)
+        setHeading(spelling)
+    }
+
+    private func publishLibraryHeader(_ item: JellyfinItem?) async {
+        guard let item, !Task.isCancelled else { return }
+        profile = PersonProfile(jellyfin: item)
+        publishBiography([item.overview])
+        readFavorites([item])
+        let person = LibraryPerson(item)
+        setLibraryPortrait(person.portrait)
+        let names = russian && isSeerrConnected ? [] : person.names
+        await resolveHeading(names: names, people: [person], catalog: nil)
+    }
+
+    private func readFavorites(_ details: [JellyfinItem]) {
         for item in details where readFavoriteIDs.insert(item.id).inserted && item.userData?.isFavorite == true {
             favoriteIDs.insert(item.id)
         }
         if !isUpdatingFavorite { isFavorite = !favoriteIDs.isEmpty }
-        errorMessage = nil
+    }
+
+    private func publish(titles: PersonLibraryResults, details: [JellyfinItem],
+                         matches: [LibraryPerson], seerr: SeerrOutcome) async {
         let people = PersonLibrary.uniquePeople(details.map(LibraryPerson.init) + matches)
         let canonical = PersonLibrary.preferred(people, russian: russian)
+        setLibraryPortrait(canonical?.portrait ?? people.lazy.compactMap(\.portrait).first)
+        let names = (canonical?.names ?? []) + people.flatMap(\.names) + (seerr.detail?.names ?? [])
+        await resolveHeading(names: names, people: people, catalog: seerr.detail)
+        guard !Task.isCancelled else { return }
+        library = titles
+        readFavorites(details)
+        errorMessage = nil
         let item = details.first { $0.id == canonical?.id } ?? details.first
+        let otherOverviews = russian ? details.filter { $0.id != item?.id }.map(\.overview) : []
+        publishBiography([seerr.detail?.biography, item?.overview] + otherOverviews)
 
         switch seerr {
         case .loaded(let detail, let credits):
@@ -241,14 +338,7 @@ final class PersonDetailViewModel {
                 errorMessage = reason
             }
         }
-        let photo = canonical.flatMap { $0.imageTag == nil ? nil : $0 } ?? people.first { $0.imageTag != nil }
-        let names = (canonical?.names ?? []) + people.flatMap(\.names) + (seerr.detail?.names ?? [])
-        if !names.isEmpty { profile?.name = PersonName.display(names, russian: russian) }
         profile?.jellyfinPersonID = canonical?.id
-        if let photo {
-            profile?.jellyfinPhotoID = photo.id
-            profile?.jellyfinImageTag = photo.imageTag
-        }
     }
 
     func toggleFavorite() async {
@@ -337,9 +427,10 @@ final class PersonDetailViewModel {
         var alternatives: [(person: SeerrPersonDetail, local: LibraryPerson)] = []
         for id in ids where !Task.isCancelled {
             do {
-                async let detail = mediaService.personDetail(tmdbID: id)
+                async let detail = mediaService.personDetail(tmdbID: id, language: russian ? "ru" : nil)
                 async let credits = mediaService.personCredits(tmdbID: id)
                 let person = try await detail
+                guard person.id == id else { continue }
                 let actualIMDbID = PersonProviderIDs(tmdbID: nil, imdbID: person.imdbId).imdbID
                 if let expectedIMDbID, expectedIMDbID != actualIMDbID {
                     if let local = people.first(where: {
@@ -353,7 +444,7 @@ final class PersonDetailViewModel {
                    !people.contains(where: {
                        $0.identity.tmdbID == id || PersonName.matchesPublishedNames($0.names, person.names)
                    }) { continue }
-                resolvedTMDBID = id
+                acceptSeerrPerson(person)
                 return .loaded(person, try? await credits)
             } catch {
                 if firstError == nil { firstError = error }
@@ -366,7 +457,7 @@ final class PersonDetailViewModel {
                         continue
                     }
                 }
-                resolvedTMDBID = person.id
+                acceptSeerrPerson(person)
                 return .loaded(person, try? await mediaService.personCredits(tmdbID: person.id))
             }
         }
@@ -374,6 +465,11 @@ final class PersonDetailViewModel {
             localized: "person.noTmdbID",
             defaultValue: "This person could not be matched to TMDB, so there is no filmography to show."
         ), silent: false)
+    }
+
+    private func acceptSeerrPerson(_ person: SeerrPersonDetail) {
+        resolvedTMDBID = person.id
+        if russian { publishBiography([person.biography]) }
     }
 
     /// A Jellyfin IMDb value can be copied from a second person. Confirm its owner through Seerr
@@ -384,7 +480,7 @@ final class PersonDetailViewModel {
         for candidate in candidates where candidate.identity.imdbID == imdbID && !Task.isCancelled {
             guard let tmdbID = candidate.identity.tmdbID, tmdbID != local.identity.tmdbID,
                   !PersonName.namesMatch(candidate.names, local.names),
-                  let person = try? await mediaService.personDetail(tmdbID: tmdbID),
+                  let person = try? await mediaService.personDetail(tmdbID: tmdbID, language: nil),
                   PersonProviderIDs(tmdbID: nil, imdbID: person.imdbId).imdbID == imdbID,
                   PersonName.matchesPublishedNames(candidate.names, person.names),
                   !PersonName.matchesPublishedNames(local.names, person.names) else { continue }
@@ -408,14 +504,28 @@ final class PersonDetailViewModel {
         )
     }
 
+    private func loadDirectTitles(personID: String?) async -> PersonLibraryResults {
+        guard let userID, let personID else { return .empty }
+        let titles = await PersonLibrary.load(itemService: itemService, userID: userID, personIDs: [personID]) {
+            [weak self] type, items in
+            guard let self, !Task.isCancelled else { return }
+            if type == .movie { library.movies = items }
+            if type == .series { library.series = items }
+        }
+        if !Task.isCancelled { library = titles }
+        return titles
+    }
+
     private func loadLibrary(personIDs: [String]) async -> PersonLibraryResults {
         guard let userID else { return .empty }
         return await PersonLibrary.load(itemService: itemService, userID: userID, personIDs: personIDs)
     }
 
     private func loadLibraryPerson(personID: String?) async -> JellyfinItem? {
-        guard let userID, let personID else { return nil }
-        return try? await itemService.getItemDetail(userID: userID, itemID: personID)
+        guard let userID, let personID,
+              let item = try? await itemService.getItemDetail(userID: userID, itemID: personID),
+              item.id == personID, item.type == .person else { return nil }
+        return item
     }
 
     private func loadDetails(personIDs: [String]) async -> [JellyfinItem] {

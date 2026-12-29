@@ -1,4 +1,5 @@
 import AetherEngine
+import SwiftUI
 
 /// Single rule for the player's loading spinner (`PlayerViewModel.isLoading`).
 ///
@@ -18,6 +19,22 @@ import AetherEngine
 /// `.seeking` is owned by the scrub UI, so it never raises the spinner here. The live cold-transcode
 /// debounce (a premature first `.playing`) is a timing concern handled by `PlayerViewModel`, not this rule.
 enum PlayerLoadingIndicator {
+    enum Backdrop {
+        case startup, audioSwitch, buffering
+    }
+
+    /// Only consulted while the spinner is up. The renderer holds the last frame during an underrun.
+    /// Keep it exposed through reconnects, even if the engine briefly returns to loading. A new host
+    /// load (another item or channel) must cover the old picture even if the spinner is already up.
+    static func backdrop(hostLoadActive: Bool, phase: PlaybackPhase,
+                         current: Backdrop?, rebuildKeepsPicture: Bool) -> Backdrop {
+        if hostLoadActive { return .startup }
+        switch phase {
+        case .rebuffering, .stalled: return .buffering
+        default: return current ?? (rebuildKeepsPicture ? .audioSwitch : .startup)
+        }
+    }
+
     static func showsSpinner(hostLoadActive: Bool, phase: PlaybackPhase, isBuffering: Bool) -> Bool {
         if hostLoadActive { return true }
         switch phase {
@@ -37,5 +54,15 @@ enum PlayerLoadingIndicator {
         guard !hostLoadActive else { return false }
         if case .stalled = phase { return true }
         return false
+    }
+}
+
+struct PlayerLoadingSpinner: View {
+    var body: some View {
+        ProgressView()
+            .tint(.white)
+            .scaleEffect(1.5)
+            .shadow(color: .black.opacity(0.7), radius: 2)
+            .allowsHitTesting(false)
     }
 }

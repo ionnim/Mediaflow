@@ -20,7 +20,8 @@ struct OpenMediaflowIntent: AppIntent {
 
 // MARK: - Continue Watching
 
-/// Resumes the most recent Resume-queue item via the `requestContinueWatching` channel (`AppRouter` does the fetch + nav). Flips a bool and returns immediately because Siri-via-tvOS-remote rejects intents whose `perform()` does async work.
+/// Queue a profile-bound launch. The scene restores the session and resolves the same
+/// live Home queue as Quick Access, even on a device with no widgets installed.
 struct ContinueWatchingIntent: AppIntent {
     static let title: LocalizedStringResource = "Continue Watching"
     static let description = IntentDescription("Resume your most recent show or movie on Mediaflow.")
@@ -29,7 +30,7 @@ struct ContinueWatchingIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        IntentBridge.appState?.requestContinueWatching = true
+        (IntentBridge.appState ?? .shared).openExternalDestination(.continueWatching)
         return .result()
     }
 }

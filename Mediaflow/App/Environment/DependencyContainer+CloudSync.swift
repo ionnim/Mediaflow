@@ -376,7 +376,7 @@ extension DependencyContainer {
                 showPosterBadges: a.showPosterBadges,
                 showDetailBadges: a.showDetailBadges,
                 showTopShelfRow: a.showTopShelfRow,
-                topShelfImage: a.topShelfImage.rawValue,
+                topShelfImage: a.device.legacyTopShelfImage,
                 showLibraryNames: a.showLibraryNames,
                 showPosterProgress: a.showPosterProgress,
                 showCommunityRating: a.showCommunityRating,

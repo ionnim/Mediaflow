@@ -1,6 +1,66 @@
 import SwiftUI
 
+/// SeerrMedia equality includes both the TMDB namespace (movie / TV) and its number.
+struct CatalogDetailIdentity: Hashable {
+    let media: SeerrMedia
+    let profile: ProfileKey?
+    let server: String?
+    let user: Int?
+}
+
+enum CatalogDetailPayload {
+    case movie(SeerrMovieDetail)
+    case series(SeerrTVDetail)
+
+    func movie(for media: SeerrMedia) -> SeerrMovieDetail? {
+        guard media.mediaType == .movie, case .movie(let detail) = self, detail.id == media.id else { return nil }
+        return detail
+    }
+
+    func series(for media: SeerrMedia) -> SeerrTVDetail? {
+        guard media.mediaType == .tv, case .series(let detail) = self, detail.id == media.id else { return nil }
+        return detail
+    }
+
+    func validated(for media: SeerrMedia) throws -> Self {
+        try Task.checkCancellation()
+        guard movie(for: media) != nil || series(for: media) != nil else { throw APIError.invalidResponse }
+        return self
+    }
+}
+
 struct CatalogDetailView: View {
+    let media: SeerrMedia
+    let opensLibraryDetail: Bool
+    private let onSeerrWatchlistChange: ((Bool) -> Void)?
+    private let onKinopoiskMatch: ((KinopoiskCatalogReference) -> Void)?
+    @Environment(\.appState) private var appState
+
+    init(media: SeerrMedia, opensLibraryDetail: Bool = false,
+         onSeerrWatchlistChange: ((Bool) -> Void)? = nil,
+         onKinopoiskMatch: ((KinopoiskCatalogReference) -> Void)? = nil) {
+        self.media = media
+        self.opensLibraryDetail = opensLibraryDetail
+        self.onSeerrWatchlistChange = onSeerrWatchlistChange
+        self.onKinopoiskMatch = onKinopoiskMatch
+    }
+
+    var body: some View {
+        let identity = CatalogDetailIdentity(media: media, profile: appState.profileKey,
+                                             server: appState.activeSeerrServer?.id, user: appState.activeSeerrUser?.id)
+        // The entire page owns state, including the draft with episodes indexed by season number.
+        CatalogDetailPage(identity: identity, opensLibraryDetail: opensLibraryDetail,
+                          onSeerrWatchlistChange: onSeerrWatchlistChange, onKinopoiskMatch: onKinopoiskMatch)
+            .id(identity)
+            #if os(iOS)
+            .onAppear { InterfaceDiagnostics.shared.mark(.catalogDetailAppeared) }
+            .onDisappear { InterfaceDiagnostics.shared.mark(.catalogDetailDisappeared) }
+            #endif
+    }
+}
+
+private struct CatalogDetailPage: View {
+    private let identity: CatalogDetailIdentity
     let media: SeerrMedia
     let opensLibraryDetail: Bool
     private let onSeerrWatchlistChange: ((Bool) -> Void)?
@@ -19,8 +79,11 @@ struct CatalogDetailView: View {
     @State private var episodeRowPosition = ScrollPosition()
     #endif
 
-    @State private var movieDetail: SeerrMovieDetail?
-    @State private var tvDetail: SeerrTVDetail?
+    @State private var payload: CatalogDetailPayload?
+    private var movieDetail: SeerrMovieDetail? { payload?.movie(for: media) }
+    private var tvDetail: SeerrTVDetail? { payload?.series(for: media) }
+    @State private var retry = 0
+    @State private var loadExtras = false
     @State private var isLoading = true
     @State private var errorMessage: String?
 
@@ -65,7 +128,7 @@ struct CatalogDetailView: View {
     @State private var rtCriticsScore: Int?
     @State private var imdbRating: Double?
     @State private var navigateToMedia: SeerrMedia?
-    @State private var selectedCastMember: CastMember?
+    @State private var selectedPerson: PersonRoute?
     @State private var castDirectory: PersonDirectory?
     /// TMDB collection this movie belongs to; nil for standalone movies and for every series (upstream #52).
     @State private var navigateToCollection: SeerrCollectionRef?
@@ -74,7 +137,7 @@ struct CatalogDetailView: View {
     @State private var showRequestSheet = false
     @State private var queueResult: String?
     @State private var showQueueResult = false
-    @State private var releaseMessage: String?
+    @State private var showMissingSeasons = false
 
     /// First-screen focus. Seeded to `.request` once loaded so no focus lands below the fold and triggers an on-open auto-scroll (old tab-bar-stuck-hidden bug).
     @FocusState private var focusedField: DetailFocus?
@@ -85,14 +148,14 @@ struct CatalogDetailView: View {
         #endif
     }
 
-    init(media: SeerrMedia, opensLibraryDetail: Bool = false,
-         onSeerrWatchlistChange: ((Bool) -> Void)? = nil,
-         onKinopoiskMatch: ((KinopoiskCatalogReference) -> Void)? = nil) {
-        self.media = media
+    init(identity: CatalogDetailIdentity, opensLibraryDetail: Bool,
+         onSeerrWatchlistChange: ((Bool) -> Void)?, onKinopoiskMatch: ((KinopoiskCatalogReference) -> Void)?) {
+        self.identity = identity
+        media = identity.media
         self.opensLibraryDetail = opensLibraryDetail
         self.onSeerrWatchlistChange = onSeerrWatchlistChange
         self.onKinopoiskMatch = onKinopoiskMatch
-        _draft = State(initialValue: SeerrRequestDraft(mediaType: media.mediaType, tmdbID: media.id))
+        _draft = State(initialValue: SeerrRequestDraft(mediaType: identity.media.mediaType, tmdbID: identity.media.id))
     }
 
     /// Result of the Jellyfin library cross-check. .unknown degrades to trusting Seerr; never a false .absent.
@@ -124,7 +187,14 @@ struct CatalogDetailView: View {
                 #endif
             }
         }
-        .task { await load() }
+        .task(id: retry) { await load() }
+        .task(id: loadExtras) {
+            if loadExtras { await loadCatalogExtras() }
+        }
+        .task(id: viewedSeasonNumber) {
+            guard media.mediaType == .tv, let number = viewedSeasonNumber else { return }
+            await draft.loadSeasonDetail(number, service: dependencies.seerrMediaService)
+        }
         .observingSeerrQueue()
     }
 
@@ -137,8 +207,8 @@ struct CatalogDetailView: View {
             CatalogDetailView(media: media)
                 .detailCoverPush()
         }
-        .navigationDestination(item: $selectedCastMember) { member in
-            PersonDetailView(personID: member.personID, jellyfinPersonID: member.jellyfinPersonID, personName: member.name)
+        .navigationDestination(item: $selectedPerson) { route in
+            PersonDetailView(route: route)
                 .detailCoverPush()
         }
         .navigationDestination(item: $navigateToCollection) { collection in
@@ -151,6 +221,7 @@ struct CatalogDetailView: View {
                 draft: draft,
                 title: displayTitle,
                 subtitle: displayYear,
+                posterPath: posterPath,
                 status: { seasonStatus(number: $0) },
                 onSubmitted: { outcome in
                     showRequestSheet = false
@@ -166,13 +237,10 @@ struct CatalogDetailView: View {
         .alert("queue.result", isPresented: $showQueueResult) {
             Button("common.ok", role: .cancel) { queueResult = nil }
         } message: { Text(verbatim: queueResult ?? "") }
-        .alert("catalog.request.release.title", isPresented: Binding(
-            get: { releaseMessage != nil },
-            set: { if !$0 { releaseMessage = nil } }
-        )) {
+        .alert("catalog.request.release.title", isPresented: $showMissingSeasons) {
             Button("common.ok", role: .cancel) {}
         } message: {
-            if let releaseMessage { Text(verbatim: releaseMessage) }
+            Text("catalog.request.seasonRelease.noSeasons")
         }
         .detailDestination(item: $playLibraryItem) { item in
             DetailRouterView(item: item, autoPlay: true)
@@ -282,7 +350,7 @@ struct CatalogDetailView: View {
                 .frame(maxWidth: 600)
             HStack(spacing: 16) {
                 Button {
-                    Task { await load() }
+                    retry &+= 1
                 } label: {
                     Text("home.retry")
                         .padding(.horizontal, 24)
@@ -311,9 +379,12 @@ struct CatalogDetailView: View {
         #if os(tvOS)
         let layout = AnyLayout(HStackLayout(spacing: 20))
         #else
-        let layout = source == nil ? AnyLayout(HStackLayout(spacing: 10))
-            : AnyLayout(FlowLayout(alignment: .center, spacing: 10, balanced: true))
+        let layout = FlowLayout(alignment: isPhonePortrait ? .center : .leading,
+                                spacing: 10, balanced: isPhonePortrait)
         #endif
+        // A movie has a single request. A show can still request other seasons.
+        let hasOpenRequest = !openRequests.isEmpty
+        let cancelInPlace = media.mediaType == .movie && libraryItem == nil && hasOpenRequest
         return VStack(alignment: isPhonePortrait ? .center : .leading, spacing: 8) {
             layout {
                 if let libraryItem {
@@ -327,6 +398,12 @@ struct CatalogDetailView: View {
                         .contextMenu {
                             Button("catalog.button.request", systemImage: "tray.and.arrow.down") { openRequestSheet() }
                         }
+                } else if cancelInPlace {
+                    cancelRequestButton
+                        .focused($focusedField, equals: .request)
+                        #if os(tvOS)
+                        .onFocusMoveUp(returnToCatalogTab)
+                        #endif
                 } else {
                     GlassActionButton(
                         title: draft.didSubmit ? "catalog.request.sent" :
@@ -397,19 +474,14 @@ struct CatalogDetailView: View {
                 }
                 .accessibilityIdentifier("kinopoisk.catalog.match")
             }
-            if canRetryFailedRequests || !openRequests.isEmpty {
+            if canRetryFailedRequests || (hasOpenRequest && !cancelInPlace) {
                 FlowLayout(alignment: isPhonePortrait ? .center : .leading, spacing: 8) {
                     if canRetryFailedRequests {
                         GlassActionButton(title: "home.retry", systemImage: "arrow.clockwise", isLoading: isRetryingRequest,
                                           artworkGlass: .labeled,
                                           action: { Task { await retryFailedRequests() } })
                     }
-                    if !openRequests.isEmpty {
-                        GlassActionButton(title: "catalog.request.cancel", systemImage: "xmark.circle",
-                                          isDestructive: true, isLoading: isCancellingRequest,
-                                          artworkGlass: .labeled,
-                                          action: { showCancelRequestConfirm = true })
-                    }
+                    if hasOpenRequest && !cancelInPlace { cancelRequestButton }
                 }
             }
             if showsFailedHint {
@@ -421,6 +493,14 @@ struct CatalogDetailView: View {
                 Text(requestActionError).font(.caption).foregroundStyle(.red)
             }
         }
+    }
+
+    private var cancelRequestButton: some View {
+        GlassActionButton(title: "catalog.request.cancel", systemImage: "xmark.circle",
+                          isDestructive: true, isLoading: isCancellingRequest,
+                          artworkGlass: .labeled,
+                          action: { showCancelRequestConfirm = true })
+        .accessibilityIdentifier("catalog.title.cancelRequest")
         .confirmationDialog(
             "catalog.request.cancel.confirm.title",
             isPresented: $showCancelRequestConfirm,
@@ -497,6 +577,7 @@ struct CatalogDetailView: View {
             for request in openRequests {
                 try await dependencies.seerrRequestService.deleteRequest(requestID: request.id)
             }
+            draft.didCancelRequest()
             // My Requests / the admin queue hold their rows until told; without this the removed request sits in the list until an app restart.
             NotificationCenter.default.post(name: .seerrRequestsDidChange, object: nil)
             await refreshDetailAfterRequest()
@@ -510,14 +591,10 @@ struct CatalogDetailView: View {
     /// which is what upstream #132 reported.
     private func openRequestSheet(seasonNumber: Int? = nil) {
         draft.movieReleaseDate = movieDetail?.releases?.earliestDownloadRelease
-        if let block = draft.movieReleaseBlock {
-            releaseMessage = ErrorText.user(for: block)
-            return
-        }
         draft.options.setRequester(appState.activeSeerrUser)
         if media.mediaType == .tv {
             guard let seasons = availableSeasons, !seasons.isEmpty else {
-                releaseMessage = ErrorText.user(for: SeerrRequestError.seasonReleaseUnconfirmed)
+                showMissingSeasons = true
                 return
             }
             draft.prepareSeasons(seasons, preferredSeason: seasonNumber)
@@ -587,9 +664,10 @@ struct CatalogDetailView: View {
                                 })
         }
         relatedTitles
-        if !castMembers.isEmpty {
-            MediaCastRow(members: castMembers, subtitle: "detail.title.cast.subtitle") { member in
-                if member.personID != nil { selectedCastMember = member }
+        let cast = castMembers
+        if !cast.isEmpty {
+            MediaCastRow(members: cast, subtitle: "detail.title.cast.subtitle") { member in
+                if member.personID != nil { selectedPerson = PersonRoute(member: member) }
             }
             .readsPersonDirectory(session: dependencies.sessionRegistry.active, userID: appState.activeUser?.id) { castDirectory = $0 }
         }
@@ -671,30 +749,14 @@ struct CatalogDetailView: View {
             Text(verbatim: QueueText.state(item)).font(.subheadline.weight(.semibold))
                 .contextMenu { QueueActions(row: item, queue: dependencies.seerrQueue) }
         } else if SeerrRequestDraft.isWorthRequesting(seasonStatus(number: seasonNumber)) {
-            #if os(tvOS)
-            GlassActionButton(title: "catalog.title.requestSeason", systemImage: "plus", artworkGlass: .labeled) {
+            CatalogSeasonRequestButton {
                 openRequestSheet(seasonNumber: seasonNumber)
             }
-            .environment(\.colorScheme, .dark)
-            .accessibilityIdentifier("catalog.title.requestSeason")
+            #if os(tvOS)
             .focused($focusedField, equals: .requestSeason)
             .onMoveCommand { direction in
                 if direction == .down { focusFirstEpisode(seasonNumber: seasonNumber) }
             }
-            #else
-            Button {
-                openRequestSheet(seasonNumber: seasonNumber)
-            } label: {
-                ViewThatFits(in: .horizontal) {
-                    Label("catalog.title.requestSeason", systemImage: "plus").fixedSize()
-                    Image(systemName: "plus")
-                }
-                .font(.subheadline.weight(.medium))
-                .foregroundOnAccent()
-            }
-            .buttonStyle(.borderedProminent)
-            .buttonBorderShape(.capsule)
-            .accessibilityLabel(Text("catalog.title.requestSeason"))
             #endif
         }
     }
@@ -833,11 +895,6 @@ struct CatalogDetailView: View {
         #if os(tvOS)
         episodeRowPosition.scrollTo(edge: .leading)
         #endif
-        Task { await loadSeasonEpisodes(seasonNumber: n) }
-    }
-
-    private func loadSeasonEpisodes(seasonNumber: Int) async {
-        await draft.loadSeasonDetail(seasonNumber, service: dependencies.seerrMediaService)
     }
 
     // MARK: - Derived
@@ -1041,21 +1098,29 @@ struct CatalogDetailView: View {
 
     private var castMembers: [CastMember] {
         let cast = movieDetail?.credits?.cast ?? tvDetail?.credits?.cast ?? []
+        let session = dependencies.sessionRegistry.active
+        let profile = session.detailProfile(appState: appState)
         return cast.prefix(15).map { member in
             let provider = PersonProviderIDs(tmdbID: member.id)
             let matches = castDirectory?.candidates(ids: provider, names: []) ?? []
             let aliases = PersonLibrary.aliases(of: nil, in: matches, catalogID: provider, names: [])
             let person = PersonLibrary.preferred(aliases)
+            let portrait = person?.portrait ?? aliases.lazy.compactMap(\.portrait).first
+                ?? PersonPortrait(tmdbPath: member.profilePath)
+            let names = (person?.names ?? []) + aliases.flatMap(\.names) + [member.name]
             return CastMember(
                 id: "\(member.id)",
-                name: PersonName.display((person?.names ?? []) + aliases.flatMap(\.names) + [member.name]),
+                name: PersonName.display(names),
                 role: member.character,
-                imageURL: dependencies.seerrImageURLs.profile(
-                    path: member.profilePath,
-                    size: .covering(metrics.castImageWidth)
+                imageURL: portrait?.imageURL(
+                    jellyfin: dependencies.jellyfinImageService, serverID: session.server?.id,
+                    maxWidth: metrics.castImageWidth, seerr: dependencies.seerrImageURLs
                 ),
                 personID: member.id,
-                jellyfinPersonID: person?.id
+                jellyfinPersonID: person?.id,
+                nameLookup: CastMember.NameLookup(names: names, people: aliases, catalogID: member.id, profile: profile),
+                confirmedName: PersonName.usesRussian ? PersonName.russianSpelling(in: names) : nil,
+                portrait: portrait
             )
         }
     }
@@ -1081,6 +1146,40 @@ struct CatalogDetailView: View {
 
     // MARK: - Actions
 
+    private var isCurrent: Bool {
+        !Task.isCancelled && appState.profileKey == identity.profile
+            && appState.activeSeerrServer?.id == identity.server && appState.activeSeerrUser?.id == identity.user
+    }
+
+    private func updateDetail(allowPreview: Bool) async throws {
+        guard isCurrent else { throw CancellationError() }
+        let loaded: CatalogDetailPayload
+        switch media.mediaType {
+        case .movie:
+            #if os(tvOS)
+            if allowPreview, payload == nil, let catalogPreview, catalogPreview.matches(media, profile: identity.profile),
+               let movie = catalogPreview.movie {
+                loaded = .movie(movie)
+                break
+            }
+            #endif
+            loaded = .movie(try await dependencies.seerrMediaService.movieDetail(tmdbID: media.id))
+        case .tv:
+            #if os(tvOS)
+            if allowPreview, payload == nil, let catalogPreview, catalogPreview.matches(media, profile: identity.profile),
+               let series = catalogPreview.series {
+                loaded = .series(series)
+                break
+            }
+            #endif
+            loaded = .series(try await dependencies.seerrMediaService.tvDetail(tmdbID: media.id))
+        case .person, .unknown:
+            return
+        }
+        guard isCurrent else { throw CancellationError() }
+        payload = try loaded.validated(for: media)
+    }
+
     private func load() async {
         #if os(tvOS)
         // A return from a collection or recommendation must keep the original
@@ -1090,50 +1189,28 @@ struct CatalogDetailView: View {
             return
         }
         #endif
-        let profile = appState.profileKey
         isLoading = true
         errorMessage = nil
-        defer { isLoading = false }
-        if !opensLibraryDetail { loadCatalogExtras() }
+        defer { if isCurrent { isLoading = false } }
+        if !opensLibraryDetail { loadExtras = true }
 
         do {
-            switch media.mediaType {
-            case .movie:
-                #if os(tvOS)
-                if movieDetail == nil, let catalogPreview, catalogPreview.matches(media, profile: profile),
-                   let movie = catalogPreview.movie {
-                    movieDetail = movie
-                    break
-                }
-                #endif
-                movieDetail = try await dependencies.seerrMediaService.movieDetail(tmdbID: media.id)
-            case .tv:
-                #if os(tvOS)
-                if tvDetail == nil, let catalogPreview, catalogPreview.matches(media, profile: profile),
-                   let series = catalogPreview.series {
-                    tvDetail = series
-                    break
-                }
-                #endif
-                tvDetail = try await dependencies.seerrMediaService.tvDetail(tmdbID: media.id)
-            case .person, .unknown:
-                return
-            }
+            try await updateDetail(allowPreview: true)
         } catch {
+            guard isCurrent else { return }
             errorMessage = ErrorText.user(for: error)
         }
-        guard !Task.isCancelled, appState.profileKey == profile else { return }
+        guard isCurrent else { return }
 
         let resolveFirst = shouldOpenLibraryDetail
         if resolveFirst {
             await reconcileAvailability()
-            guard !Task.isCancelled, appState.profileKey == profile, libraryItem == nil else { return }
+            guard isCurrent, libraryItem == nil else { return }
         }
-        if opensLibraryDetail { loadCatalogExtras() }
+        if opensLibraryDetail { loadExtras = true }
 
         if let first = availableSeasons?.map(\.seasonNumber).min() {
             viewedSeasonNumber = first
-            Task { await loadSeasonEpisodes(seasonNumber: first) }
         }
 
         if !resolveFirst, errorMessage == nil {
@@ -1144,11 +1221,13 @@ struct CatalogDetailView: View {
         }
     }
 
-    private func loadCatalogExtras() {
+    private func loadCatalogExtras() async {
+        guard isCurrent else { return }
         draft.options.setRequester(appState.activeSeerrUser)
-        Task { await draft.options.load(service: dependencies.seerrServiceConfigService, mediaType: media.mediaType) }
-        Task { await loadRecommendations() }
-        Task { await loadRatings() }
+        async let recommendations: Void = loadRecommendations()
+        async let ratings: Void = loadRatings()
+        await draft.options.load(service: dependencies.seerrServiceConfigService, mediaType: media.mediaType)
+        _ = await (recommendations, ratings)
     }
 
     /// Cross-checks Seerr's cached availability and resolves the library destination for a personal request.
@@ -1215,17 +1294,10 @@ struct CatalogDetailView: View {
     /// Jellyseerr's own `jellyfinMediaId` first: it is an exact link, written by the scan that decided this title is available. A 404 on it is real proof the item is gone, which no provider-id guess can give, but only for a user who could see it (`seesWholeLibrary`): a restricted profile gets the same 404 for an item outside its reach.
     /// A personal request can also find a replacement by provider ID after the old library link goes stale.
     private var titleShare: TitleDetailShare? {
-        let kind: SharedTitleLink.Kind
-        switch media.mediaType {
-        case .movie: kind = .movie
-        case .tv: kind = .series
-        case .person, .unknown: return nil
-        }
-        return .title(.init(kind: kind, providers: .init(
-            tmdb: media.id,
-            imdb: tvDetail?.externalIds?.imdbId ?? movieDetail?.externalIds?.imdbId,
-            tvdb: tvDetail?.externalIds?.tvdbId
-        )))
+        TitleDetailShare(media: media, poster: dependencies.seerrImageURLs.poster(path: posterPath, size: .covering(ImageWidth.card)),
+                         name: displayTitle, year: displayYear, genres: genreNames, duration: runtimeLabel, rating: metadataRating,
+                         imdb: tvDetail?.externalIds?.imdbId ?? movieDetail?.externalIds?.imdbId,
+                         tvdb: tvDetail?.externalIds?.tvdbId)
     }
 
     private func resolveLibraryItem(userID: String, type: ItemType) async throws -> LibraryLookup {
@@ -1282,8 +1354,9 @@ struct CatalogDetailView: View {
         // Titles the server already has are dropped: this row is the catalog, and what is on the
         // server belongs on its own detail page, not behind a request button (Vincent, 2026-08-17).
         // A wall of owned recommendations, or a failing endpoint, falls through to similar.
-        recommendations = await SeerrLibraryDedupe.suggestions(
+        let suggestions = await SeerrLibraryDedupe.suggestions(
             service: dependencies.seerrMediaService, mediaType: media.mediaType, tmdbID: media.id)
+        if isCurrent { recommendations = suggestions }
     }
 
     private func loadRatings() async {
@@ -1294,7 +1367,7 @@ struct CatalogDetailView: View {
         // Best-effort: the endpoint 404s when Seerr found neither score, leave the badges absent then.
         guard let ratings = try? await dependencies.seerrMediaService.ratings(
             mediaType: media.mediaType, tmdbID: media.id
-        ) else { return }
+        ), isCurrent else { return }
         if let score = ratings.rt?.criticsScore { rtCriticsScore = score }
         if let score = ratings.imdb?.criticsScore { imdbRating = score }
     }
@@ -1302,14 +1375,7 @@ struct CatalogDetailView: View {
     /// Light refresh after a successful request: replaces only the mediaInfo-carrying detail (badges/chips pick up pending state); tab selection and episode lists stay untouched. NOT load(): that flips the full-screen loading state and re-runs config/recommendations.
     private func refreshDetailAfterRequest() async {
         do {
-            switch media.mediaType {
-            case .movie:
-                movieDetail = try await dependencies.seerrMediaService.movieDetail(tmdbID: media.id)
-            case .tv:
-                tvDetail = try await dependencies.seerrMediaService.tvDetail(tmdbID: media.id)
-            case .person, .unknown:
-                break
-            }
+            try await updateDetail(allowPreview: false)
             // Re-reconcile so the Jellyfin presence verdict matches the refreshed mediaInfo; background so it doesn't extend the submit spinner, self-guards on Seerr still claiming availability.
             Task { await reconcileAvailability() }
         } catch {
@@ -1372,5 +1438,36 @@ private struct CatalogEpisodeInfo: ViewModifier {
                                         TechFacts.premiereText(episode.airDate), episode.durationText].compactMap { $0 },
                               isPresented: Binding(get: { selected != nil }, set: { if !$0 { selected = nil } }))
         }
+    }
+}
+
+struct CatalogSeasonRequestButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        requestControl.accessibilityIdentifier("catalog.title.requestSeason")
+    }
+
+    private var requestControl: some View {
+        #if os(tvOS)
+        GlassActionButton(title: "catalog.title.requestSeason", systemImage: "plus", artworkGlass: .labeled) {
+            action()
+        }
+        .environment(\.colorScheme, .dark)
+        #else
+        Button {
+            action()
+        } label: {
+            ViewThatFits(in: .horizontal) {
+                Label("catalog.title.requestSeason", systemImage: "plus").fixedSize()
+                Image(systemName: "plus")
+            }
+            .font(.subheadline.weight(.medium))
+            .foregroundOnAccent()
+        }
+        .buttonStyle(.borderedProminent)
+        .buttonBorderShape(.capsule)
+        .accessibilityLabel(Text("catalog.title.requestSeason"))
+        #endif
     }
 }

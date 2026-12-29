@@ -1,9 +1,26 @@
 import AetherEngine
 import AVFoundation
 
+// The pinned upstream package offers only a mono mix. The Mediaflow
+// workspace supplies a concrete preferredLoopbackMix on AudioTapChannels,
+// which takes precedence over this protocol extension at compile time.
+private protocol StandardTap {}
+extension AudioTapChannels: StandardTap {}
+private extension StandardTap {
+    static var preferredLoopbackMix: AudioTapChannels { .downmix }
+}
+
 /// The engine supports one tap per load. Each subscriber has its own bounded queue.
 @MainActor
 final class PlaybackPCM {
+    static var loopbackMix: AudioTapChannels {
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        AudioTapChannels.preferredLoopbackMix
+        #else
+        .downmix
+        #endif
+    }
+
     struct Subscription {
         let stream: AsyncStream<PlaybackHapticPCM>
         let stop: @MainActor () -> Void
@@ -66,7 +83,8 @@ final class PlaybackPCM {
     func music(_ player: AetherEngine) -> Subscription? {
         switch player.videoRoute {
         case .software, .loopback:
-            return tap(player, channels: .downmix)
+            // Both subscribers have to agree even when recognition starts first.
+            return tap(player, channels: player.videoRoute == .loopback ? Self.loopbackMix : .downmix)
         case .remoteBypass:
             // Never invoke the engine's remote HLS reader or replace a playing audio mix.
             guard #available(iOS 27, macOS 27, tvOS 27, *),

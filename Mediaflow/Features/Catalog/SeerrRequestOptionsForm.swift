@@ -10,7 +10,9 @@ import SwiftUI
 /// environment) and iOS a sheet it can swipe away, which a raw cover never offered (upstream #132).
 struct SeerrRequestOptionsForm: View {
     let options: SeerrRequestOptions
+    let mediaType: SeerrMediaType
 
+    @Environment(\.dependencies) private var dependencies
     @State private var openField: Field?
 
     private enum Field: String, Identifiable {
@@ -33,15 +35,17 @@ struct SeerrRequestOptionsForm: View {
 
     private func fields(details: SeerrServiceDetails) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            SettingsSectionHeader("catalog.request.advanced", topPadding: 0)
+            if options.canChooseQualityAndFolder || !options.availableTags.isEmpty {
+                SettingsSectionHeader("catalog.request.advanced", topPadding: 0)
+            }
 
             VStack(spacing: 0) {
-                pickerRow(
-                    label: "catalog.request.qualityProfile",
-                    value: profileName(details: details),
-                    field: .profile
-                )
-                if options.canChooseRootFolder {
+                if options.canChooseQualityAndFolder {
+                    pickerRow(
+                        label: "catalog.request.qualityProfile",
+                        value: profileName(details: details),
+                        field: .profile
+                    )
                     Divider().padding(.horizontal, 16)
                     pickerRow(
                         label: "catalog.request.rootFolder",
@@ -50,13 +54,15 @@ struct SeerrRequestOptionsForm: View {
                     )
                 }
                 if !options.availableTags.isEmpty {
-                    Divider().padding(.horizontal, 16)
+                    if options.canChooseQualityAndFolder { Divider().padding(.horizontal, 16) }
                     pickerRow(label: "catalog.request.tags", value: tagsLabel, field: .tags)
                 }
             }
             .background(Color.Theme.titleDetailCardFill, in: .rect(cornerRadius: 16))
 
-            if options.isRequesterTagMissing {
+            if options.isLoading {
+                ProgressView()
+            } else if options.isRequesterTagMissing {
                 Text("catalog.request.tags.requesterUnavailable")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -64,11 +70,14 @@ struct SeerrRequestOptionsForm: View {
                     .padding(.horizontal, 16)
             }
         }
+        .task {
+            await options.refreshMissingTag(service: dependencies.seerrServiceConfigService, mediaType: mediaType)
+        }
         .menuPresentation(item: $openField) { field in
             panel(for: field, details: details)
         }
-        .onChange(of: options.canChooseRootFolder) { _, canChoose in
-            if !canChoose, openField == .rootFolder { openField = nil }
+        .onChange(of: options.canChooseQualityAndFolder) { _, canChoose in
+            if !canChoose, openField != .tags { openField = nil }
         }
     }
 
@@ -118,24 +127,26 @@ struct SeerrRequestOptionsForm: View {
     private func panel(for field: Field, details: SeerrServiceDetails) -> some View {
         switch field {
         case .profile:
-            CatalogPickerSheet(
-                title: String(localized: "catalog.request.qualityProfile", defaultValue: "Quality profile"),
-                options: details.profiles.map { .init(id: "\($0.id)", label: $0.name) },
-                selectedID: options.profileID.map(String.init),
-                onSelect: { rawID in
-                    if let id = Int(rawID) { options.profileID = id }
-                    openField = nil
-                },
-                onCancel: { openField = nil }
-            )
+            if options.canChooseQualityAndFolder {
+                CatalogPickerSheet(
+                    title: String(localized: "catalog.request.qualityProfile", defaultValue: "Quality profile"),
+                    options: details.profiles.map { .init(id: "\($0.id)", label: $0.name) },
+                    selectedID: options.profileID.map(String.init),
+                    onSelect: { rawID in
+                        if options.canChooseQualityAndFolder, let id = Int(rawID) { options.profileID = id }
+                        openField = nil
+                    },
+                    onCancel: { openField = nil }
+                )
+            }
         case .rootFolder:
-            if options.canChooseRootFolder {
+            if options.canChooseQualityAndFolder {
                 CatalogPickerSheet(
                     title: String(localized: "catalog.request.rootFolder", defaultValue: "Root folder"),
                     options: details.rootFolders.map { .init(id: $0.path, label: $0.path) },
                     selectedID: options.rootFolder,
                     onSelect: { path in
-                        if options.canChooseRootFolder { options.rootFolder = path }
+                        if options.canChooseQualityAndFolder { options.rootFolder = path }
                         openField = nil
                     },
                     onCancel: { openField = nil }

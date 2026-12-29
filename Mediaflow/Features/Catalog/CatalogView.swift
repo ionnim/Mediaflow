@@ -51,6 +51,12 @@ struct CatalogView: View {
     }
     #endif
     @State private var viewModel: CatalogViewModel?
+    private var requestAccess: CatalogViewModel.RequestAccess {
+        guard let profile = appState.profileKey,
+              appState.activeSeerrProfile == ProfileRef(serverID: profile.serverID, userID: profile.userID)
+        else { return .unavailable }
+        return .init(appState.activeSeerrUser)
+    }
     @State private var initialLoad: Task<Void, Never>?
     @State private var opening: PerformanceSpan?
     @State private var selectedSection: Section = .discover
@@ -71,7 +77,7 @@ struct CatalogView: View {
             Group {
                 if !appState.isSeerrConnected {
                     notConnectedState
-                } else if let vm = viewModel {
+                } else if let vm = viewModel, vm.requestAccess == requestAccess {
                     #if os(iOS)
                     MobileCatalogView(
                         viewModel: vm,
@@ -88,7 +94,7 @@ struct CatalogView: View {
                             Text("catalog.tab.discover").tag(Section.discover)
                             Text("catalog.mobile.watchlist").tag(Section.watchlist)
                             Text("catalog.tab.myRequests").tag(Section.myRequests)
-                            if appState.activeSeerrUser?.canManageRequests == true {
+                            if vm.requestAccess != .unavailable {
                                 Text("catalog.tab.allRequests").tag(Section.allRequests)
                             }
                         }
@@ -256,6 +262,11 @@ struct CatalogView: View {
             if oldID != nil { resetCatalog() }
             bootstrap()
         }
+        .onChange(of: requestAccess) { _, access in
+            guard let viewModel, viewModel.requestAccess != access else { return }
+            resetCatalog()
+            bootstrap()
+        }
     }
 
     #if os(tvOS)
@@ -281,7 +292,7 @@ struct CatalogView: View {
                     CatalogWatchlistPage(viewModel: vm)
                 case .myRequests:
                     CatalogMyRequestsView(viewModel: vm, showsArtworkGrid: true,
-                                          offersAdministrativeQueue: true, opensLibraryDetail: true)
+                                          offersAllRequests: true, opensLibraryDetail: true)
                 case .allRequests:
                     CatalogAllRequestsView(viewModel: vm)
                 case .directory(let directory):
@@ -324,22 +335,17 @@ struct CatalogView: View {
     private func bootstrap() {
         guard appState.isSeerrConnected, viewModel == nil else { return }
         measureOpening()
-        #if os(iOS) || os(tvOS)
-        let requiresRequesterMatch = true
-        #else
-        let requiresRequesterMatch = false
-        #endif
         let vm = CatalogViewModel(
             discoverService: dependencies.seerrDiscoverService,
             requestService: dependencies.seerrRequestService,
             mediaService: dependencies.seerrMediaService,
             cacheIdentity: appState.cacheIdentity,
-            requiresRequesterMatch: requiresRequesterMatch
+            requestAccess: requestAccess
         )
         viewModel = vm
         // The catalog session owns this load, so a tab change cannot interrupt the shelves.
         #if os(iOS) || os(tvOS)
-        let userID = appState.activeSeerrUser?.id
+        let userID = dependencies.myRequestsSeerrUserID
         initialLoad = Task { await vm.refreshMobileCatalog(userID: userID) }
         #else
         initialLoad = Task {

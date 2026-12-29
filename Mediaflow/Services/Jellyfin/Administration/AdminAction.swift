@@ -7,6 +7,7 @@ struct AdminAction {
     struct Change {
         let request: AdminRequest
         var restartsServer = false
+        var superseded: (AdminJSON) -> Bool = { _ in false }
         let observed: (AdminJSON, AdminJSON?) -> Bool
     }
 
@@ -84,6 +85,75 @@ struct AdminAction {
             }
         }
     }
+
+    #if !os(tvOS)
+    static func optimizerResume(_ status: AdminJSON) -> Self {
+        Self(resource: .optimizer) { current, _ in
+            let id = status.optimizerRunID
+            guard status.optimizerCanResume, current.optimizerCanResume, current.optimizerRunID == id else {
+                throw AdminFailure.conflict
+            }
+            let request = AdminRequest(path: AdminResource.optimizerBase + "resume", method: "POST", query: ["runId": id])
+            return Change(request: request, superseded: { $0.optimizerRunID != id }) { latest, _ in
+                // A short scan can finish before the first status refresh.
+                latest.optimizerRunID == id && (latest["running"] == .flag(false)
+                    || (latest["reducedLoad"].bool && latest["paused"] == .flag(false)))
+            }
+        }
+    }
+
+    static func optimizerScan(_ status: AdminJSON, start: Bool) -> Self {
+        Self(resource: .optimizer) { current, _ in
+            guard current["runId"] == status["runId"], current["running"] == .flag(!start),
+                  !start || (!current["busy"].bool && !current.optimizerSelection.isEmpty
+                             && current.sameOptimizerScope(as: status)) else { throw AdminFailure.conflict }
+            let path = AdminResource.optimizerBase + (start ? "scan" : "cancel")
+            let revision = current["revision"].string
+            let query = start && !revision.isEmpty ? ["revision": revision] : [:]
+            return Change(request: .init(path: path, method: "POST", query: query)) { latest, _ in
+                // A tiny library can finish between acknowledgement and read-back.
+                start ? latest["runId"] != current["runId"] : !latest["running"].bool
+            }
+        }
+    }
+
+    static func optimizerLibraries(_ original: AdminJSON, ids: Set<String>, draft: AdminJSON? = nil) -> Self {
+        Self(resource: .optimizer) { current, _ in
+            guard !current["busy"].bool, !current["running"].bool, current.sameOptimizerScope(as: original),
+                  ids.isSubset(of: current["libraries"].rows.map(\.optimizerID)) else { throw AdminFailure.conflict }
+            var body = AdminJSON.object(["ids": .array(ids.sorted().map(AdminJSON.text)),
+                                        "keepLanguages": current["keepLanguages"]])
+            let proposed = draft ?? original
+            let folders = proposed.optimizerFolders.filter { ids.contains($0.library) }
+            if current.optimizerExtended {
+                // Never turn a missing or malformed selection into an unrestricted scan.
+                guard proposed.optimizerRangeValid, case .array(let rows) = proposed["folders"],
+                      rows.count == proposed.optimizerFolders.count, folders.count <= OptimizerFolder.maxCount,
+                      folders.allSatisfy({ current.optimizerRoots.contains(.init(library: $0.library, root: $0.root)) })
+                else { throw AdminFailure.invalid }
+                body["folders"] = .array(folders.map(\.json))
+                body["startAt"] = proposed["startAt"]
+                body["limit"] = proposed["limit"]
+            }
+            return Change(request: .init(path: AdminResource.optimizerBase + "libraries", method: "POST", body: body)) { latest, _ in
+                latest.optimizerSelection == ids.sorted() && latest.optimizerLanguages == current.optimizerLanguages
+                    && latest["startAt"] == proposed["startAt"] && latest["limit"] == proposed["limit"]
+                    && Set(latest.optimizerFolders) == Set(folders)
+            }
+        }
+    }
+
+    static func optimizerFinding(id: String, dismiss: Bool) -> Self {
+        Self(resource: .optimizerFinding(id: id)) { current, _ in
+            guard current.hasFindingID, current.optimizerID == id, current["category"].string != "inventory",
+                  current["dismissed"] == .flag(!dismiss) else { throw AdminFailure.conflict }
+            let path = AdminResource.optimizerBase + "findings/" + id + (dismiss ? "/dismiss" : "/restore")
+            return Change(request: .init(path: path, method: "POST")) { latest, _ in
+                latest.optimizerID == id && latest["dismissed"] == .flag(dismiss)
+            }
+        }
+    }
+    #endif
 
     static func createKey(_ name: String) -> Self {
         Self(resource: .keys) { current, _ in

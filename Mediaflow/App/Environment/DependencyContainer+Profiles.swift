@@ -137,8 +137,7 @@ extension DependencyContainer {
     /// that were filled under its token. Deliberately does no routing, so the paths that are already
     /// inside AppRouter's switch probe do not re-key it out from under themselves.
     func dropActiveProfile(serverID: String, userID: String) {
-        // Background music is scoped to the session, and this one is over.
-        stopSessionScopedMusic()
+        endSessionPlayback()
         try? forgetUser(id: userID, serverID: serverID)
 
         try? keychainService.delete(for: KeychainKeys.accessToken(serverID: serverID))

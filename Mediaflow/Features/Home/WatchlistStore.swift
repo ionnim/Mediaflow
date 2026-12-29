@@ -58,7 +58,7 @@ struct WatchlistTitle: Codable, Equatable, Sendable {
         "\(type.rawValue):tmdb:\(id)"
     }
 
-    fileprivate func matchesSavedLibraryItem(_ item: JellyfinItem) -> Bool {
+    func matchesSavedLibraryItem(_ item: JellyfinItem) -> Bool {
         item.id == library?.itemID && item.type == type && !item.isVirtual
             && (tmdbID == nil || item.tmdbID == nil || item.tmdbID == tmdbID)
     }
@@ -305,6 +305,7 @@ struct WatchlistImportPolicy {
         completed = success ? now : nil
     }
 }
+#endif
 
 struct WatchlistLibraryMatch {
     let profile: ProfileKey
@@ -315,12 +316,11 @@ struct WatchlistLibraryMatch {
                   enableUserData: true, fields: "ProviderIds,SortName")
     }
 }
-#endif
 
 @MainActor
 @Observable
 final class WatchlistStore {
-    private var revision = 0
+    private(set) var revision = 0
     @ObservationIgnored private var cache: [ProfileKey: WatchlistState] = [:]
     @ObservationIgnored private let defaults: UserDefaults
 
@@ -461,19 +461,7 @@ extension DependencyContainer {
 
     func watchlistLibraryMatches(_ entries: [WatchlistState.Change], for profile: ProfileKey,
                                  onlyPlayedAliases: Bool) async -> [UUID: WatchlistLibraryMatch] {
-        let links = Dictionary(grouping: entries.compactMap { entry in
-            entry.title?.library.map { (entry: entry, library: $0) }
-        }, by: { $0.library.profile })
-        var matches: [UUID: WatchlistLibraryMatch] = [:]
-        for (source, links) in links {
-            let items = await watchlistItems(ids: links.map(\.library.itemID), from: source,
-                                             query: WatchlistLibraryMatch.query, for: profile)
-            for (entry, link) in links {
-                guard let item = items[link.itemID], entry.title?.matchesSavedLibraryItem(item) == true else { continue }
-                matches[entry.id] = WatchlistLibraryMatch(profile: source, item: item)
-            }
-        }
-
+        var matches = await savedLibraryMatches(entries, for: profile, query: WatchlistLibraryMatch.query)
         let candidates = entries.compactMap { entry -> (String, UUID)? in
             guard matches[entry.id] == nil, let alias = entry.title?.tmdbAlias else { return nil }
             return (alias, entry.id)
@@ -500,23 +488,6 @@ extension DependencyContainer {
             }
         }
         return filtered
-    }
-
-    private func watchlistItems(ids: [String], from source: ProfileKey, query: ItemQuery,
-                                for profile: ProfileKey) async -> [String: JellyfinItem] {
-        guard let session = watchlistSession(for: source) else { return [:] }
-        var matches: [String: JellyfinItem] = [:]
-        let batchSize = 50
-        for start in stride(from: 0, to: ids.count, by: batchSize) {
-            guard !Task.isCancelled, isCurrentWatchlistProfile(profile) else { return [:] }
-            var query = query
-            query.ids = Array(ids[start..<min(start + batchSize, ids.count)])
-            guard let response = try? await session.libraryService.getItems(userID: source.userID, query: query),
-                  !Task.isCancelled, isCurrentWatchlistProfile(profile),
-                  watchlistSession(for: source) === session else { continue }
-            for item in response.items where !item.isVirtual { matches[item.id] = item }
-        }
-        return matches
     }
 
     /// Catalog titles can use a different locale, so only matching media type and provider ID count.
@@ -547,10 +518,6 @@ extension DependencyContainer {
             offset += page.items.count
         }
         return matches
-    }
-
-    private func isCurrentWatchlistProfile(_ profile: ProfileKey) -> Bool {
-        activeProfileKey == profile && isActiveProfile(ProfileRef(serverID: profile.serverID, userID: profile.userID))
     }
 
     func watchlistMovieDidFinish(_ item: JellyfinItem, from source: ProfileKey, for profile: ProfileKey) {
@@ -625,12 +592,58 @@ extension DependencyContainer {
         guard isCurrentWatchlistProfile(profile) else { throw CancellationError() }
 
         // A title saved again while checking Jellyfin has a new change ID and stays saved.
+        return try removeWatchlistEntries(watched, for: profile)
+    }
+    #endif
+
+    /// Verify the original server, profile and item in batches. Widgets should never
+    /// scan the rest of the library or substitute a different edition by provider ID.
+    func savedLibraryMatches(_ entries: [WatchlistState.Change], for profile: ProfileKey,
+                             query: ItemQuery, headless: Bool = false) async -> [UUID: WatchlistLibraryMatch] {
+        let links = Dictionary(grouping: entries.compactMap { entry in
+            entry.title?.library.map { (entry: entry, library: $0) }
+        }, by: { $0.library.profile })
+        var matches: [UUID: WatchlistLibraryMatch] = [:]
+        for (source, links) in links {
+            let items = await watchlistItems(ids: links.map(\.library.itemID), from: source, query: query,
+                                             for: profile, headless: headless)
+            for (entry, link) in links {
+                guard let item = items[link.itemID], entry.title?.matchesSavedLibraryItem(item) == true else { continue }
+                matches[entry.id] = WatchlistLibraryMatch(profile: source, item: item)
+            }
+        }
+        return matches
+    }
+
+    private func watchlistItems(ids: [String], from source: ProfileKey, query: ItemQuery,
+                                for profile: ProfileKey, headless: Bool = false) async -> [String: JellyfinItem] {
+        guard let session = watchlistSession(for: source) else { return [:] }
+        var matches: [String: JellyfinItem] = [:]
+        let batchSize = 50
+        for start in stride(from: 0, to: ids.count, by: batchSize) {
+            guard !Task.isCancelled, isCurrentWatchlistProfile(profile, headless: headless) else { return [:] }
+            var query = query
+            query.ids = Array(ids[start..<min(start + batchSize, ids.count)])
+            guard let response = try? await session.libraryService.getItems(userID: source.userID, query: query),
+                  !Task.isCancelled, isCurrentWatchlistProfile(profile, headless: headless),
+                  watchlistSession(for: source) === session else { continue }
+            for item in response.items where !item.isVirtual { matches[item.id] = item }
+        }
+        return matches
+    }
+
+    private func isCurrentWatchlistProfile(_ profile: ProfileKey, headless: Bool = false) -> Bool {
+        matchesReadProfile(profile, headless: headless) && isActiveProfile(ProfileRef(serverID: profile.serverID, userID: profile.userID))
+    }
+
+    @discardableResult
+    func removeWatchlistEntries(_ ids: Set<UUID>, for profile: ProfileKey) throws -> Int {
+        guard activeProfileKey == profile else { return 0 }
         var state = try watchlistStore.state(for: profile)
-        let removed = state.removeSaved(ids: watched, at: .now)
+        let removed = state.removeSaved(ids: ids, at: .now)
         if removed > 0 { try commitWatchlistChange(state, for: profile) }
         return removed
     }
-    #endif
 
     func setWatchlisted(_ saved: Bool, title: WatchlistTitle, for profile: ProfileKey) throws {
         guard activeProfileKey == profile else { return }

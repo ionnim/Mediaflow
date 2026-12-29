@@ -32,12 +32,6 @@ enum TransportAutoHide {
         afterResumePress ? resumeDelay : idleDelay
     }
 
-    /// Also the music Now Playing chrome's rule (upstream #110), asked at its fire time for the same
-    /// reason. That screen carries no extra clause of its own. It briefly had one, refusing to fire
-    /// while a queue row held focus, on the theory that hiding the focused view strands the user; in
-    /// practice that is where focus sits after any look at the queue, so the auto-hide simply never
-    /// fired again, which is how it was reported. The stranding is a job for the view, which keeps one
-    /// focusable sink alive behind the hidden chrome, not for a clause that trades one bug for another.
     static func hides(isPlaying: Bool) -> Bool { isPlaying }
 
     static func raisesTransport(errorVisible: Bool, inputLocked: Bool) -> Bool {

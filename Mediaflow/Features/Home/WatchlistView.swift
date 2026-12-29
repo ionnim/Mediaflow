@@ -104,9 +104,23 @@ struct WatchlistView: View {
     @State private var destination: WatchlistDestination?
     @State private var notice: LocalizedStringKey?
     #if os(iOS) || os(tvOS)
-    private struct LookupRequest: Equatable {
+    struct LookupRequest: Equatable {
         let entries: [WatchlistState.Change]
         let revision: Int
+
+        // Deleting a card leaves the metadata and playback flags of the other
+        // cards valid. A newly saved or reconciled entry still needs a lookup.
+        func covers(_ current: Self) -> Bool {
+            guard revision == current.revision, entries.count >= current.entries.count else { return false }
+            if entries.count == current.entries.count { return entries == current.entries }
+            var remaining = entries.makeIterator()
+            return current.entries.allSatisfy { entry in
+                while let previous = remaining.next() {
+                    if previous == entry { return true }
+                }
+                return false
+            }
+        }
     }
 
     private struct FilterRequest: Equatable {
@@ -221,13 +235,13 @@ struct WatchlistView: View {
         }
         #if os(iOS) || os(tvOS)
         .task(id: playbackRequest) {
-            guard let playbackRequest, playback?.request != playbackRequest else { return }
+            guard let playbackRequest, playback?.request.covers(playbackRequest) != true else { return }
             let ids = await dependencies.watchedWatchlistIDs(playbackRequest.entries, for: profile)
             guard !Task.isCancelled, appState.profileKey == profile else { return }
             playback = (playbackRequest, ids)
         }
         .task(id: metadataRequest) {
-            guard let metadataRequest, metadata?.request != metadataRequest else { return }
+            guard let metadataRequest, metadata?.request.covers(metadataRequest) != true else { return }
             let matches = await dependencies.watchlistLibraryMatches(metadataRequest.entries, for: profile, onlyPlayedAliases: false)
             guard !Task.isCancelled, appState.profileKey == profile else { return }
             metadata = (metadataRequest, matches)
@@ -321,6 +335,9 @@ struct WatchlistView: View {
                         cards(Array(entries.prefix(MobileBrowse.posterPreviewLimit)), size: shelfPosterSize)
                     }
                 }
+                #if os(iOS)
+                .scrollClipDisabled()
+                #endif
             }
         }
         .focusSectionCompat()
@@ -368,8 +385,8 @@ struct WatchlistView: View {
     }
 
     private func narrowingRequest(for lookup: LookupRequest) -> FilterRequest? {
-        guard !filterSelection.isEmpty, metadata?.request == lookup else { return nil }
-        return FilterRequest(lookup: lookup, selection: filterSelection, facets: facets)
+        guard !filterSelection.isEmpty, let metadata, metadata.request.covers(lookup) else { return nil }
+        return FilterRequest(lookup: metadata.request, selection: filterSelection, facets: facets)
     }
 
     private func availableFacets(_ entries: [WatchlistState.Change]) -> LibraryFacets {
@@ -381,8 +398,8 @@ struct WatchlistView: View {
     private func visibleEntries(_ entries: [WatchlistState.Change]) -> [WatchlistState.Change]? {
         guard !entries.isEmpty else { return [] }
         let lookup = lookupRequest(for: entries)
-        let watched = playback?.request == lookup ? playback?.ids : nil
-        let metadata = metadata?.request == lookup ? metadata?.matches : nil
+        let watched = playback?.request.covers(lookup) == true ? playback?.ids : nil
+        let metadata = metadata?.request.covers(lookup) == true ? metadata?.matches : nil
         let filtered = narrowed?.request == narrowingRequest(for: lookup) ? narrowed?.ids : nil
         guard watchFilter == .all || watched != nil, !needsMetadata || metadata != nil,
               filterSelection.isEmpty || filtered != nil else { return nil }
@@ -494,7 +511,7 @@ struct WatchlistView: View {
                               onOpen: { if opening == nil { opening = entry } },
                               onRemove: {
                                   do {
-                                      try dependencies.setWatchlisted(false, title: title, for: profile)
+                                      try dependencies.removeWatchlistEntries([entry.id], for: profile)
                                       if opening?.id == entry.id { opening = nil }
                                   } catch {
                                       notice = "watchlist.saveError"

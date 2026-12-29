@@ -5,9 +5,7 @@ import Testing
 struct AppTabDownloadsTests {
     #if os(iOS)
     @MainActor @Test func mobileTabsIncludeTheLibraryButDoNotDuplicateItsDownloads() {
-        #expect(TabRootView.mobileTabs.contains(.mediaLibrary))
-        #expect(!TabRootView.mobileTabs.contains(.downloads))
-        #expect(!TabRootView.mobileTabs.contains(.music))
+        #expect(TabRootView.mobileTabs == [.home, .mediaLibrary, .catalog, .liveTV, .search])
     }
 
     @MainActor @Test func downloadActivityQueuesLibraryNavigationEvenBeforeSessionRestore() throws {
@@ -29,9 +27,14 @@ struct AppTabDownloadsTests {
     }
     #endif
 
-    @Test func serverProbesDoNotAddTheDownloadsSheetToTheBar() {
-        #expect(!AppTab.baseTabs.contains(.downloads))
-        #expect(!AppTab.probedTabs(hasMusic: false).contains(.downloads))
-        #expect(!AppTab.probedTabs(hasMusic: true).contains(.downloads))
+    @Test func platformTabsKeepTheirOrder() {
+        #if os(tvOS)
+        #expect(AppTab.baseTabs == [.home, .mediaLibrary, .catalog, .liveTV, .search, .settings])
+        #elseif os(iOS)
+        #expect(AppTab.baseTabs == [.home, .mediaLibrary, .catalog, .liveTV, .search])
+        #else
+        #expect(AppTab.baseTabs == [.home, .liveTV, .catalog, .search])
+        #endif
+        #expect(AppTab.hideableCases == AppTab.baseTabs.filter(\.isHideable))
     }
 }

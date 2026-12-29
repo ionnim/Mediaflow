@@ -75,9 +75,6 @@ struct ProfilePlaybackPayload: Codable, Equatable {
     var playThemeSongs: Bool?
     /// upstream #224. Optional for the same reason; nil keeps the local value.
     var autoSkipCommercials: Bool?
-    /// upstream #242, raw value of `MusicNormalization`. Optional for the same reason; nil keeps the
-    /// local value.
-    var musicNormalization: String?
     /// upstream #244. Optional for the same reason; nil keeps the local value.
     var playPrerolls: Bool?
     /// upstream #251. Optional for the same reason; nil keeps the local value.
@@ -122,7 +119,6 @@ extension ProfilePlaybackPayload {
             versionOrder: p.versionOrder.rawValue,
             playThemeSongs: p.playThemeSongs,
             autoSkipCommercials: p.autoSkipCommercials,
-            musicNormalization: p.musicNormalization.rawValue,
             playPrerolls: p.playPrerolls,
             showPlayerClock: p.showPlayerClock
         )
@@ -166,7 +162,6 @@ extension ProfilePlaybackPayload {
         if let order = versionOrder.flatMap(VersionOrder.init(rawValue:)) { p.versionOrder = order }
         if let playThemeSongs { p.playThemeSongs = playThemeSongs }
         if let autoSkipCommercials { p.autoSkipCommercials = autoSkipCommercials }
-        if let mode = musicNormalization.flatMap(MusicNormalization.init(rawValue:)) { p.musicNormalization = mode }
         if let playPrerolls { p.playPrerolls = playPrerolls }
         if let showPlayerClock { p.showPlayerClock = showPlayerClock }
     }

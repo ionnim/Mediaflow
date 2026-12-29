@@ -67,7 +67,7 @@ struct SeerrCollectionTests {
         #expect(SeerrCollectionRequestPlan.missingParts(in: parts).map(\.id) == [1, 6, 7])
     }
 
-    @Test func theOrderOfReleasedPartsSurvivesTheCollectionCheck() async throws {
+    @Test func missingPartsKeepTheirOrderAndWarnAboutUpcomingOrUnknownReleases() async throws {
         let parts = [
             part(id: 1, status: 5), // already available
             part(id: 2, status: nil), // theatrical
@@ -91,10 +91,10 @@ struct SeerrCollectionTests {
             return try await decodeSeerr(SeerrReleases.self, from: """
             {"results":[{"iso_3166_1":"JP","release_dates":[{"type":\(kind),"release_date":"\(date)"}]}]}
             """)
-        }, now: now)
+        })
 
-        #expect(plan.movies.map(\.id) == [3, 6])
-        #expect(plan.skippedCount == 4)
+        #expect(plan.movies.map(\.id) == [2, 3, 4, 5, 6, 7])
+        #expect(plan.movies.filter { $0.needsWarning(at: now) }.map(\.id) == [2, 4, 5, 7])
     }
 
     @Test func premiereAndMalformedDatesDoNotQualify() throws {

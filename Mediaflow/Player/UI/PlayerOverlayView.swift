@@ -42,6 +42,18 @@ struct PlayerOverlayView: View {
         #endif
     }
 
+    private var loadingOverlay: some View {
+        ZStack {
+            switch viewModel.loadingBackdrop {
+            case .startup: Color.black
+            case .audioSwitch: Color.Theme.scrim
+            case .buffering: Color.clear
+            }
+            PlayerLoadingSpinner()
+        }
+        .allowsHitTesting(false)
+    }
+
     private var fullscreenOverlay: some View {
         ZStack {
             #if os(iOS)
@@ -100,10 +112,7 @@ struct PlayerOverlayView: View {
             #if os(iOS)
             if viewModel.isLoading, let fold {
                 FoldRegion(rect: fold.videoArea) {
-                    ZStack {
-                        viewModel.spinnerKeepsPicture ? Color.Theme.scrim : Color.black
-                        ProgressView().tint(.white)
-                    }
+                    loadingOverlay
                 }
                 .allowsHitTesting(false)
                 .transition(.opacity)
@@ -111,13 +120,9 @@ struct PlayerOverlayView: View {
             #endif
             if viewModel.isLoading, fold == nil {
                 // Inner ZStack + whole-stack ignoresSafeArea so the spinner shares the backdrop's coord space; centering on Color.black's layout bounds (which respect safe-area) drifted the spinner top-half when an outgoing next-episode card shifted the parent's insets.
-                ZStack {
-                    viewModel.spinnerKeepsPicture ? Color.Theme.scrim : Color.black
-                    ProgressView().tint(.white)
-                }
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
-                .transition(.opacity)
+                loadingOverlay
+                    .ignoresSafeArea()
+                    .transition(.opacity)
             }
 
             #if os(iOS)
@@ -300,6 +305,7 @@ struct PlayerOverlayView: View {
             }
             #endif
         }
+        .modifier(PlaybackConflictPrompt(model: viewModel, dismiss: onDismiss))
         .animation(.easeInOut(duration: 0.3), value: viewModel.isLoading)
         .animation(.easeInOut(duration: 0.3), value: viewModel.showsConnectionNotice)
         .animation(.easeInOut(duration: 0.3), value: viewModel.showControls)

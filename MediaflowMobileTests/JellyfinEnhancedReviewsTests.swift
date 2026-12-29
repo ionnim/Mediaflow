@@ -30,6 +30,13 @@ struct JellyfinEnhancedReviewsTests {
         #expect(TitleReviewEntry.entries(reviews: [], ownReview: nil, personalRating: 0).isEmpty)
     }
 
+    @Test func titleReviewIdentifiersAreReadableOffMainActor() async throws {
+        let review = try displayedReview(author: "other", stars: "4.5")
+        let entries = TitleReviewEntry.entries(reviews: [review], ownReview: nil, personalRating: 7)
+        let ids = await Task.detached { entries.map(\.id) }.value
+        #expect(ids == ["private-rating", "review.other"])
+    }
+
     @Test func titleReviewsKeepExistingTextAndPreferTheViewerPublicScore() throws {
         let other = try displayedReview(author: "other", stars: "4.5")
         let ownText = try displayedReview(author: viewer, stars: "null")

@@ -1,5 +1,4 @@
 import AetherEngine
-import AVFoundation
 import Foundation
 import Testing
 @testable import Mediaflow
@@ -31,6 +30,44 @@ struct EnginePlaybackSmokeTests {
         model.externalEngineTrackIDs = tracks.mapping
         _ = try await engine.load(url: video, options: LoadOptions(externalSubtitles: tracks.descriptors, autoplay: false))
         try check(model)
+    }
+
+    @Test func acceptRemotePausePositionSeeksTheRunningEngine() async throws {
+        let suite = "player.conflict.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let url = try #require(Bundle.main.url(forResource: "FirstRunAction", withExtension: "mp4"))
+        let engine = try AetherEngine()
+        defer { engine.stop() }
+        _ = try await engine.load(url: url, startPosition: 1, options: LoadOptions(autoplay: false))
+        let item = JellyfinItem(id: "film", name: "Test", type: .movie, runTimeTicks: 80_000_000)
+        let model = PlayerViewModel(item: item, startFromBeginning: false,
+            playbackService: JellyfinPlaybackService(client: JellyfinClient()), userID: "u",
+            preferences: PlaybackPreferences(store: defaults), engine: engine)
+        let owner = ProfileKey(serverID: "s", userID: "u")
+        let remote = UserItemData(playbackPositionTicks: 40_000_000, playCount: 1, isFavorite: false,
+                                  played: false, unplayedItemCount: nil, playedPercentage: nil, lastPlayedDate: nil)
+        let service = FakeUserDataService(answers: [item.id: remote])
+        let store = StreamingProgressStore(defaults: defaults) { _ in service }
+        model.streamingProgress = (store, owner)
+        model.playbackTime = 1
+        let pause = PlaybackPause(store: store, profile: owner, itemID: item.id, ticks: 10_000_000)
+        pause.baseline = remote.with(playbackPositionTicks: 10_000_000, playedPercentage: nil)
+        model.playbackPause = pause
+        model.togglePlayPause()
+        await model.resumeCheck?.value
+        let conflict = try #require(model.playbackConflict)
+        #expect(engine.state == .paused)
+        model.resolvePlaybackConflict(conflict, useServer: true)
+        await model.resumeCheck?.value
+        let timeout = ContinuousClock.now.advanced(by: .seconds(3))
+        while engine.currentTime < 3.9 && .now < timeout { try await Task.sleep(for: .milliseconds(10)) }
+        let actual = engine.currentTime
+        print("[ResumeFixture] requested=4.0 engine=\(actual)")
+        #expect(actual >= 3.9 && actual < 4.7)
+        #expect(engine.state == .playing)
+        #expect(model.playbackPause == nil)
+        #expect(service.updates.isEmpty)
     }
 
     @Test func foreignCaptionsEndOnPreferredAudio() async throws {
@@ -145,34 +182,5 @@ struct EnginePlaybackSmokeTests {
         #expect(engine.state == .idle)
         let resumed = try await engine.load(url: url, startPosition: video.durationSeconds / 2, options: options)
         #expect(resumed?.videoCodecID == video.videoCodecID)
-    }
-
-    @Test func headphoneRenderingOnSixChannelMusic() async throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).wav")
-        defer { try? FileManager.default.removeItem(at: url) }
-        try writeSurroundClip(to: url)
-        let defaultsName = "music.engine.\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: defaultsName))
-        defer { defaults.removePersistentDomain(forName: defaultsName) }
-        let app = DependencyContainer(keychainService: InMemoryKeychain(), defaults: defaults)
-        app.playbackPreferences.speakerLayout = .headphones
-        let options = app.musicPlaybackCoordinator.musicLoadOptions(normalizationGainDB: nil, sourceChannels: 6)
-        let engine = try AetherEngine()
-        defer { engine.stop() }
-        _ = try await engine.load(url: url, options: options)
-        #expect(engine.audioShapingState == .applied)
-    }
-
-    // Generate a local 5.1 WAV with a quiet pulse in a surround channel. No user media or server.
-    private func writeSurroundClip(to url: URL) throws {
-        let layout = try #require(AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_MPEG_5_1_A))
-        let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channelLayout: layout)
-        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 48_000))
-        buffer.frameLength = buffer.frameCapacity
-        let samples = try #require(buffer.floatChannelData)
-        for channel in 0..<6 { samples[channel].update(repeating: 0, count: Int(buffer.frameLength)) }
-        samples[4][1_000] = 0.001
-        let file = try AVAudioFile(forWriting: url, settings: format.settings)
-        try file.write(from: buffer)
     }
 }

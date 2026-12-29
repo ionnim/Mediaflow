@@ -42,10 +42,7 @@ struct ProfileShellLayoutTests {
 
     // MARK: A switch whose tab set arrives later
 
-    /// The switch and the shell do not have to move in the same update: the optional Live TV and
-    /// Music tabs are published after two awaited probes, so a switch to a profile on another server
-    /// settles the profile first and changes the tab set one or more updates later.
-
+    /// Pinned libraries and visibility can settle after the active profile changes.
     @Test func aSwitchThatChangesTheShellAtOnceNeedsNoLatch() {
         let result = ProfileShellLayout.resolveSwitch(
             previous: layout(alice, [.home, .catalog, .settings]),
@@ -141,16 +138,15 @@ struct ProfileShellLayoutTests {
         #expect(!ProfileShellLayout.switchResetsSettings(from: nil, to: alice, escapesGated: true))
     }
 
-    /// Live TV access and the music library are per user, and nothing else re-probes a same-server switch.
-    @Test func aSameServerSwitchReprobesTheOptionalTabs() {
-        #expect(ProfileShellLayout.switchReprobesOptionalTabs(from: alice, to: bob))
-        #expect(!ProfileShellLayout.switchReprobesOptionalTabs(from: alice, to: alice))
+    @Test func aSameServerSwitchRefreshesTheGuide() {
+        #expect(ProfileShellLayout.switchRefreshesGuide(from: alice, to: bob))
+        #expect(!ProfileShellLayout.switchRefreshesGuide(from: alice, to: alice))
     }
 
     /// Another server has its own probes, which also drop the stale set first.
     @Test func aServerChangeIsLeftToTheServerProbes() {
         let elsewhere = ProfileKey(serverID: "t", userID: "bob")
-        #expect(!ProfileShellLayout.switchReprobesOptionalTabs(from: alice, to: elsewhere))
-        #expect(!ProfileShellLayout.switchReprobesOptionalTabs(from: nil, to: alice))
+        #expect(!ProfileShellLayout.switchRefreshesGuide(from: alice, to: elsewhere))
+        #expect(!ProfileShellLayout.switchRefreshesGuide(from: nil, to: alice))
     }
 }

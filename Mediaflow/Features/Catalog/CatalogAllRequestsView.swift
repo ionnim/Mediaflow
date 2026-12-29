@@ -2,7 +2,9 @@ import SwiftUI
 
 struct CatalogAllRequestsView: View {
     @Environment(\.dependencies) private var dependencies
+    @Environment(\.appState) private var appState
     @Bindable var viewModel: CatalogViewModel
+    @State private var selectedMedia: SeerrMedia?
     @State private var requestPendingDecline: SeerrRequest?
     @State private var requestPendingDelete: SeerrRequest?
     @State private var requestBeingEdited: SeerrRequest?
@@ -17,7 +19,16 @@ struct CatalogAllRequestsView: View {
     private var leadingInset: CGFloat { metrics.rowLeading(shellPaysLeading: shellPaysLeading) }
 
     var body: some View {
+        if viewModel.requestAccess == .init(appState.activeSeerrUser) {
+            requestPage
+        }
+    }
+
+    private var requestPage: some View {
         page
+        .catalogCover(item: $selectedMedia) { media in
+            CatalogDetailView(media: media)
+        }
         .overlay(alignment: .bottom) {
             if let msg = toastMessage {
                 Text(msg)
@@ -47,7 +58,7 @@ struct CatalogAllRequestsView: View {
                     localized: "catalog.allRequests.confirm.decline.message",
                     defaultValue: "%@ will be declined. Can still be deleted later."
                 ),
-                viewModel.title(for: request) ?? "#\(request.id)"
+                viewModel.title(for: request) ?? QueueText.mediaLabel(request.type)
             ))
         }
         .alert(
@@ -65,7 +76,7 @@ struct CatalogAllRequestsView: View {
                     localized: "catalog.allRequests.confirm.delete.message",
                     defaultValue: "%@ will be removed from Jellyseerr. The file stays untouched if already downloaded."
                 ),
-                viewModel.title(for: request) ?? "#\(request.id)"
+                viewModel.title(for: request) ?? QueueText.mediaLabel(request.type)
             ))
         }
         .menuPresentation(item: $requestBeingEdited, panel: .plain) { request in
@@ -231,16 +242,24 @@ struct CatalogAllRequestsView: View {
     }
 
     private func requestRow(_ request: SeerrRequest, at index: Int) -> some View {
-        SeerrRequestAdminRow(
-            request: request,
-            title: viewModel.title(for: request),
-            year: viewModel.year(for: request),
-            posterURL: viewModel.posterURL(for: request, using: dependencies.seerrImageURLs),
-            onApprove: { Task { await viewModel.approveRequest(request) } },
-            onEdit:    { requestBeingEdited = request },
-            onDecline: { requestPendingDecline = request },
-            onDelete:  { requestPendingDelete = request }
-        )
+        let poster = viewModel.posterURL(for: request, using: dependencies.seerrImageURLs)
+        let title = viewModel.title(for: request)
+        let year = viewModel.year(for: request)
+        return Group {
+            if viewModel.requestAccess == .administrator {
+                SeerrRequestAdminRow(
+                    request: request, title: title, year: year, posterURL: poster,
+                    onApprove: { Task { await viewModel.approveRequest(request) } },
+                    onEdit:    { requestBeingEdited = request },
+                    onDecline: { requestPendingDecline = request },
+                    onDelete:  { requestPendingDelete = request }
+                )
+            } else {
+                SeerrRequestRow(request: request, title: title, year: year, posterURL: poster, delivery: viewModel.delivery(for: request)) {
+                    selectedMedia = request.catalogMedia
+                }
+            }
+        }
         .onAppear {
             if index >= viewModel.allRequests.count - 5 {
                 Task { await viewModel.loadMoreAllRequests() }

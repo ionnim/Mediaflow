@@ -18,6 +18,7 @@ enum StatisticsFailure: Equatable {
 final class StatisticsViewModel {
     private(set) var role: StatisticsRole = .checking
     private(set) var streams: [StatisticsLiveStream]?
+    private(set) var liveMap: StatisticsLiveMap?
     private(set) var updatedAt: Date?
     private(set) var historyRows: [StatisticsHistoryRow] = []
     private(set) var historyHasMore = false
@@ -38,6 +39,10 @@ final class StatisticsViewModel {
     private(set) var personalTraffic: StatisticsDashboardPage<StatisticsDashboardTraffic>?
     private(set) var personalTrafficFailed = false
     private(set) var leaderboardCombined: Bool?
+    private(set) var personalPodiumRank: Int?
+    // Kept only in this server/profile identity. No viewer data goes to shared preferences.
+    private var personalCoverage: (data: StatisticsCoverageData, time: ContinuousClock.Instant)?
+    var coverageRequest: UUID { generation }
     private(set) var dashboardNeedsUpdate = false
     private var dashboardWindow: StatisticsDashboardWindow?
     private var usesLegacyTraffic = false
@@ -69,10 +74,16 @@ final class StatisticsViewModel {
         return observedHistory.page
     }
 
+    var historyClients: [String] {
+        if observedAvailable == false { return historyRows.map(\.client) }
+        return (displayedObservedHistory?.rows.filter { !StatisticsMediaScope.excludes($0.itemType) }.compactMap(\.client) ?? [])
+            + (displayedArchive?.rows.compactMap(\.client) ?? [])
+    }
+
     var sessionHistoryRows: [StatisticsSessionHistoryRow] {
         guard let page = displayedObservedHistory, let selection = observedHistory?.request else { return [] }
         let filters = selection.filters
-        let recorded = page.rows.map(StatisticsSessionHistoryRow.init)
+        let recorded = page.rows.filter { !StatisticsMediaScope.excludes($0.itemType) }.map(StatisticsSessionHistoryRow.init)
         let imported = archive.map { history in
             history.rows.compactMap { row -> StatisticsSessionHistoryRow? in
                 if selection.scope == .admin, !filters.userID.isEmpty,
@@ -95,10 +106,25 @@ final class StatisticsViewModel {
         displayedObservedHistory?.nextCursor != nil || displayedArchive?.canLoadMore == true
     }
 
-    var nextHistoryPageIsEarlier: Bool {
-        guard let archive = displayedArchive, archive.query.earlier != nil else { return false }
-        return displayedObservedHistory?.nextCursor == nil && archive.cursor == nil
+    struct Selection: Hashable {
+        let section: StatisticsSection
+        let range: StatisticsRange
+        let personalRange: StatisticsRange
+        let historyFilters: StatisticsObservedHistoryFilters
+        let personalFilters: StatisticsObservedHistoryFilters
     }
+
+    var selection: Selection {
+        Selection(section: section, range: range, personalRange: personalRange,
+                  historyFilters: historyFilters, personalFilters: personalFilters)
+    }
+
+    // Scoped to the current StatisticsIdentity. Navigation retains the whole page, including its cursor.
+    @ObservationIgnored private var loadedSelection: Selection?
+    @ObservationIgnored private var recentHistory: (history: StatisticsObservedHistory, archive: StatisticsArchiveHistory?,
+                                                   loaded: ContinuousClock.Instant)?
+    @ObservationIgnored private var historyLoadedAt: ContinuousClock.Instant?
+    private(set) var requiresRevalidation = false
 
     private let service: any JellyfinStatisticsProviding
     private var generation = UUID()
@@ -107,8 +133,29 @@ final class StatisticsViewModel {
 
     var yearRecapSource: any YearRecapProviding { service }
 
-    func sessionPosters(itemIDs: [String]) async throws -> [String: URL] {
-        try await service.sessionPosters(itemIDs: itemIDs)
+    func sessionArtwork(itemIDs: [String]) async throws -> [String: StatisticsSessionItem] {
+        try await service.sessionArtwork(itemIDs: itemIDs)
+    }
+
+    func canReadHistory(personal: Bool) async throws -> Bool {
+        let request = generation
+        do {
+            let current = try await service.viewer()
+            try check(request)
+            let admin = current.policy?.isAdministrator == true
+            if !admin && role == .administrator {
+                invalidate()
+                handle(StatisticsServiceError.accessDenied)
+            }
+            return personal || admin
+        } catch {
+            try check(request)
+            if (error as? APIError)?.isUnauthorized == true || error as? StatisticsServiceError == .accessDenied {
+                invalidate()
+                handle(error)
+            }
+            throw error
+        }
     }
 
     func liveSession(_ target: StatisticsLivePlaybackTarget) async throws -> StatisticsLiveSessionDetails? {
@@ -119,8 +166,55 @@ final class StatisticsViewModel {
         try await service.sendLiveAction(action, access: access)
     }
 
-    func loadSelection() async {
+    func enterBackground() {
+        // Keep the screen mounted for scroll restoration, but never expose a cached page
+        // after a background transition until the server confirms the role again.
+        generation = UUID()
+        isLoading = false
+        requiresRevalidation = true
+    }
+
+    func followSelection() async {
         guard !Task.isCancelled else { return }
+        if loadedSelection != selection || (role == .administrator && section == .live) {
+            await loadSelection(reuseHistory: true)
+        } else if requiresRevalidation {
+            let request = generation
+            do {
+                let current = try await service.viewer()
+                try check(request)
+                if (current.policy?.isAdministrator == true) != (role == .administrator) {
+                    invalidate()
+                    await loadSelection()
+                } else {
+                    requiresRevalidation = false
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard generation == request, !Task.isCancelled else { return }
+                invalidate()
+                handle(error)
+                return
+            }
+        }
+        while !Task.isCancelled, role == .administrator, section == .live {
+            do { try await Task.sleep(for: .seconds(15)) } catch { return }
+            guard role == .administrator, section == .live, !Task.isCancelled else { return }
+            await loadSelection()
+        }
+    }
+
+    func loadSelection(reuseHistory: Bool = false) async {
+        guard !Task.isCancelled else { return }
+        let selected = selection
+        if selected.section != .history, loadedSelection?.section == .history,
+           let history = observedHistory, history.request.scope == .admin,
+           let loaded = historyLoadedAt, !archiveLoadFailed, failure == nil {
+            recentHistory = (history, archive, loaded)
+        }
+        loadedSelection = nil
+        historyLoadedAt = nil
         let request = UUID()
         generation = request
         let section = section, range = range, personalRange = personalRange
@@ -136,6 +230,7 @@ final class StatisticsViewModel {
         personalTraffic = nil
         personalTrafficFailed = false
         leaderboardCombined = nil
+        personalPodiumRank = nil
         dashboardNeedsUpdate = false
         dashboardWindow = nil
         if [.history, .activity, .users].contains(section) {
@@ -145,68 +240,105 @@ final class StatisticsViewModel {
         }
         defer { if generation == request { isLoading = false } }
         do {
-            let viewer = try await service.viewer()
-            try check(request)
-            let freshRole: StatisticsRole = viewer.policy?.isAdministrator == true ? .administrator : .viewer
-            if freshRole != .administrator { clearAdministrativeData() }
-            role = freshRole
-            if freshRole == .viewer || section == .personal {
-                try await loadObservedHistory(scope: .personal, range: personalRange, filters: personalFilters, generation: request)
-                return
-            }
-            switch section {
-            case .live:
-                let result = try await service.liveStreams(for: viewer)
+            try await service.withSelectionViewer { viewer in
                 try check(request)
-                streams = result
-                updatedAt = .now
-            case .history:
-                if try await loadObservedHistory(scope: .admin, range: range, filters: historyFilters, generation: request) {
-                    if users.isEmpty {
-                        let names = try await service.users()
-                        try check(request)
-                        users = names
-                    }
+                let freshRole: StatisticsRole = viewer.policy?.isAdministrator == true ? .administrator : .viewer
+                if freshRole != .administrator { clearAdministrativeData() }
+                role = freshRole
+                requiresRevalidation = false
+                if freshRole == .viewer || section == .personal {
+                    try await loadObservedHistory(scope: .personal, range: personalRange, filters: personalFilters, generation: request)
                     return
                 }
-                let result = try await service.playbackReport(range: range)
-                let page = try await service.history(range: range, before: nil)
-                let names = try await service.users()
-                try check(request)
-                report = result
-                historyRows = page.rows
-                historyHasMore = page.hasMore
-                users = names
-            case .activity, .users, .traffic:
-                try await loadDashboard(section: section, range: range, viewer: viewer, generation: request)
-            case .downloads:
-                downloadEvents = []
-                downloadsScanned = 0
-                downloadsTotal = 0
-                nextSavedDownload = nil
-                let names = try await service.users()
-                let page = try await service.downloads(startIndex: 0)
-                try check(request)
-                users = names
-                applyDownloads(page)
-                let saved = try await service.savedDownloads(before: nil)
-                try check(request)
-                applySavedDownloads(saved)
-            case .library:
-                library = nil
-                libraryHistory = nil
-                let history = try await service.libraryHistory()
-                try check(request)
-                libraryHistory = history
-                let result = try await service.librarySnapshot()
-                try check(request)
-                library = result
-            case .personal: break
+                switch section {
+                case .live:
+                    let result = try await service.liveStreams(for: viewer)
+                    try check(request)
+                    // Show the first cards immediately. On refresh keep the last complete pair while
+                    // the second request is in flight, then publish the matching streams and map together.
+                    if streams == nil {
+                        streams = result
+                        updatedAt = .now
+                    }
+                    var map: StatisticsLiveMap?
+                    if result.contains(where: { $0.target.userId != nil && $0.itemID != nil }) {
+                        do {
+                            let report = try await service.liveMap(for: viewer)
+                            try check(request)
+                            map = try report.map { try StatisticsLiveMap.resolve($0, streams: result) } ?? .needsPlugin
+                        } catch {
+                            try check(request)
+                            if error is CancellationError || (error as? APIError)?.isUnauthorized == true { throw error }
+                            if case StatisticsServiceError.accessDenied = error { throw error }
+                            map = .failed
+                        }
+                    }
+                    streams = result
+                    liveMap = map
+                    updatedAt = .now
+                case .history:
+                    let cached = recentHistory
+                    recentHistory = nil
+                    if reuseHistory, let cached, cached.loaded.duration(to: .now) < .seconds(60),
+                       cached.history.request.range == range, cached.history.request.filters == historyFilters {
+                        observedAvailable = true
+                        observedHistory = cached.history
+                        archive = cached.archive
+                        historyLoadedAt = cached.loaded
+                        return
+                    }
+                    if try await loadObservedHistory(scope: .admin, range: range, filters: historyFilters, generation: request) {
+                        historyLoadedAt = .now
+                        if users.isEmpty {
+                            let names = try await service.users()
+                            try check(request)
+                            users = names
+                        }
+                        return
+                    }
+                    let result = try await service.playbackReport(range: range)
+                    let page = try await service.history(range: range, before: nil)
+                    let names = try await service.users()
+                    try check(request)
+                    report = result
+                    historyRows = page.rows
+                    historyHasMore = page.hasMore
+                    users = names
+                case .activity, .users, .traffic:
+                    try await loadDashboard(section: section, range: range, viewer: viewer, generation: request)
+                case .downloads:
+                    downloadEvents = []
+                    downloadsScanned = 0
+                    downloadsTotal = 0
+                    nextSavedDownload = nil
+                    let names = try await service.users()
+                    let page = try await service.downloads(startIndex: 0)
+                    try check(request)
+                    users = names
+                    applyDownloads(page)
+                    let saved = try await service.savedDownloads(before: nil)
+                    try check(request)
+                    applySavedDownloads(saved)
+                case .library:
+                    library = nil
+                    libraryHistory = nil
+                    let history = try await service.libraryHistory()
+                    try check(request)
+                    libraryHistory = history
+                    let result = try await service.librarySnapshot()
+                    try check(request)
+                    library = result
+                case .personal: break
+                }
             }
+            try check(request)
+            if failure == nil, role != .denied, selection == selected { loadedSelection = selected }
         } catch is CancellationError {
-            // A later selection/context owns state. A return to this page starts another load.
+            // A later selection/context owns state.
         } catch {
             guard generation == request, !Task.isCancelled else { return }
+            if requiresRevalidation { invalidate() }
+            if section == .live { liveMap = .failed }
             handle(error)
         }
     }
@@ -290,7 +422,9 @@ final class StatisticsViewModel {
                 let page = try await service.dashboardUsers(window, after: nil)
                 try check(request)
                 usersDashboard = page
-                try await loadDashboardUserNames(generation: request)
+                if page.data.rows.contains(where: { $0.name == nil }) {
+                    try await loadDashboardUserNames(generation: request)
+                }
             default: break
             }
             dashboardWindow = window
@@ -455,7 +589,10 @@ final class StatisticsViewModel {
 
     func invalidate() {
         generation = UUID()
+        loadedSelection = nil
+        requiresRevalidation = false
         role = .checking
+        clearPersonalCoverage()
         clearAdministrativeData()
         observedHistory = nil
         archive = nil
@@ -464,6 +601,7 @@ final class StatisticsViewModel {
         personalTraffic = nil
         personalTrafficFailed = false
         leaderboardCombined = nil
+        personalPodiumRank = nil
         failure = nil
         isLoading = false
     }
@@ -474,11 +612,60 @@ final class StatisticsViewModel {
     }
 
     func leaderboard(_ period: StatisticsLeaderboardPeriod) async throws -> StatisticsLeaderboard? {
+        personalPodiumRank = nil
         guard let combined = leaderboardCombined else { return nil }
         let request = generation
         let result = try await service.leaderboard(period, combined: combined)
         try check(request)
+        personalPodiumRank = result?.rows.first { $0.isYou == true && (1...3).contains($0.rank) }?.rank
         return result
+    }
+
+    func clearPersonalCoverage() { personalCoverage = nil }
+
+    func coverage(personalSource: WatchStatsViewModel?) async throws -> StatisticsCoverageData? {
+        let admin = personalSource == nil
+        guard !requiresRevalidation, admin ? (role == .administrator && section == .library)
+            : (role == .viewer || (role == .administrator && section == .personal)) else { throw CancellationError() }
+        if !admin, let personalCoverage, personalCoverage.time.duration(to: .now) < .seconds(600) {
+            return personalCoverage.data
+        }
+        let request = generation
+        let data: StatisticsCoverageData
+        do {
+            if let report = try await service.libraryCoverage(admin: admin) {
+                data = .report(report)
+            } else if let personalSource {
+                try check(request)
+                data = .scan(try await personalSource.loadCoverage())
+            } else { return nil }
+            try check(request)
+            if !admin { personalCoverage = (data, .now) }
+            return data
+        } catch {
+            try check(request)
+            handleCoverageAccess(error)
+            throw error
+        }
+    }
+
+    func viewerCoverage() async throws -> [StatisticsViewerCoverage] {
+        guard !requiresRevalidation, role == .administrator, section == .library else { throw CancellationError() }
+        let request = generation
+        do {
+            let rows = try await service.viewerCoverage()
+            try check(request)
+            return rows
+        } catch {
+            try check(request)
+            handleCoverageAccess(error)
+            throw error
+        }
+    }
+
+    private func handleCoverageAccess(_ error: Error) {
+        if (error as? APIError)?.isUnauthorized == true { handle(error) }
+        if case StatisticsServiceError.accessDenied = error { handle(error) }
     }
 
     private func check(_ request: UUID) throws {
@@ -489,21 +676,25 @@ final class StatisticsViewModel {
     private func handle(_ error: Error) {
         if case StatisticsServiceError.accessDenied = error {
             role = .denied
+            clearPersonalCoverage()
             clearAdministrativeData()
             observedHistory = nil
             archive = nil
             observedAvailable = nil
             personalTraffic = nil
             leaderboardCombined = nil
+            personalPodiumRank = nil
             failure = .access
         } else if let api = error as? APIError, api.isUnauthorized {
             role = .denied
+            clearPersonalCoverage()
             clearAdministrativeData()
             observedHistory = nil
             archive = nil
             observedAvailable = nil
             personalTraffic = nil
             leaderboardCombined = nil
+            personalPodiumRank = nil
             failure = .access
         } else if case StatisticsServiceError.libraryAccessDenied = error {
             failure = .libraryAccess
@@ -521,7 +712,11 @@ final class StatisticsViewModel {
     }
 
     private func clearAdministrativeData() {
+        recentHistory = nil
+        historyLoadedAt = nil
+        loadedSelection = nil
         streams = nil
+        liveMap = nil
         updatedAt = nil
         report = nil
         historyRows = []
@@ -561,7 +756,8 @@ final class StatisticsViewModel {
             merged[event.id] = StatisticsDownloadEvent(id: event.id, name: existing.name ?? event.name,
                 shortOverview: existing.shortOverview ?? event.shortOverview, type: event.type,
                 date: existing.date, userID: existing.userID ?? event.userID, itemID: existing.itemID ?? event.itemID,
-                requestCount: existing.requestCount ?? event.requestCount, deliveredBytes: existing.deliveredBytes ?? event.deliveredBytes)
+                requestCount: existing.requestCount ?? event.requestCount, deliveredBytes: existing.deliveredBytes ?? event.deliveredBytes,
+                client: existing.client ?? event.client, device: existing.device ?? event.device)
         }
         downloadEvents = merged.values.sorted {
             ($0.sortDate ?? .distantPast, $0.id) > ($1.sortDate ?? .distantPast, $1.id)

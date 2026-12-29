@@ -7,6 +7,12 @@ struct PlayerControlsSettingsView: View {
     @Environment(\.dependencies) private var dependencies
     @Environment(\.horizontalSizeClass) private var hSizeClass
     @State private var moving: Moving?
+    #if os(iOS)
+    // Keep the cell under the finger until the native switch has finished moving.
+    // The preference itself is written immediately, even if the page closes.
+    @State private var orderBeforeToggle: PlayerControlsLayout?
+    @State private var switchRevision = 0
+    #endif
 
     private struct Moving: Equatable {
         let group: PlayerControlGroup
@@ -21,6 +27,16 @@ struct PlayerControlsSettingsView: View {
         content
         .hidesNavigationBarChrome()
         .hidesShellTabBar()
+        #if os(iOS)
+        .sensoryFeedback(.selection, trigger: switchRevision)
+        .task(id: switchRevision) {
+            guard orderBeforeToggle != nil else { return }
+            do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { orderBeforeToggle = nil }
+        }
+        #endif
     }
 
     @ViewBuilder
@@ -101,6 +117,12 @@ struct PlayerControlsSettingsView: View {
         #if os(iOS)
         case .restart, .picture: return false
         case .rotationLock: return PlayerOrientation.isPhone
+        case .playbackHaptics: return PlaybackHaptics.isPhone
+        #else
+        case .playbackHaptics: return false
+        #endif
+        #if os(macOS)
+        case .details: return false
         #endif
         default: return true
         }
@@ -151,6 +173,9 @@ struct PlayerControlsSettingsView: View {
 
     private func restoreDefaults() {
         moving = nil
+        #if os(iOS)
+        orderBeforeToggle = nil
+        #endif
         withAnimation(.easeInOut(duration: 0.25)) {
             prefs.playerControls = prefs.playerControls.restoringDefaults()
         }
@@ -160,26 +185,29 @@ struct PlayerControlsSettingsView: View {
 
     @ViewBuilder
     private func groupSection(_ group: PlayerControlGroup) -> some View {
-        let entries = prefs.playerControls.entries(in: group).filter { Self.isOffered($0.control) }
-        let visible = entries.filter(\.isVisible)
-        let hidden = entries.filter { !$0.isVisible }
         #if os(iOS)
+        let layout = orderBeforeToggle ?? prefs.playerControls
+        let entries = layout.entries(in: group).filter { Self.isOffered($0.control) }
+        let firstHidden = entries.first { !$0.isVisible }?.control
         Section {
-            ForEach(visible, id: \.control) { entry in
-                controlRow(entry.control, in: group, isVisible: true)
-                diagnosticsRowIfNeeded(below: entry.control, in: group)
-            }
-            if !hidden.isEmpty {
-                Text("home.customize.inactive")
-                    .font(.footnote).foregroundStyle(.secondary).mobileSettingsRow()
-                ForEach(hidden, id: \.control) { entry in
-                    controlRow(entry.control, in: group, isVisible: false)
+            ForEach(entries, id: \.control) { entry in
+                if entry.control == firstHidden {
+                    Text("home.customize.inactive")
+                        .font(.footnote).foregroundStyle(.secondary).mobileSettingsRow()
+                }
+                controlRow(entry.control, in: group, isVisible: prefs.playerControls.isVisible(entry.control, in: group))
+                if entry.isVisible {
+                    diagnosticsRowIfNeeded(below: entry.control, in: group)
                 }
             }
         } header: {
             Text(Self.title(for: group)).textCase(nil)
         }
-        #elseif os(tvOS)
+        #else
+        let entries = prefs.playerControls.entries(in: group).filter { Self.isOffered($0.control) }
+        let visible = entries.filter(\.isVisible)
+        let hidden = entries.filter { !$0.isVisible }
+        #if os(tvOS)
         if !visible.isEmpty {
             TVSettingsGroup(Self.title(for: group), separatorLeading: 72) {
                 ForEach(visible, id: \.control) { entry in
@@ -217,6 +245,7 @@ struct PlayerControlsSettingsView: View {
                 }
             }
         }
+        #endif
         #endif
     }
 
@@ -277,7 +306,7 @@ struct PlayerControlsSettingsView: View {
                 .accessibilityHidden(true)
             title.fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
-            if isVisible {
+            if isVisible && group.isReorderable {
                 Image(systemName: isMoving ? "arrow.up.arrow.down" : "line.3.horizontal")
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
@@ -286,7 +315,7 @@ struct PlayerControlsSettingsView: View {
         .foregroundStyle(isVisible ? .primary : .secondary)
         .multilineTextAlignment(.leading)
 
-        if isVisible {
+        if isVisible && group.isReorderable {
             HStack(spacing: 16) {
                 Button { handleTap(control, in: group) } label: {
                     label
@@ -328,7 +357,7 @@ struct PlayerControlsSettingsView: View {
     }
 
     /// Two focus targets per row, as on Customize Home: the body moves (or, hidden, shows) the control,
-    /// the switch shows or hides it. A gesture has no order, so its body toggles too.
+    /// the switch shows or hides it. For fixed controls the body toggles too.
     private func controlRow(_ control: PlayerControl, in group: PlayerControlGroup, isVisible: Bool) -> some View {
         let isMoving = moving == Moving(group: group, control: control)
         return HStack(spacing: 16) {
@@ -345,6 +374,10 @@ struct PlayerControlsSettingsView: View {
             RowToggleButton(isOn: isVisible, label: Text(Self.label(for: control))) {
                 toggle(control, in: group)
             }
+            #if os(iOS)
+            .frame(minHeight: 44)
+            .accessibilityIdentifier("playerControls.show.\(group.rawValue).\(control.rawValue)")
+            #endif
         }
         #if os(iOS)
         .mobileSettingsRow()
@@ -401,6 +434,9 @@ struct PlayerControlsSettingsView: View {
     // MARK: - Actions
 
     private func handleTap(_ control: PlayerControl, in group: PlayerControlGroup) {
+        #if os(iOS)
+        orderBeforeToggle = nil
+        #endif
         guard let picked = moving, picked.group == group else {
             withAnimation(.easeInOut(duration: 0.2)) { moving = Moving(group: group, control: control) }
             return
@@ -415,11 +451,23 @@ struct PlayerControlsSettingsView: View {
     }
 
     private func toggle(_ control: PlayerControl, in group: PlayerControlGroup) {
+        #if os(iOS)
+        if orderBeforeToggle == nil { orderBeforeToggle = prefs.playerControls }
         moving = nil
+        switchRevision += 1
         let visible = prefs.playerControls.isVisible(control, in: group)
-        withAnimation(.easeInOut(duration: 0.25)) {
+        withAnimation(.snappy(duration: 0.25)) {
             prefs.playerControls.setVisible(!visible, control, in: group)
         }
+        #else
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            moving = nil
+            let visible = prefs.playerControls.isVisible(control, in: group)
+            prefs.playerControls.setVisible(!visible, control, in: group)
+        }
+        #endif
     }
 
     // MARK: - Labels
@@ -442,6 +490,9 @@ struct PlayerControlsSettingsView: View {
         case .pip: String(localized: "player.pip", defaultValue: "Picture in Picture")
         case .multiview: String(localized: "multiview.button", defaultValue: "Multiview")
         case .stats: String(localized: "settings.playback.engineDiagnostics.title", defaultValue: "Engine Diagnostics")
+        case .musicRecognition: String(localized: "recognition.action")
+        case .playbackHaptics: String(localized: "player.haptics")
+        case .details: String(localized: "player.details")
         case .rotationLock: String(localized: "playerControls.control.rotationLock", defaultValue: "Rotation Lock")
         case .childLock: String(localized: "player.lock.engage", defaultValue: "Lock controls")
         case .airPlay: String(localized: "playerControls.control.airPlay", defaultValue: "AirPlay")
@@ -465,6 +516,9 @@ struct PlayerControlsSettingsView: View {
         case .pip: "pip.enter"
         case .multiview: "rectangle.split.2x2"
         case .stats: "info.circle"
+        case .musicRecognition: "music.note"
+        case .playbackHaptics: "iphone.radiowaves.left.and.right"
+        case .details: "text.alignleft"
         case .rotationLock: "lock.rotation"
         case .childLock: "lock.fill"
         case .airPlay: "airplayvideo"

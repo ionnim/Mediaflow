@@ -74,7 +74,7 @@ struct SeerrRequestEditModelTests {
         await model.bootstrap()
         model.selectedSeasons.remove(2)
 
-        let body = model.buildUpdateBody(canChooseRootFolder: true)
+        let body = model.buildUpdateBody(canChooseQualityAndFolder: true)
         #expect(body == SeerrRequestUpdateBody(
             mediaType: .tv, serverId: nil, profileId: nil, rootFolder: nil,
             languageProfileId: 3, tags: [4, 5], seasons: [1]))
@@ -96,7 +96,7 @@ struct SeerrRequestEditModelTests {
         await model.bootstrap()
         model.profileID = 11
 
-        let body = model.buildUpdateBody(canChooseRootFolder: true)
+        let body = model.buildUpdateBody(canChooseQualityAndFolder: true)
         #expect(body.mediaType == .tv)
         #expect(body.serverId == 1)
         #expect(body.profileId == 11)
@@ -113,7 +113,7 @@ struct SeerrRequestEditModelTests {
         await model.bootstrap()
         #expect(model.serverID == 2)
         #expect(model.profileID == 20)
-        #expect(model.buildUpdateBody(canChooseRootFolder: true).serverId == nil)
+        #expect(model.buildUpdateBody(canChooseQualityAndFolder: true).serverId == nil)
     }
 
     @Test func aServerChangeSendsTheNewServerAndDropsItsForeignIDs() async {
@@ -122,7 +122,7 @@ struct SeerrRequestEditModelTests {
         await model.bootstrap()
         await model.selectServer(2)
 
-        let body = model.buildUpdateBody(canChooseRootFolder: true)
+        let body = model.buildUpdateBody(canChooseQualityAndFolder: true)
         #expect(body.serverId == 2)
         #expect(body.profileId == 20)
         #expect(body.rootFolder == "/tv-4k")
@@ -130,15 +130,21 @@ struct SeerrRequestEditModelTests {
         #expect(body.tags == nil)
     }
 
-    @Test func managersCanEditARequestWithoutChangingItsFolder() async {
+    @Test func managersPreserveExistingQualityAndFolderWithoutOverridingEither() async {
         let req = request(#""serverId": 1, "profileId": 10, "rootFolder": "/tv""#)
         let model = SeerrRequestEditModel(request: req, configService: config())
         await model.bootstrap()
         model.rootFolder = "/anime"
-        #expect(model.updateBody(canChooseRootFolder: false)?.rootFolder == "/tv")
+        model.profileID = 11
+        #expect(model.updateBody(canChooseQualityAndFolder: false)?.rootFolder == "/tv")
+        #expect(model.updateBody(canChooseQualityAndFolder: false)?.profileId == 10)
 
+        #expect(model.availableServers(canChooseQuality: false).map(\.id) == [1])
         await model.selectServer(2)
-        #expect(model.updateBody(canChooseRootFolder: false)?.rootFolder == nil)
+        let body = model.updateBody(canChooseQualityAndFolder: false)
+        #expect(body?.serverId == 1)
+        #expect(body?.rootFolder == "/tv")
+        #expect(body?.profileId == 10)
     }
 
     @Test func aMovieEditCarriesItsMediaTypeAndNoSeasons() async throws {
@@ -146,7 +152,7 @@ struct SeerrRequestEditModelTests {
         let model = SeerrRequestEditModel(request: req, configService: config())
         await model.bootstrap()
 
-        let data = try JSONEncoder().encode(model.buildUpdateBody(canChooseRootFolder: true))
+        let data = try JSONEncoder().encode(model.buildUpdateBody(canChooseQualityAndFolder: true))
         let json = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
         #expect(json["mediaType"] as? String == "movie")
         #expect(json["serverId"] as? Int == 1)
@@ -163,13 +169,13 @@ struct SeerrRequestEditModelTests {
         await model.bootstrap()
         #expect(model.loadError != nil)
         #expect(model.isReady == false)
-        #expect(model.updateBody(canChooseRootFolder: true) == nil)
+        #expect(model.updateBody(canChooseQualityAndFolder: true) == nil)
 
         spy.details[1] = config().details[1]
         await model.bootstrap()
         #expect(model.isReady)
-        #expect(model.updateBody(canChooseRootFolder: true)?.profileId == 11)
-        #expect(model.updateBody(canChooseRootFolder: true)?.tags == [4])
+        #expect(model.updateBody(canChooseQualityAndFolder: true)?.profileId == 11)
+        #expect(model.updateBody(canChooseQualityAndFolder: true)?.tags == [4])
     }
 
     /// CAT-208. Cycle to server 2 and straight back to 1: the slow answer for 2 must not replace the lists.

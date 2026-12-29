@@ -4,7 +4,7 @@ import Foundation
 nonisolated struct SeerrPersonDetail: Codable, Sendable, Equatable {
     let id: Int
     let name: String
-    let biography: String?
+    var biography: String?
     let profilePath: String?
     let knownForDepartment: String?
     let birthday: String?

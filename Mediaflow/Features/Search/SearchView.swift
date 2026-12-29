@@ -402,11 +402,7 @@ struct SearchView: View {
                         )
                     }
                 case .person(let route):
-                    PersonDetailView(
-                        personID: route.tmdbID,
-                        jellyfinPersonID: route.jellyfinPersonID,
-                        personName: route.name
-                    )
+                    PersonDetailView(route: route)
                 #if os(iOS) || os(tvOS)
                 case .librarySection(let section):
                     section.destination(profile: appState.profileKey, usesLibraryFilters: true)
@@ -444,7 +440,17 @@ struct SearchView: View {
             }
         }
         #endif
-        .onAppear(perform: bootstrap)
+        .onAppear {
+            bootstrap()
+            #if !os(tvOS)
+            if let search = appState.spotlightSearch, appState.widgetTabRoots[.search] == search.id,
+               let vm = viewModel, dependencies.spotlightProfile == search.profile {
+                appState.spotlightSearch = nil
+                vm.query = search.query
+                vm.scheduleSearch()
+            }
+            #endif
+        }
         #if os(iOS)
         .onChange(of: appState.requestSearchFieldFocus) { _, _ in
             isSearchFieldEditing = true
@@ -507,7 +513,7 @@ struct SearchView: View {
             }
         }
         for person in vm.peopleResults {
-            if let url = personPortrait(person) {
+            if let url = personPortraitURL(person.portrait) {
                 urls.append(url)
             }
         }
@@ -634,7 +640,12 @@ struct SearchView: View {
             if let visiblePremieres, visiblePremieres.showsShelf {
                 MobileSearchPremieresShelf(
                     premieres: visiblePremieres.preview, columnCount: 2, onOpenSection: { destination = .premieres },
-                    onSelect: { destination = .catalog($0) }
+                    onSelect: { premiere in
+                        switch premiere.source {
+                        case .movie(let media): destination = .catalog(media)
+                        case .episode(_, let series): destination = .library(series)
+                        }
+                    }
                 )
             }
             if let items = shelves?.newReleases, !items.isEmpty {
@@ -1024,7 +1035,7 @@ struct SearchView: View {
 
     private func loadTelevisionPremieres(_ identity: PremiereIdentity) async {
         if let feed = visiblePremieres, feed.showsShelf, Calendar.current.isDateInToday(feed.fetchedAt) { return }
-        let premieres = await MobileSearchPremiere.upcoming(using: dependencies.seerrDiscoverService) {
+        let premieres = await MobileSearchPremiere.upcoming(using: dependencies, profile: identity.profile) {
             premiereIdentity == identity
         }
         guard !Task.isCancelled, premiereIdentity == identity else { return }
@@ -1121,18 +1132,15 @@ struct SearchView: View {
     }
 
     private func personMember(_ person: PersonSearchHit, role: String? = nil) -> CastMember {
-        CastMember(id: person.id, name: person.name, role: role, imageURL: personPortrait(person),
-                   personID: person.tmdbID, jellyfinPersonID: person.person?.id)
+        let portrait = person.portrait
+        return CastMember(id: person.id, name: person.name, role: role, imageURL: personPortraitURL(portrait),
+                          personID: person.tmdbID, jellyfinPersonID: person.person?.id,
+                          confirmedName: person.confirmedName, portrait: portrait)
     }
 
-    private func personPortrait(_ person: PersonSearchHit) -> URL? {
-        if let photo = person.photo,
-           let url = dependencies.jellyfinImageService.personImageURL(personID: photo.id, tag: photo.imageTag,
-                                                                      maxWidth: metrics.castImageWidth) {
-            return url
-        }
-        return dependencies.seerrImageURLs.profile(path: person.catalog?.profilePath,
-                                                   size: .covering(metrics.castImageWidth))
+    private func personPortraitURL(_ portrait: PersonPortrait?) -> URL? {
+        portrait?.imageURL(jellyfin: dependencies.jellyfinImageService, maxWidth: metrics.castImageWidth,
+                           seerr: dependencies.seerrImageURLs)
     }
 
     private func catalogSection(items: [SeerrMedia]) -> some View {
@@ -1227,6 +1235,9 @@ struct SearchView: View {
             userID: userID,
             sources: dependencies.searchSources(activeUserID: userID)
         )
+        viewModel?.openSharedTitle = { [weak appState] title in
+            appState?.openExternalDestination(.sharedTitle(title))
+        }
     }
 }
 

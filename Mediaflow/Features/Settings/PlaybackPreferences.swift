@@ -37,8 +37,6 @@ final class PlaybackPreferences {
         /// v2 versioned key; read first, else migrate legacy v1 (legacy "none" -> .shadow).
         static let subtitleBackgroundV2 = "playback.subtitleBackgroundV2"
         static let subtitleDelaySeconds = "playback.subtitleDelaySeconds"
-        /// Legacy ±200 pt slider, superseded by SubtitleVerticalPosition; not migrated.
-        static let subtitleVerticalOffsetPoints = "playback.subtitleVerticalOffsetPoints"
         static let subtitleVerticalPosition = "playback.subtitleVerticalPosition"
         static let subtitleFont = "playback.subtitleFont"
         static let subtitleWeight = "playback.subtitleWeight"
@@ -53,7 +51,6 @@ final class PlaybackPreferences {
         static let playThemeSongs = "playback.playThemeSongs"
         static let playPrerolls = "playback.playPrerolls"
         static let showPlayerClock = "playback.showPlayerClock"
-        static let musicNormalization = "playback.musicNormalization"
     }
 
     // MARK: - Allowed Values
@@ -243,6 +240,18 @@ final class PlaybackPreferences {
         case system, oneMinute, fiveMinutes, maximum, unlimited
         var id: String { rawValue }
         var titleKey: String { "settings.playback.buffer.\(rawValue)" }
+
+        /// AVPlayer has no whole-source sentinel. A window as long as the title
+        /// covers the rest of it from any position, including after a seek.
+        func transcodeBufferSeconds(duration: TimeInterval) -> TimeInterval? {
+            switch self {
+            case .system: nil
+            case .oneMinute: 60
+            case .fiveMinutes, .maximum: 300
+            case .unlimited: duration.isFinite && duration > 0 ? duration : nil
+            }
+        }
+
         var forwardBufferSegments: Int? {
             switch self {
             case .system:      return nil
@@ -334,12 +343,6 @@ final class PlaybackPreferences {
     /// upstream #251: the device clock and the estimated end time while the player controls are up.
     var showPlayerClock: Bool {
         didSet { store.set(showPlayerClock, forKey: Keys.showPlayerClock) }
-    }
-
-    /// upstream #242: plays music at the loudness the server measured. Off by default, it needs the
-    /// library's LUFS scan and changes how a familiar album sounds.
-    var musicNormalization: MusicNormalization {
-        didSet { store.set(musicNormalization.rawValue, forKey: Keys.musicNormalization) }
     }
 
     /// Which version of a multi-version title is listed first and plays untouched: the largest frame,
@@ -733,8 +736,6 @@ final class PlaybackPreferences {
         self.playPrerolls = store.object(forKey: Keys.playPrerolls) as? Bool ?? true
         self.showPlayerClock = store.object(forKey: Keys.showPlayerClock) as? Bool ?? true
         self.versionOrder = store.string(forKey: Keys.versionOrder).flatMap(VersionOrder.init(rawValue:)) ?? .quality
-        self.musicNormalization = store.string(forKey: Keys.musicNormalization)
-            .flatMap(MusicNormalization.init(rawValue:)) ?? .off
         self.autoSkipIntro = store.object(forKey: Keys.autoSkipIntro) as? Bool ?? false
         self.autoSkipRecap = store.object(forKey: Keys.autoSkipRecap) as? Bool ?? false
         self.autoSkipOutro = store.object(forKey: Keys.autoSkipOutro) as? Bool ?? false

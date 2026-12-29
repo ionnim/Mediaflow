@@ -90,23 +90,6 @@ struct JellyfinItem: nonisolated Codable, Sendable, Identifiable, Equatable, Has
     /// Trickplay manifest: mediaSourceId -> width-string -> rendition. nil unless the server
     /// generated tiles and the fetch requested `Fields=Trickplay`. `var` for the same reason as `chapters`.
     var trickplay: [String: [String: TrickplayInfo]]?
-    let albumArtist: String?
-    let artists: [String]?
-    let albumId: String?
-    let albumPrimaryImageTag: String?
-    /// upstream #242: gain in dB that brings this track, and its album, to the server's loudness
-    /// reference (-18 LUFS after Jellyfin's LUFS scan, or the file's own ReplayGain tags). nil when the
-    /// library was never scanned. Jellyfin sends both on every audio item without a `Fields` entry.
-    var normalizationGain: Double?
-    var albumNormalizationGain: Double?
-
-    /// Display line for a track: the per-track artists if present,
-    /// otherwise the album artist. nil when neither is set.
-    var trackArtistLine: String? {
-        if let artists, !artists.isEmpty { return artists.joined(separator: ", ") }
-        return albumArtist
-    }
-
     /// TMDB id (correlates with Seerr). Key is case-sensitive ("Tmdb"); older scanners wrote "tmdb", so check both.
     nonisolated var tmdbID: Int? {
         tmdbProviderID.flatMap(Int.init)
@@ -144,11 +127,7 @@ struct JellyfinItem: nonisolated Codable, Sendable, Identifiable, Equatable, Has
         type == .playlist && mediaType?.caseInsensitiveCompare("Audio") == .orderedSame
     }
 
-    /// Time left, for the resume capsule's label (upstream #99). `nil` unless the item carries a real
-    /// resume point, which is the gate that keeps container items honest: a series or an album has a
-    /// `playedPercentage` (episodes watched, tracks played) but never a `playbackPositionTicks`, so
-    /// subtracting a missing position from the runtime would have advertised a whole album as "left
-    /// to play". Under a minute counts as nothing left, since the label would round it to "1m".
+    /// A series percentage alone is not a resume point. Hide remainders shorter than one minute.
     var resumeRemainingTicks: Int64? {
         guard let total = runTimeTicks,
               let position = userData?.playbackPositionTicks,
@@ -222,12 +201,6 @@ struct JellyfinItem: nonisolated Codable, Sendable, Identifiable, Equatable, Has
         case providerIds = "ProviderIds"
         case chapters = "Chapters"
         case trickplay = "Trickplay"
-        case albumArtist = "AlbumArtist"
-        case artists = "Artists"
-        case albumId = "AlbumId"
-        case albumPrimaryImageTag = "AlbumPrimaryImageTag"
-        case normalizationGain = "NormalizationGain"
-        case albumNormalizationGain = "AlbumNormalizationGain"
     }
 
     init(seriesStub id: String, name: String) {
@@ -278,10 +251,6 @@ struct JellyfinItem: nonisolated Codable, Sendable, Identifiable, Equatable, Has
         self.providerIds = nil
         self.chapters = nil
         self.trickplay = nil
-        self.albumArtist = nil
-        self.artists = nil
-        self.albumId = nil
-        self.albumPrimaryImageTag = nil
         self.serverID = serverID
     }
 
@@ -327,10 +296,6 @@ struct JellyfinItem: nonisolated Codable, Sendable, Identifiable, Equatable, Has
         self.providerIds = nil
         self.chapters = nil
         self.trickplay = nil
-        self.albumArtist = nil
-        self.artists = nil
-        self.albumId = nil
-        self.albumPrimaryImageTag = nil
         self.locationType = "Virtual"
         self.serverID = series.serverID
     }
@@ -389,10 +354,6 @@ struct JellyfinItem: nonisolated Codable, Sendable, Identifiable, Equatable, Has
         self.providerIds = nil
         self.chapters = nil
         self.trickplay = nil
-        self.albumArtist = nil
-        self.artists = nil
-        self.albumId = nil
-        self.albumPrimaryImageTag = nil
     }
 
     // Mirror this installation's Jellyfin limits for local patches and undelivered stops.
@@ -475,6 +436,7 @@ enum ItemType: String, Codable, Sendable {
     case season = "Season"
     case episode = "Episode"
     case person = "Person"
+    // Mixed server responses need these types so audio-only items stay out of video statistics.
     case musicAlbum = "MusicAlbum"
     case audio = "Audio"
     case boxSet = "BoxSet"
@@ -762,6 +724,8 @@ struct PersonInfo: Codable, Sendable, Equatable {
     let type: String?
     let primaryImageTag: String?
     var spotlightIdentity: SpotlightIdentity?
+    // The separate people feed also marks actors with directing credits.
+    var spotlightDirector: Bool?
 
     enum CodingKeys: String, CodingKey {
         case id = "Id"
@@ -770,6 +734,7 @@ struct PersonInfo: Codable, Sendable, Equatable {
         case type = "Type"
         case primaryImageTag = "PrimaryImageTag"
         case spotlightIdentity = "SpotlightIdentity"
+        case spotlightDirector = "Director"
     }
 }
 

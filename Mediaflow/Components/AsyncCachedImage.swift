@@ -97,6 +97,9 @@ struct AsyncCachedImage<Content: View, Placeholder: View>: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.appState) private var appState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if os(tvOS)
+    @Environment(\.shimmersLoadingArtwork) private var shimmersLoadingArtwork
+    #endif
     @State private var displayed: (key: ArtworkKey, image: PlatformImage)?
     @State private var exhausted = false
     /// Failures that heal on their own (offline blip, an iOS local-network permission prompt still
@@ -117,6 +120,16 @@ struct AsyncCachedImage<Content: View, Placeholder: View>: View {
     private var loaded: PlatformImage? {
         guard let displayed, displayed.key == artworkKey else { return nil }
         return displayed.image
+    }
+
+    private var usesLoadingArtwork: Bool {
+        #if os(iOS)
+        showsLoadingArtwork
+        #elseif os(tvOS)
+        showsLoadingArtwork && shimmersLoadingArtwork
+        #else
+        false
+        #endif
     }
 
     var body: some View {
@@ -157,8 +170,8 @@ struct AsyncCachedImage<Content: View, Placeholder: View>: View {
 
     @ViewBuilder
     private var placeholderContent: some View {
-        #if os(iOS)
-        if showsLoadingArtwork, !exhausted, url != nil || fallbackURL != nil {
+        #if os(iOS) || os(tvOS)
+        if usesLoadingArtwork, !exhausted, url != nil || fallbackURL != nil {
             MobileLoadingArtwork()
         } else {
             placeholder()
@@ -193,15 +206,11 @@ struct AsyncCachedImage<Content: View, Placeholder: View>: View {
             if searchGenrePoster != nil, let key = artworkKey.primary {
                 ImageCache.shared.store(image, for: key)
             }
-            #if os(iOS)
-            if showsLoadingArtwork && !reduceMotion {
+            if usesLoadingArtwork && !reduceMotion {
                 withAnimation(.easeIn(duration: 0.25)) { displayed = (artworkKey, image) }
             } else {
                 displayed = (artworkKey, image)
             }
-            #else
-            displayed = (artworkKey, image)
-            #endif
             onLoadFailed?(false)
             onImageLoaded?(image)
         case .exhausted(let armSceneRetry):

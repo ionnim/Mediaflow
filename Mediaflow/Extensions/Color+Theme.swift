@@ -104,10 +104,7 @@ extension Color {
 
         // MARK: Status
         //
-        // Error TEXT keeps plain `.red`: that is SwiftUI's own semantic for it and a token adds a
-        // name without adding a decision. The two domain status switches (`SeerrMediaStatus.color`,
-        // `SupportDevelopmentView`'s banner tint) are already single-definition palettes and stay
-        // whole; pulling one case out of a six-case switch would scatter it, not centralise it.
+        // Errors use the system red. Seerr statuses have their own palette.
 
         /// Available, verified, finished.
         static let success = Color.green

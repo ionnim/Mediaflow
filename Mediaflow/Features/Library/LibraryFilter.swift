@@ -35,14 +35,6 @@ enum LibraryFilterGroup: String, CaseIterable, Hashable, Identifiable, Sendable 
         case .seriesStatus: "library.filter.group.seriesStatus"
         }
     }
-
-    /// Fixed lists that need no server answer.
-    var isFixed: Bool {
-        switch self {
-        case .filters, .features, .videoType, .seriesStatus: true
-        default: false
-        }
-    }
 }
 
 /// Played and Unplayed stay on the watch control, so this group only has the other two `Filters`.

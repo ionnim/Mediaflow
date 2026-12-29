@@ -1,6 +1,7 @@
 import Foundation
 
-/// Lean Jellyfin client for the TopShelf (/Items/Resume, /Shows/NextUp). Not the main app's client: pulling in its DI graph would blow the extension's tight memory budget for one or two GETs.
+/// The extension can't fit the app's dependency graph. Its requests are read-only and
+/// profile scoped. It never needs a playback session or a watch-history update.
 nonisolated struct TopShelfAPI: Sendable {
     let session: SharedSession
 
@@ -14,34 +15,101 @@ nonisolated struct TopShelfAPI: Sendable {
         return new
     }()
 
-    func resumeItems(limit: Int = 10) async throws -> [TopShelfItem] {
-        let url = endpoint(
-            path: "/Users/\(session.userID)/Items/Resume",
-            query: [
-                "MediaTypes": "Video",
-                "Limit": "\(limit)",
-                "Fields": Self.fields,
-            ]
-        )
-        let response: ItemsResponse = try await get(url)
+    func releases(now: Date) async throws -> [TopShelfItem] {
+        let response: ItemsResponse = try await get(releasesURL(now: now))
         return response.items ?? []
     }
 
-    func nextUp(limit: Int = 10) async throws -> [TopShelfItem] {
-        let url = endpoint(
-            path: "/Shows/NextUp",
-            query: [
-                "UserId": session.userID,
-                "Limit": "\(limit)",
-                "Fields": Self.fields,
-                // Matches the app's Next Up row (JellyfinEndpoints.nextUp). Without it a
-                // part-watched episode lands in both shelf sections, since Resume and Next Up are
-                // fetched independently and nothing dedups them. Older servers ignore it.
-                "EnableResumable": "false",
-            ]
-        )
-        let response: ItemsResponse = try await get(url)
-        return response.items ?? []
+    func releasesURL(now: Date) -> URL {
+        endpoint(path: "/Users/\(session.userID)/Items", query: [
+            "Recursive": "true", "IncludeItemTypes": "Movie", "SortBy": "PremiereDate,SortName",
+            "SortOrder": "Descending,Ascending", "MaxPremiereDate": now.ISO8601Format(),
+            "IsVirtualItem": "false", "IsMissing": "false", "Limit": "32",
+            "EnableUserData": "false", "EnableTotalRecordCount": "false",
+            "Fields": "ImageTags,BackdropImageTags,ProviderIds,LocalTrailerCount,Etag"
+        ])
+    }
+
+    func trailers(for movie: TopShelfItem) async throws -> [Trailer] {
+        let url = endpoint(path: "/Users/\(session.userID)/Items/\(movie.id)/LocalTrailers",
+                           query: ["UserId": session.userID, "Fields": "MediaSources"])
+        let trailers: [Trailer] = try await get(url)
+        return trailers.filter { $0.id != movie.id && $0.sourceID != movie.id && $0.isCandidate }
+    }
+
+    nonisolated struct Trailer: Decodable, Sendable {
+        let id: String
+        let container: String?
+        let locationType: String?
+        let runTimeTicks: Int64?
+        let type: String?
+        let mediaSources: [Source]?
+
+        nonisolated struct Source: Decodable, Sendable {
+            let id: String?
+            let container: String?
+            enum CodingKeys: String, CodingKey {
+                case id = "Id", container = "Container"
+            }
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case id = "Id", container = "Container", locationType = "LocationType"
+            case runTimeTicks = "RunTimeTicks", type = "Type"
+            case mediaSources = "MediaSources"
+        }
+
+        var sourceID: String { mediaSources?.first?.id ?? id }
+
+        var fileType: String {
+            (mediaSources?.first?.container ?? container ?? "").lowercased()
+                .split(separator: ",").first.map(String.init) ?? ""
+        }
+
+        var isCandidate: Bool {
+            TopShelfAPI.validID(id) && locationType?.caseInsensitiveCompare("Virtual") != .orderedSame
+                && (type == nil || type == "Trailer" || type == "Video")
+                && (runTimeTicks.map { (1...6_000_000_000).contains($0) } ?? true)
+        }
+    }
+
+    static func validID(_ value: String) -> Bool {
+        let compact = value.utf8.filter { $0 != 45 }
+        return compact.count == 32 && compact.allSatisfy {
+            (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0)
+        }
+    }
+
+    /// The extension may need the public backdrop while the host prepares a composite.
+    /// No credentials are sent to tvOS, including on this fallback path.
+    func imageURL(movie: TopShelfItem, kind: String, tag: String) -> URL {
+        var query = ["tag": tag, "maxWidth": kind == "Logo" ? "900" : "1920"]
+        if kind == "Logo" { query["format"] = "png" }
+        return endpoint(path: "/Items/\(movie.id)/Images/\(kind)", query: query)
+    }
+
+    func image(at url: URL) async throws -> Data {
+        var request = URLRequest(url: url)
+        request.setValue(authHeader, forHTTPHeaderField: "Authorization")
+        let (data, response) = try await Self.urlSession.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+        return data
+    }
+
+    /// Ask for progressive MP4 when the original container isn't native to tvOS.
+    /// Only LocalTrailers results are eligible. The main movie is never requested here.
+    func previewRequest(_ trailer: Trailer, original: Bool) -> URLRequest {
+        var query = ["MediaSourceId": trailer.sourceID, "Static": original ? "true" : "false"]
+        if !original {
+            query.merge(["VideoCodec": "h264", "AudioCodec": "aac", "MaxWidth": "1920",
+                         "MaxHeight": "1080", "MaxAudioChannels": "2", "VideoBitRate": "4500000",
+                         "AudioBitRate": "160000", "SubtitleStreamIndex": "-1"]) { _, value in value }
+        }
+        let ext = original && ["mov", "m4v"].contains(trailer.fileType) ? trailer.fileType : "mp4"
+        let url = endpoint(path: "/Videos/\(trailer.id)/stream.\(ext)", query: query)
+        var request = URLRequest(url: url)
+        request.setValue(authHeader, forHTTPHeaderField: "Authorization")
+        return request
     }
 
     private func endpoint(path: String, query: [String: String]) -> URL {
@@ -52,14 +120,8 @@ nonisolated struct TopShelfAPI: Sendable {
         return components.url!
     }
 
-    /// Ephemeral and uncached: the shelf has to reflect what was just watched, and a response cached
-    /// on the strength of a proxy's headers would hand back the previous state. The resource
-    /// timeout caps the whole request; the request timeout alone only measures idle gaps, so a
-    /// server trickling bytes could hold the shelf's answer indefinitely.
-    ///
-    /// A secondary server of a combined shelf gets a shorter cap (upstream #218): the shelf waits for
-    /// its slowest server, and one that is away must cost the active server's rows as little as
-    /// Home's own deadline for it does.
+    /// Ignore proxy caches across profiles. An unreachable secondary should not hold
+    /// up the active server's releases beyond Home's own deadline for that server.
     private static let urlSession = makeSession(request: 8, resource: 10)
     private static let secondaryURLSession = makeSession(request: 4, resource: 4)
 
@@ -97,10 +159,6 @@ nonisolated struct TopShelfAPI: Sendable {
         return "MediaBrowser " + parts.joined(separator: ", ")
     }
 
-    /// `ParentThumbImageTag` rides along for the Thumb artwork option; a server that does not fill
-    /// it simply leaves that chain empty and the cell falls through to the backdrop. `ProviderIds`
-    /// is what a combined shelf recognises one title on two servers by.
-    private static let fields = "ImageTags,BackdropImageTags,ParentBackdropImageTags,ParentThumbImageTag,ProviderIds"
 }
 
 nonisolated private struct ItemsResponse: Decodable {

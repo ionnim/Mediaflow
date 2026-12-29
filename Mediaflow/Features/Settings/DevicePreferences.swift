@@ -17,7 +17,14 @@ nonisolated enum PlaybackHapticStrength: String, CaseIterable, Sendable {
         switch self {
         case .weak: base * 0.55
         case .medium: base
-        case .strong: min(1, base * 1.35)
+        // Keep the 1.35 gain on quieter events. Ease into full scale
+        // with a continuous slope so loud hits retain their ranking.
+        case .strong:
+            if base <= 0.5 {
+                base * 1.35
+            } else {
+                1 - 0.325 * pow(max(0, 2 * (1 - base)), 1.35 / 0.65)
+            }
         }
     }
 }
@@ -66,7 +73,6 @@ final class DevicePreferences {
         static let deinterlaceDecomb = "playback.deinterlaceDecomb"
         static let carouselEnergySaving = "appearance.carouselEnergySaving"
         static let showTopShelfRow = "appearance.showTopShelfRow"
-        static let topShelfImage = "appearance.topShelfImage"
         static let speakerLayout = "playback.speakerLayout"
         static let dialogueBoost = "playback.dialogueBoost"
         static let nightMode = "playback.nightMode"
@@ -238,16 +244,8 @@ final class DevicePreferences {
         didSet { store.set(showTopShelfRow, forKey: Keys.showTopShelfRow) }
     }
 
-    /// Picture on a Top Shelf cell. Its own setting rather than a reader of the row above, because
-    /// a shelf cell is around 800pt wide against a 360pt card: a still that holds up in Continue
-    /// Watching can be visibly soft up there, and a server's episode stills are capped at its
-    /// image-extraction width. Defaults to the show's Thumb, not to the episode image the shelf drew
-    /// before the setting existed: a server's Thumb is promo art and reliably large, while the
-    /// stills vary per show, and a resume bar drawn across a soft one makes the softness worse
-    /// rather than hiding it. Shows without a Thumb fall through to the backdrop, then the still.
-    var topShelfImage: AppearancePreferences.ContinueWatchingImage {
-        didSet { store.set(topShelfImage.rawValue, forKey: Keys.topShelfImage) }
-    }
+    /// Read only when mirroring the legacy settings record. Never change the release carousel.
+    var legacyTopShelfImage: String? { store.string(forKey: "appearance.topShelfImage") }
 
     /// AetherEngine#923: the most channels this box sends; see `AudioShapingSettings`.
     var speakerLayout: SpeakerLayout {
@@ -308,7 +306,7 @@ final class DevicePreferences {
         self.playbackHapticsStrength = store.string(forKey: Keys.playbackHapticsStrength)
             .flatMap(PlaybackHapticStrength.init(rawValue:)) ?? .medium
         self.networkBufferDepth = store.string(forKey: Keys.networkBufferDepth)
-            .flatMap(PlaybackPreferences.NetworkBufferDepth.init(rawValue:)) ?? .system
+            .flatMap(PlaybackPreferences.NetworkBufferDepth.init(rawValue:)) ?? .fiveMinutes
         self.liveBufferDepth = store.string(forKey: Keys.liveBufferDepth)
             .flatMap(PlaybackPreferences.LiveBufferDepth.init(rawValue:)) ?? .ninetyMinutes
         self.liveDelay = store.string(forKey: Keys.liveDelay)
@@ -330,8 +328,6 @@ final class DevicePreferences {
         self.deinterlaceDecomb = store.object(forKey: Keys.deinterlaceDecomb) as? Bool ?? true
         self.carouselEnergySaving = store.object(forKey: Keys.carouselEnergySaving) as? Bool ?? false
         self.showTopShelfRow = store.object(forKey: Keys.showTopShelfRow) as? Bool ?? true
-        self.topShelfImage = store.string(forKey: Keys.topShelfImage)
-            .flatMap(AppearancePreferences.ContinueWatchingImage.init(rawValue:)) ?? .thumb
         self.speakerLayout = store.string(forKey: Keys.speakerLayout).flatMap(SpeakerLayout.init(rawValue:)) ?? .auto
         self.dialogueBoost = store.string(forKey: Keys.dialogueBoost).flatMap(DialogueBoost.init(rawValue:)) ?? .off
         self.nightMode = store.string(forKey: Keys.nightMode).flatMap(NightMode.init(rawValue:)) ?? .off
@@ -373,7 +369,6 @@ final class DevicePreferences {
         update(\.deinterlaceDecomb)
         update(\.carouselEnergySaving)
         update(\.showTopShelfRow)
-        update(\.topShelfImage)
         update(\.speakerLayout)
         update(\.dialogueBoost)
         update(\.nightMode)

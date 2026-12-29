@@ -51,15 +51,13 @@ struct CloudSyncSettingsParityTests {
     /// overlay flags are required by 1.0.0's synthesized decoder. `playerControls` (upstream #194)
     /// postdates the legacy record and travels in the profile record alone; no build that reads the
     /// legacy record knows it, and its Stats half still goes out as `showStatsForNerds`. `versionOrder`
-    /// and `playThemeSongs` (upstream #219), `autoSkipCommercials` (upstream #224), `musicNormalization`
-    /// (upstream #242), `playPrerolls` (upstream #244) and `showPlayerClock` (upstream #251) postdate it
-    /// the same way.
+    /// and later optional preferences are covered separately.
     @Test func everyPlaybackSettingIsInThePayload() {
         let defaults = scratchDefaults("playback")
         let device = legacyDeviceNames(defaults)
         let profile = storedSettingNames(of: PlaybackPreferences(store: defaults))
             .subtracting(["playerControls", "versionOrder", "playThemeSongs", "autoSkipCommercials",
-                          "musicNormalization", "playPrerolls", "showPlayerClock"])
+                          "playPrerolls", "showPlayerClock"])
         let payload = payloadFieldNames(.playback)
             .subtracting(["skipIntervalSeconds", "showDiagnosticOverlay", "focusDiagnosticOverlayOnDV"])
         #expect(profile.isDisjoint(with: device))
@@ -77,7 +75,19 @@ struct CloudSyncSettingsParityTests {
         let payload = payloadFieldNames(.appearance)
         #expect(profile.isDisjoint(with: device))
         // Older builds need the master switch derived from the three independent filters.
-        #expect(profile.union(device.intersection(payload)).union(["spoilerProtectionEnabled"]) == payload)
+        #expect(profile.union(device.intersection(payload)).union(["spoilerProtectionEnabled", "topShelfImage"]) == payload)
+    }
+
+    @Test func oldArtworkChoicePassesThroughOnlyInTheLegacyRecord() throws {
+        let defaults = scratchDefaults("oldArtwork")
+        defaults.set("backdrop", forKey: "appearance.topShelfImage")
+        let container = DependencyContainer(keychainService: InMemoryKeychain(), defaults: defaults)
+        guard case .appearance(let record) = container.collectSettingsPayload(.appearance, stamp: .distantPast) else {
+            Issue.record("Missing legacy appearance record")
+            return
+        }
+        #expect(record.topShelfImage == "backdrop")
+        #expect(container.devicePreferences.showTopShelfRow)
     }
 
     @Test func legacyFieldsTrackTheCurrentPreferences() {

@@ -65,7 +65,7 @@ extension PlayerViewModel {
     @discardableResult
     func beginReplacedItemRecovery(onGiveUp: @escaping @MainActor () -> Void) -> Bool {
         // An episode resolves on series, season and episode number; a movie on its external ids. Anything
-        // else (a trailer, a recording, a music item) has no axis worth guessing on and keeps its error.
+        // else (a trailer or recording) has no axis worth guessing on and keeps its error.
         guard ReplacedItemRecoveryTrigger.canAsk(
             isLiveSession: isLiveSession,
             isTearingDown: isTearingDown,

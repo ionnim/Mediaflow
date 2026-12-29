@@ -376,8 +376,8 @@ enum JellyfinEndpoint: APIEndpoint {
                 URLQueryItem(name: "Limit", value: String(limit)),
                 // Next Up is a Home carousel + series-detail play button; slim homeRowFields suffices.
                 URLQueryItem(name: "Fields", value: Self.homeRowFields),
-                // EnableResumable=false: keep partially-watched episodes out of Next Up (else they double up with Continue Watching, the two rows fetch independently with no client dedup). Ignored by older servers.
-                URLQueryItem(name: "EnableResumable", value: "false"),
+                // Home already shows Resume. A series page needs the in-progress episode as its Play target.
+                URLQueryItem(name: "EnableResumable", value: seriesID == nil ? "false" : "true"),
             ]
             // EnableRewatching: surface the next episode even on a fully-watched series. Orthogonal to EnableResumable; only sent when on so older servers keep prior behaviour.
             if rewatching {
@@ -676,8 +676,6 @@ enum JellyfinEndpoint: APIEndpoint {
     /// (upstream #85), small enough to ride on every card.
     nonisolated static let homeRowFields = "ImageTags,BackdropImageTags,ParentBackdropImageTags,SeriesPrimaryImageTag,Width,Height,DateCreated,SortName,ProviderIds,PrimaryImageAspectRatio"
 
-    /// Music browse rows: image tags + album/artist linkage; IndexNumber/ParentIndexNumber/RunTimeTicks/ProductionYear come back without an explicit Fields request.
-    nonisolated static let musicListFields = "ImageTags,Artists,AlbumArtist,AlbumId,AlbumPrimaryImageTag"
 }
 
 struct ItemQuery: Sendable {

@@ -21,6 +21,10 @@ extension DependencyContainer {
         routeResolveTask?.cancel()
         let pass = Task { [weak self] in
             guard let self else { return }
+            #if os(iOS)
+            let finish = InterfaceDiagnostics.shared.begin(.route)
+            defer { finish() }
+            #endif
             self.routePassesRunning += 1
             defer { self.routePassesRunning -= 1 }
             await self.resolveActiveRoutes()

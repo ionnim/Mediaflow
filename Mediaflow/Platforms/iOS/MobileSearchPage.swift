@@ -312,7 +312,12 @@ struct MobileSearchPage: View {
 
     private var premieres: some View {
         MobileSearchPremieresShelf(premieres: upcoming?.preview ?? [], columnCount: premiereColumnCount,
-                                   onOpenSection: { expand(.premieres) }, onSelect: select)
+                                   onOpenSection: { expand(.premieres) }) { premiere in
+            switch premiere.source {
+            case .movie(let media): select(media)
+            case .episode(_, let series): select(series)
+            }
+        }
     }
 
     private var premiereColumnCount: Int {
@@ -501,6 +506,7 @@ struct MobileSearchPage: View {
                 .padding(.horizontal, metrics.rowInset)
         }
         .scrollIndicators(.hidden)
+        .scrollClipDisabled()
     }
 
     private func poster(_ item: JellyfinItem) -> URL? { dependencies.jellyfinImageService.posterURL(for: item) }
@@ -594,7 +600,7 @@ struct MobileSearchPage: View {
     private func loadCatalog(_ identity: CatalogIdentity) async {
         isLoadingCatalog = true
         defer { if catalogIdentity == identity { isLoadingCatalog = false } }
-        let premieres = await MobileSearchPremiere.upcoming(using: dependencies.seerrDiscoverService) {
+        let premieres = await MobileSearchPremiere.upcoming(using: dependencies, profile: identity.profile) {
             catalogIdentity == identity
         }
         guard !Task.isCancelled, catalogIdentity == identity else { return }

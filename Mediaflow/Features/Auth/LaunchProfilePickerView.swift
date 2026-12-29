@@ -306,7 +306,7 @@ struct LaunchProfilePickerView: View {
         requestedSceneProfile = true
         guard rejectionNotice == nil, !navigateToAddProfile, !showServerSwitchSheet, !showAddServerFlow,
               server.id == expected.serverID, dependencies.activeServer?.id == server.id,
-              activeSessionUserID == expected.userID,
+              activeSessionUserID == expected.userID || HapticSceneProfile.canSelectRemembered,
               let user = dependencies.listRememberedUsers(serverID: server.id).first(where: {
                   $0.id == expected.userID && $0.serverID == server.id
               }), HapticSceneProfile.matches(expected, name: user.name) else {
@@ -314,7 +314,7 @@ struct LaunchProfilePickerView: View {
             return
         }
         run.note("selectingProfile")
-        select(user) // Same entry point as tapping the checked card, including the PIN challenge.
+        select(user) // Same entry point as tapping the named card, including the PIN challenge.
     }
     #endif
 

@@ -6,9 +6,6 @@ import Foundation
 /// nothing here goes through the string catalog. The separator is the middle dot Mediaflow already
 /// joins genres, runtimes and breadcrumbs with, so the episode line reads in the same grammar as
 /// every other metadata line.
-///
-/// `nonisolated` for the same reason as `TopShelfProgress`: the app targets default to MainActor
-/// isolation, the extension defaults to nonisolated, and both compile this file.
 enum EpisodeMetadataFormatter {
     nonisolated static let separator = " · "
 

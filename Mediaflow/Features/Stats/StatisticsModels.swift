@@ -105,7 +105,8 @@ struct StatisticsLiveStream: Identifiable, Equatable {
     let productionYear: Int?
     let seasonNumber: Int?
     let episodeNumber: Int?
-    let media: StatisticsLiveMedia
+    var media: StatisticsLiveMedia
+    var avatarURL: URL?
 
     var progress: Double? {
         guard let positionTicks, let runtimeTicks, runtimeTicks > 0 else { return nil }
@@ -123,20 +124,23 @@ struct StatisticsLivePlaybackTarget: Codable, Hashable, Identifiable, Sendable {
 
     var id: String { sessionId }
 
+    private static func key(_ value: String?) -> String? {
+        guard let value else { return nil }
+        if let uuid = UUID(uuidString: value) { return uuid.uuidString.replacingOccurrences(of: "-", with: "").lowercased() }
+        return value.count == 32 && value.allSatisfy(\.isHexDigit) ? value.lowercased() : value
+    }
+
+    var viewerKey: String? { Self.key(userId) }
+
     func matches(_ target: Self) -> Bool {
-        func key(_ value: String?) -> String? {
-            guard let value else { return nil }
-            if let uuid = UUID(uuidString: value) { return uuid.uuidString.replacingOccurrences(of: "-", with: "").lowercased() }
-            return value.count == 32 && value.allSatisfy(\.isHexDigit) ? value.lowercased() : value
-        }
-        return sessionId == target.sessionId && key(userId) == key(target.userId) && key(itemId) == key(target.itemId)
-            && playlistItemId == target.playlistItemId && key(mediaSourceId) == key(target.mediaSourceId)
+        sessionId == target.sessionId && viewerKey == target.viewerKey && Self.key(itemId) == Self.key(target.itemId)
+            && playlistItemId == target.playlistItemId && Self.key(mediaSourceId) == Self.key(target.mediaSourceId)
             && liveStreamId == target.liveStreamId
     }
 }
 
 struct StatisticsLiveMedia: Equatable {
-    struct Track: Equatable {
+    nonisolated struct Track: Equatable, Decodable, Sendable {
         var codec: String?
         var width: Int?
         var height: Int?
@@ -149,6 +153,7 @@ struct StatisticsLiveMedia: Equatable {
         var channels: Int?
         var language: String?
         var sampleRate: Int?
+        var sampledBitrate: Bool?
 
         init(codec: String?, width: Int? = nil, height: Int? = nil, channels: Int? = nil) {
             self.codec = codec
@@ -168,14 +173,42 @@ struct StatisticsLiveMedia: Equatable {
             language = stream.language
             sampleRate = stream.sampleRate
         }
+
+        func conflicts(with other: Track?) -> Bool {
+            guard let other else { return false }
+            if let codec, let otherCodec = other.codec, codec.caseInsensitiveCompare(otherCodec) != .orderedSame { return true }
+            if let width, let otherWidth = other.width, width != otherWidth { return true }
+            if let height, let otherHeight = other.height, height != otherHeight { return true }
+            if let channels, let otherChannels = other.channels, channels != otherChannels { return true }
+            return false
+        }
+
+        func sampled(over reported: Track?) -> Track {
+            var result = self
+            result.sampledBitrate = bitrate != nil
+            guard let reported, !conflicts(with: reported) else { return result }
+            result.codec = codec ?? reported.codec
+            result.width = width ?? reported.width
+            result.height = height ?? reported.height
+            result.framesPerSecond = framesPerSecond ?? reported.framesPerSecond
+            result.range = reported.range ?? range
+            result.profile = profile ?? reported.profile
+            result.colorSpace = colorSpace ?? reported.colorSpace
+            result.bitDepth = bitDepth ?? reported.bitDepth
+            result.channels = channels ?? reported.channels
+            result.sampleRate = sampleRate ?? reported.sampleRate
+            result.language = language ?? reported.language
+            result.bitrate = bitrate ?? reported.bitrate
+            return result
+        }
     }
 
-    let sourceContainer: String?
-    let outputContainer: String?
+    var sourceContainer: String?
+    var outputContainer: String?
     let sourceVideo: Track?
-    let outputVideo: Track?
+    var outputVideo: Track?
     let sourceAudio: Track?
-    let outputAudio: Track?
+    var outputAudio: Track?
     let subtitle: Track?
     let subtitlesOff: Bool
 }
@@ -186,6 +219,12 @@ struct StatisticsLiveSessionDetails {
 }
 
 nonisolated struct StatisticsLiveSessionAccess: Decodable {
+    struct Sample: Decodable {
+        let container: String
+        let video: StatisticsLiveMedia.Track?
+        let audio: StatisticsLiveMedia.Track?
+    }
+
     struct Observation: Decodable {
         let id: Int64
         let observedSinceUtcMs: Int64
@@ -201,6 +240,9 @@ nonisolated struct StatisticsLiveSessionAccess: Decodable {
 
     let target: StatisticsLivePlaybackTarget
     let observation: Observation?
+    let sourceContainer: String?
+    let sample: Sample?
+    let area: StatisticsGeoArea?
     let canControlPlayback: Bool
     let canDisplayMessage: Bool
 }
@@ -390,7 +432,7 @@ struct StatisticsObservedCoverage: Decodable, Equatable {
     }
 }
 
-struct StatisticsObservedHistoryRow: Decodable, Identifiable, Equatable {
+struct StatisticsObservedHistoryRow: Decodable, Identifiable, Hashable {
     let id: String
     let userId: String?
     let userName: String?
@@ -403,6 +445,11 @@ struct StatisticsObservedHistoryRow: Decodable, Identifiable, Equatable {
     let startedAt: String?
     let endedAt: String?
     let activeSeconds: Int64?
+    // Includes the confirmed portion. Never add this to active seconds or to dashboard totals.
+    let estimatedSeconds: Int64?
+    // Span between reports, including pauses. The last report need not be a stop.
+    let observedSeconds: Int64?
+    let lastReportPaused: Bool?
     let reportedSeconds: Int64?
     let originalDate: String?
     let positionTicks: Int64?
@@ -425,6 +472,8 @@ struct StatisticsObservedHistoryRow: Decodable, Identifiable, Equatable {
     var isValid: Bool {
         let start = startedAt.flatMap(ISODateParser.parse)
         guard activeSeconds.map({ $0 >= 0 }) ?? true, reportedSeconds.map({ $0 >= 0 }) ?? true,
+              estimatedSeconds.map({ $0 >= (activeSeconds ?? -1) && activeSeconds != nil }) ?? true,
+              observedSeconds.map({ $0 >= 0 }) ?? true,
               start != nil || (startedAt == nil && activeSeconds == nil) else { return false }
         guard let endedAt else { return true }
         return ISODateParser.parse(endedAt).map { end in start.map { $0 <= end } ?? true } ?? false
@@ -519,7 +568,34 @@ struct StatisticsArchiveHistory {
     var canLoadMore: Bool { cursor != nil || query.earlier != nil }
 }
 
-struct StatisticsSessionHistoryRow: Identifiable {
+/// Reuse the profile-scoped batch that already resolves posters. A current catalog
+/// entry can identify an episode, but cannot describe the tracks of a past stream.
+struct StatisticsSessionItem: Hashable {
+    let poster: URL?
+    let title: String
+    let subtitle: String?
+    let isEpisode: Bool
+    let isMusic: Bool
+
+    init(item: JellyfinItem, poster: URL?) {
+        self.poster = poster
+        isMusic = StatisticsMediaScope.excludes(item.type.rawValue)
+        isEpisode = item.type == .episode
+        if isEpisode {
+            let series = item.seriesName.flatMap { $0.isEmpty ? nil : $0 }
+            title = series ?? item.name
+            let code = [item.parentIndexNumber.map { String(format: "S%02d", $0) },
+                        item.indexNumber.map { String(format: "E%02d", $0) }].compactMap { $0 }.joined()
+            let detail = [code, series == nil ? "" : item.name].filter { !$0.isEmpty }.joined(separator: " · ")
+            subtitle = detail.isEmpty ? nil : detail
+        } else {
+            title = item.name
+            subtitle = item.productionYear.flatMap { $0 > 0 ? String($0) : nil }
+        }
+    }
+}
+
+struct StatisticsSessionHistoryRow: Identifiable, Hashable {
     let id: String
     let itemID: String
     let title: String?
@@ -533,7 +609,8 @@ struct StatisticsSessionHistoryRow: Identifiable {
     let duration: Int64?
     let progress: Double?
     let isIncomplete: Bool
-    let detailValues: [String]
+    let observation: StatisticsObservedHistoryRow?
+    let itemType: String?
 
     init(_ row: StatisticsObservedHistoryRow) {
         id = "recorded:\(row.id)"
@@ -546,16 +623,30 @@ struct StatisticsSessionHistoryRow: Identifiable {
         undatedStart = row.originalDate
         endedAt = row.endedAt
         method = row.method
-        duration = row.activeSeconds ?? row.reportedSeconds
+        duration = (row.estimatedSeconds ?? row.activeSeconds).flatMap { $0 > 0 ? $0 : nil } ?? row.reportedSeconds
         progress = row.progress
         isIncomplete = row.isIncomplete
-        let pause = row.pausedSeconds.map {
-            String(localized: "stats.history.pausedTime %@", defaultValue: "Paused for \(StatisticsFormatting.duration($0))")
-        }
-        let completed = row.reportedComplete == true
-            ? String(localized: "stats.history.completionReported", defaultValue: "Marked as watched") : nil
-        detailValues = [row.platform, row.quality.map(StatisticsFormatting.streamQuality), row.videoCodec, row.audioCodec,
-                        row.bitrate.map { StatisticsFormatting.bitrate($0) }, pause, completed].compactMap(\.self)
+        observation = row
+        itemType = row.itemType
+    }
+
+    init(_ row: StatisticsHistoryRow, viewer: String) {
+        id = "report:\(row.id)"
+        itemID = row.itemID
+        title = row.title
+        self.viewer = viewer
+        client = row.client
+        device = row.device
+        // Playback Reporting gives a server-local date without a time zone.
+        started = nil
+        undatedStart = row.serverDate
+        endedAt = nil
+        method = row.method
+        duration = row.duration
+        progress = nil
+        isIncomplete = false
+        observation = nil
+        itemType = row.itemType
     }
 
     init(_ row: StatisticsArchivedSession, title: String?, viewer: String?) {
@@ -572,7 +663,22 @@ struct StatisticsSessionHistoryRow: Identifiable {
         duration = row.reportedDurationMs.map { $0 / 1000 }
         progress = nil
         isIncomplete = false
-        detailValues = []
+        observation = nil
+        itemType = nil
+    }
+
+    var isEstimated: Bool {
+        guard let estimate = observation?.estimatedSeconds else { return false }
+        return estimate > (observation?.activeSeconds ?? 0)
+    }
+
+    // Never count from the last heartbeat up to "now". A paused tab can stay open for days.
+    var elapsedSeconds: Int64? {
+        guard duration == nil else { return nil }
+        if let observed = observation?.observedSeconds, observed > 0 { return observed }
+        guard let started, let end = endedAt.flatMap(ISODateParser.parse) else { return nil }
+        let seconds = end.timeIntervalSince(started)
+        return seconds >= 1 ? Int64(seconds) : nil
     }
 
     var startedLabel: String {
@@ -594,6 +700,18 @@ struct StatisticsSessionHistoryRow: Identifiable {
             return sort == .oldest ? started < otherStart : started > otherStart
         }
         return id < other.id
+    }
+}
+
+/// Keep the full list when no client reaches the threshold, including on small servers.
+struct StatisticsClientGroups<Row> {
+    let primary: [Row]
+    let remaining: [Row]
+
+    init(_ rows: [Row], sessions: KeyPath<Row, Int>) {
+        let frequent = rows.filter { $0[keyPath: sessions] >= 100 }
+        primary = frequent.isEmpty ? rows : frequent
+        remaining = frequent.isEmpty ? [] : rows.filter { $0[keyPath: sessions] < 100 }
     }
 }
 
@@ -780,6 +898,36 @@ nonisolated struct StatisticsDashboardTraffic: Decodable {
     var nextUser: String?
 }
 
+enum StatisticsTrafficSort: String, CaseIterable {
+    case estimate, measured, name
+
+    var title: String {
+        switch self {
+        case .estimate: String(localized: "stats.traffic.combinedEstimate")
+        case .measured: String(localized: "stats.traffic.measuredBytes")
+        case .name: String(localized: "stats.traffic.name")
+        }
+    }
+
+    func sorted(_ rows: [StatisticsTrafficSample], ascending: Bool,
+                name: (StatisticsTrafficSample) -> String) -> [StatisticsTrafficSample] {
+        rows.sorted { a, b in
+            if self != .name {
+                let lhs = self == .estimate ? a.combinedEstimate : a.measuredBytes
+                let rhs = self == .estimate ? b.combinedEstimate : b.measuredBytes
+                if lhs != rhs {
+                    guard let lhs else { return false }
+                    guard let rhs else { return true }
+                    return ascending ? lhs < rhs : lhs > rhs
+                }
+            }
+            let order = name(a).localizedStandardCompare(name(b))
+            if order == .orderedSame { return a.id < b.id }
+            return self == .name && !ascending ? order == .orderedDescending : order == .orderedAscending
+        }
+    }
+}
+
 struct StatisticsDownloadEvent: Decodable, Identifiable {
     let id: Int
     let name: String?
@@ -790,10 +938,81 @@ struct StatisticsDownloadEvent: Decodable, Identifiable {
     let itemID: String?
     var requestCount: Int? = nil
     var deliveredBytes: Int64? = nil
+    var client: String? = nil
+    var device: String? = nil
     var sortDate: Date? { ISODateParser.parse(date) }
     enum CodingKeys: String, CodingKey {
         case id = "Id", name = "Name", shortOverview = "ShortOverview", type = "Type", date = "Date"
         case userID = "UserId", itemID = "ItemId"
+    }
+}
+
+/// Group nearby requests for display only. Keep the two source cursors and raw events
+/// independent, since loading an older page can extend an existing group.
+struct StatisticsDownloadGroup: Identifiable {
+    let latest: StatisticsDownloadEvent
+    var id: Int { latest.id }
+    private(set) var events: [StatisticsDownloadEvent]
+    private var client: String?
+    private var device: String?
+    var requests: Int {
+        events.reduce(0) { count, event in
+            let sum = count.addingReportingOverflow(max(1, event.requestCount ?? 1))
+            return sum.overflow ? .max : sum.partialValue
+        }
+    }
+
+    var deliveredBytes: Int64? {
+        var total: Int64 = 0
+        for event in events {
+            guard let bytes = event.deliveredBytes, bytes >= 0 else { return nil }
+            let sum = total.addingReportingOverflow(bytes)
+            guard !sum.overflow else { return nil }
+            total = sum.partialValue
+        }
+        return total
+    }
+
+    private struct Key: Hashable {
+        let user: String
+        let item: String
+        init?(_ event: StatisticsDownloadEvent) {
+            func normalized(_ raw: String?) -> String {
+                let value = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+                return UUID(uuidString: value)?.uuidString.lowercased().replacingOccurrences(of: "-", with: "") ?? value
+            }
+            user = normalized(event.userID)
+            item = normalized(event.itemID)
+            guard !user.isEmpty, !item.isEmpty, user != String(repeating: "0", count: 32),
+                  item != String(repeating: "0", count: 32) else { return nil }
+        }
+    }
+
+    static func grouped(_ newestFirst: [StatisticsDownloadEvent]) -> [Self] {
+        var groups = [Self]()
+        var mostRecent = [Key: Int]()
+        for event in newestFirst {
+            let key = Key(event)
+            if let key, let index = mostRecent[key],
+               let date = event.sortDate, let first = groups[index].latest.sortDate,
+               (0...900).contains(first.timeIntervalSince(date)),
+               groups[index].client == nil || event.client == nil || groups[index].client == event.client,
+               groups[index].device == nil || event.device == nil || groups[index].device == event.device {
+                // Imported and native logs may describe exactly the same request.
+                if let last = groups[index].events.last, (last.id < 0) != (event.id < 0),
+                   let previous = last.sortDate, abs(previous.timeIntervalSince(date)) < 0.001 {
+                    if last.id >= 0 { groups[index].events[groups[index].events.count - 1] = event }
+                } else {
+                    groups[index].events.append(event)
+                }
+                if let client = event.client { groups[index].client = client }
+                if let device = event.device { groups[index].device = device }
+            } else {
+                if let key { mostRecent[key] = groups.count }
+                groups.append(Self(latest: event, events: [event], client: event.client, device: event.device))
+            }
+        }
+        return groups
     }
 }
 
@@ -820,7 +1039,7 @@ nonisolated struct StatisticsSavedDownloads: Decodable {
             let details = [client, device].compactMap { $0 }.joined(separator: " · ")
             return StatisticsDownloadEvent(id: id, name: title, shortOverview: details.isEmpty ? nil : details,
                 type: "UserDownloadingContent", date: date, userID: userId, itemID: itemId,
-                requestCount: requestCount, deliveredBytes: deliveredBytes)
+                requestCount: requestCount, deliveredBytes: deliveredBytes, client: client, device: device)
         }
     }
 

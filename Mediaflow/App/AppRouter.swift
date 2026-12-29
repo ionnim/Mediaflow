@@ -33,6 +33,19 @@ struct AppRouter: View {
     /// One presentation for both library and Catalog links, including cold launches.
     @State private var deepLinkPresentation: DeepLinkPresentation?
     @State private var sharedTitleFailure: SharedTitleFailure?
+    @State private var retryTitle: SharedTitleLink?
+    @State private var editionChoices: EditionChoices?
+    @State private var editionPick: (request: UUID, key: String)?
+
+    private struct EditionChoices {
+        let title: SharedTitleLink
+        let matches: [SharedTitleResolver.Match]
+    }
+    @State private var resumePlayback: HomeResumeLaunch?
+
+    private var resolvingPlayback: Bool {
+        appState.pendingSharedTitle?.destination.startsPlayback == true
+    }
 
     private struct SharedTitleLookup: Equatable {
         let id: UUID
@@ -42,14 +55,24 @@ struct AppRouter: View {
 
     private enum SharedTitleFailure: String, Identifiable {
         case unavailable, originalLibrary, connection, catalog
+        case resumeEmpty, resumeUnavailable, resumeConnection
 
         var id: String { rawValue }
+        var title: LocalizedStringKey {
+            switch self {
+            case .resumeEmpty, .resumeUnavailable, .resumeConnection: "home.continueWatching"
+            default: "share.title.failed"
+            }
+        }
         var message: LocalizedStringKey {
             switch self {
             case .unavailable: "share.title.unavailable"
             case .originalLibrary: "share.title.originalLibrary"
             case .connection: "share.title.connectionFailed"
             case .catalog: "catalog.empty.noServer.description"
+            case .resumeEmpty: "home.mobile.section.empty"
+            case .resumeUnavailable: "player.error.generic.title"
+            case .resumeConnection: "search.error.connection"
             }
         }
     }
@@ -65,21 +88,6 @@ struct AppRouter: View {
     /// Both platforms: its change callback is an iOS concern, but the path STATUS it snapshots is
     /// what tells an unreachable server apart from a device with no network (upstream #122).
     @State private var pathObserver = NetworkPathObserver()
-
-    #if !os(tvOS)
-    /// Whether the fullscreen music player is up, and who may present it (the router only while
-    /// nothing above it has claimed it).
-    private var nowPlaying: NowPlayingPresentation {
-        dependencies.musicPlaybackCoordinator.nowPlayingPresentation
-    }
-
-    /// (server, user) identity of the active session. Background music is scoped to it and must stop when it
-    /// changes: server switch, same-server profile switch (switchToUser, which does NOT bump serverDidSwitch),
-    /// active-server removal, logout (activeServer/activeUser -> nil), and tvOS-user change all land here.
-    private var activeSessionIdentity: String {
-        "\(appState.activeServer?.id ?? "none")|\(appState.activeUser?.id ?? "none")"
-    }
-    #endif
 
     /// A background launch (BGAppRefresh, a silent push) must not spend its budget on the foreground
     /// refresh; the real foreground runs it from `didBecomeActive`.
@@ -162,16 +170,19 @@ struct AppRouter: View {
             return nil
             #endif
         }
-        #if !os(tvOS)
-        guard !nowPlaying.isPresented else { return nil }
-        #endif
+        if resolvingPlayback, scenePhase != .active { return nil }
         #if os(iOS)
         guard appState.spotlightWaitingForSheet != request.id else { return nil }
         #endif
         let registry = dependencies.sessionRegistry
         guard registry.active.server?.id == profile.serverID, registry.active.userID == profile.userID else { return nil }
+        #if !os(tvOS)
+        if case .widget(let link) = request.destination,
+           [.requests, .request, .release, .premieres, .saved, .catalog].contains(link.action),
+           dependencies.isRestoringSeerrForActiveProfile { return nil }
+        #endif
         // On cold launch the Seerr session may arrive after the Jellyfin profile.
-        if case .sharedTitle(let title) = request.destination, title.opensCatalog,
+        if case .sharedTitle(let title) = request.destination, title.providers.tmdb != nil,
            dependencies.isRestoringSeerrForActiveProfile { return nil }
         return SharedTitleLookup(id: request.id, profile: profile, sessionsRevision: registry.participantsRevision)
     }
@@ -187,13 +198,10 @@ struct AppRouter: View {
     private var canLaunchYearRecap: Bool {
         guard didCheckWhatsNew, launchPresentationAvailable, !firstRun.defersNavigation,
               !showWhatsNew, !appState.isMyRequestsPanelPresented, !appState.requestProfilePicker,
-              appState.pendingProfilePickerServerID == nil, !appState.requestContinueWatching,
+              appState.pendingProfilePickerServerID == nil, resumePlayback?.pending != true,
               appState.pendingDeepLink == nil, !appState.isResolvingDeepLink,
               deepLinkPresentation == nil, sharedTitleFailure == nil,
               appState.requestedTab == nil, appState.rejectedProfileName == nil else { return false }
-        #if !os(tvOS)
-        if nowPlaying.isPresented { return false }
-        #endif
         #if os(iOS) && DEBUG
         if HapticSceneRun.shared != nil { return false }
         #endif
@@ -202,6 +210,10 @@ struct AppRouter: View {
 
     /// Refresh the pending-approval count and, on iOS, keep the app-icon badge + notifications in sync.
     private func refreshPending() async {
+        #if os(iOS)
+        let finish = InterfaceDiagnostics.shared.begin(.requests)
+        defer { finish() }
+        #endif
         await AsyncSemaphore.Lane.$requestContext.withValue(.background) {
             #if os(iOS)
             await PendingRequestsSync.refreshAndSync(
@@ -231,7 +243,7 @@ struct AppRouter: View {
         #endif
     }
 
-    var body: some View {
+    private var sessionRoot: some View {
         ZStack {
             Group {
                 if appState.isAuthenticated {
@@ -303,18 +315,36 @@ struct AppRouter: View {
         // Keyed on who is connected, not on the flag: a switch between two Seerr profiles keeps the flag true.
         // A task would restart whenever the router reappears under the player.
         .onChange(of: seerrIdentityKey, initial: true) { _, identity in
+            dependencies.seerrRequestService.invalidateYearRecap()
             if identity != nil, appState.isSeerrConnected {
                 Task { await refreshPending() }
             } else {
                 dependencies.pendingRequestsMonitor.reset()
             }
         }
+        .homeResumePlayer(resumePlayback)
+        .onChange(of: authenticatedProfile) { _, _ in
+            resumePlayback = nil
+            editionChoices = nil
+            editionPick = nil
+            retryTitle = nil
+            sharedTitleFailure = nil
+            dependencies.seerrRequestService.invalidateYearRecap()
+        }
+        #if !os(tvOS)
+        .modifier(WidgetPublishing(app: appState, dependencies: dependencies, locked: profileLocked))
+        #endif
+        .onChange(of: appState.pendingSharedTitle?.id, initial: true) { _, _ in
+            guard appState.pendingSharedTitle?.destination.isWidgetOrCommand == true else { return }
+            showWhatsNew = false
+            appState.isMyRequestsPanelPresented = false
+        }
         .myRequestsPresentation(profileLocked: deferRequestPanel)
         #if os(iOS) && DEBUG
         .overlay {
             if let run = HapticSceneRun.shared, launchPresentationAvailable, scenePhase == .active,
                !showWhatsNew, !firstRun.defersNavigation, !appState.isMyRequestsPanelPresented,
-               appState.pendingDeepLink == nil, deepLinkPresentation == nil, !nowPlaying.isPresented {
+               appState.pendingDeepLink == nil, deepLinkPresentation == nil {
                 if let profile = authenticatedProfile {
                     HapticSceneLaunch(run: run, profile: profile)
                         .allowsHitTesting(false)
@@ -336,6 +366,7 @@ struct AppRouter: View {
             Task { await refreshPending() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .seerrRequestsDidChange)) { _ in
+            dependencies.seerrRequestService.invalidateYearRecap()
             #if os(iOS) || os(tvOS)
             refreshWatchlistRequests(for: dependencies.watchlistRequestAccount, checkPremieres: false)
             #endif
@@ -418,7 +449,6 @@ struct AppRouter: View {
             showWhatsNew = false
             deepLinkPresentation = nil
             appState.isMyRequestsPanelPresented = false
-            nowPlaying.dismiss()
             if profileCover != nil {
                 profileCover = nil
                 if dependencies.parentalGate.activeRequest != nil { dependencies.parentalGate.resolve(false) }
@@ -427,13 +457,22 @@ struct AppRouter: View {
             appState.completeDeepLink(request.id)
         }
         #endif
+        // A short lookup shouldn't resize the page underneath the player.
+        .overlay {
+            if resolvingPlayback, let request = appState.pendingSharedTitle, sharedTitleLookup != nil {
+                PlaybackLookupNotice { appState.completeDeepLink(request.id) }.id(request.id)
+            }
+        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if let request = appState.pendingSharedTitle, launchPresentationAvailable,
+               !resolvingPlayback || !appState.isAuthenticated,
                !appState.isAuthenticated || sharedTitleLookup != nil {
                 HStack(spacing: 12) {
                     if appState.isAuthenticated {
                         ProgressView().accessibilityHidden(true)
                         Text("share.title.opening")
+                    } else if resolvingPlayback {
+                        Text("auth.users.title")
                     } else {
                         Text("share.title.signIn")
                     }
@@ -443,10 +482,6 @@ struct AppRouter: View {
                 .glassEffect(in: .capsule)
                 .padding()
             }
-        }
-        .task(id: appState.requestContinueWatching && !firstRun.defersNavigation) {
-            guard !firstRun.defersNavigation else { return }
-            await resolveContinueWatchingRequest()
         }
         // A switch to a server this device holds no resumable session for (upstream #74). Nothing was
         // switched, so the current session stands: offer that server's profiles (and the sign-in behind
@@ -524,45 +559,43 @@ struct AppRouter: View {
                 }
             }
         }
-        // The same cover every other detail page opens in, so a deep-linked page closes from the same
-        // corner, hides its close while a page is pushed, and can host the music player (upstream #142).
-        .detailCoverModal(item: $deepLinkPresentation) { presentation in
+    }
+
+    var body: some View {
+        sessionRoot
+        // Linked details share the same presentation and navigation as library items.
+        .detailCoverModal(item: $deepLinkPresentation, swipeBack: { presentation in
+            #if !os(tvOS)
+            if case .widget = presentation { return false }
+            #endif
+            return true
+        }) { presentation in
             if presentation.isAvailable {
                 switch presentation {
                 case .library(let item, let autoPlay, _):
                     DetailRouterView(item: item, autoPlay: autoPlay)
+                case .shared(let match, let seconds):
+                    DetailRouterView(item: match.item, sharedSeconds: seconds, sharedVersion: match.version)
                 case .catalog(let media, _):
                     CatalogDetailView(media: media)
+                #if !os(tvOS)
+                case .widget(let page, _):
+                    page.content
+                #endif
                 }
             }
         }
         .onChange(of: deepLinkPresentation?.isAvailable ?? true) { _, available in
             if !available { deepLinkPresentation = nil }
         }
-        .alert(item: $sharedTitleFailure) { failure in
-            Alert(title: Text("share.title.failed"), message: Text(failure.message),
-                  dismissButton: .default(Text("common.ok")))
+        .confirmationDialog("share.title.chooseVersion", isPresented: showsEditionChoices,
+                            titleVisibility: .visible, presenting: editionChoices) { choices in
+            editionActions(choices)
         }
-        #if !os(tvOS)
-        // The router's own player cover, for a track started where nothing is presented above it
-        // (the Music tab's card and track list). A surface that IS presented above it hosts its own
-        // via `nowPlayingCoverHost()`, because a cover cannot stack on a cover from the same hosting
-        // controller, and BOTH shells are one such controller (upstream #140, re-measured in #110
-        // round 3: the top bar is no exception).
-        .fullScreenCoverCompat(isPresented: Binding(
-            get: { nowPlaying.isPresented && nowPlaying.routerPresents },
-            set: { if !$0 { nowPlaying.dismiss() } }
-        )) {
-            NowPlayingView(onClose: { nowPlaying.dismiss() })
+        .onChange(of: editionChoices?.matches.allSatisfy { $0.isCurrent() } ?? true) { _, available in
+            if !available { editionChoices = nil }
         }
-        // Background music is scoped to the active (server, user) session; stop it whenever that identity
-        // changes (server switch, profile switch, active-server removal, logout). No-op when nothing is playing.
-        .onChange(of: activeSessionIdentity) { _, _ in
-            if dependencies.musicPlaybackCoordinator.currentItem != nil {
-                dependencies.musicPlaybackCoordinator.stop()
-            }
-        }
-        #endif
+        .alert(item: $sharedTitleFailure, content: sharedTitleAlert)
         .fullScreenCoverCompat(isPresented: $showWhatsNew) {
             if let entry = Changelog.latest {
                 WhatsNewView(entry: entry) {
@@ -607,9 +640,6 @@ struct AppRouter: View {
             appState.requestProfilePicker = false
             guard profileCover == nil, deepLinkPresentation == nil, !showWhatsNew, !firstRun.defersNavigation,
                   let server = appState.activeServer else { return }
-            #if !os(tvOS)
-            guard !nowPlaying.isPresented else { return }
-            #endif
             profileCover = ProfileCoverRequest(server: server, context: .chooser)
         }
         .onChange(of: isShowingSplash) { _, isShowingSplash in
@@ -641,6 +671,29 @@ struct AppRouter: View {
         }
     }
 
+    /// Delay only the indicator. A fast server goes straight from the launch
+    /// screen or current page to the player without a one-frame spinner.
+    private struct PlaybackLookupNotice: View {
+        let cancel: () -> Void
+        @State private var visible = false
+
+        var body: some View {
+            HStack(spacing: 12) {
+                ProgressView().accessibilityLabel(Text("share.title.opening"))
+                Button("common.cancel", action: cancel)
+            }
+            .padding(12)
+            .glassEffect(in: .capsule)
+            .opacity(visible ? 1 : 0)
+            .allowsHitTesting(visible)
+            .accessibilityHidden(!visible)
+            .task {
+                do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+                visible = true
+            }
+        }
+    }
+
     @ViewBuilder
     private var authenticatedRoot: some View {
         if let profile = authenticatedProfile, firstRun.presentedProfile == profile {
@@ -662,38 +715,10 @@ struct AppRouter: View {
             #if os(iOS)
             TabRootView(canLaunchYearRecap: canLaunchYearRecap,
                         isPresentingAppCover: isShowingSplash || appState.isResolvingDeepLink
-                        || showWhatsNew || profileCover != nil || deepLinkPresentation != nil || nowPlaying.isPresented)
+                        || showWhatsNew || profileCover != nil || deepLinkPresentation != nil)
             #else
             TabRootView(canLaunchYearRecap: canLaunchYearRecap)
             #endif
-        }
-    }
-
-    /// Feeds the active user's first Resume item through the deep-link channel. Triggered by ContinueWatchingIntent; the intent stays trivial to respect tvOS-Siri's "no async work" voice-invocation policy.
-    private func resolveContinueWatchingRequest() async {
-        guard appState.requestContinueWatching else { return }
-
-        // Cold-launch wait (Siri may hand control before restoreSession finishes), 8s cap so a fresh install / picker doesn't poll for the process lifetime and pop a sheet minutes later.
-        let waitDeadline = Date().addingTimeInterval(8)
-        while !appState.isAuthenticated, !Task.isCancelled, Date() < waitDeadline {
-            try? await Task.sleep(for: .milliseconds(150))
-        }
-        // Cancelled (re-keyed/disappeared): leave the signal armed so the restarted task still acts on it.
-        guard !Task.isCancelled else { return }
-        guard appState.isAuthenticated, let user = appState.activeUser else {
-            appState.requestContinueWatching = false
-            return
-        }
-
-        let response = try? await dependencies.jellyfinLibraryService.getResumeItems(
-            userID: user.id,
-            mediaType: "Video",
-            limit: 1
-        )
-        guard !Task.isCancelled else { return }
-        appState.requestContinueWatching = false
-        if let item = response?.items.first {
-            appState.openDeepLink(.item(DeepLinkRoute(itemID: item.id, autoPlay: false)))
         }
     }
 
@@ -706,6 +731,8 @@ struct AppRouter: View {
     #if os(iOS)
     private func recheckLocalNetworkAccess() async {
         guard appState.isLocalNetworkDenied else { return }
+        let finish = InterfaceDiagnostics.shared.begin(.localNetwork)
+        defer { finish() }
         let denied = await LocalNetworkAccess.stillDenied()
         guard !denied else { return }
         appState.isLocalNetworkDenied = false
@@ -759,17 +786,125 @@ struct AppRouter: View {
         if !Task.isCancelled { appState.completeDeepLink(request.id) }
     }
 
+    #if !os(tvOS)
+    private func resolveWidget(_ link: ShelfLink, lookup: SharedTitleLookup) async throws {
+        if link.action.isShortcut {
+            let tab: AppTab = link.action == .home ? .home : (link.action == .search ? .search : .catalog)
+            if tab == .home || !dependencies.appearancePreferences.isTabHidden(tab) {
+                appState.widgetTabRoots[tab] = lookup.id
+                appState.requestedTab = tab
+            } else {
+                sharedTitleFailure = .unavailable
+            }
+        } else if let owner = link.owner,
+                  let identity = StatisticsIdentity(appState: appState, dependencies: dependencies) {
+            let session = WidgetSession(identity: identity, dependencies: dependencies, app: appState,
+                                        owner: owner, revision: lookup.sessionsRevision)
+            let result = try await session.destination(link)
+            guard !Task.isCancelled, sharedTitleLookup == lookup else { return }
+            if let result, result.isAvailable { deepLinkPresentation = result }
+            else { sharedTitleFailure = .unavailable }
+        }
+        appState.completeDeepLink(lookup.id)
+    }
+    #endif
+
+    private var showsEditionChoices: Binding<Bool> {
+        Binding(get: { editionChoices != nil }, set: { if !$0 { editionChoices = nil } })
+    }
+
+    @ViewBuilder
+    private func editionActions(_ choices: EditionChoices) -> some View {
+        ForEach(Array(choices.matches.enumerated()), id: \.element.choiceKey) { index, match in
+            Button(editionLabel(match, number: index + 1)) {
+                guard match.isCurrent(), appState.openDeepLink(.sharedTitle(choices.title)),
+                      let id = appState.pendingSharedTitle?.id else { return }
+                editionPick = (id, match.choiceKey)
+            }
+        }
+        Button("common.cancel", role: .cancel) {}
+    }
+
+    private func sharedTitleAlert(_ failure: SharedTitleFailure) -> Alert {
+        if failure == .connection, let retryTitle {
+            return Alert(title: Text(failure.title), message: Text(failure.message),
+                         primaryButton: .default(Text("home.retry")) {
+                             appState.openDeepLink(.sharedTitle(retryTitle))
+                         }, secondaryButton: .cancel())
+        }
+        return Alert(title: Text(failure.title), message: Text(failure.message),
+                     dismissButton: .default(Text("common.ok")))
+    }
+
+    private func editionLabel(_ match: SharedTitleResolver.Match, number: Int) -> String {
+        let item = match.item
+        let source = item.selectableMediaSources.first { $0.id == match.version }
+        let metadata = [item.productionYear.map(String.init), source?.versionLabel,
+                        item.runTimeTicks?.ticksToDurationDisplay].compactMap { $0 }.filter { !$0.isEmpty }
+        return (["\(number). \(item.name)"] + metadata).joined(separator: " · ")
+    }
+
+    private func presentCatalog(_ title: SharedTitleLink, profile: ProfileRef) -> Bool {
+        guard let media = title.catalogFallback, appState.activeSeerrProfile == profile,
+              appState.isSeerrConnected else { return false }
+        let server = appState.activeSeerrServer?.id
+        let viewer = appState.activeSeerrUser?.id
+        let available = { [appState, dependencies] in
+            appState.activeServer?.id == profile.serverID && appState.activeUser?.id == profile.userID
+                && appState.activeSeerrProfile == profile && appState.isSeerrConnected
+                && appState.activeSeerrServer?.id == server && appState.activeSeerrUser?.id == viewer
+                && (title.opensCatalog || (appState.activeUser?.seesWholeLibrary == true
+                    && SeerrSurfacePolicy.browsingEnabled(appState: appState, appearance: dependencies.appearancePreferences)))
+        }
+        guard available() else { return false }
+        deepLinkPresentation = .catalog(media, isCurrent: available)
+        return true
+    }
+
     private func resolveSharedTitle(_ lookup: SharedTitleLookup) async {
         guard !Task.isCancelled, let request = appState.pendingSharedTitle,
               request.id == lookup.id, sharedTitleLookup == lookup else { return }
         sharedTitleFailure = nil
+        editionChoices = nil
+        retryTitle = nil
+        if case .sharedTitle(let title) = request.destination { retryTitle = title }
 
         do {
             let replacingCover = deepLinkPresentation != nil
             if replacingCover {
                 deepLinkPresentation = nil
             }
+            if request.destination.startsPlayback {
+                // Resolve during dismissal. PlayerLauncher waits for the presenter to settle.
+                let launch = try await request.resumePlayback(app: appState, dependencies: dependencies,
+                                                              revision: lookup.sessionsRevision)
+                guard !Task.isCancelled, sharedTitleLookup == lookup else { return }
+                if let launch, launch.isCurrent() { resumePlayback = launch }
+                else { sharedTitleFailure = .resumeUnavailable }
+                appState.completeDeepLink(lookup.id)
+                return
+            }
             #if !os(tvOS)
+            if case .spotlightSearch(let query) = request.destination {
+                guard dependencies.canEnableSpotlight,
+                      dependencies.spotlight.grants[lookup.profile.id] != nil,
+                      !dependencies.appearancePreferences.isTabHidden(.search) else {
+                    sharedTitleFailure = .unavailable
+                    appState.completeDeepLink(lookup.id)
+                    return
+                }
+                appState.spotlightSearch = (lookup.id, lookup.profile, query)
+                appState.widgetTabRoots[.search] = lookup.id
+                appState.requestedTab = .search
+                appState.completeDeepLink(lookup.id)
+                return
+            }
+            if case .widget(let link) = request.destination {
+                if replacingCover { try await Task.sleep(for: .milliseconds(350)) }
+                guard sharedTitleLookup == lookup else { return }
+                try await resolveWidget(link, lookup: lookup)
+                return
+            }
             if case .spotlight(let route) = request.destination {
                 // Overlap dismissal with server validation. Keep the result local to
                 // this task so cancellation or a profile switch cannot reuse a credit.
@@ -797,28 +932,40 @@ struct AppRouter: View {
             #endif
             if replacingCover { try await Task.sleep(for: .milliseconds(350)) }
             guard sharedTitleLookup == lookup, case .sharedTitle(let title) = request.destination else { return }
-            if let media = title.catalogMedia, appState.isSeerrConnected,
-               appState.activeSeerrProfile == lookup.profile {
-                let profile = lookup.profile
-                deepLinkPresentation = .catalog(media) { [appState] in
-                    appState.activeServer?.id == profile.serverID && appState.activeUser?.id == profile.userID
-                        && appState.activeSeerrProfile == profile && appState.isSeerrConnected
-                }
+            if title.opensCatalog, presentCatalog(title, profile: lookup.profile) {
                 appState.completeDeepLink(lookup.id)
                 return
             }
-            // A profile without Seerr can still open a released title in its own library.
             let sources = dependencies.sharedTitleSources(for: lookup.profile)
-            let match = try await SharedTitleResolver.resolve(title, sources: sources)
+            let matches = try await SharedTitleResolver.options(title, sources: sources)
             guard !Task.isCancelled, sharedTitleLookup == lookup else { return }
-            if let match, match.isCurrent() {
-                deepLinkPresentation = .library(match.item, autoPlay: false, isCurrent: match.isCurrent)
+            if let pick = editionPick, pick.request == lookup.id {
+                editionPick = nil
+                // Re-read the scoped list before honoring a choice made in an open dialog.
+                if let match = matches.first(where: { $0.choiceKey == pick.key }), match.isCurrent() {
+                    deepLinkPresentation = .shared(match, seconds: title.seconds)
+                } else {
+                    sharedTitleFailure = .unavailable
+                }
+            } else if matches.count > 1 || matches.first?.needsVersionChoice == true {
+                editionChoices = EditionChoices(title: title, matches: matches)
+            } else if let match = matches.first, match.isCurrent() {
+                deepLinkPresentation = .shared(match, seconds: title.seconds)
             } else if title.opensCatalog {
                 sharedTitleFailure = .catalog
-            } else {
+            } else if sources.isEmpty || !presentCatalog(title, profile: lookup.profile) {
                 sharedTitleFailure = title.providers.isEmpty ? .originalLibrary : .unavailable
             }
+        } catch ResumeSource.Failure.empty {
+            guard !Task.isCancelled, sharedTitleLookup == lookup else { return }
+            sharedTitleFailure = .resumeEmpty
+        } catch StatisticsServiceError.accessDenied where request.destination.startsPlayback {
+            guard !Task.isCancelled, sharedTitleLookup == lookup else { return }
+            sharedTitleFailure = .resumeUnavailable
         } catch is CancellationError {
+            guard !Task.isCancelled, sharedTitleLookup == lookup else { return }
+            sharedTitleFailure = request.destination.startsPlayback ? .resumeUnavailable : .unavailable
+        } catch SharedTitleResolver.Failure.accessDenied {
             guard !Task.isCancelled, sharedTitleLookup == lookup else { return }
             sharedTitleFailure = .unavailable
         } catch SharedTitleResolver.Failure.signInRequired {
@@ -829,7 +976,7 @@ struct AppRouter: View {
             sharedTitleFailure = .connection
         } catch {
             guard !Task.isCancelled, sharedTitleLookup == lookup else { return }
-            sharedTitleFailure = .connection
+            sharedTitleFailure = request.destination.startsPlayback ? .resumeConnection : .connection
         }
         appState.completeDeepLink(lookup.id)
     }
@@ -857,10 +1004,7 @@ struct AppRouter: View {
             #if os(tvOS)
             TopShelfRefresher.refreshBeforeSuspension()
             #elseif os(iOS)
-            // Queue the next background poll when leaving the foreground, only while opted in.
-            if dependencies.seerrNotificationPreferences.notifyPendingRequests {
-                PendingRequestsBackgroundRefresh.schedule()
-            }
+            MediaflowBackgroundRefresh.schedule(dependencies)
             #endif
         }
         guard phase == .active else { return }
@@ -884,8 +1028,12 @@ struct AppRouter: View {
             #endif
             await refreshPending()
             await sweepOrphanedLiveStreams()
+            #if os(iOS)
+            let finishCloud = dependencies.cloudSync.map { _ in InterfaceDiagnostics.shared.begin(.cloud) }
+            #endif
             await dependencies.cloudSync?.fetchNow()
             #if os(iOS)
+            finishCloud?()
             dependencies.scheduleRouteResolve()
             #endif
         }
@@ -898,6 +1046,10 @@ struct AppRouter: View {
         watchlistRequestImport?.cancel()
         watchlistRequestImport = account.map { account in
             Task(priority: .utility) {
+                #if os(iOS)
+                let finish = InterfaceDiagnostics.shared.begin(.watchlist)
+                defer { finish() }
+                #endif
                 await AsyncSemaphore.Lane.$requestContext.withValue(.background) {
                     var series = Set<Int>()
                     let success = await dependencies.refreshWatchlistRequests(for: account, requestedSeries: &series)
@@ -919,6 +1071,10 @@ struct AppRouter: View {
     }
 
     private func restoreSession() async {
+        #if os(iOS)
+        let finish = InterfaceDiagnostics.shared.begin(.restore)
+        defer { finish() }
+        #endif
         appState.isLoading = true
         let splashStart = ContinuousClock.now
 
@@ -967,6 +1123,10 @@ struct AppRouter: View {
     /// to do: the ledger is a local read, and a run with no leftovers makes no request at all.
     private func sweepOrphanedLiveStreams() async {
         guard appState.isAuthenticated else { return }
+        #if os(iOS)
+        let finish = InterfaceDiagnostics.shared.begin(.liveStreams)
+        defer { finish() }
+        #endif
         var targets: [(userID: String, service: JellyfinPlaybackServiceProtocol)] = []
         if let userID = dependencies.activeUserID {
             targets.append((userID, dependencies.jellyfinPlaybackService))
@@ -984,11 +1144,16 @@ struct AppRouter: View {
         #if os(iOS) && DEBUG
         // Capture the checked card before restore can promote a different default server or user.
         if let run = HapticSceneRun.shared, !run.finished {
-            HapticSceneProfile.bindActiveProfile(in: dependencies, run: run)
+            HapticSceneProfile.bindActiveProfile(in: dependencies, run: run, afterRestore: false)
         }
         #endif
         // Restore policy (pointer repair, default-server promotion, migrations, launch routing) lives in SessionRestorer; this view only maps the outcome onto AppState + picker state.
         let outcome = SessionRestorer(env: dependencies).restore()
+        #if os(iOS) && DEBUG
+        if let run = HapticSceneRun.shared, !run.finished {
+            HapticSceneProfile.bindActiveProfile(in: dependencies, run: run, afterRestore: true)
+        }
+        #endif
         let syncSeerr: Bool
         switch outcome {
         case .authenticated(let server, let user):
@@ -1078,19 +1243,37 @@ struct AppRouter: View {
 @MainActor
 enum HapticSceneProfile {
     static let requestedName = ProcessInfo.processInfo.environment["MEDIAFLOW_HAPTIC_PROFILE"]
+    static let canSelectRemembered = ProcessInfo.processInfo.environment["MEDIAFLOW_HAPTIC_SELECT"] == "1"
     private(set) static var expected: ProfileKey?
+    private static var originalServerID: String?
 
-    static func bindActiveProfile(in dependencies: DependencyContainer, run: HapticSceneRun) {
+    static func resolve(_ name: String, on server: String, in users: [RememberedUser],
+                        active: String?, allowSelection: Bool) -> ProfileKey? {
+        guard !name.isEmpty else { return nil }
+        let matches = users.filter { $0.serverID == server && $0.name == name }
+        guard matches.count == 1, let user = matches.first, !user.id.isEmpty,
+              user.id == active || allowSelection else { return nil }
+        return ProfileKey(serverID: server, userID: user.id)
+    }
+
+    static func bindActiveProfile(in dependencies: DependencyContainer, run: HapticSceneRun, afterRestore: Bool) {
         guard let requestedName, expected == nil else { return }
-        guard !requestedName.isEmpty, let server = dependencies.activeServer,
-              let id = dependencies.activeUserID,
-              dependencies.listRememberedUsers(serverID: server.id).contains(where: {
-                  $0.id == id && $0.serverID == server.id && $0.name == requestedName
-              }) else {
-            run.fail("profileMismatch")
+        guard let server = dependencies.activeServer else {
+            if afterRestore { run.fail("noActiveServer") }
             return
         }
-        expected = ProfileKey(serverID: server.id, userID: id)
+        if !afterRestore { originalServerID = server.id }
+        guard originalServerID == nil || originalServerID == server.id else {
+            run.fail("serverChanged")
+            return
+        }
+        let users = dependencies.listRememberedUsers(serverID: server.id)
+        expected = resolve(requestedName, on: server.id, in: users, active: dependencies.activeUserID,
+                           allowSelection: canSelectRemembered)
+        guard afterRestore, expected == nil else { return }
+        if users.isEmpty { run.fail("noSavedProfile") }
+        else if !users.contains(where: { $0.name == requestedName }) { run.fail("profileNotFound") }
+        else { run.fail("profileMismatch") }
     }
 
     static func matches(_ key: ProfileKey, name: String?) -> Bool {
@@ -1133,6 +1316,7 @@ private struct HapticSceneLaunch: View {
             }
             run.isResolving = true
             defer { run.isResolving = false }
+            run.recordEnvironment(serverVersion: session.server?.version)
             run.note("movieLookup")
             let result: Result<JellyfinItem?, Error>? = await Deadline.race(.seconds(30)) { @MainActor in
                 do {

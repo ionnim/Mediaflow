@@ -209,6 +209,8 @@ struct SettingsView: View {
             MobileSettingsRoot(onClose: onClose, onLogout: { showLogoutConfirm = true },
                                onReset: { showResetConfirm = true }, isResetting: isResetting,
                                isAtRoot: $isAtRoot, initialPage: initialMobilePage)
+                .onAppear { InterfaceDiagnostics.shared.mark(.settingsAppeared) }
+                .onDisappear { InterfaceDiagnostics.shared.mark(.settingsDisappeared) }
             #elseif os(tvOS)
             Group {
                 if let initialMobilePage {

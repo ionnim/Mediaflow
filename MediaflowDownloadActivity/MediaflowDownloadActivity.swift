@@ -3,7 +3,6 @@ import AppIntents
 import SwiftUI
 import WidgetKit
 
-@main
 struct MediaflowDownloadActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: DownloadActivityAttributes.self) { context in

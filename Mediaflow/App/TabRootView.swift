@@ -16,27 +16,19 @@ struct TabRootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var selectedTab: ShellTab = .home
     @State private var catalogDestination: CatalogDestination?
-    @State private var availableTabs: [AppTab] = AppTab.baseTabs
-    /// Participants with Live TV, from the last tab probe (upstream #85).
+    /// Servers offering guide data for the current profile.
     @State private var liveTVServerIDs: [String] = []
-    #if os(macOS)
-    /// Participants with a music library, active first (upstream #85).
-    @State private var musicServerIDs: [String] = []
-    #endif
     /// Last requestContentReload this view answered, so a reappear does not re-probe a signal it
     /// already handled.
     @State private var lastHandledContentReload = 0
 
-    /// serverDidSwitch value of the last completed tab probe. -1 so the first probe fires; a `.task` re-fire on reappear is a no-op while a real switch re-probes.
-    @State private var lastProbedServerSwitch = -1
-    /// Re-probe triggered by .loginDidComplete (add-server / add-profile authenticates via setAuthenticated WITHOUT bumping serverDidSwitch, so the serverDidSwitch probe never fires for the new server).
-    @State private var loginProbeTask: Task<Void, Never>?
-    /// Server the tabs currently on screen were probed for. Lets a login completion tell "another
-    /// profile on THIS server" (nothing stale, leave the bar alone) from "another server" (the
-    /// visible Live TV tab points at a backend that is gone). upstream #141.
-    @State private var tabsProbedForServerID: String?
+    /// Refresh the guide once per server change, including the first appearance.
+    @State private var lastGuideServerSwitch = -1
+    /// A login can switch servers without raising serverDidSwitch.
+    @State private var guideRefreshTask: Task<Void, Never>?
+    @State private var guideServerID: String?
     /// The shell as it stood before a profile switch that has not changed it yet, kept so a tab set
-    /// arriving from the login probe one or more updates later is still judged against it. Dropped
+    /// arriving from profile settings one or more updates later is still judged against it. Dropped
     /// once the viewer navigates: after that a tab appearing is their own doing.
     @State private var switchOrigin: ProfileShellLayout?
     /// The tab set the bar is showing, published together with the selection that goes with it
@@ -63,7 +55,7 @@ struct TabRootView: View {
     @State private var kinopoiskHandoff: KinopoiskHandoff?
     @State private var pushStacks = TabPushStacks()
     @State private var libraryDownloadsRequest: UUID?
-    static let mobileTabs: [AppTab] = [.home, .mediaLibrary, .catalog, .liveTV, .search]
+    static let mobileTabs = AppTab.baseTabs
     #elseif os(tvOS)
     @State private var televisionProfileMenu: TelevisionProfileMenuAnchor?
     @State private var pendingProfileSelection: ProfileMenuSelection?
@@ -103,17 +95,13 @@ struct TabRootView: View {
         // Keep the profile's visibility choices, including a Catalog hidden behind the parental PIN.
         Self.mobileTabs.filter { !$0.isHideable || !appearance.isTabHidden($0) }.map(ShellTab.app)
         #else
-        var tabs = availableTabs
-            .filter { !appearance.isTabHidden($0) }
+        var tabs = AppTab.baseTabs.filter { !appearance.isTabHidden($0) }
         #if os(tvOS)
         tabs = AppTab.withProfiles(tabs, hasProfiles: rememberedProfileCount > 1)
-        #elseif os(macOS)
-        // The Mac keeps Settings in its own window (Cmd-,), see MacSettingsWindowContent.
-        tabs = tabs.filter { $0 != .settings }
         #endif
         var shellTabs = tabs.map(ShellTab.app)
         #if os(tvOS)
-        let libraries = appearance.pinnedLibraryTabs.filter(pinIsReachable).map(ShellTab.library)
+        let libraries = appearance.visibleLibraryPins.filter(pinIsReachable).map(ShellTab.library)
         shellTabs.insert(contentsOf: libraries, at: shellTabs.firstIndex(of: .mediaLibrary).map { $0 + 1 } ?? 0)
         #endif
         return TabOrder.arrange(shellTabs, by: appearance.tabOrder)
@@ -286,6 +274,9 @@ struct TabRootView: View {
         // Fresh TabView (fresh UITabBar) when the active server changes while TabRootView stays mounted (deleting the active server auto-promotes a survivor; isAuthenticated never drops, so the view isn't recreated). A fresh bar reads the tinted appearance at creation. NOT bumped on detail return: detail immersion now alpha-hides the bar instead of removing it, so the bar is never re-templated gray and never needs a rebuild.
         .id(appState.activeServer?.id)
         .onChange(of: readyShellProfile, initial: true) { _, profile in
+            #if os(iOS)
+            if profile != nil { InterfaceDiagnostics.shared.tab(selectedTab) }
+            #endif
             if let profile { PerformanceIntervals.shared.shellReady(for: profile) }
         }
         #if os(macOS)
@@ -373,39 +364,30 @@ struct TabRootView: View {
         .task(id: appState.serverDidSwitch) {
             // The shell survives server switches. Refresh the sources for the new session.
             let signal = appState.serverDidSwitch
-            guard signal != lastProbedServerSwitch else { return }
-            let isServerSwitch = lastProbedServerSwitch != -1
-            let previousSignal = lastProbedServerSwitch
-            lastProbedServerSwitch = signal
+            guard signal != lastGuideServerSwitch else { return }
+            let isServerSwitch = lastGuideServerSwitch != -1
+            let previousSignal = lastGuideServerSwitch
+            lastGuideServerSwitch = signal
             // Release the latch on cancellation so the next appearance retries the probe.
             defer {
-                if Task.isCancelled, lastProbedServerSwitch == signal {
-                    lastProbedServerSwitch = previousSignal
+                if Task.isCancelled, lastGuideServerSwitch == signal {
+                    lastGuideServerSwitch = previousSignal
                 }
             }
             if isServerSwitch {
-                let base = AppTab.baseTabs
-                availableTabs = base
                 liveTVServerIDs = []
-                #if os(macOS)
-                musicServerIDs = []
-                #endif
-                if let tab = selectedTab.appTab, !base.contains(tab) {
+                if let tab = selectedTab.appTab, !AppTab.baseTabs.contains(tab) {
                     selectedTab = .home
                 }
             }
 
-            await probeOptionalTabs { signal == lastProbedServerSwitch }
+            await refreshGuideSources { signal == lastGuideServerSwitch }
         }
-        // Adding a server (or another profile) authenticates through LoginView -> setAuthenticated, which changes the active server WITHOUT bumping serverDidSwitch, so the probe above never re-fires for the new backend. Re-probe here, else the previous server's Live TV / Music tabs linger and tapping a Live TV tab on a server without Live TV crashes.
+        // Adding a server through login can change the active server without serverDidSwitch.
         .onReceive(NotificationCenter.default.publisher(for: .loginDidComplete)) { _ in
-            loginProbeTask?.cancel()
-            loginProbeTask = Task { await recomputeOptionalTabsAfterLogin() }
+            guideRefreshTask?.cancel()
+            guideRefreshTask = Task { await refreshGuideSources() }
         }
-        // The server is back within a running session (upstream #122). Both probes below fail while it
-        // is unreachable, so the launch decided "no Live TV, no Music" and the serverDidSwitch latch
-        // meant it never asked again: the two tabs stayed gone until the app was force-quit. Answered
-        // here rather than by loosening that latch, which guards a device-verified path.
         // upstream #81: the Downloads a profile sees are its own, so the store follows every switch.
         .task(id: appState.profileKey) {
             dependencies.activateDownloads()
@@ -419,22 +401,18 @@ struct TabRootView: View {
                     lastHandledContentReload = 0
                 }
             }
-            await recoverOptionalTabs()
+            await refreshGuideSources()
         }
         // Combining turned on, a server excluded, or a secondary moved to an address that answers (upstream #85).
         .onChange(of: dependencies.sessionRegistry.participantsRevision) { _, _ in
-            loginProbeTask?.cancel()
-            loginProbeTask = Task { await recoverOptionalTabs() }
+            guideRefreshTask?.cancel()
+            guideRefreshTask = Task { await refreshGuideSources() }
         }
         .onChange(of: dependencies.sessionRegistry.routesRevision) { _, _ in
-            loginProbeTask?.cancel()
-            loginProbeTask = Task { await recoverOptionalTabs() }
+            guideRefreshTask?.cancel()
+            guideRefreshTask = Task { await refreshGuideSources() }
         }
-        // One handler for the tab set and the selection, so both reach the bar in the same update
-        // (see presentedTabs). Keyed on the DISPLAYED set, not the probed one: a tab the user switched
-        // off changes no bar, and switching one back on inserts an item that needs the same re-tint as
-        // a probed insertion.
-        .onChange(of: appState.requestedTab) { _, requested in
+        .onChange(of: appState.requestedTab, initial: true) { _, requested in
             guard let requested else { return }
             appState.requestedTab = nil
             #if !os(tvOS)
@@ -451,17 +429,24 @@ struct TabRootView: View {
             else if requested == .settings { profileDestination = .settings }
             #endif
         }
-        #if os(iOS)
-        .onChange(of: appState.pendingSharedTitle?.id) { _, _ in
-            guard let request = appState.pendingSharedTitle, case .spotlight = request.destination,
+        #if !os(tvOS)
+        .onChange(of: appState.pendingSharedTitle?.id, initial: true) { _, _ in
+            guard let request = appState.pendingSharedTitle,
                   dependencies.parentalGate.activeRequest == nil else { return }
+            if case .sharedTitle = request.destination { return }
+            if request.destination.isWidgetOrCommand { yearRecap = nil }
+            if case .widget(let link) = request.destination, link.action == .catalog { catalogDestination = nil }
+            #if os(iOS)
             mobileProfileMenuAnchor = nil
             if showDownloads || isProfileSheetVisible {
                 appState.spotlightWaitingForSheet = request.id
                 showDownloads = false
                 profileDestination = nil
             }
+            #endif
         }
+        #endif
+        #if os(iOS)
         .onChange(of: appState.requestedLibraryDownloads, initial: true) { _, request in
             guard let request else { return }
             appState.requestedLibraryDownloads = nil
@@ -498,13 +483,16 @@ struct TabRootView: View {
             if let before = old.profile, let after = new.profile, old.profile != new.profile {
                 LogTap.shared.note(
                     "[ProfileSettings] switch \(before.fingerprint) -> \(after.fingerprint), "
-                    + "shell changed: \(result.landsOnHome ? "yes" : "not yet, waiting for the tab probe")")
+                    + "shell changed: \(result.landsOnHome ? "yes" : "waiting for the layout")")
             } else if result.landsOnHome, let origin = armed?.profile {
                 LogTap.shared.note(
                     "[ProfileSettings] the shell changed after the switch from \(origin.fingerprint), landing on Home")
             }
         }
         .onChange(of: selectedTab) { _, tab in
+            #if os(iOS)
+            InterfaceDiagnostics.shared.tab(tab)
+            #endif
             if tab != .home { PerformanceIntervals.shared.finish(.coldHome, .cancelled) }
             if tab != .downloads && tab != .mediaLibrary && !showDownloads {
                 PerformanceIntervals.shared.finish(.downloads, .cancelled)
@@ -531,10 +519,10 @@ struct TabRootView: View {
                 settingsEpoch &+= 1
             }
             // A same-server switch raises neither serverDidSwitch nor loginDidComplete. Shares the
-            // login probe's task, so an add-profile login that follows replaces this one.
-            if ProfileShellLayout.switchReprobesOptionalTabs(from: old, to: new) {
-                loginProbeTask?.cancel()
-                loginProbeTask = Task { await recoverOptionalTabs() }
+            // guide refresh task, so an add-profile login that follows replaces this one.
+            if ProfileShellLayout.switchRefreshesGuide(from: old, to: new) {
+                guideRefreshTask?.cancel()
+                guideRefreshTask = Task { await refreshGuideSources() }
             }
         }
     }
@@ -556,71 +544,20 @@ struct TabRootView: View {
         } ?? 0
     }
 
-    /// Re-evaluates the optional Live TV / Music tabs for the now-active server after a login completion, then publishes only a real change.
-    ///
-    /// The stale-tab drop is conditional, and that is the whole point of upstream #141: it costs the
-    /// Settings tab its navigation stack (device-verified in upstream #62), so it is paid only where
-    /// it buys something. Adding a SERVER leaves a Live TV tab pointing at a backend that is gone,
-    /// and tapping it crashes the EPG stack, so there the teardown is worth the stack. Adding
-    /// another PROFILE on the same server has nothing stale to drop, and the teardown stranded the
-    /// user on the settings root instead, after the add-profile focus push had already aimed at the
-    /// screen it removed.
+    /// Refresh guide sources without rebuilding the tab bar or losing the Settings stack.
     @MainActor
-    private func recomputeOptionalTabsAfterLogin() async {
-        if let base = OptionalTabPolicy.setToPublishBeforeLoginProbe(
-            onScreen: availableTabs,
-            probedServerID: tabsProbedForServerID,
-            activeServerID: appState.activeServer?.id
-        ) {
-            availableTabs = base
-            if let tab = selectedTab.appTab, !base.contains(tab) {
-                selectedTab = .home
-            }
-        }
-        await probeOptionalTabs()
-    }
-
-    /// Re-probes the optional tabs after an outage hid them, and publishes only if the answer changed.
-    ///
-    /// Never clears to the base set first: nothing here is stale, it is missing, and dropping tabs
-    /// that are already showing would rebuild the bar for a signal that usually changes nothing
-    /// (upstream #122). The login probe now makes the same trade for the same reason whenever the
-    /// server did not change (upstream #141); the server switch is the one site that still clears
-    /// unconditionally, because there the tabs on screen belong to a backend that is gone.
-    @MainActor
-    private func recoverOptionalTabs() async {
-        await probeOptionalTabs()
-    }
-
-    /// Refreshes the guide and the optional tabs supported by the platform. Publishes only for the
-    /// active profile after all required probes finish.
-    @MainActor
-    private func probeOptionalTabs(isCurrent: @escaping () -> Bool = { true }) async {
+    private func refreshGuideSources(isCurrent: @escaping () -> Bool = { true }) async {
         guard let userID = dependencies.activeUserID else { return }
         let profile = dependencies.activeProfileRef()
-        let stillCurrent = { !Task.isCancelled && isCurrent() && dependencies.isActiveProfile(profile) }
+        let serverID = appState.activeServer?.id
+        if guideServerID != serverID {
+            guideServerID = serverID
+            liveTVServerIDs = []
+        }
 
         let liveIDs = await dependencies.liveTVServerIDs(activeUserID: userID, previouslyCapable: Set(liveTVServerIDs))
-        guard stillCurrent() else { return }
-        // Only the Mac renders MusicHomeView. Do not delay Live TV on mobile
-        // while probing for a library the tab bar cannot display.
-        #if !os(macOS)
-        let hasMusic = false
-        #else
-        let musicIDs = await dependencies.musicServerIDs(activeUserID: userID, previouslyCapable: Set(musicServerIDs))
-        guard stillCurrent() else { return }
-        musicServerIDs = musicIDs
-        let hasMusic = !musicIDs.isEmpty
-        #endif
-
+        guard !Task.isCancelled, isCurrent(), dependencies.isActiveProfile(profile) else { return }
         liveTVServerIDs = liveIDs
-        tabsProbedForServerID = appState.activeServer?.id
-        if let tabs = OptionalTabPolicy.setToPublishAfterProbe(
-            onScreen: availableTabs,
-            hasMusic: hasMusic
-        ) {
-            availableTabs = tabs
-        }
     }
 
     #if os(iOS) || os(tvOS)
@@ -640,6 +577,9 @@ struct TabRootView: View {
                 #endif
             case .app(let appTab):
                 appTabContent(appTab)
+                    #if !os(tvOS)
+                    .id(appState.widgetTabRoots[appTab])
+                    #endif
             }
         }
         // Every tab's screens hold the profile they were built for (Live TV captures its user id
@@ -694,12 +634,6 @@ struct TabRootView: View {
             #endif
         case .search:
             SearchView()
-        case .music:
-            #if os(macOS)
-            MusicHomeView(capableServerIDs: musicServerIDs)
-            #else
-            EmptyView()
-            #endif
         case .downloads:
             #if !os(tvOS)
             DownloadsView()

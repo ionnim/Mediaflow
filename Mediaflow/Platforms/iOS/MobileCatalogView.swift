@@ -67,7 +67,7 @@ struct MobileCatalogView: View {
                 case .watchlist:
                     MobileCatalogWatchlist(viewModel: viewModel)
                 case .requests:
-                    CatalogMyRequestsView(viewModel: viewModel, showsArtworkGrid: true, offersAdministrativeQueue: true)
+                    CatalogMyRequestsView(viewModel: viewModel, showsArtworkGrid: true, offersAllRequests: true)
                 case .movieGenres, .tvGenres:
                     MobileCatalogGenresPage(viewModel: viewModel, isMovie: page == .movieGenres)
                 case .networks, .studios:
@@ -117,10 +117,13 @@ struct MobileCatalogView: View {
         return (media.genreIds ?? []).compactMap { id in available.first { $0.id == id }?.displayName }
     }
 
+    @ViewBuilder
     private func upcomingRow(_ section: CatalogBrowseSection, subtitle: LocalizedStringKey) -> some View {
-        let isLoading = viewModel.isLoadingUpcoming(section)
-            || (viewModel.mobileSections[section] == nil && !viewModel.upcomingLoadFailures.contains(section))
-        return browseRow(section, subtitle: subtitle).mobileLoadingTransition(isLoading)
+        if viewModel.showsUpcomingRow(section) {
+            let isLoading = viewModel.isLoadingUpcoming(section)
+                || (viewModel.mobileSections[section] == nil && !viewModel.upcomingLoadFailures.contains(section))
+            browseRow(section, subtitle: subtitle).mobileLoadingTransition(isLoading)
+        }
     }
 
     @ViewBuilder
@@ -154,14 +157,7 @@ struct MobileCatalogView: View {
 
     @ViewBuilder
     private var watchlistRow: some View {
-        if viewModel.watchlist.isEmpty {
-            MobileHomeEmptyRow(
-                title: "catalog.mobile.watchlist", subtitle: "catalog.mobile.watchlist.subtitle",
-                message: viewModel.watchlistLoadError != nil ? "catalog.mobile.watchlist.unavailable"
-                    : viewModel.watchlistIsReady ? "catalog.mobile.watchlist.empty" : nil,
-                onOpenSection: { destination = .watchlist }
-            )
-        } else {
+        if !viewModel.watchlist.isEmpty {
             MobileCatalogShelf(title: Text("catalog.mobile.watchlist"), subtitle: "catalog.mobile.watchlist.subtitle",
                                onOpen: { destination = .watchlist }) {
                 ForEach(viewModel.watchlist.prefix(MobileBrowse.posterPreviewLimit), id: \.stableKey) { media in
@@ -173,30 +169,8 @@ struct MobileCatalogView: View {
 
     @ViewBuilder
     private var recentRequests: some View {
-        let requests = Array(viewModel.myRequests.lazy.filter { $0.media?.tmdbId != nil }
-            .prefix(MobileBrowse.posterPreviewLimit))
-        if dependencies.seerrQueue.hasContent {
+        if dependencies.seerrQueue.hasContent || viewModel.hasRequestPosters {
             QueueShelf(viewModel: viewModel, open: { destination = .requests }, select: onSelect)
-        } else if requests.isEmpty {
-            MobileHomeEmptyRow(
-                title: "catalog.mobile.requests", subtitle: "catalog.mobile.requests.subtitle",
-                message: viewModel.isLoadingRequests ? nil
-                    : viewModel.myRequestsError != nil ? "catalog.mobile.requests.unavailable" : "catalog.empty.noRequests",
-                onOpenSection: { destination = .requests }
-            )
-        } else {
-            MobileCatalogShelf(title: Text("catalog.mobile.requests"), subtitle: "catalog.mobile.requests.subtitle",
-                               onOpen: { destination = .requests }) {
-                ForEach(requests) { request in
-                    if let id = request.media?.tmdbId {
-                        let title = viewModel.title(for: request) ?? String(localized: "catalog.request.loadingTitle")
-                        let media = SeerrMedia.stub(tmdbID: id, mediaType: request.type, title: title)
-                        MobileCatalogPoster(media: media, width: posterWidth,
-                                            poster: viewModel.posterURL(for: request, using: dependencies.seerrImageURLs),
-                                            onSelect: onSelect)
-                    }
-                }
-            }
         }
     }
 
@@ -328,13 +302,15 @@ private struct MobileCatalogShelf<Cards: View>: View {
 private struct MobileCatalogSavedPoster: View {
     let media: SeerrMedia
     let width: CGFloat
+    var removeFromWatchlist: (() -> Void)? = nil
     let onSelect: (SeerrMedia) -> Void
     @Environment(\.dependencies) private var dependencies
     @State private var fallbackPosterPath: String?
 
     var body: some View {
         let poster = dependencies.seerrImageURLs.poster(path: fallbackPosterPath, size: .covering(ImageWidth.card))
-        MobileCatalogPoster(media: media, width: width, poster: poster, onSelect: onSelect)
+        MobileCatalogPoster(media: media, width: width, poster: poster,
+                            removeFromWatchlist: removeFromWatchlist, onSelect: onSelect)
             .task(id: media.stableKey) {
                 guard media.posterPath == nil, fallbackPosterPath == nil else { return }
                 let service = dependencies.seerrMediaService
@@ -364,14 +340,9 @@ private struct MobileCatalogWatchlist: View {
                               searchFocus: $searchFocused, emptyContent: items.isEmpty ? AnyView(emptyState) : nil,
                               isLoading: isLoading) { size in
             ForEach(items, id: \.stableKey) { media in
-                MobileCatalogSavedPoster(media: media, width: size.width, onSelect: { selectedMedia = $0 })
-                    .contextMenu {
-                        Button {
-                            Task { await viewModel.toggleWatchlist(media) }
-                        } label: {
-                            Label("catalog.mobile.watchlist.remove", systemImage: "star.slash")
-                        }
-                    }
+                MobileCatalogSavedPoster(media: media, width: size.width, removeFromWatchlist: {
+                    Task { await viewModel.toggleWatchlist(media) }
+                }, onSelect: { selectedMedia = $0 })
             }
         }
         .detailCover(item: $selectedMedia) { CatalogDetailView(media: $0) }

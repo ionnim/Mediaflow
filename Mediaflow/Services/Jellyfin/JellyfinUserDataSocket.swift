@@ -137,7 +137,7 @@ enum JellyfinUserDataSocket {
         }
     }
 
-    private static func listen(
+    fileprivate static func listen(
         _ request: URLRequest, received: @MainActor (JellyfinUserDataMessage) -> Bool
     ) async {
         let configuration = URLSessionConfiguration.ephemeral
@@ -188,5 +188,135 @@ enum JellyfinUserDataSocket {
         } onCancel: {
             socket.cancel(with: .goingAway, reason: nil)
         }
+    }
+}
+
+/// A fixed window bounds latency under a burst. While HTTP is outstanding keep a
+/// single trailing batch. Cancelling and restarting the request on every edge can
+/// otherwise starve a slow server indefinitely.
+@MainActor
+final class UserDataRefreshQueue {
+    typealias Read = @MainActor (Set<String>) async -> Bool
+    private let read: Read
+    private var worker: Task<Void, Never>?
+    private var pending: Set<String>?
+    private var stopped = false
+    private var catchUp = false
+
+    init(read: @escaping Read) { self.read = read }
+
+    func submit(_ signal: JellyfinUserDataSocket.Signal) {
+        guard !stopped else { return }
+        if pending == nil { pending = [] }
+        switch signal {
+        case .changed(let ids) where !ids.isEmpty && ids.count <= 512:
+            if !catchUp { pending?.formUnion(ids) }
+            if (pending?.count ?? 0) > 512 { catchUp = true }
+        default: catchUp = true
+        }
+        guard worker == nil else { return }
+        worker = Task { [weak self] in await self?.drain() }
+    }
+
+    private func drain() async {
+        defer { worker = nil }
+        var retrying = false
+        while !Task.isCancelled, pending != nil {
+            try? await Task.sleep(for: retrying ? .seconds(2) : .milliseconds(250))
+            guard !Task.isCancelled, let ids = pending else { return }
+            let batch: Set<String> = catchUp ? [] : ids
+            pending = nil
+            catchUp = false
+            let success = await read(batch)
+            guard !Task.isCancelled else { return }
+            if !success && (!retrying || pending != nil) {
+                retrying = pending == nil
+                pending = (pending ?? []).union(batch)
+                if batch.isEmpty || (pending?.count ?? 0) > 512 { catchUp = true }
+            } else {
+                retrying = false
+            }
+        }
+    }
+
+    func stop() {
+        stopped = true
+        pending = nil
+        worker?.cancel()
+    }
+}
+
+/// A session can have more than one visible reader (e.g. two Mac windows).
+/// Readers share the transport, but keep separate invalidation and HTTP work.
+struct UserDataBinding: Equatable {
+    let identity: ObjectIdentifier
+    let serverID: String
+    let userID: String
+    let participants: UInt64
+    let routes: UInt64
+    let credentials: UInt64
+    let route: ServerRoute?
+    let routeGeneration: UInt64
+
+    @MainActor init?(_ session: ServerSession, _ dependencies: DependencyContainer) {
+        let registry = dependencies.sessionRegistry
+        guard let id = session.server?.id, !session.userID.isEmpty,
+              registry.resolve(serverID: id) === session else { return nil }
+        identity = ObjectIdentifier(session)
+        serverID = id
+        userID = session.userID
+        participants = registry.participantsRevision
+        routes = registry.routesRevision
+        credentials = dependencies.jellyfinCredentialGeneration
+        route = dependencies.activeJellyfinRoute
+        routeGeneration = dependencies.routeGeneration
+    }
+}
+
+@MainActor
+final class JellyfinUserDataFeed {
+    typealias Signal = JellyfinUserDataSocket.Signal
+    private var subscribers: [UUID: @MainActor (Signal) -> Void] = [:]
+    private var transport: Task<Void, Never>?
+    private var binding: UserDataBinding?
+    private let connect: JellyfinUserDataSocket.Listener
+
+    init(connect: @escaping JellyfinUserDataSocket.Listener = JellyfinUserDataSocket.listen) {
+        self.connect = connect
+    }
+
+    func follow(_ key: UserDataBinding, session: ServerSession, dependencies: DependencyContainer,
+                signal: @escaping @MainActor (Signal) -> Void) async {
+        guard !Task.isCancelled, UserDataBinding(session, dependencies) == key else { return }
+        if binding != key {
+            transport?.cancel()
+            subscribers.removeAll()
+            binding = key
+            transport = Task { [weak self, connect] in
+                await JellyfinUserDataSocket.follow(client: session.client, userID: key.userID, current: {
+                    self?.binding == key && UserDataBinding(session, dependencies) == key
+                }, connect: connect) { event in
+                    guard let self, self.binding == key else { return }
+                    for notify in self.subscribers.values { notify(event) }
+                }
+            }
+        } else {
+            // The socket might have completed the handshake before this reader appeared.
+            signal(.connected)
+        }
+        let id = UUID()
+        subscribers[id] = signal
+        defer {
+            subscribers[id] = nil
+            if subscribers.isEmpty {
+                transport?.cancel()
+                transport = nil
+                binding = nil
+            }
+        }
+        // SwiftUI cancels its task when the reader disappears or the binding changes.
+        let (lifetime, continuation) = AsyncStream<Void>.makeStream()
+        defer { continuation.finish() }
+        for await _ in lifetime {}
     }
 }

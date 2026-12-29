@@ -10,10 +10,68 @@ import AppKit
 #endif
 
 #if os(iOS)
+import CallKit
+
+/// iOS owns the display and touch suppression near the ear. Only claim proximity
+/// monitoring for a connected call while Mediaflow is in the foreground.
+@MainActor
+final class PhoneCallProximity: NSObject, CXCallObserverDelegate {
+    private var observer: CXCallObserver?
+    private var ownsMonitoring = false
+
+    func setForeground(_ foreground: Bool) async {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        guard foreground else {
+            observer?.setDelegate(nil, queue: nil)
+            observer = nil
+            updateMonitoring(inCall: false)
+            return
+        }
+        if observer == nil {
+            let calls = await Self.prepareObserver()
+            guard !Task.isCancelled else { return }
+            observer = calls
+            calls.setDelegate(self, queue: .main)
+        }
+        refresh()
+    }
+
+    // The initial CallKit snapshot can block. Keep it off the launch and playback paths.
+    @concurrent private static func prepareObserver() async -> sending CXCallObserver {
+        let observer = CXCallObserver()
+        _ = observer.calls
+        return observer
+    }
+
+    nonisolated func callObserver(_ callObserver: CXCallObserver, callChanged call: CXCall) {
+        Task { @MainActor [weak self] in self?.refresh() }
+    }
+
+    private func refresh() {
+        let connected = observer?.calls.contains {
+            $0.hasConnected && !$0.hasEnded && !$0.isOnHold
+        } ?? false
+        updateMonitoring(inCall: connected)
+    }
+
+    func updateMonitoring(inCall: Bool, device: UIDevice = .current) {
+        if inCall {
+            guard !device.isProximityMonitoringEnabled else { return }
+            device.isProximityMonitoringEnabled = true
+            ownsMonitoring = device.isProximityMonitoringEnabled
+        } else if ownsMonitoring {
+            device.isProximityMonitoringEnabled = false
+            ownsMonitoring = false
+        }
+    }
+}
+
 /// Drives app orientation: the app rotates freely on iPhone; a fullscreen player session narrows it
 /// via PlayerOrientation.playerMask (nil in follow mode = free rotation); iPad allows all. The
 /// delegate method overrides Info.plist at runtime.
 final class OrientationAppDelegate: NSObject, UIApplicationDelegate {
+    let phoneCallProximity = PhoneCallProximity()
+
     func application(_ application: UIApplication,
                      supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
         if UIDevice.current.userInterfaceIdiom == .pad { return .all }
@@ -25,6 +83,11 @@ final class OrientationAppDelegate: NSObject, UIApplicationDelegate {
     /// event has been delivered.
     func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
                      completionHandler: @escaping () -> Void) {
+        if identifier == SpotlightTransfer.identifier {
+            DownloadRelaunch.store(completionHandler, for: identifier)
+            SpotlightTransfer.shared.reconnect()
+            return
+        }
         if identifier == AssistantModelTransfer.sessionID {
             DownloadRelaunch.store(completionHandler, for: identifier)
             _ = AssistantModelStore.shared
@@ -95,12 +158,6 @@ private struct MediaflowWindowTheme: ViewModifier {
         content
             .environment(\.appearanceTheme, theme)
             .tint(theme.palette.control.color)
-            #if os(tvOS)
-            .task(id: theme.palette.control.hex) {
-                TopShelfAccent.write(theme.palette.control.hex)
-                TopShelfRefresher.invalidate()
-            }
-            #endif
     }
 }
 
@@ -112,13 +169,16 @@ struct MediaflowApp: App {
     @UIApplicationDelegateAdaptor(TVAssistantDownloadDelegate.self) private var assistantDownloadDelegate
     #endif
 
-    // Shared singletons, NOT fresh instances: SwiftUI may build the App value and the @Environment default separately, and a fresh DependencyContainer spawns a zombie MusicPlaybackCoordinator that clears system Now-Playing on every engine state change.
+    // Keep a single session graph across the app and the SwiftUI environment.
     @State private var appState: AppState
     @State private var dependencies: DependencyContainer
     @Environment(\.scenePhase) private var appPhase
 
     init() {
         PerformanceIntervals.shared.launch()
+        #if os(iOS)
+        InterfaceDiagnostics.shared.mark(.launch)
+        #endif
         let appState = AppState.shared
         let dependencies = DependencyContainer.shared
         _appState = State(initialValue: appState)
@@ -131,7 +191,7 @@ struct MediaflowApp: App {
         dependencies.wirePendingRequestsMonitor()
         dependencies.wireMyRequestsWatcher()
         dependencies.seerrRejectionHandler.start()
-        #if !os(macOS)
+        #if os(tvOS)
         let watcherDeps = dependencies
         MyRequestsBackgroundRefresh.register {
             let watcher = watcherDeps.myRequestsWatcher
@@ -149,30 +209,15 @@ struct MediaflowApp: App {
         #endif
 
         #if os(iOS)
-        // Register the background refresh that fires a local notification when new requests await approval.
-        let deps = dependencies
-        SpotlightBackground.register(deps)
-        PendingRequestsBackgroundRefresh.register {
-            let prefs = deps.seerrNotificationPreferences
-            guard prefs.notifyPendingRequests else { return false }
-            await deps.restoreSeerrSessionForBackgroundLaunch()
-            // Without the session the monitor has nothing to count, and the chain would reschedule blind (PTD-204).
-            _ = await BackgroundRefreshTask.waitFor { deps.pendingRequestsMonitor.isEligible() }
-            await PendingRequestsSync.refreshAndSync(
-                monitor: deps.pendingRequestsMonitor,
-                preferences: prefs,
-                jellyfinServerID: deps.activeServer?.id,
-                jellyfinUserID: deps.activeUserID,
-                syncBadge: { await deps.syncAppIconBadge() }
-            )
-            return true
-        }
+        SpotlightBackground.register(dependencies)
+        MediaflowBackgroundRefresh.register(dependencies)
         // Show notifications as banners even while the app is foregrounded.
         PendingRequestsNotifier.configureForegroundPresentation()
         #endif
 
         #if os(macOS)
         MacPlayerWindowSession.installTerminationHook()
+        MacWidgetRefresh.register(dependencies)
         #endif
 
         // Hand the live AppState/DependencyContainer to the intent layer so AppIntent.perform() drives navigation without rebuilding its own DI graph.
@@ -270,32 +315,24 @@ struct MediaflowApp: App {
                     await dependencies.appIconPreferences.restoreDockIcon()
                 }
                 #endif
-                // Same bridge, same reason: the extension cannot read the app's preferences.
-                .task(id: dependencies.appearancePreferences.showTopShelfRow) {
-                    TopShelfEnabled.write(dependencies.appearancePreferences.showTopShelfRow)
-                }
-                // Third crossing of the same bridge. The shelf is redrawn afterwards because the
-                // cells it is holding were built from the old choice and nothing else will ask.
-                // Fourth crossing: an episode title the app veils must not sit on the home screen.
-                .task(id: dependencies.spoilerPolicy(userID: appState.activeUser?.id).topShelfTitleVeil) {
-                    let veil = dependencies.spoilerPolicy(userID: appState.activeUser?.id).topShelfTitleVeil
-                    guard veil != TopShelfTitleVeil.read() else { return }
-                    TopShelfTitleVeil.write(veil)
+                #if os(tvOS)
+                // Mirror both choices before waking the extension, including on first launch.
+                .task(id: [appearance.showTopShelfRow, dependencies.devicePreferences.showCarouselTrailers]) {
+                    TopShelfEnabled.trailers = dependencies.devicePreferences.showCarouselTrailers
+                    TopShelfEnabled.write(appearance.showTopShelfRow)
+                    if !appearance.showTopShelfRow { TopShelfCachePolicy.delete() }
                     TopShelfRefresher.invalidate()
                 }
-                .task(id: dependencies.appearancePreferences.topShelfImage) {
-                    TopShelfArtwork.write(rawValue: dependencies.appearancePreferences.topShelfImage.rawValue)
-                    TopShelfRefresher.invalidate()
-                }
-                // Fifth crossing: a show hidden from Home's rows stays off the shelf as well.
-                .task(id: appState.profileKey) { mirrorHiddenShowsToShelf() }
-                .onReceive(NotificationCenter.default.publisher(for: .homeConfigDidChange)) { _ in
-                    mirrorHiddenShowsToShelf()
-                }
-                .onReceive(NotificationCenter.default.publisher(for: .cloudSyncDidApplyChanges)) { _ in
-                    mirrorHiddenShowsToShelf()
-                }
+                #endif
                 #if os(iOS) || os(tvOS)
+                #if os(iOS)
+                .task(id: appPhase == .background) {
+                    await orientationDelegate.phoneCallProximity.setForeground(appPhase != .background)
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+                    InterfaceDiagnostics.shared.mark(.returning)
+                }
+                #endif
                 .onChange(of: appState.profileKey, initial: true) { _, profile in
                     dependencies.mobileAssistantPreparation.synchronize(profile: profile)
                     dependencies.mobileAssistantSearch.synchronize(profile: profile, modelRevision: AssistantModelStore.shared.revision)
@@ -304,25 +341,45 @@ struct MediaflowApp: App {
                     dependencies.mobileAssistantSearch.synchronize(profile: appState.profileKey, modelRevision: revision)
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+                    #if os(iOS)
+                    InterfaceDiagnostics.shared.mark(.inactive)
+                    #endif
                     dependencies.mobileAssistantSearch.willResignActive()
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+                    #if os(iOS)
+                    InterfaceDiagnostics.shared.mark(.background)
+                    #endif
                     dependencies.mobileAssistantSearch.didEnterBackground()
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+                    #if os(iOS)
+                    InterfaceDiagnostics.shared.mark(.active)
+                    #endif
                     dependencies.mobileAssistantSearch.didBecomeActive()
                 }
                 #endif
                 #if !os(tvOS)
                 .modifier(SpotlightLifecycle(dependencies: dependencies, appState: appState))
+                .onContinueUserActivity(CSQueryContinuationActionType) { activity in
+                    guard let query = SpotlightRoute.continuedQuery(activity) else { return }
+                    appState.openExternalDestination(.spotlightSearch(query))
+                }
                 .onContinueUserActivity(CSSearchableItemActionType) { activity in
                     guard let route = SpotlightRoute(activity: activity) else { return }
-                    openDestination(.spotlight(route))
+                    appState.openExternalDestination(.spotlight(route))
                 }
                 #endif
                 .onOpenURL { url in
                     handleDeepLink(url)
                 }
+                #if !os(tvOS)
+                .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
+                    guard let url = activity.webpageURL, url.scheme?.lowercased() == "https",
+                          let link = SharedTitleLink.parse(url) else { return }
+                    appState.openExternalDestination(.sharedTitle(link))
+                }
+                #endif
                 .sheet(item: Binding(
                     get: { appState.isLoading ? nil : appState.pendingInvitation },
                     set: { appState.pendingInvitation = $0 }
@@ -370,16 +427,6 @@ struct MediaflowApp: App {
         #endif
     }
 
-    /// Writes only on a change: the home-config signal fires for every row edit too, and each
-    /// write would otherwise ask the shelf to reload.
-    private func mirrorHiddenShowsToShelf() {
-        guard let profile = appState.profileKey else { return }
-        let mirror = DroppedSeriesStore.shelfMirror(for: profile)
-        guard mirror != TopShelfHiddenShows.read() else { return }
-        TopShelfHiddenShows.write(mirror)
-        TopShelfRefresher.invalidate()
-    }
-
     /// Passes incoming links to AppRouter. Dismisses any active player synchronously so its
     /// foreground reload cannot delay opening the linked item.
     private func handleDeepLink(_ url: URL) {
@@ -397,13 +444,6 @@ struct MediaflowApp: App {
             return
         }
         guard let route = DeepLinkRequest.Destination.parse(url) else { return }
-        openDestination(route)
-    }
-
-    private func openDestination(_ route: DeepLinkRequest.Destination) {
-        let masksPreviousPage = if case .item = route { true } else { false }
-        guard appState.openDeepLink(route, masksPreviousPage: masksPreviousPage) else { return }
-        PlayerModalDismisser.dismissActive(logPrefix: "[MediaflowApp]")
-        appState.requestPlayerDismissal &+= 1
+        appState.openExternalDestination(route)
     }
 }

@@ -38,6 +38,8 @@ struct CatalogSearchButton: View {
 
 struct CatalogSearchView: View {
     @Environment(\.dependencies) private var dependencies
+    @Environment(\.appState) private var appState
+    @Environment(\.dismiss) private var dismissSearch
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.pageBackground) private var pageBackground
 
@@ -76,6 +78,19 @@ struct CatalogSearchView: View {
 
     private var input: Binding<String> {
         Binding(get: { query }, set: { value in
+            if value.contains("://") {
+                request = nil
+                results = nil
+                if let link = SharedTitleLink.pasted(value) {
+                    query = ""
+                    dismissSearch()
+                    appState.openExternalDestination(.sharedTitle(link))
+                } else {
+                    query = value
+                    errorMessage = String(localized: "share.title.invalid")
+                }
+                return
+            }
             let previous = term
             query = value
             guard term != previous else { return }
@@ -88,8 +103,10 @@ struct CatalogSearchView: View {
     var body: some View {
         VStack(spacing: 12) {
             #if os(iOS)
-            MobileBrowseHeader(title: Text("catalog.search.title"))
-                .padding(.horizontal, metrics.rowInset)
+            if !MobileBrowseHeader.usesToolbar {
+                MobileBrowseHeader(title: Text("catalog.search.title"))
+                    .padding(.horizontal, metrics.rowInset)
+            }
             MobileGlassSearchField(text: input, isEditing: $isEditing,
                                    placeholder: String(localized: "search.placeholder"),
                                    accessibilityID: "catalog.search.query")
@@ -120,8 +137,7 @@ struct CatalogSearchView: View {
         .padding(.top, 8)
         .background { pageBackground.ignoresSafeArea() }
         #if os(iOS)
-        .toolbar(.hidden, for: .navigationBar)
-        .restoresEdgeSwipeBack()
+        .mobileBrowseNavigation(title: Text("catalog.search.title"))
         #endif
         .task(id: request) { [request] in
             if let request { await load(request) }
@@ -135,8 +151,7 @@ struct CatalogSearchView: View {
                 CatalogDetailView(media: media)
                 #endif
             case .person(let route):
-                PersonDetailView(personID: route.tmdbID, jellyfinPersonID: route.jellyfinPersonID,
-                                 personName: route.name)
+                PersonDetailView(route: route)
             }
         }
     }
@@ -210,9 +225,13 @@ struct CatalogSearchView: View {
     }
 
     private func castMember(_ person: SeerrPersonSearchResult) -> CastMember {
-        let portrait = dependencies.seerrImageURLs.profile(path: person.profilePath, size: .covering(metrics.castImageWidth))
-        return CastMember(id: String(person.id), name: person.name, role: person.knownForSummary, imageURL: portrait,
-                          personID: person.id, jellyfinPersonID: nil)
+        let portrait = PersonPortrait(tmdbPath: person.profilePath)
+        let url = portrait?.imageURL(jellyfin: dependencies.jellyfinImageService, maxWidth: metrics.castImageWidth,
+                                     seerr: dependencies.seerrImageURLs)
+        return CastMember(id: String(person.id), name: person.name, role: person.knownForSummary, imageURL: url,
+                          personID: person.id, jellyfinPersonID: nil,
+                          confirmedName: PersonName.usesRussian ? PersonName.russianSpelling(in: [person.name]) : nil,
+                          portrait: portrait)
     }
 
     @ViewBuilder

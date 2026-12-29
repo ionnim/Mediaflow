@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import MediaflowAI
 @testable import Mediaflow
 
 /// Home used to latch a config change into `needsReload` and consume it in `onAppear`. That works
@@ -190,18 +191,13 @@ struct HomeConfigReloadTests {
         #expect(try !allowed("/stream.mkv"))
     }
 
-    @Test func televisionUsesServerSearchWithoutWritingProfileChoices() {
-        let suite = "tvSearch.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
-        defer {
-            defaults.removePersistentDomain(forName: suite)
-            try? FileManager.default.removeItem(at: directory)
+    @Test func televisionUsesServerSearchForTextAndMetadataWithoutLocalModels() async throws {
+        let vector = try await MobileMovieRecommendations.queryVector(for: .init(text: "море"), hasIndex: true) { text in
+            #expect(text == "море")
+            return [1, 0]
         }
-        let store = AssistantModelStore(directory: directory, defaults: defaults, configuration: .ephemeral, files: [:])
-        #expect(store.allowsServerQuery(for: ProfileKey(serverID: "a", userID: "one")))
-        #expect(store.allowsServerQuery(for: ProfileKey(serverID: "b", userID: "two")))
-        #expect(defaults.object(forKey: "assistant.serverQuery.profiles") == nil)
+        #expect(vector == [1, 0])
+        #expect(MobileMovieRecommendations.AppleReadiness.current.fallbackProvider == .metadata)
     }
 
     @Test func highlightsKeepGridOrderAndLoopOnlyThroughTheFirstEight() {

@@ -38,21 +38,39 @@ extension HomeViewModel {
     }
 
     func loadRecentlyWatched(limit: Int = HomeViewModel.historyLimit, live: Bool = false) async -> [JellyfinItem]? {
-        let outcomes = await SourceFanOut.collect(sources, deadline: secondaryDeadline, limitActive: live) { source in
+        let answers = await historyResponses(limit: limit, live: live)
+        guard !Task.isCancelled, !answers.isEmpty, !live || answers.count == sources.count else { return nil }
+        return mergedHistory(answers, limit: limit)
+    }
+
+    func historyResponses(limit: Int = HomeViewModel.historyLimit, source: HomeSource? = nil, live: Bool = false) async -> [String: [CompletedTitle]] {
+        let candidates = source.map { [$0] } ?? sources
+        let outcomes = await SourceFanOut.collect(candidates, deadline: secondaryDeadline, limitActive: live) { source in
             try await self.completedTitles(source: source, limit: limit, requireComplete: live)
         }
-        // A series' sort date comes from its episodes. Keep the existing timeline
-        // intact if a live read could only reconstruct part of it.
-        if live && outcomes.contains(where: {
-            if case .value = $0 { return false }
-            return true
-        }) { return nil }
-        let answered = outcomes.compactMap { outcome -> [CompletedTitle]? in
-            if case .value(let titles) = outcome { return titles }
-            return nil
+        var result: [String: [CompletedTitle]] = [:]
+        for (server, outcome) in zip(candidates, outcomes) {
+            if case .value(let titles) = outcome { result[server.serverID] = titles }
         }
-        guard !Task.isCancelled, !answered.isEmpty else { return nil }
+        return result
+    }
 
+    func installHistory(_ answers: [String: [CompletedTitle]]) {
+        guard !answers.isEmpty else { return }
+        playbackHistory.merge(answers) { _, latest in latest }
+        for item in recentlyWatched where playbackHistory[item.serverID ?? serverID] == nil {
+            let origin = item.serverID ?? serverID
+            playbackHistory[origin] = recentlyWatched.filter { ($0.serverID ?? serverID) == origin }
+                .map { CompletedTitle(item: $0, playedAt: $0.userData?.lastPlayedDate) }
+        }
+        let items = mergedHistory(playbackHistory, limit: Self.historyLimit)
+        guard recentlyWatched != items else { return }
+        recentlyWatched = items
+        FilterCache.shared.setHomeFilterItems(items, filterKey: Self.watchedCacheKey, identity: feedIdentity)
+    }
+
+    private func mergedHistory(_ answers: [String: [CompletedTitle]], limit: Int) -> [JellyfinItem] {
+        let answered = sources.compactMap { answers[$0.serverID] }
         var seen = Set<String>()
         let newest = answered.joined().sorted { ($0.playedAt ?? "") > ($1.playedAt ?? "") }
         return Array(newest.compactMap { title -> JellyfinItem? in
@@ -61,7 +79,7 @@ extension HomeViewModel {
         }.prefix(limit))
     }
 
-    private struct CompletedTitle: Sendable {
+    struct CompletedTitle: Sendable {
         let item: JellyfinItem
         let playedAt: String?
     }

@@ -9,7 +9,7 @@ struct CatalogMyRequestsView: View {
     @Bindable var viewModel: CatalogViewModel
     var showsArtworkGrid = false
     var artworkTitle: LocalizedStringKey = "catalog.tab.myRequests"
-    var offersAdministrativeQueue = false
+    var offersAllRequests = false
     var opensLibraryDetail = false
     var usesCatalogControls = true
     @State private var selectedMedia: SeerrMedia?
@@ -40,11 +40,10 @@ struct CatalogMyRequestsView: View {
         #if os(iOS) || os(tvOS)
         .navigationDestination(isPresented: $showsAllRequests) {
             CatalogAllRequestsView(viewModel: viewModel)
-                .navigationTitle("catalog.tab.allRequests")
                 #if os(iOS)
-                .navigationBarTitleDisplayMode(.inline)
                 .detailCoverPush(hidesTabBar: false)
                 #else
+                .navigationTitle("catalog.tab.allRequests")
                 .hidesShellTabBar()
                 .themedNavigationDestination()
                 #endif
@@ -76,7 +75,7 @@ struct CatalogMyRequestsView: View {
             }
             if dependencies.seerrQueue.hasContent {
                 ScrollView {
-                    SeerrQueueBlock().padding(.horizontal, metrics.rowInset)
+                    SeerrQueueBlock(viewModel: viewModel).padding(.horizontal, metrics.rowInset)
                 }.frame(maxHeight: 380)
             }
             if viewModel.myRequests.isEmpty {
@@ -105,7 +104,7 @@ struct CatalogMyRequestsView: View {
     @ViewBuilder
     private var mobileContent: some View {
         let title = Text(artworkTitle)
-        let canOpenQueue = offersAdministrativeQueue && appState.activeSeerrUser?.canManageRequests == true
+        let canOpenQueue = offersAllRequests && viewModel.requestAccess != .unavailable
         let action: MobileBrowseAction? = usesCatalogControls ? .control(AnyView(HStack(spacing: 8) {
             CatalogBrowseControls(state: $browsing, sortKeys: [.title], showsMediaType: true)
             if canOpenQueue {
@@ -125,7 +124,7 @@ struct CatalogMyRequestsView: View {
             MobileBrowsePage(title: title, search: browsing.showsSearch ? $browsing.searchText : nil,
                              action: action, searchFocus: $searchFocused) {
                 if dependencies.seerrQueue.hasContent {
-                    SeerrQueueBlock().padding(.horizontal, metrics.rowInset)
+                    SeerrQueueBlock(viewModel: viewModel).padding(.horizontal, metrics.rowInset)
                 } else {
                     requestStatus.padding(.top, 32)
                 }
@@ -145,7 +144,7 @@ struct CatalogMyRequestsView: View {
                     SeerrRequestRow(
                         request: request, title: viewModel.title(for: request), year: viewModel.year(for: request),
                         posterURL: viewModel.posterURL(for: request, using: dependencies.seerrImageURLs),
-                        onSelect: { handleSelect(request) }
+                        delivery: viewModel.delivery(for: request), onSelect: { handleSelect(request) }
                     )
                     .onAppear {
                         if !browsing.narrowsResults, index >= requests.count - 5 {
@@ -241,112 +240,83 @@ struct CatalogRequestSearch {
     }
 }
 
-private struct SeerrRequestRow: View {
+/// Shared by the personal history, filtered requests, and the catalog queue.
+struct SeerrRequestArtwork: View {
+    let url: URL?
+    let type: SeerrMediaType
+    let width: CGFloat
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: width > 60 ? 12 : 8, style: .continuous)
+        Color.primary.opacity(0.055)
+            .frame(width: width, height: width * 1.5)
+            .overlay {
+                AsyncCachedImage(url: url, showsLoadingArtwork: true) { image in
+                    image.resizable().scaledToFill()
+                } placeholder: {
+                    Image(systemName: type == .tv ? "tv" : "film")
+                        .font(.title3).foregroundStyle(.secondary)
+                }
+            }
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(.primary.opacity(0.08)))
+            .accessibilityHidden(true)
+    }
+}
+
+struct SeerrRequestRow: View {
     let request: SeerrRequest
     let title: String?
     let year: String?
     let posterURL: URL?
+    var delivery: SeerrDelivery? = nil
     let onSelect: () -> Void
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    private var metrics: LayoutMetrics { LayoutMetrics.current(sizeClass) }
 
     var body: some View {
-        // FocusableCard so the focus engine can land here; without a focusable child the ScrollView won't scroll on the remote.
-        FocusableCard(action: onSelect) { isFocused in
-            HStack(spacing: 20) {
-                poster
-
+        FocusableCard(action: onSelect, exposesButtonSemantics: true) { focused in
+            HStack(spacing: metrics.rowVerticalPadding) {
+                SeerrRequestArtwork(url: posterURL, type: request.type, width: metrics.listPosterSize.width)
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(resolvedTitle)
-                        .font(.body)
-                        .fontWeight(.semibold)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-
-                    HStack(spacing: 10) {
-                        Image(systemName: typeIcon)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                        Text(typeLabel)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        if let year {
-                            Text("·").foregroundStyle(.tertiary)
-                            Text(year)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Text("·").foregroundStyle(.tertiary)
-                        Text("#\(request.id)")
-                            .font(.caption)
-                            .foregroundStyle(.tertiary)
-                            .monospacedDigit()
+                    Text(verbatim: QueueText.name(title, kind: request.type, id: request.media?.tmdbId ?? 0))
+                        .font(metrics.listTitleFont.weight(.semibold))
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                    Text(verbatim: QueueText.metadata(request.type, year: year, seasons: request.seasons?.map(\.seasonNumber)))
+                        .font(metrics.listOverviewFont)
+                        .foregroundStyle(.secondary)
+                    if let delivery {
+                        Text(verbatim: QueueText.delivery(delivery)).font(metrics.listOverviewFont)
                     }
-
-                    // Collapses request.status + media.status into one badge (incl. "Removed" when completed-request media was later deleted server-side).
-                    SeerrEffectiveRequestBadge(request: request)
+                    if let raw = request.createdAt, let date = ISODateParser.parse(raw) {
+                        Label {
+                            Text(date, format: .dateTime.day().month(.abbreviated).year())
+                        } icon: {
+                            Image(systemName: "calendar")
+                        }
+                        .font(metrics.listOverviewFont)
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel(Text("queue.requestedOn"))
+                        .accessibilityValue(Text(date, style: .date))
+                    }
+                    SeerrEffectiveRequestBadge(request: request, usesSubtleStyle: true)
+                        .padding(.top, 2)
                 }
-
-                Spacer()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .multilineTextAlignment(.leading)
+                if request.catalogMedia != nil && !dynamicTypeSize.isAccessibilitySize {
+                    Image(systemName: "chevron.forward")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
+                }
             }
-            .padding(16)
-            .background(
-                RoundedRectangle(cornerRadius: 16)
-                    .fill(.white.opacity(0.05))
-            )
-            .focusStroke(cornerRadius: 16, isFocused: isFocused)
+            .padding(metrics.rowVerticalPadding)
+            .background(Color.Theme.titleDetailCardFill, in: .rect(cornerRadius: 20))
+            .contentShape(.rect(cornerRadius: 20))
+            .focusStroke(cornerRadius: 20, isFocused: focused)
+            .accessibilityElement(children: .combine)
         }
-    }
-
-    @ViewBuilder
-    private var poster: some View {
-        if let posterURL {
-            AsyncCachedImage(url: posterURL) { image in
-                image.resizable().aspectRatio(contentMode: .fill)
-            } placeholder: {
-                placeholderPoster
-            }
-            .frame(width: 64, height: 96)
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-        } else {
-            placeholderPoster
-                .frame(width: 64, height: 96)
-        }
-    }
-
-    private var placeholderPoster: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 8)
-                .fill(Color.Theme.restFill)
-            Image(systemName: typeIcon)
-                .font(.title3)
-                .foregroundStyle(.tint)
-        }
-    }
-
-    private var typeIcon: String {
-        switch request.type {
-        case .movie: "film"
-        case .tv: "tv"
-        case .person, .unknown: "person"
-        }
-    }
-
-    private var typeLabel: String {
-        switch request.type {
-        case .movie:
-            String(localized: "catalog.request.movie", defaultValue: "Movie")
-        case .tv:
-            String(localized: "catalog.request.tv", defaultValue: "Series")
-        case .person, .unknown:
-            ""
-        }
-    }
-
-    /// Real title once the detail fetch returns, else a neutral "Loading…" placeholder (the old "Movie Request · #42" read like a bug).
-    private var resolvedTitle: String {
-        if let title, !title.isEmpty { return title }
-        return String(
-            localized: "catalog.request.loadingTitle",
-            defaultValue: "Loading…"
-        )
     }
 }

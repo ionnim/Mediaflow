@@ -3,13 +3,14 @@ import SwiftUI
 /// Shared destination for every Statistics entry. Replacing the complete subtree immediately
 /// drops the previous profile's rows, filters, selection and pending requests.
 struct StatisticsView: View {
+    var initialSection: StatisticsSection = .live
     @Environment(\.appState) private var appState
     @Environment(\.dependencies) private var dependencies
 
     var body: some View {
         if let identity = StatisticsIdentity(appState: appState, dependencies: dependencies),
            let server = appState.activeServer {
-            StatisticsSessionView(identity: identity, serverName: server.name)
+            StatisticsSessionView(identity: identity, serverName: server.name, initialSection: initialSection)
                 .id(identity)
         } else {
             StatisticsUnavailable(title: String(localized: "settings.stats.title"),
@@ -26,7 +27,11 @@ struct StatisticsIdentity: Hashable, Identifiable {
 
     init?(appState: AppState, dependencies: DependencyContainer) {
         guard appState.isAuthenticated, let server = appState.activeServer, let user = appState.activeUser else { return nil }
-        profile = ProfileRef(serverID: server.id, userID: user.id)
+        self.init(profile: ProfileRef(serverID: server.id, userID: user.id), appState: appState, dependencies: dependencies)
+    }
+
+    init(profile: ProfileRef, appState: AppState, dependencies: DependencyContainer) {
+        self.profile = profile
         credentialGeneration = dependencies.jellyfinCredentialGeneration
         serverSwitch = appState.serverDidSwitch
     }
@@ -38,17 +43,15 @@ struct StatisticsIdentity: Hashable, Identifiable {
 }
 
 private struct StatisticsLoadKey: Hashable {
-    let section: StatisticsSection
-    let range: StatisticsRange
-    let personalRange: StatisticsRange
-    let historyFilters: StatisticsObservedHistoryFilters
-    let personalFilters: StatisticsObservedHistoryFilters
-    let active: Bool
+    let selection: StatisticsViewModel.Selection
+    let background: Bool
+    let showingMap: Bool
 }
 
 private struct StatisticsSessionView: View {
     let identity: StatisticsIdentity
     let serverName: String
+    let initialSection: StatisticsSection
     @Environment(\.appState) private var appState
     @Environment(\.dependencies) private var dependencies
     @Environment(\.scenePhase) private var scenePhase
@@ -56,22 +59,25 @@ private struct StatisticsSessionView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var model: StatisticsViewModel?
     @State private var selectedLiveSession: StatisticsLivePlaybackTarget?
+    @State private var selectedHistorySession: StatisticsHistorySelection?
+    @State private var showingMap = false
+    @State private var personalRefresh = 0
     @State private var initialRange = StatisticsRange(period: .all)
+    @State private var legacyFilters = StatisticsObservedHistoryFilters()
+
+    private var loadKey: StatisticsLoadKey {
+        let selection = model?.selection ?? .init(section: initialSection, range: initialRange, personalRange: initialRange,
+                                                  historyFilters: .init(), personalFilters: .init())
+        return .init(selection: selection, background: scenePhase == .background, showingMap: showingMap)
+    }
+
+    private var concealed: Bool { scenePhase == .background || model?.requiresRevalidation == true }
 
     var body: some View {
         Group {
             if let model {
                 switch model.role {
-                case .viewer: WatchStatsView(statistics: model, isSessionCurrent: sessionIsCurrent)
-                case .administrator:
-                    if model.section == .personal {
-                        VStack(spacing: 0) {
-                            sectionPicker(model).padding(.horizontal).padding(.vertical, 8)
-                            WatchStatsView(statistics: model, isSessionCurrent: sessionIsCurrent)
-                        }
-                    } else {
-                        serverPage(model)
-                    }
+                case .viewer, .administrator: serverPage(model)
                 case .checking, .denied:
                     status(model)
                 }
@@ -79,32 +85,49 @@ private struct StatisticsSessionView: View {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .opacity(concealed ? 0 : 1)
+        .allowsHitTesting(!concealed)
+        .accessibilityHidden(concealed)
+        .overlay { if concealed && scenePhase != .background { ProgressView() } }
         .background { pageBackground.ignoresSafeArea() }
         .detailDestination(item: $selectedLiveSession) { target in
             if let model { StatisticsLiveSessionView(model: model, target: target, serverName: serverName) }
         }
-        .task(id: StatisticsLoadKey(section: model?.section ?? .live, range: model?.range ?? initialRange,
-                                    personalRange: model?.personalRange ?? initialRange,
-                                    historyFilters: model?.historyFilters ?? .init(), personalFilters: model?.personalFilters ?? .init(),
-                                    active: scenePhase == .active)) {
-            guard scenePhase == .active else { model?.invalidate(); return }
+        .detailDestination(item: $selectedHistorySession) { selection in
+            if let model, sessionIsCurrent() {
+                StatisticsHistoryDetails(selection: selection, model: model, serverName: serverName)
+            }
+        }
+        .statisticsMapDestination(isPresented: $showingMap) {
+            if let model {
+                StatisticsLiveMapScreen(model: model, serverName: serverName)
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { model?.enterBackground() }
+        }
+        .task(id: loadKey) {
+            guard !showingMap, scenePhase != .background, sessionIsCurrent() else { return }
             let vm: StatisticsViewModel
             if let model { vm = model } else {
                 let service = JellyfinStatisticsService(client: dependencies.jellyfinClient, profile: identity.profile,
                                                        isCurrent: sessionIsCurrent)
                 vm = StatisticsViewModel(service: service)
+                vm.section = initialSection
                 vm.range = initialRange
                 vm.personalRange = initialRange
                 model = vm
             }
-            await vm.loadSelection()
-            while !Task.isCancelled, vm.role == .administrator, vm.section == .live {
-                do { try await Task.sleep(for: .seconds(15)) } catch { return }
-                guard vm.role == .administrator, vm.section == .live, !Task.isCancelled else { return }
-                await vm.loadSelection()
-            }
+            await vm.followSelection()
         }
-        .onDisappear { model?.invalidate() }
+        .onDisappear {
+            if !sessionIsCurrent() { model?.invalidate() }
+        }
+    }
+
+    private func openHistory(_ selection: StatisticsHistorySelection) {
+        guard sessionIsCurrent(), selection.personal || model?.role == .administrator else { return }
+        selectedHistorySession = selection
     }
 
     private var sessionIsCurrent: @MainActor () -> Bool {
@@ -135,10 +158,18 @@ private struct StatisticsSessionView: View {
         #else
         ScrollView {
             serverContent(model)
-                .padding(22)
+                .padding(sizeClass == .compact ? 16 : 22)
                 .frame(maxWidth: 1180)
                 .frame(maxWidth: .infinity)
         }
+        .defaultScrollAnchor(.top)
+        .overlay {
+            if showsInitialLoading(model) {
+                ProgressView().accessibilityIdentifier("statistics.loading")
+            }
+        }
+        .id(model.section)
+        .accessibilityIdentifier("statistics.page")
         .navigationTitle("settings.stats.title")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -146,32 +177,61 @@ private struct StatisticsSessionView: View {
         #endif
     }
 
+    private func showsInitialLoading(_ model: StatisticsViewModel) -> Bool {
+        guard model.role == .administrator, model.isLoading else { return false }
+        switch model.section {
+        case .live: return model.streams == nil
+        case .history: return model.displayedObservedHistory == nil && model.report == nil
+        case .activity: return model.activityDashboard == nil && model.report == nil
+        case .users: return model.usersDashboard == nil && model.report == nil
+        case .traffic: return model.trafficDashboard == nil
+        case .downloads: return model.downloadEvents.isEmpty
+        case .library: return model.library == nil && model.libraryHistory?.points.isEmpty != false
+        case .personal: return false
+        }
+    }
+
     private func serverContent(_ model: StatisticsViewModel) -> some View {
-        VStack(alignment: .leading, spacing: 24) {
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(serverName).font(.title2.bold())
-                    Label("stats.server.administrator", systemImage: "person.badge.shield.checkmark")
-                        .font(.subheadline).foregroundStyle(.secondary)
+        let personal = model.role == .viewer || model.section == .personal
+        return VStack(alignment: .leading, spacing: 18) {
+            HStack(spacing: 10) {
+                if model.role == .administrator {
+                    sectionPicker(model)
+                } else {
+                    Text(StatisticsSection.personal.title).font(.title2.weight(.heavy))
+                        .accessibilityAddTraits(.isHeader)
                 }
-                Spacer()
-                Button { Task { await model.loadSelection() } } label: {
-                    Label("common.refresh", systemImage: "arrow.clockwise").labelStyle(.iconOnly)
-                        #if os(tvOS)
-                        .tvIconButtonFace(diameter: 58)
-                        #endif
+                Spacer(minLength: 0)
+                if personal {
+                    if let rank = model.personalPodiumRank { StatisticsTrophy(rank: rank) }
+                    StatisticsRefreshButton(model: model) {
+                        model.clearPersonalCoverage()
+                        personalRefresh += 1
+                    }
+                } else if model.section != .history {
+                    StatisticsRefreshButton(model: model)
                 }
-                #if os(tvOS)
-                .tvIconButtonStyle()
-                #else
-                .foregroundStyle(.primary)
-                .buttonStyle(.glass)
-                #endif
-                .disabled(model.isLoading)
-                .accessibilityIdentifier("statistics.refresh")
             }
-            sectionPicker(model)
-            if [.history, .activity, .users, .traffic].contains(model.section) { periodControls(model) }
+            if personal {
+                WatchStatsView(statistics: model, isSessionCurrent: sessionIsCurrent, openSession: openHistory)
+                    .id(personalRefresh)
+            } else {
+                administrativeContent(model)
+            }
+        }
+    }
+
+    private func administrativeContent(_ model: StatisticsViewModel) -> some View {
+        @Bindable var model = model
+        return VStack(alignment: .leading, spacing: 18) {
+            if model.section == .history {
+                let legacy = model.observedAvailable == false
+                StatisticsHistoryControls(range: $model.range, selection: legacy ? $legacyFilters : $model.historyFilters,
+                    users: model.users, clients: model.historyClients,
+                    allowsCustomClient: !legacy, refreshModel: model)
+            } else if [.activity, .users, .traffic].contains(model.section) {
+                periodControls(model)
+            }
             if model.dashboardNeedsUpdate {
                 StatisticsUnavailable(title: model.section.title,
                     message: String(localized: "stats.dashboard.historyUpgrade", defaultValue:
@@ -185,7 +245,11 @@ private struct StatisticsSessionView: View {
                     }
                 }
             }
-            if model.isLoading { ProgressView().frame(maxWidth: .infinity).accessibilityIdentifier("statistics.loading") }
+            #if os(tvOS)
+            if showsInitialLoading(model) {
+                ProgressView().frame(maxWidth: .infinity, minHeight: 420).accessibilityIdentifier("statistics.loading")
+            }
+            #endif
             if model.failure == nil || model.section == .live && model.streams != nil
                 || model.section == .history && model.observedAvailable == true
                 || model.section == .users && model.usersDashboard != nil
@@ -197,49 +261,56 @@ private struct StatisticsSessionView: View {
         }
     }
 
-    @ViewBuilder private func sectionPicker(_ model: StatisticsViewModel) -> some View {
-        #if os(iOS)
-        if sizeClass == .compact {
-            @Bindable var model = model
-            Picker("stats.server.section", selection: $model.section) {
-                ForEach(StatisticsSection.allCases) { section in
-                    Text(section.title).tag(section)
-                }
-            }
-            .pickerStyle(.menu)
-            .accessibilityIdentifier("statistics.section.menu")
-        } else {
-            sectionTabs(model)
-        }
-        #else
-        sectionTabs(model)
-        #endif
-    }
-
-    private func sectionTabs(_ model: StatisticsViewModel) -> some View {
+    private func sectionPicker(_ model: StatisticsViewModel) -> some View {
         @Bindable var model = model
-        return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 10) {
-                ForEach(StatisticsSection.allCases) { section in
-                    Button { model.section = section } label: {
-                        Text(section.title).font(.subheadline.weight(model.section == section ? .bold : .regular))
+        return HStack(spacing: 9) {
+            Menu {
+                Picker("stats.server.section", selection: $model.section) {
+                    ForEach(StatisticsSection.allCases) { section in
+                        if section == .traffic {
+                            Label(section.title, systemImage: "arrow.up.arrow.down.circle").tag(section)
+                                .accessibilityIdentifier("statistics.section.\(section.rawValue)")
+                        } else {
+                            Text(section.title).tag(section)
+                                .accessibilityIdentifier("statistics.section.\(section.rawValue)")
+                        }
                     }
-                    .buttonStyle(.bordered)
-                    .tint(model.section == section ? .primary : .secondary)
-                    .accessibilityAddTraits(model.section == section ? .isSelected : [])
-                    .accessibilityIdentifier("statistics.section.\(section.rawValue)")
                 }
+                .pickerStyle(.inline)
+            } label: {
+                HStack(spacing: 7) {
+                    Text(model.section.title)
+                        .font(.title2.weight(.heavy))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.65)
+                        .allowsTightening(true)
+                    Image(systemName: "chevron.down").font(.subheadline.bold()).foregroundStyle(.secondary)
+                }
+                .foregroundStyle(.primary)
+                .contentShape(Rectangle())
+                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
             }
-            .padding(.vertical, 4)
+            #if !os(tvOS)
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            #endif
+            .accessibilityLabel(Text("stats.server.section"))
+            .accessibilityValue(model.section.title)
+            .accessibilityIdentifier("statistics.section.menu")
+            Image(systemName: "checkmark.shield.fill")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .accessibilityLabel(Text("stats.server.administrator"))
+                .help(Text("stats.server.administrator"))
         }
-        .scrollClipDisabled()
     }
 
     private func periodControls(_ model: StatisticsViewModel) -> some View {
         @Bindable var model = model
         return VStack(alignment: .leading, spacing: 12) {
             StatisticsPeriodPicker(range: $model.range)
-            if model.report != nil, [.history, .activity, .users].contains(model.section) {
+            if model.report != nil, [.activity, .users].contains(model.section) {
                 StatisticsNotice(text: String(localized: "stats.period.serverClock", defaultValue:
                     "Dates and hours use Playback Reporting's server clock. Its time zone is not provided. Periods select sessions by their recorded start date."))
             }
@@ -249,27 +320,25 @@ private struct StatisticsSessionView: View {
     @ViewBuilder
     private func sectionContent(_ model: StatisticsViewModel) -> some View {
         switch model.section {
-        case .live: StatisticsLiveView(model: model) { selectedLiveSession = $0 }
+        case .live: StatisticsLiveView(model: model, openMap: { showingMap = true }) { selectedLiveSession = $0 }
         case .history:
             if model.observedAvailable == true {
-                StatisticsObservedHistoryView(model: model, personal: false)
+                StatisticsObservedHistoryView(model: model, personal: false, openSession: openHistory)
             } else {
-                StatisticsHistoryView(model: model)
+                StatisticsHistoryView(model: model, openSession: openHistory, filters: legacyFilters)
             }
         case .activity:
-            if let activity = model.activityDashboard { StatisticsDashboardActivityView(page: activity) }
-            else { StatisticsActivityView(report: model.report) }
+            if let activity = model.activityDashboard { StatisticsDashboardActivityView(model: model, page: activity) }
+            else { StatisticsActivityView(model: model, report: model.report) }
         case .users: StatisticsUsersView(model: model)
         case .traffic:
             if let traffic = model.trafficDashboard {
-                StatisticsDashboardTrafficView(page: traffic, isLoading: model.isLoading, userName: model.userName) {
-                    Task { await model.loadMoreTrafficUsers() }
-                }
+                StatisticsDashboardTrafficView(page: traffic, admin: model)
             } else if !model.isLoading {
                 StatisticsTrafficView(streams: model.streams)
             }
         case .downloads: StatisticsDownloadsView(model: model)
-        case .library: StatisticsLibraryView(snapshot: model.library, history: model.libraryHistory)
+        case .library: StatisticsLibraryView(model: model)
         case .personal: EmptyView()
         }
     }
@@ -277,20 +346,20 @@ private struct StatisticsSessionView: View {
 
 struct StatisticsPeriodPicker: View {
     @Binding var range: StatisticsRange
+    var showsPeriod = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Picker("stats.period.title", selection: $range.period) {
-                ForEach(StatisticsPeriod.allCases) { period in Text(period.title).tag(period) }
+            if showsPeriod {
+                StatisticsPeriodMenu(period: $range.period)
             }
-            .pickerStyle(.menu)
             if range.period == .custom {
                 #if os(tvOS)
                 StatisticsTVDateRange(range: $range)
                 #else
                 ViewThatFits(in: .horizontal) {
-                    HStack { datePickers }
-                    VStack { datePickers }
+                    HStack(spacing: 10) { datePickers }.fixedSize(horizontal: true, vertical: false)
+                    VStack(alignment: .leading, spacing: 8) { datePickers }
                 }
                 #endif
             }
@@ -299,11 +368,51 @@ struct StatisticsPeriodPicker: View {
 
     #if !os(tvOS)
     @ViewBuilder private var datePickers: some View {
-        DatePicker("stats.period.from", selection: $range.start, displayedComponents: .date)
-        DatePicker("stats.period.to", selection: $range.end, in: range.start..., displayedComponents: .date)
+        StatisticsDateField(title: "stats.period.from", selection: Binding(get: { range.start }, set: {
+            range.start = $0
+            if range.end < $0 { range.end = $0 }
+        }), minimum: .distantPast)
+        StatisticsDateField(title: "stats.period.to", selection: $range.end, minimum: range.start)
     }
     #endif
 }
+
+#if !os(tvOS)
+private struct StatisticsDateField: View {
+    let title: LocalizedStringKey
+    @Binding var selection: Date
+    let minimum: Date
+    @State private var choosing = false
+
+    var body: some View {
+        Button { choosing = true } label: {
+            HStack(spacing: 7) {
+                Text(title).foregroundStyle(.secondary)
+                Text(selection, format: .dateTime.day(.twoDigits).month(.twoDigits).year())
+                    .monospacedDigit()
+            }
+            .font(.subheadline.weight(.semibold))
+            .padding(.horizontal, 4)
+            .padding(.vertical, 3)
+        }
+        .buttonStyle(.glass)
+        .foregroundStyle(.primary)
+        .accessibilityLabel(Text(title))
+        .accessibilityValue(selection.formatted(date: .long, time: .omitted))
+        .popover(isPresented: $choosing) {
+            DatePicker(title, selection: $selection, in: minimum..., displayedComponents: .date)
+                .labelsHidden()
+                .datePickerStyle(.graphical)
+                .padding()
+                .frame(minWidth: 310)
+                #if os(iOS)
+                .presentationCompactAdaptation(.popover)
+                #endif
+                .onChange(of: selection) { choosing = false }
+        }
+    }
+}
+#endif
 
 #if os(tvOS)
 /// DatePicker is unavailable on tvOS. Native menus provide the same inclusive date range with

@@ -153,7 +153,13 @@ struct HorizontalMediaRow: View {
                 #endif
             }
         }
+        #if os(iOS)
+        // The system lifts a held card inside the row before moving it into
+        // the context menu. Let that first part grow past the row's bounds.
+        .scrollClipDisabled()
+        #else
         .scrollClipDisabled(episodeTransfer?.target != nil)
+        #endif
         // A row is its own focus section so vertical navigation can reach it from any column (#80).
         .focusSectionCompat()
         #if os(tvOS)

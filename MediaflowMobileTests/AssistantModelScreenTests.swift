@@ -130,7 +130,7 @@ nonisolated final class AssistantModelScreenTests: XCTestCase {
         defer { UIApplication.shared.isIdleTimerDisabled = idleTimerWasDisabled }
 
         let scenario = BonsaiPromptFixtures.scenarios[0]
-        let models = AssistantModel.allCases.filter { $0 != .harrier && AssistantModelStore.shared.installedURL(for: $0) != nil }
+        let models = AssistantModel.recommendationModels.filter { AssistantModelStore.shared.installedURL(for: $0) != nil }
         try XCTSkipUnless(!models.isEmpty, "Requires downloaded ranking models.")
         let inference = AssistantInference.shared
         for model in models {
@@ -300,7 +300,7 @@ nonisolated final class AssistantModelScreenTests: XCTestCase {
         sampler.cancel()
         metrics.finish()
         XCTAssertEqual(vectors.count, 1_300)
-        XCTAssertEqual(vectors.values.first?.count, 640)
+        XCTAssertEqual(vectors.values.first?.count, 1024)
         try record(line("Harrier cold index", metrics.snapshot))
         let signals = items.prefix(25).enumerated().map { offset, item in
             MobileMovieRecommendations.Signal(item: item, watchRank: offset, isFavorite: true, rating: 10)
@@ -361,6 +361,40 @@ nonisolated final class AssistantModelScreenTests: XCTestCase {
     }
 
     @MainActor
+    func testStorageShowsCurrentAndPreviousModels() async throws {
+        let name = "AssistantStorageTests." + UUID().uuidString
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer {
+            defaults.removePersistentDomain(forName: name)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let models: [AssistantModel] = [.qwen, .bonsai, .gemmaLite, .gemmaGGUF, .ministral]
+        var files: [AssistantModel: AssistantModelFile] = [:]
+        for model in models {
+            let url = directory.appendingPathComponent(model.id)
+            // Sparse placeholders render the real file sizes without fetching model weights.
+            try Data().write(to: url)
+            let handle = try FileHandle(forWritingTo: url)
+            try handle.truncate(atOffset: UInt64(model.asset.bytes))
+            try handle.close()
+            files[model] = .init(url: url, name: model.id, bytes: model.asset.bytes, sha256: model.asset.sha256)
+        }
+        defaults.set(Dictionary(uniqueKeysWithValues: models.map { ($0.id, $0.asset.sha256) }),
+                     forKey: "assistant.localModel.verified")
+        let store = AssistantModelStore(directory: directory, defaults: defaults, configuration: .ephemeral, files: files)
+        store.select(.bonsai)
+        XCTAssertEqual(store.installedModels, models)
+        let screen = NavigationStack {
+            MobileSettingsForm(title: "settings.mobile.storage") {
+                Section("settings.assistant.storage.title") { InstalledAssistantModelRows(models: store) }
+            }
+        }
+        try await capture(screen, named: "Downloaded models", style: .dark)
+    }
+
+    @MainActor
     func testDownloadProgressRendersInDeviceWindow() async throws {
         let progress = AssistantModelDownloadProgress(receivedBytes: 40_000_000, bytesPerSecond: 4_000_000, sampledAt: .now)
         let screen = NavigationStack {
@@ -384,7 +418,7 @@ nonisolated final class AssistantModelScreenTests: XCTestCase {
         let input = MobileMovieRecommendations.ModelInput(candidates: candidates.count, evidence: evidence)
         let batch = MobileMovieRecommendations.Batch(candidates: candidates, jellyfinIDs: ["1", "3"],
             model: .init(provider: .local(.bonsai), outcome: .selected(5), input: input), elapsed: .milliseconds(500),
-            usedHarrier: true)
+            usedHarrier: true, textSearch: .semantic)
         let fallback = MobileMovieRecommendations.Batch(candidates: candidates, jellyfinIDs: ["1", "3"],
             model: .init(provider: .apple, outcome: .fallback(.appleUnavailable)), elapsed: .milliseconds(20))
         let metrics = AssistantRunMetrics()

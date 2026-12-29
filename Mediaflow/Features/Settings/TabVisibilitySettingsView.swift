@@ -170,11 +170,7 @@ struct TabVisibilitySettingsView: View {
     /// The shown tabs in bar order, then the hidden ones. Shown pins come first in the default
     /// arrangement, as they do in the bar, so both arrange the same list the same way.
     private var arrangedTabs: (shown: [ShellTab], hidden: [ShellTab]) {
-        #if os(iOS)
-        let apps = TabRootView.mobileTabs.filter(\.isHideable)
-        #else
         let apps = AppTab.hideableCases
-        #endif
         let pins = libraryCandidates.map(ShellTab.library)
         let shown = pins.filter(isShown) + apps.map(ShellTab.app).filter(isShown)
         let hidden = apps.map(ShellTab.app).filter { !isShown($0) } + pins.filter { !isShown($0) }
@@ -195,7 +191,7 @@ struct TabVisibilitySettingsView: View {
         let listedKeys = Set(listed.map(\.originKey))
         let keepsUnlisted = libraries == nil || !librariesComplete
         let unlisted = keepsUnlisted
-            ? appearance.pinnedLibraryTabs.filter { !listedKeys.contains($0.originKey) }
+            ? appearance.visibleLibraryPins.filter { !listedKeys.contains($0.originKey) }
             : []
         return listed + unlisted
         #else
@@ -557,7 +553,6 @@ struct TabVisibilitySettingsView: View {
             case .liveTV: "settings.tabs.liveTV.subtitle"
             case .catalog: "settings.tabs.catalog.subtitle"
             case .search: "settings.tabs.search.subtitle"
-            case .music: "settings.tabs.music.subtitle"
             case .downloads: "settings.tabs.downloads.subtitle"
             case .home, .mediaLibrary, .settings, .profiles: ""
             }

@@ -25,7 +25,6 @@ struct ImageWidthTests {
         #expect(ImageWidth.cover == 960)
         #expect(ImageWidth.avatar == 480)
         #expect(ImageWidth.fullBleed == 1920)
-        #expect(ImageWidth.topShelfCell == 1600)
     }
 
     @Test func cardCoversPosterAndSquareOnEveryTierAtLargeCards() {
@@ -62,14 +61,6 @@ struct ImageWidthTests {
         #expect(ImageWidth.avatar >= required(200, .tv))
     }
 
-    /// The music cover where it is the subject. `coverSide` compiles per platform, so this asserts
-    /// whichever branch the test target built; the album header's cover (340pt, 220 compact) is
-    /// smaller than both and rides under it.
-    @Test func coverCoversTheNowPlayingCover() {
-        #expect(ImageWidth.cover >= required(NowPlayingMetrics.coverSide(compact: false), .tv))
-        #expect(ImageWidth.cover >= required(NowPlayingMetrics.coverSide(compact: true), .compact))
-    }
-
     /// The order is the point: a family that reads bigger has to ask for more, and the full-bleed
     /// backdrop stays alone at the top because it is a source ceiling rather than a rendered size.
     @Test func familiesStayInOrder() {
@@ -77,13 +68,5 @@ struct ImageWidthTests {
         #expect(ImageWidth.card < ImageWidth.wideCard)
         #expect(ImageWidth.wideCard < ImageWidth.fullBleed)
         #expect(ImageWidth.cover >= ImageWidth.card)
-    }
-
-    /// The shelf asks for what the cell draws: about 800pt at 2x, measured off the screen rather
-    /// than off Apple's documented 404pt, which tvOS 26 no longer matches. The burn-in decodes at
-    /// this same width, so no cell on the shelf is softer than the one beside it (upstream #128).
-    @Test func topShelfCoversTheCellItDraws() {
-        #expect(ImageWidth.topShelfCell >= Int((800.0 * 2).rounded(.up)))
-        #expect(ImageWidth.topShelfCell <= ImageWidth.fullBleed)
     }
 }

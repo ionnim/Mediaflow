@@ -138,15 +138,6 @@ extension DependencyContainer {
         combinedServers.setLiveTVServerID(serverID, scope: scope)
     }
 
-    func rememberedMusicServerID() -> String? {
-        combineScope.flatMap { combinedServers.musicServerID(scope: $0) }
-    }
-
-    func rememberMusicServer(_ serverID: String) {
-        guard let scope = combineScope else { return }
-        combinedServers.setMusicServerID(serverID, scope: scope)
-    }
-
     func combinedServerStatus(_ server: JellyfinServer) -> CombinedServerStatus {
         if server.id == activeServer?.id { return .active }
         guard let credential = secondaryCredential(serverID: server.id) else { return .noSession }
@@ -176,7 +167,8 @@ extension DependencyContainer {
             }
             guard isCurrent() else { return nil }
             let items = session.isActive ? JellyfinItemService(client: boundJellyfinClient()) : session.itemService
-            return .init(profile: viewer, items: items, isCurrent: isCurrent)
+            return .init(profile: viewer, items: items, checkLibraryMembership: session.user?.seesWholeLibrary != true,
+                         isCurrent: isCurrent)
         }
     }
 
@@ -216,33 +208,6 @@ extension DependencyContainer {
 }
 
 extension DependencyContainer {
-    /// Music's sources, active first (upstream #85).
-    func musicSources(activeUserID: String) -> [MusicSource] {
-        sessionRegistry.participants.map { session in
-            MusicSource(
-                serverID: session.server?.id ?? "",
-                serverName: session.server?.name ?? "",
-                userID: session.isActive ? activeUserID : session.userID,
-                musicService: session.musicService,
-                isActive: session.isActive
-            )
-        }
-    }
-
-    /// Gates the Music tab: the participants with a music library. Empty on any error.
-    func musicServerIDs(activeUserID: String, previouslyCapable: Set<String> = []) async -> [String] {
-        await MusicProbe.capableServerIDs(
-            musicSources(activeUserID: activeUserID), secondaryDeadline: .seconds(4),
-            previouslyCapable: previouslyCapable)
-    }
-
-    /// The service and user an album's or a track's own server answers with; the active profile's
-    /// for an item without a server stamp.
-    func musicRoute(for item: JellyfinItem) -> (service: JellyfinMusicServiceProtocol, userID: String?) {
-        let session = sessionRegistry.session(for: item)
-        return session.isActive ? (jellyfinMusicService, activeUserID) : (session.musicService, session.userID)
-    }
-
     // MARK: - Session-bound reports (audit LTM-201, LTM-R201)
 
     /// A playback service on a client of its own that carries the active session's address and
@@ -279,21 +244,6 @@ extension DependencyContainer {
         client.baseURLSource = { [weak live] in live?.baseURL }
         client.sessionIsStillCurrent = { [weak self] in self?.isActiveProfile(profile) ?? false }
         return client
-    }
-
-    /// The resolver for the session a long-lived piece of work starts under. Every call builds a
-    /// service for the session that is active at THAT moment (like video's stop), because the report
-    /// goes out in a Task that runs after a synchronous profile switch already swapped the token on
-    /// the live client. While the profile is still the starting one that is the right session; after
-    /// it changed, the service taken at the start answers. Keyed on the profile, not the token: a
-    /// re-login of the same profile rotates the token and must keep reporting.
-    func boundPlaybackReporter() -> () -> JellyfinPlaybackServiceProtocol? {
-        let profile = activeProfileRef()
-        let start = boundPlaybackService()
-        return { [weak self] in
-            guard let self else { return start }
-            return self.isActiveProfile(profile) ? self.boundPlaybackService() : start
-        }
     }
 
     /// `service` itself for a secondary session (its own client never switches), a bound service for

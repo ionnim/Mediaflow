@@ -9,7 +9,7 @@ protocol SeerrMediaServiceProtocol: Sendable {
     func similar(mediaType: SeerrMediaType, tmdbID: Int) async throws -> [SeerrMedia]
     /// Rotten Tomatoes for both kinds, IMDb for movies. Throws (404) when Seerr found neither.
     func ratings(mediaType: SeerrMediaType, tmdbID: Int) async throws -> SeerrRatings
-    func personDetail(tmdbID: Int) async throws -> SeerrPersonDetail
+    func personDetail(tmdbID: Int, language: String?) async throws -> SeerrPersonDetail
     func personCredits(tmdbID: Int) async throws -> SeerrPersonCredits
 
     /// Removes the Radarr DB entry for a TMDB id. true = Seerr record found and delete issued; false = no Seerr record (deletion service treats as a successful no-op).
@@ -126,11 +126,26 @@ final class SeerrMediaService: SeerrMediaServiceProtocol {
         }
     }
 
-    func personDetail(tmdbID: Int) async throws -> SeerrPersonDetail {
-        try await client.request(
-            endpoint: SeerrEndpoint.personDetail(tmdbID: tmdbID),
-            responseType: SeerrPersonDetail.self
+    func personDetail(tmdbID: Int, language: String?) async throws -> SeerrPersonDetail {
+        let generation = client.sessionGeneration
+        let serverID = client.serverID
+        let isCurrent: @MainActor () -> Bool = { [client] in
+            client.sessionGeneration == generation && client.serverID == serverID
+        }
+        var person = try await client.request(
+            endpoint: SeerrEndpoint.personDetail(tmdbID: tmdbID, language: language),
+            responseType: SeerrPersonDetail.self, sessionIsCurrent: isCurrent
         )
+        // TMDB can return an empty biography for the requested language.
+        if language == "ru", person.biography?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false,
+           let original = try? await client.request(
+               endpoint: SeerrEndpoint.personDetail(tmdbID: tmdbID, language: "en"),
+               responseType: SeerrPersonDetail.self, sessionIsCurrent: isCurrent
+           ), original.id == person.id {
+            person.biography = original.biography
+        }
+        guard !Task.isCancelled, isCurrent() else { throw CancellationError() }
+        return person
     }
 
     func personCredits(tmdbID: Int) async throws -> SeerrPersonCredits {
