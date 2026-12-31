@@ -19,6 +19,9 @@ public sealed class LibraryAnalyticsController(PluginDatabase db, ViewerAccess a
 {
     internal const long Day = 86_400_000;
     private static readonly string Stage = StatsSql.Read("LibraryScope");
+    private static readonly string CoverageScope = StatsSql.Read("LibraryCoverageScope");
+    private static readonly string SummaryScope = StatsSql.Read("LibrarySummaryScope");
+    private static readonly string SummaryLibraries = StatsSql.Read("LibrarySummary");
     private static readonly string Trend = StatsSql.Read("LibraryTrend");
     private static readonly string History = StatsSql.Read("LibraryHistory");
     private static readonly string Coverage = StatsSql.Read("LibraryCoverage");
@@ -26,8 +29,8 @@ public sealed class LibraryAnalyticsController(PluginDatabase db, ViewerAccess a
     private static readonly string Duplicates = StatsSql.Read("LibraryDuplicates");
 
     [HttpGet("admin/library/analytics"), Authorize(Policy = "RequiresElevation")]
-    public IActionResult Report(long? from = null, long? until = null, int staleDays = 30)
-        => Read(admin: true, from, until, staleDays);
+    public IActionResult Report(long? from = null, long? until = null, int staleDays = 30, bool summaryOnly = false)
+        => Read(admin: true, from, until, staleDays, summaryOnly: summaryOnly);
 
     [HttpGet("admin/library/history"), Authorize(Policy = "RequiresElevation")]
     public IActionResult HistoricalSnapshots()
@@ -59,9 +62,11 @@ public sealed class LibraryAnalyticsController(PluginDatabase db, ViewerAccess a
     public IActionResult ServerCoverage() => Read(true, null, null, 30, allProfileCoverage: true);
 
     [HttpGet("self/library/coverage")]
-    public IActionResult Personal(long? from = null) => Read(admin: false, from, null, 30);
+    public IActionResult Personal(long? from = null, bool coverageOnly = false)
+        => Read(admin: false, from, null, 30, coverageOnly: coverageOnly);
 
-    private IActionResult Read(bool admin, long? from, long? until, int staleDays, bool allProfileCoverage = false)
+    private IActionResult Read(bool admin, long? from, long? until, int staleDays, bool allProfileCoverage = false,
+        bool summaryOnly = false, bool coverageOnly = false)
     {
         _ = store;
         var user = access.Current(User);
@@ -89,16 +94,22 @@ public sealed class LibraryAnalyticsController(PluginDatabase db, ViewerAccess a
             snapshot = reader.GetInt64(0);
             capped = reader.GetBoolean(1);
         }
-        var roots = library.GetUserRootFolder().GetChildren(user, true).OfType<CollectionFolder>().Cast<BaseItem>().ToList();
-        StageVisible(t, user, roots, admin && !allProfileCoverage ? Math.Min(start, snapshot) : snapshot, snapshot);
-        t.Execute(Stage, ("snapshot", snapshot));
-        var genreRows = allProfileCoverage ? [] : Rows(t, Genres, ("snapshot", snapshot), ("from", start),
+        var roots = access.AvailableRoots(user);
+        bool fullReport = admin && !allProfileCoverage && !summaryOnly;
+        StageVisible(t, user, roots, fullReport ? Math.Min(start, snapshot) : snapshot, snapshot);
+        if (summaryOnly) t.Execute(SummaryScope, ("snapshot", snapshot));
+        t.Execute(fullReport || summaryOnly ? Stage : CoverageScope, ("snapshot", snapshot));
+        var genreRows = allProfileCoverage || coverageOnly || summaryOnly ? [] : Rows(t, Genres, ("snapshot", snapshot), ("from", start),
             ("until", end), ("viewer", admin ? null : user.Id.ToString("N")));
         bool moreGenres = genreRows.Count > 100;
         if (moreGenres) genreRows.RemoveAt(100);
         var genres = genreRows;
         object reply;
-        if (allProfileCoverage)
+        if (summaryOnly)
+        {
+            reply = Summary(t, snapshot, capped);
+        }
+        else if (allProfileCoverage)
         {
             reply = new { status = "available", capturedUtcMs = snapshot, capped, userDataAsOfUtcMs = now,
                 progressSource = "jellyfinEnabledProfiles", coverage = CoverageAcrossProfiles(t, capped) };
@@ -167,6 +178,29 @@ public sealed class LibraryAnalyticsController(PluginDatabase db, ViewerAccess a
         return Ok(reply);
     }
 
+    private static object Summary(SqliteTransaction t, long snapshot, bool capped)
+    {
+        var totals = Rows(t, """
+            SELECT count(*) items,count(*) FILTER(WHERE kind='Movie') movies,count(*) FILTER(WHERE kind='Episode') episodes,
+               count(DISTINCT series_id) FILTER(WHERE kind='Episode') series,
+               (SELECT count(*) FROM mf_cat_files) fileVersions,(SELECT count(bytes) FROM mf_cat_files) knownSizes,
+               CASE WHEN count(*)=0 THEN 0 ELSE (SELECT sum(bytes) FROM mf_cat_files) END knownBytes,
+               count(*) FILTER(WHERE NOT EXISTS(SELECT 1 FROM mf_files f WHERE f.snapshot=$s AND f.item=i.item)) itemsWithoutSources
+            FROM mf_cat_current i
+            """, ("s", snapshot)).Single();
+        var libraries = Rows(t, SummaryLibraries, ("snapshot", snapshot));
+        var genres = Rows(t, """
+            SELECT g.genre,count(*) catalogItems FROM mf_catalog_genres g JOIN mf_cat_current i USING(item)
+            WHERE g.snapshot=$s GROUP BY g.genre ORDER BY catalogItems DESC,g.genre
+            """, ("s", snapshot));
+        var quality = Rows(t, """
+            SELECT width,height,video sourceVideoCodec,audio defaultAudioCodec,channels defaultAudioChannels,
+                   count(*) fileVersions FROM mf_cat_files
+            GROUP BY width,height,video,audio,channels ORDER BY fileVersions DESC,width,height,video,audio,channels
+            """);
+        return new { status = "available", capturedUtcMs = snapshot, capped, totals, libraries, genres, quality };
+    }
+
     private void StageVisible(SqliteTransaction t, User user, List<BaseItem> roots, long from, long snapshot)
     {
         t.Execute("""
@@ -176,6 +210,8 @@ public sealed class LibraryAnalyticsController(PluginDatabase db, ViewerAccess a
             CREATE TEMP TABLE mf_cat_roots(library TEXT PRIMARY KEY);
             """);
         foreach (var root in roots) t.Execute("INSERT OR IGNORE INTO mf_cat_roots VALUES($r)", ("r", root.Id.ToString("N")));
+        if (roots.Count == 0) return;
+        using var insert = t.Command("INSERT OR IGNORE INTO mf_cat_visible VALUES($id)", ("id", ""));
         using var select = t.Command("""
             SELECT DISTINCT m.item FROM mf_catalog_membership m JOIN mf_cat_roots r USING(library)
             JOIN mf_snapshots s ON s.id=m.snapshot WHERE s.finished IS NOT NULL AND s.id BETWEEN $from AND $until
@@ -187,8 +223,11 @@ public sealed class LibraryAnalyticsController(PluginDatabase db, ViewerAccess a
             batch.Clear();
             while (batch.Count < 256 && reader.Read()) batch.Add(Guid.Parse(reader.GetString(0)));
             HttpContext.RequestAborted.ThrowIfCancellationRequested();
-            foreach (var id in access.VisibleIds(user, batch))
-                t.Execute("INSERT INTO mf_cat_visible VALUES($id)", ("id", id.ToString("N")));
+            foreach (var item in access.VisibleItems(user, batch, roots))
+            {
+                insert.Parameters["$id"].Value = item.Id.ToString("N");
+                insert.ExecuteNonQuery();
+            }
         } while (batch.Count == 256);
     }
 
@@ -200,10 +239,12 @@ public sealed class LibraryAnalyticsController(PluginDatabase db, ViewerAccess a
             INSERT INTO mf_cat_progress SELECT item,'new' FROM mf_cat_current WHERE kind IN ('Movie','Episode');
             """);
         if (roots.Count == 0) return;
+        using var update = t.Command("UPDATE mf_cat_progress SET state=$state WHERE item=$id", ("state", ""), ("id", ""));
         // Only rows with a played mark or a resume point need a write to the snapshot's visible IDs.
         // Querying Jellyfin by UserData avoids a lookup per unplayed title for every profile.
         foreach (var played in new[] { false, true })
         {
+            update.Parameters["$state"].Value = played ? "played" : "started";
             int offset = 0;
             while (true)
             {
@@ -215,8 +256,10 @@ public sealed class LibraryAnalyticsController(PluginDatabase db, ViewerAccess a
                     IsPlayed = played ? true : null, IsResumable = played ? null : true };
                 var matches = library.GetItemList(query, roots);
                 foreach (var item in matches.Where(i => i.IsVisible(user) && i.GetParents().All(p => p.IsVisible(user, true))))
-                    t.Execute("UPDATE mf_cat_progress SET state=$state WHERE item=$id", ("state", played ? "played" : "started"),
-                        ("id", item.Id.ToString("N")));
+                {
+                    update.Parameters["$id"].Value = item.Id.ToString("N");
+                    update.ExecuteNonQuery();
+                }
                 if (matches.Count < 256) break;
                 offset += matches.Count;
             }
@@ -235,7 +278,7 @@ public sealed class LibraryAnalyticsController(PluginDatabase db, ViewerAccess a
         foreach (var profile in users.GetUsers().Where(u => !u.HasPermission(PermissionKind.IsDisabled)))
         {
             HttpContext.RequestAborted.ThrowIfCancellationRequested();
-            var roots = library.GetUserRootFolder().GetChildren(profile, true).OfType<CollectionFolder>().Cast<BaseItem>().ToList();
+            var roots = access.AvailableRoots(profile);
             StageProgress(t, profile, roots);
             t.Execute("""
                 WITH individual(kind,id,state) AS (

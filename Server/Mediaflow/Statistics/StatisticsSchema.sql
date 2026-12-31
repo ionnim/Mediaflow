@@ -27,6 +27,12 @@ CREATE INDEX IF NOT EXISTS mf_intervals_session ON mf_intervals(session,start);
 CREATE TABLE IF NOT EXISTS mf_downloads (
   id INTEGER PRIMARY KEY, stamp INTEGER NOT NULL, viewer TEXT NOT NULL, item TEXT NOT NULL
 );
+-- Local-copy acknowledgements are deliberately separate from HTTP requests and proxy byte counts.
+CREATE TABLE IF NOT EXISTS mf_completed_downloads (
+  id INTEGER PRIMARY KEY, viewer TEXT NOT NULL, copy TEXT NOT NULL, item TEXT NOT NULL,
+  stamp INTEGER NOT NULL CHECK(stamp>0), bytes INTEGER NOT NULL CHECK(bytes>0), UNIQUE(viewer,copy)
+);
+CREATE INDEX IF NOT EXISTS mf_completed_download_time ON mf_completed_downloads(stamp,id);
 CREATE TABLE IF NOT EXISTS mf_snapshots (id INTEGER PRIMARY KEY, finished INTEGER, capped INTEGER);
 CREATE TABLE IF NOT EXISTS mf_inventory (
   snapshot INTEGER NOT NULL REFERENCES mf_snapshots(id) ON DELETE CASCADE, item TEXT NOT NULL,

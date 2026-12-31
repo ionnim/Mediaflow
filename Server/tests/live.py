@@ -75,13 +75,14 @@ def fixtures(root, ffmpeg, extra_movies=0, etv=False):
 
 
 class Client:
-    def __init__(self, port):
+    def __init__(self, port, name="Fixture"):
         self.port = port
+        self.name = name
         self.devices = {}
         self.forwarded_for = None
 
     def request(self, method, path, token=None, body=None, headers=None):
-        auth = f'MediaBrowser Client="Fixture", Device="Fixture", DeviceId="{self.devices.get(token, "setup")}", Version="1"'
+        auth = f'MediaBrowser Client="{self.name}", Device="Fixture", DeviceId="{self.devices.get(token, "setup")}", Version="1"'
         if token:
             auth += f', Token="{token}"'
         fields = {"Authorization": auth, **(headers or {})}
@@ -412,6 +413,8 @@ def exercise(root, args, port):
             return
         if verify_map:
             statistics_delivery_live.run_map(client, admin, viewer, movies[0])
+            if "completedDownloads" in caps["features"]:
+                statistics_features_live.verify_saved_copies(client, admin, viewer, movies[0], hidden, password, wait)
             return
         if verify_history:
             try:
