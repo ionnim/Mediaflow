@@ -4,12 +4,12 @@ WITH spans AS (
 ), personal_time AS (
   SELECT viewer,sum(max(0,b-max(a,coalesce(prev,a)))) elapsed FROM spans GROUP BY viewer
 ), session_modes AS (
-  SELECT s.id,s.viewer,s.item,
+  SELECT s.root id,s.viewer,s.item,
     CASE WHEN max(e.method='Transcode')=1 THEN 'Transcode' WHEN max(e.method='DirectStream')=1 THEN 'DirectStream'
-         WHEN count(e.method)=count(*) AND min(e.method='DirectPlay')=1 THEN 'DirectPlay' ELSE 'unknown' END mode
-  FROM mf_pa_sessions s LEFT JOIN mf_events e ON e.session=s.id AND e.kind IN ('start','progress')
+         WHEN count(e.method)=count(e.id) AND min(e.method='DirectPlay')=1 THEN 'DirectPlay' ELSE 'unknown' END mode
+  FROM mf_pa_sessions s LEFT JOIN mf_events e ON e.session=s.id AND e.kind IN ('start','progress') AND e.id NOT IN mf_history_conflicts
     AND ((e.stamp >= $from AND e.stamp < $until) OR EXISTS(SELECT 1 FROM mf_pa_active a WHERE a.event=e.id))
-  GROUP BY s.id
+  GROUP BY s.root
 ), modes AS (
   SELECT CASE WHEN $byUser THEN viewer ELSE item END subject,
          count(*) FILTER(WHERE mode='DirectPlay')*1.0/count(*) directPlayFraction,

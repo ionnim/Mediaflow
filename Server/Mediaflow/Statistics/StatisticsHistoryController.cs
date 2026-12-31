@@ -17,7 +17,7 @@ public sealed class StatisticsHistoryController(
     IUserManager users, GeoDatabase geo) : ControllerBase
 {
     private static readonly JsonSerializerOptions WireFormat = new(JsonSerializerDefaults.Web);
-    private static readonly string StageHistory = StatsSql.Read("StageHistory");
+    private static readonly string StageHistory = StatsSql.Read("HistoryScope") + PlaybackQueries.Sessions + StatsSql.Read("StageHistory");
     private static readonly string AggregateHistory = StatsSql.Read("AggregateHistory");
     private const int PageMaximum = 100;
     private const int GapMaximum = 256;
@@ -36,7 +36,7 @@ public sealed class StatisticsHistoryController(
         var policy = JsonSerializer.Serialize(users.GetUserDto(viewer).Policy);
         List<string> features = ["history", "summary", "leaderboard", "activity", "patterns", "outcomes", "compatibility", "quality",
             "titles", "marathons", "libraryCoverage", "delivery", "dashboardTraffic", "yearRecap", "yearRecapHighlights",
-            "yearRecapSpotlight", "combinedHistory", "completedDownloads", "statisticsTimeZone"];
+            "yearRecapSpotlight", "combinedHistory", "completedDownloads", "statisticsTimeZone", "sessionRewatches", "libraryBackground"];
         if (admin) features.AddRange(["live", "liveMap", "liveMapTargets", "libraryAnalytics", "serverLibraryCoverage", "users", "downloadRequests", "dashboardHistory",
             "downloadHistory", "libraryHistory", "librarySummary"]);
         // Navigation only needs a server clock and feature flags. Full coverage stays
@@ -45,7 +45,7 @@ public sealed class StatisticsHistoryController(
         var coverage = featuresOnly ? new Coverage(null, null, null, [], Instant(now), false, null)
             : ReadCoverage(transaction, now, admin ? null : viewer.Id.ToString("N"));
         var current = access.Current(User);
-        if (current == null || (admin && !ViewerAccess.IsAdmin(current))) return Forbid();
+        if (current == null || current.Id != viewer.Id || (admin && !ViewerAccess.IsAdmin(current))) return Forbid();
         if (policy != JsonSerializer.Serialize(users.GetUserDto(current).Policy)) return Conflict();
         return Reply(new { apiVersion = 1, serverId = host.SystemId,
             statisticsVersion = 4, features, leaderboardPeriods = new[] { "7d", "30d", "365d", "all" },
@@ -98,15 +98,29 @@ public sealed class StatisticsHistoryController(
         var rows = ReadPage(transaction, sort, cursor, limit, admin);
         var hasMore = rows.Count > limit;
         if (hasMore) rows.RemoveAt(limit);
+        // Count distinct, already reconciled sessions over the entire authorized selection.
+        // No catalog play counts, zero-time fragments, elapsed time or inferred intervals.
+        List<object>? rewatches = null;
+        if (!admin && cursor == 0)
+        {
+            rewatches = [];
+            using var repeats = transaction.Command("""
+                SELECT item,count(*) FROM mf_history_page
+                WHERE item_type IN ('Movie','Episode') AND (active_ms>=1000 OR reported_ms>=1000)
+                GROUP BY item HAVING count(*)>1 ORDER BY count(*) DESC,item LIMIT 12
+                """);
+            using var reader = repeats.ExecuteReader();
+            while (reader.Read()) rewatches.Add(new { itemId = reader.GetString(0), sessions = reader.GetInt64(1) });
+        }
         using var total = transaction.Command(AggregateHistory, ("from", from), ("until", until));
         using var totals = total.ExecuteReader();
         totals.Read();
         var current = access.Current(User);
-        if (current == null || (admin && !ViewerAccess.IsAdmin(current))) return Forbid();
+        if (current == null || current.Id != viewer.Id || (admin && !ViewerAccess.IsAdmin(current))) return Forbid();
         if (policy != JsonSerializer.Serialize(users.GetUserDto(current).Policy)) return Conflict();
         var activeMs = totals.GetInt64(1);
         var reportedMs = IntOrNull(totals, 2);
-        return Reply(new { rows, nextCursor = hasMore ? rows[^1].Id : null,
+        return Reply(new { rows, rewatches, nextCursor = hasMore ? rows[^1].Id : null,
             totalSessions = totals.GetInt64(0), activeSeconds = activeMs / 1000,
             historicalSeconds = query.Combined ? reportedMs / 1000 : null,
             nativeSessions = query.Combined ? totals.GetInt64(3) : (long?)null, coverage });
@@ -138,6 +152,7 @@ public sealed class StatisticsHistoryController(
             HttpContext.RequestAborted.ThrowIfCancellationRequested();
             foreach (var item in access.VisibleItems(viewer, batch, roots))
             {
+                if (!PlaybackQueries.Allows(item)) continue;
                 insert.Parameters["$id"].Value = item.Id.ToString("N");
                 insert.Parameters["$title"].Value = item.Name ?? string.Empty;
                 insert.Parameters["$type"].Value = item.GetType().Name;

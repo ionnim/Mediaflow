@@ -14,7 +14,7 @@ WITH pieces AS (
   SELECT a/3600000 hour,sum(b-a) ms FROM pieces GROUP BY hour
 ), starts AS (
   SELECT started/3600000 hour,count(*) n FROM mf_pa_sessions
-  WHERE started >= $from AND source='jellyfin.start' GROUP BY hour
+  WHERE id=root AND started >= $from AND source='jellyfin.start' GROUP BY hour
 ), hours AS (SELECT hour FROM active UNION SELECT hour FROM starts)
 , buckets AS (
 SELECT hour*3600000 hourUtcMs,cast(strftime('%w',hour*3600,'unixepoch') AS INTEGER) weekdayUtc,

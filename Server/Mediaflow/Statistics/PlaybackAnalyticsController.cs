@@ -1,3 +1,4 @@
+using MediaBrowser.Controller.Entities;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.Sqlite;
@@ -5,9 +6,18 @@ using JUser = Jellyfin.Database.Implementations.Entities.User;
 
 namespace Mediaflow.Plugin.Statistics;
 
+// Shared by the paged history and every report. Keep the order explicit:
+// validate observed time, reconnect player fragments, then aggregate views.
+internal static class PlaybackQueries
+{
+    internal static readonly string Intervals = StatsSql.Read("PlaybackIntervals");
+    internal static readonly string Sessions = Intervals + StatsSql.Read("PlaybackSessions");
+    internal static bool Allows(BaseItem item) => item is Video and not MusicVideo;
+}
+
 public sealed partial class StatisticsController
 {
-    private static readonly string PlaybackStage = StatsSql.Read("PlaybackStage");
+    private static readonly string PlaybackStage = PlaybackQueries.Sessions + StatsSql.Read("PlaybackStage");
     private static readonly string PlaybackViews = StatsSql.Read("PlaybackViews");
     private static readonly string ActivityBuckets = StatsSql.Read("PlaybackActivity");
     private static readonly string Matrix = StatsSql.Read("PlaybackCompatibility");
@@ -18,6 +28,7 @@ public sealed partial class StatisticsController
     private static readonly string PlaybackCollectionCoverage =
         PlaybackCollectionSpans + " SELECT coalesce(sum(b-a),0) covered FROM collection_spans";
     private const string DropPlaybackStage = """
+        DROP TABLE IF EXISTS temp.mf_history_segments;
         DROP TABLE IF EXISTS temp.mf_pa_active; DROP TABLE IF EXISTS temp.mf_pa_sessions;
         DROP TABLE IF EXISTS temp.mf_pa_views; DROP TABLE IF EXISTS temp.mf_pa_names; DROP TABLE IF EXISTS temp.mf_pa_series;
         """;

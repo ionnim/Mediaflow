@@ -131,6 +131,13 @@ def run(client, admin, viewer, viewer_on_second_device, other_viewer, movies, se
     assert initial.get("earliestRecordedAt") is None and initial.get("latestRecordedAt") is None
     empty = history(viewer, own=True)
     assert empty["rows"] == [] and empty["activeSeconds"] == empty["totalSessions"] == 0
+    assert "sessionRewatches" in status["features"] and empty["rewatches"] == []
+    call("POST", f"/Users/{user_a}/PlayedItems/{item}", viewer)
+    marked = history(viewer, own=True, combined="true")
+    assert marked["totalSessions"] == marked["activeSeconds"] == 0 and not marked["rewatches"]
+    assert not history(admin)["rows"]
+    call("DELETE", f"/Users/{user_a}/PlayedItems/{item}", viewer)
+    print("Manual played flag left history and active time unchanged.", flush=True)
 
     # Independent connections on the same viewer, reporting overlapping real time.
     first = FixturePlayback(client, viewer, item)
@@ -204,6 +211,11 @@ def run(client, admin, viewer, viewer_on_second_device, other_viewer, movies, se
     individual_seconds = [r["activeSeconds"] for r in watched["rows"]]
     assert max(individual_seconds) <= watched["activeSeconds"] < sum(individual_seconds)
     assert watched["totalSessions"] == 2
+    first_page = history(viewer, own=True, limit=1)
+    assert first_page["rewatches"] == [{"itemId": key(item), "sessions": 2}]
+    assert not history(viewer, own=True, cursor=first_page["nextCursor"]).get("rewatches")
+    assert not history(admin).get("rewatches") and not history(other_viewer, own=True)["rewatches"]
+    print("Repeat session counts include only the current viewer, across all pages.", flush=True)
 
     resume = FixturePlayback(client, viewer, item)
     resume_position = first_stop / TICKS

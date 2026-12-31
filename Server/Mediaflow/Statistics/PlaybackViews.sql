@@ -15,8 +15,8 @@ WITH ranges AS (
          sum(CASE WHEN bitrate IS NOT NULL THEN b-a ELSE 0 END) bitrate_ms
   FROM mf_pa_active GROUP BY view_id
 ), grouped AS (
-  SELECT view_id,viewer,item,count(*) sessions,
-         count(*) FILTER(WHERE source='jellyfin.start' AND started >= $from) starts,
+  SELECT view_id,viewer,item,count(DISTINCT root) sessions,
+         count(*) FILTER(WHERE id=root AND source='jellyfin.start' AND started >= $from) starts,
          count(*) FILTER(WHERE state='stopped' AND last_seen < $until) stops,
          min(started) first_seen,max(last_seen) last_seen,
          min(series_id) series_id,min(season) season,min(episode) episode,max(coalesce(episode_end,episode)) episode_end

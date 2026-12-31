@@ -100,12 +100,20 @@ def run(client, admin, viewer, uid, movies, series, hidden, allow, data):
     episodes = call('GET', f'/Items?ParentId={primary_series}&Recursive=true&IncludeItemTypes=Episode', viewer)['Items']
     episode = episodes[0]['Id']
     episode_before = user_data(episode)
+    statistics = '/Mediaflow/v1/statistics'
+    def playback():
+        page = call('GET', statistics + '/self/history/page?combined=true', viewer)
+        board = call('GET', statistics + '/self/leaderboard?period=all&combined=true', viewer)
+        return page['totalSessions'], page['activeSeconds'], page.get('historicalSeconds'), page['rewatches'], board['rows']
+    original_playback = playback()
     only = send(films(1) + [(20, 9, 'series')], 'watched')
     assert (only['marked'], only['ratingsAdded'], only['seriesSkipped'], only['errors']) == (1, 0, 1, 0), only
     assert applied(only) == {movies[1]}
     first = user_data(movies[1])
     assert first['Played'] and first.get('Rating') is None, {k: first.get(k) for k in ('Played', 'Rating', 'PlayCount', 'LastPlayedDate')}
     assert first['PlayCount'] == 0 and not first.get('LastPlayedDate')
+    assert playback() == original_playback
+    print("Kinopoisk import changed catalog flags only. History, time, repeats and leaderboard unchanged.", flush=True)
     write(movies[2], Rating=8.5, IsFavorite=True)
     write(movies[3], PlaybackPositionTicks=12345678, IsFavorite=True)
     call('PUT', f'{REVIEWS}/items/{movies[4]}', viewer, dict(content='Synthetic review', rating=4.5))

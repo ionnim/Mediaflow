@@ -23,7 +23,9 @@ public sealed partial class StatisticsController
             {
                 entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(5);
                 var totals = new Dictionary<Guid, long>();
-                using var query = connection.Command(PopularTitlesQuery, ("from", start), ("until", end),
+                using var transaction = connection.BeginTransaction(deferred: true);
+                transaction.Execute(PlaybackQueries.Intervals, ("from", start), ("until", end), ("personal", null));
+                using var query = transaction.Command(PopularTitlesQuery, ("from", start), ("until", end),
                     ("origin", Path.GetFileName(db.DirectoryPath)));
                 using var cancel = HttpContext.RequestAborted.Register(query.Cancel);
                 using var rows = query.ExecuteReader();

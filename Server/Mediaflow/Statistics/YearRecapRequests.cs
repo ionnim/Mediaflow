@@ -36,11 +36,11 @@ public sealed partial class StatisticsController
             var parents = YearParents(viewer, media.Values);
             var latest = new Dictionary<(int Id, int? Season), long>();
             using var transaction = c.BeginTransaction(deferred: true);
+            transaction.Execute(PlaybackStage, ("from", start), ("until", end), ("personal", viewer.Id.ToString("N")));
             using var query = transaction.Command("""
-                SELECT s.item,max(s.started) FROM mf_sessions s JOIN mf_visible v ON v.item=s.item
+                SELECT s.item,max(s.started) FROM mf_pa_sessions s
                 WHERE s.viewer=$personal AND s.started >= $from AND s.started < $until
-                  AND EXISTS (SELECT 1 FROM mf_intervals i WHERE i.session=s.id AND i.start<$until
-                      AND i.finish>i.start AND i.kind='active' AND i.position_start IS NOT NULL AND i.position_end IS NOT NULL)
+                  AND EXISTS (SELECT 1 FROM mf_pa_active a WHERE a.session=s.id)
                 GROUP BY s.item
                 """, ("personal", viewer.Id.ToString("N")), ("from", start), ("until", end));
             using var abort = HttpContext.RequestAborted.Register(query.Cancel);
@@ -74,6 +74,7 @@ public sealed partial class StatisticsController
                  SELECT EXISTS(SELECT 1 FROM collection_spans WHERE a <= $from AND b >= $until)
                 """, ("from", start), ("until", end));
             int? watched = count > 0 || (long)coverage.ExecuteScalar()! == 1 ? count : null;
+            transaction.Execute(DropPlaybackStage);
             transaction.Commit();
             return Ok(new { watched });
         }, onVisible: item =>

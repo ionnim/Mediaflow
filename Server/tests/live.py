@@ -22,6 +22,7 @@ import index_live
 import spotlight_live
 import invitations_live
 import library_analytics_live
+import library_background_live
 import models_live
 import playback_analytics_live
 import statistics_dashboard_live
@@ -415,6 +416,7 @@ def exercise(root, args, port):
             statistics_delivery_live.run_map(client, admin, viewer, movies[0])
             if "completedDownloads" in caps["features"]:
                 statistics_features_live.verify_saved_copies(client, admin, viewer, movies[0], hidden, password, wait)
+                library_background_live.run(client, admin, viewer, allow)
                 import statistics_calendar_live
                 statistics_calendar_live.run(call, admin, viewer, uid, movies[0], data, server["Id"])
             return
@@ -466,6 +468,7 @@ def exercise(root, args, port):
             statistics_features_live.verify_legacy_interval(call, viewer, data)
             playback_analytics_live.run(call, admin, viewer, allow)
             library_analytics_live.run(call, admin, viewer, allow, data)
+            library_background_live.run(client, admin, viewer, allow)
             statistics_delivery_live.run(client, admin, viewer, movies, data, allow)
             if args.area == "statistics-v3":
                 playback_analytics_live.run_marathon(client, admin, viewer, allow, root, args.ffmpeg)

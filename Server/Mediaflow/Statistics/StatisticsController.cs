@@ -39,11 +39,11 @@ public sealed partial class StatisticsController(PluginDatabase db, ViewerAccess
     {
         return Scoped(admin, from, until, HistoryCandidates, (c, user, start, end, _) =>
         {
+            c.Execute(PlaybackQueries.Intervals, ("from", start), ("until", end), ("personal", admin ? null : user.Id.ToString("N")));
             var rows = Rows(c, """
                 SELECT s.id sessionId,viewer userId,s.item itemId,source,started startedUtcMs,last_seen lastObservedUtcMs,state,client,device_type platform,
-                  (SELECT coalesce(sum(min(finish,$until)-max(start,$from)),0) FROM mf_intervals i
-                   WHERE i.session=s.id AND finish>$from AND start<$until AND kind='active'
-                     AND position_start IS NOT NULL AND position_end IS NOT NULL) activeMs,
+                  (SELECT coalesce(sum(min(finish,$until)-max(start,$from)),0) FROM mf_confirmed_intervals i
+                   WHERE i.session=s.id AND finish>$from AND start<$until) activeMs,
                   (SELECT coalesce(sum(min(finish,$until)-max(start,$from)),0) FROM mf_intervals i
                    WHERE i.session=s.id AND finish>$from AND start<$until AND
                      (kind='unknown' OR (kind='active' AND (position_start IS NULL OR position_end IS NULL)))) unknownMs,
@@ -90,12 +90,14 @@ public sealed partial class StatisticsController(PluginDatabase db, ViewerAccess
         var session = Rows(c, """
             SELECT item FROM mf_sessions WHERE id=$id AND ($viewer IS NULL OR viewer=$viewer)
             """, ("id", id), ("viewer", admin ? null : viewer.Id.ToString("N"))).SingleOrDefault();
-        if (session == null || !access.VisibleIds(viewer, [Guid.Parse((string)session["item"]!)]).Any()) return NotFound();
+        if (session == null || !access.VisibleItems(viewer, [Guid.Parse((string)session["item"]!)]).Any(PlaybackQueries.Allows)) return NotFound();
+        c.Execute(PlaybackQueries.Intervals, ("from", 0), ("until", long.MaxValue),
+            ("personal", admin ? null : viewer.Id.ToString("N")));
         var coverage = Rows(c, """
             WITH ranges AS (
                 SELECT e.source_id mediaSourceId,e.runtime_ms runtimeMs,i.position_start a,i.position_end b
-                FROM mf_intervals i JOIN mf_events e ON i.event=e.id
-                WHERE i.session=$id AND i.position_end IS NOT NULL AND e.runtime_ms>0
+                FROM mf_confirmed_intervals i JOIN mf_events e ON i.event=e.id
+                WHERE i.session=$id AND e.runtime_ms>0
             ), overlapping AS (
                 SELECT *,max(b) OVER (PARTITION BY mediaSourceId,runtimeMs ORDER BY a,b
                     ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) prev FROM ranges
@@ -105,7 +107,7 @@ public sealed partial class StatisticsController(PluginDatabase db, ViewerAccess
             ) SELECT mediaSourceId,runtimeMs,observedPositionMs,observedPositionMs*1.0/runtimeMs observedFraction
               FROM totals
             """, ("id", id));
-        return Ok(new { coverage, rule = "consistentPosition1x-v1", threshold = 0.9, playbackRate = (double?)null });
+        return Ok(new { coverage, rule = "consistentPositionRate-v2", threshold = 0.9, playbackRate = (double?)null });
     }
 
     [HttpGet("self/leaderboard")]
@@ -146,13 +148,16 @@ public sealed partial class StatisticsController(PluginDatabase db, ViewerAccess
                     foreach (var profile in userManager.GetUsers().Where(u => !u.HasPermission(PermissionKind.IsDisabled)))
                         c.Execute("INSERT INTO mf_rank_users VALUES($id)", ("id", profile.Id.ToString("N")));
                 }
-                var rows = Rows(c, combined ? CombinedBoard : Board, ("from", start), ("until", end),
+                using var transaction = c.BeginTransaction(deferred: true);
+                transaction.Execute(PlaybackQueries.Intervals, ("from", start), ("until", end), ("personal", null));
+                var rows = Rows(transaction, combined ? CombinedBoard : Board, ("from", start), ("until", end),
                     ("viewer", viewer.Id.ToString("N")), ("origin", Path.GetFileName(db.DirectoryPath)));
                 foreach (var row in rows)
                 {
                     if (Convert.ToInt32(row["own"]) == 1) row["isYou"] = true;
                     row.Remove("own");
                 }
+                transaction.Commit();
                 var collection = Rows(c, """
                     SELECT min(started) firstWindowUtcMs, max(observed_until) lastCheckUtcMs,
                         (SELECT deleted_before FROM mf_retention WHERE id=1) deletedBeforeUtcMs
@@ -176,13 +181,14 @@ public sealed partial class StatisticsController(PluginDatabase db, ViewerAccess
         return Scoped(admin, from, until, HistoryCandidates + " UNION " + DeliveryCandidates, (c, viewer, start, end, _) =>
         {
             (string, object?)[] args = [("from", start), ("until", end), ("personal", admin ? null : viewer.Id.ToString("N"))];
+            c.Execute(PlaybackQueries.Sessions, args);
             const string segments = """
                 WITH segments AS (
                   SELECT max(i.start,$from) a,min(i.finish,$until) b, s.client,s.device_type,e.method,
-                         e.video,e.audio,e.bitrate,i.session,
-                         CASE WHEN i.kind='active' AND (i.position_start IS NULL OR i.position_end IS NULL)
+                         e.video,e.audio,e.bitrate,g.root session,
+                         CASE WHEN i.kind='active' AND (i.position_start IS NULL OR i.position_end IS NULL OR i.event IN mf_invalid_intervals)
                               THEN 'unknown' ELSE i.kind END kind
-                  FROM mf_intervals i JOIN mf_sessions s ON i.session=s.id JOIN mf_visible v ON v.item=s.item
+                  FROM mf_history_segments g JOIN mf_intervals i ON i.session=g.session JOIN mf_sessions s ON s.id=g.session
                   JOIN mf_events e ON e.id=i.event
                   WHERE i.finish>$from AND i.start<$until AND ($personal IS NULL OR s.viewer=$personal)
                 )
@@ -211,7 +217,7 @@ public sealed partial class StatisticsController(PluginDatabase db, ViewerAccess
                 """, args);
             var activity = Rows(c, """
                 SELECT strftime('%Y-%m-%d',started / 1000,'unixepoch') utcDay,count(*) sessionStarts
-                FROM mf_sessions s JOIN mf_visible v ON v.item=s.item
+                FROM mf_sessions s JOIN mf_history_segments g ON g.session=s.id AND g.root=s.id
                 WHERE started>=$from AND started<$until AND ($personal IS NULL OR viewer=$personal) GROUP BY utcDay ORDER BY utcDay
                 """, args);
             return Ok(new { fromUtcMs = start, untilUtcMs = end, stream, concurrency, quality, activity, coverage = "observedIntervals" });
@@ -255,7 +261,7 @@ public sealed partial class StatisticsController(PluginDatabase db, ViewerAccess
                 query.Parameters["$before"].Value = cursor;
                 var batch = ReadRows(query);
                 var ids = batch.Select(row => Guid.Parse((string)row["itemId"]!)).Where(checkedIds.Add);
-                foreach (var item in access.VisibleItems(viewer, ids, roots)) allowed.Add(item.Id.ToString("N"));
+                foreach (var item in access.VisibleItems(viewer, ids, roots).Where(PlaybackQueries.Allows)) allowed.Add(item.Id.ToString("N"));
                 foreach (var row in batch)
                 {
                     if (allowed.Contains((string)row["itemId"]!)) rows.Add(row);
@@ -294,7 +300,7 @@ public sealed partial class StatisticsController(PluginDatabase db, ViewerAccess
                     coalesce(knownSizes,0) knownSizes,knownBytes FROM mf_snapshots s
                 LEFT JOIN counts c ON c.snapshot=s.id LEFT JOIN totals t ON t.snapshot=s.id
                 WHERE finished IS NOT NULL AND s.id >= $from AND s.id < $until ORDER BY s.id DESC LIMIT 100
-                """, ("from", start), ("until", end)) }));
+                """, ("from", start), ("until", end)) }), playbackOnly: false);
     }
 
     private IActionResult WithViewer(bool admin, long? from, long? until,
@@ -316,7 +322,7 @@ public sealed partial class StatisticsController(PluginDatabase db, ViewerAccess
 
     private IActionResult Scoped(bool admin, long? from, long? until, string candidates,
         Func<SqliteConnection, JUser, long, long, string, IActionResult> action, bool allParticipants = false,
-        Action<BaseItem>? onVisible = null, long minimumStart = 0, bool includeImported = false)
+        Action<BaseItem>? onVisible = null, long minimumStart = 0, bool includeImported = false, bool playbackOnly = true)
         => WithViewer(admin, from, until, (c, viewer, start, end) =>
     {
         // A temporary table is connection-local. Pooled connections must discard their previous viewer.
@@ -339,6 +345,7 @@ public sealed partial class StatisticsController(PluginDatabase db, ViewerAccess
                 HttpContext.RequestAborted.ThrowIfCancellationRequested();
                 foreach (var item in access.VisibleItems(viewer, batch, roots).DistinctBy(x => x.Id).OrderBy(x => x.Id))
                 {
+                    if (playbackOnly && !PlaybackQueries.Allows(item)) continue;
                     insert.Parameters["$item"].Value = item.Id.ToString("N");
                     insert.ExecuteNonQuery();
                     hash.AppendData(item.Id.ToByteArray());

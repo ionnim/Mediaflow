@@ -1,8 +1,8 @@
 WITH clipped AS (
   SELECT s.viewer,max(start,$from) a,min(finish,$until) b
-  FROM mf_intervals JOIN mf_sessions s ON s.id=session JOIN mf_visible v ON v.item=s.item
+  FROM mf_confirmed_intervals JOIN mf_sessions s ON s.id=session JOIN mf_visible v ON v.item=s.item
   JOIN mf_rank_users u ON u.viewer=s.viewer
-  WHERE finish>$from AND start<$until AND kind='active' AND position_end IS NOT NULL
+  WHERE finish>$from AND start<$until
 ), previous AS (
   SELECT *,max(b) OVER (PARTITION BY viewer ORDER BY a,b ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) prev
   FROM clipped

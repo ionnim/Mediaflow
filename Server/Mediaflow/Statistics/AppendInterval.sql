@@ -1,4 +1,6 @@
 -- Evaluated before inserting the new observation. The preceding report describes the interval.
+-- Confirm ordinary speed here. After the new event arrives, mf_confirm_rate
+-- can promote a run at another speed, including its initial unknown intervals.
 INSERT INTO mf_intervals(session,start,finish,kind,event,position_start,position_end)
 SELECT session,stamp,$at,
        CASE WHEN $at-stamp>30000 OR kind='poll' THEN 'unknown'

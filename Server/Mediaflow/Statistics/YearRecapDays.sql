@@ -4,7 +4,7 @@ WITH RECURSIVE intervals AS (
   SELECT max(i.start,$from),min(i.finish,$until),0
   FROM mf_intervals i JOIN mf_sessions s ON s.id=i.session JOIN mf_year_media m ON m.item=s.item
   WHERE s.viewer=$personal AND i.finish>$from AND i.start<$until AND i.finish>i.start
-    AND (i.kind='unknown' OR (i.kind='active' AND (i.position_start IS NULL OR i.position_end IS NULL)))
+    AND (i.kind='unknown' OR (i.kind='active' AND (i.position_start IS NULL OR i.position_end IS NULL OR i.event IN mf_invalid_intervals)))
 ), preceding AS (
   SELECT a,b,confirmed,max(b) OVER (PARTITION BY confirmed ORDER BY a,b
         ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) prev

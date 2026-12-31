@@ -64,11 +64,15 @@ public sealed class StatisticsStore
     {
         _db = db;
         using var connection = db.Open();
-        connection.Execute(StatsSql.Read("StatisticsSchema"));
-        connection.Execute(StatsSql.Read("TracearrBitrateSchema"));
-        connection.Execute(StatsSql.Read("TracearrHistorySchema"));
-        connection.Execute(StatsSql.Read("PlaybackSchema"));
-        connection.Execute("UPDATE mf_sessions SET state='restart' WHERE state IN ('playing','paused','observed')");
+        // Publish the repaired intervals, migration marker and replacement
+        // import view together. An interrupted upgrade can safely retry.
+        using var transaction = connection.BeginTransaction();
+        transaction.Execute(StatsSql.Read("StatisticsSchema"));
+        transaction.Execute(StatsSql.Read("TracearrBitrateSchema"));
+        transaction.Execute(StatsSql.Read("TracearrHistorySchema"));
+        transaction.Execute(StatsSql.Read("PlaybackSchema"));
+        transaction.Execute("UPDATE mf_sessions SET state='restart' WHERE state IN ('playing','paused','observed')");
+        transaction.Commit();
     }
 
     internal void BreakIntervals()

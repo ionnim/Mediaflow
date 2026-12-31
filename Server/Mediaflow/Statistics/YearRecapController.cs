@@ -128,7 +128,7 @@ public sealed partial class StatisticsController
         }, onVisible: item =>
         {
             if (item is Movie or Episode) media[item.Id.ToString("N")] = item;
-        }, minimumStart: calendar.From); // Local January 1, 1970 can precede the UTC epoch.
+        }, minimumStart: calendar.From, playbackOnly: !spotlight); // Local January 1, 1970 can precede the UTC epoch.
     }
 
     private void StageYearMedia(SqliteTransaction transaction, Dictionary<string, BaseItem> media)

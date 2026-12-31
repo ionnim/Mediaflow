@@ -20,7 +20,8 @@ CREATE TABLE IF NOT EXISTS mf_import_tracearr_library (
 );
 CREATE INDEX IF NOT EXISTS mf_import_library_date ON mf_import_tracearr_library(origin_server,library,stamp);
 
--- A real transport, profile, item and start are required before two sources can identify the same session.
+-- Match inside one server's history on read, without changing either source.
+CREATE INDEX IF NOT EXISTS mf_session_viewer_item_start ON mf_sessions(viewer,item,started);
 DROP VIEW IF EXISTS mf_import_playback;
 CREATE VIEW IF NOT EXISTS mf_import_playback AS
 SELECT h.rowid archive_id,h.source,h.origin_server,h.origin_id,h.viewer,h.item,h.started_raw,h.started_utc_ms,
@@ -47,8 +48,31 @@ SELECT h.rowid archive_id,h.source,h.origin_server,h.origin_id,h.viewer,h.item,h
 FROM mf_import_history h
 LEFT JOIN mf_import_tracearr_session d USING(source,origin_server,origin_id)
 LEFT JOIN mf_import_tracearr_bitrate b USING(source,origin_server,origin_id)
-WHERE NOT EXISTS (
+WHERE h.source!='tracearr' OR h.started_utc_ms IS NULL OR NOT EXISTS (
   SELECT 1 FROM mf_sessions s
-  WHERE s.transport=json_extract(d.facts,'$.session_key') AND s.started=h.started_utc_ms
-    AND s.viewer=h.viewer AND s.item=h.item
+  WHERE s.viewer=h.viewer AND s.item=h.item
+    AND s.started BETWEEN h.started_utc_ms-5000 AND h.started_utc_ms+5000
+    AND (coalesce(h.duration_ms,0)=0 OR s.last_seen>s.started)
+    AND (h.client IS NULL OR s.client IS NULL OR trim(h.client)=trim(s.client) COLLATE NOCASE)
+    AND CASE WHEN nullif(trim(json_extract(d.facts,'$.session_key')),'') IS NOT NULL THEN
+      -- A Jellyfin transport can be reused after the player closes. Apart
+      -- from an exact start, require actual overlap even with a matching key.
+      s.transport=trim(json_extract(d.facts,'$.session_key')) AND
+      (s.started=h.started_utc_ms OR
+       min(s.last_seen,coalesce(json_extract(d.facts,'$.ended_utc_ms'),h.started_utc_ms+h.duration_ms))
+         > max(s.started,h.started_utc_ms))
+    ELSE
+      -- Older exports lack the key. A close start alone proves nothing.
+      -- Require a matching end (or duration for an old projection), overlap,
+      -- and just one possible session for this profile, item and client.
+      abs(s.started-h.started_utc_ms)<=1000
+      AND min(s.last_seen,coalesce(json_extract(d.facts,'$.ended_utc_ms'),h.started_utc_ms+h.duration_ms))
+            > max(s.started,h.started_utc_ms)
+      AND abs(s.last_seen-coalesce(json_extract(d.facts,'$.ended_utc_ms'),h.started_utc_ms+h.duration_ms))<=1000
+      AND NOT EXISTS (
+        SELECT 1 FROM mf_sessions other WHERE other.viewer=h.viewer AND other.item=h.item
+          AND other.id!=s.id AND other.started BETWEEN h.started_utc_ms-1000 AND h.started_utc_ms+1000
+          AND (h.client IS NULL OR other.client IS NULL OR trim(h.client)=trim(other.client) COLLATE NOCASE)
+      )
+    END
 );

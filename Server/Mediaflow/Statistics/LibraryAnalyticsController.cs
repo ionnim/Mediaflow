@@ -15,22 +15,15 @@ namespace Mediaflow.Plugin.Statistics;
 [ApiController, Authorize, Route("Mediaflow/v1/statistics")]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 public sealed class LibraryAnalyticsController(PluginDatabase db, ViewerAccess access, StatisticsStore store,
-    ILibraryManager library, IUserManager users) : ControllerBase
+    LibraryAnalyticsWorker worker, IUserManager users) : ControllerBase
 {
     internal const long Day = 86_400_000;
-    private static readonly string Stage = StatsSql.Read("LibraryScope");
-    private static readonly string CoverageScope = StatsSql.Read("LibraryCoverageScope");
-    private static readonly string SummaryScope = StatsSql.Read("LibrarySummaryScope");
-    private static readonly string SummaryLibraries = StatsSql.Read("LibrarySummary");
-    private static readonly string Trend = StatsSql.Read("LibraryTrend");
     private static readonly string History = StatsSql.Read("LibraryHistory");
-    private static readonly string Coverage = StatsSql.Read("LibraryCoverage");
-    private static readonly string Genres = StatsSql.Read("LibraryGenres");
-    private static readonly string Duplicates = StatsSql.Read("LibraryDuplicates");
 
     [HttpGet("admin/library/analytics"), Authorize(Policy = "RequiresElevation")]
-    public IActionResult Report(long? from = null, long? until = null, int staleDays = 30, bool summaryOnly = false)
-        => Read(admin: true, from, until, staleDays, summaryOnly: summaryOnly);
+    public IActionResult Report(long? from = null, long? until = null, int staleDays = 30, bool summaryOnly = false,
+        bool background = false)
+        => Read(admin: true, from, until, staleDays, background, summaryOnly: summaryOnly);
 
     [HttpGet("admin/library/history"), Authorize(Policy = "RequiresElevation")]
     public IActionResult HistoricalSnapshots()
@@ -59,13 +52,14 @@ public sealed class LibraryAnalyticsController(PluginDatabase db, ViewerAccess a
     }
 
     [HttpGet("admin/library/coverage"), Authorize(Policy = "RequiresElevation")]
-    public IActionResult ServerCoverage() => Read(true, null, null, 30, allProfileCoverage: true);
+    public IActionResult ServerCoverage(bool background = false)
+        => Read(true, null, null, 30, background, allProfileCoverage: true);
 
     [HttpGet("self/library/coverage")]
-    public IActionResult Personal(long? from = null, bool coverageOnly = false)
-        => Read(admin: false, from, null, 30, coverageOnly: coverageOnly);
+    public IActionResult Personal(long? from = null, bool coverageOnly = false, bool background = false)
+        => Read(admin: false, from, null, 30, background, coverageOnly: coverageOnly);
 
-    private IActionResult Read(bool admin, long? from, long? until, int staleDays, bool allProfileCoverage = false,
+    private IActionResult Read(bool admin, long? from, long? until, int staleDays, bool background, bool allProfileCoverage = false,
         bool summaryOnly = false, bool coverageOnly = false)
     {
         _ = store;
@@ -77,26 +71,69 @@ public sealed class LibraryAnalyticsController(PluginDatabase db, ViewerAccess a
         long end = until ?? now, start = from ?? 0;
         if (start < 0 || end > now + 60_000 || end <= start || staleDays is < 1 or > 90)
             return BadRequest();
+        object reply;
+        if (background)
+        {
+            // Fixed shapes only. Arbitrary periods must never share a job or a cache entry.
+            if (from != null || until != null || !(summaryOnly || allProfileCoverage || coverageOnly))
+                return BadRequest();
+            var kind = summaryOnly ? LibraryReport.Summary : allProfileCoverage ? LibraryReport.Server : LibraryReport.Personal;
+            var state = worker.Request(user, kind);
+            if (state.Failed) return StatusCode(503);
+            if (state.Value == null)
+            {
+                Response.Headers["Retry-After"] = "3";
+                return Accepted(new { status = "pending", retryAfterSeconds = 3 });
+            }
+            reply = state.Value;
+        }
+        else
+        {
+            reply = worker.Calculate(user, now, start, end, staleDays, admin, allProfileCoverage,
+                summaryOnly, coverageOnly, HttpContext.RequestAborted);
+        }
+        var fresh = access.Current(User);
+        if (fresh == null || fresh.Id != user.Id || (admin && !ViewerAccess.IsAdmin(fresh))) return Forbid();
+        if (System.Text.Json.JsonSerializer.Serialize(users.GetUserDto(fresh).Policy) != expectedPolicy) return Conflict();
+        return Ok(reply);
+    }
+}
+
+// The same projection runs for legacy requests and for the bounded background queue.
+// It never reads a controller, a principal or an HTTP cancellation token implicitly.
+public sealed partial class LibraryAnalyticsWorker
+{
+    private const long Day = LibraryAnalyticsController.Day;
+    private static readonly string Latest = StatsSql.Read("LibraryLatest");
+    private static readonly string Stage = StatsSql.Read("LibraryScope");
+    private static readonly string CoverageScope = StatsSql.Read("LibraryCoverageScope");
+    private static readonly string SummaryScope = StatsSql.Read("LibrarySummaryScope");
+    private static readonly string SummaryLibraries = StatsSql.Read("LibrarySummary");
+    private static readonly string Trend = StatsSql.Read("LibraryTrend");
+    private static readonly string Coverage = StatsSql.Read("LibraryCoverage");
+    private static readonly string Genres = StatsSql.Read("LibraryGenres");
+    private static readonly string Duplicates = StatsSql.Read("LibraryDuplicates");
+
+    internal object Calculate(User user, long now, long start, long end, int staleDays, bool admin,
+        bool allProfileCoverage, bool summaryOnly, bool coverageOnly, CancellationToken token, Visibility? scope = null)
+    {
         using var c = db.Open();
         // Existing 0.1/0.2 databases have base snapshots without these dimensions.
         using (var exists = c.Command("SELECT 1 FROM sqlite_master WHERE type='table' AND name='mf_catalog_runs'"))
             if (exists.ExecuteScalar() == null) c.Execute(InventoryTask.Schema);
         using var t = c.BeginTransaction(deferred: true);
-        using var last = t.Command("""
-            SELECT s.id,s.capped FROM mf_snapshots s JOIN mf_catalog_runs r ON r.snapshot=s.id
-            WHERE s.finished IS NOT NULL AND s.id<$until ORDER BY s.id DESC LIMIT 1
-            """, ("until", end));
+        using var last = t.Command(Latest, ("until", end));
         long snapshot;
         bool capped;
         using (var reader = last.ExecuteReader())
         {
-            if (!reader.Read()) return Ok(new { status = "noDetailedSnapshot" });
+            if (!reader.Read()) return new { status = "noDetailedSnapshot" };
             snapshot = reader.GetInt64(0);
             capped = reader.GetBoolean(1);
         }
         var roots = access.AvailableRoots(user);
         bool fullReport = admin && !allProfileCoverage && !summaryOnly;
-        StageVisible(t, user, roots, fullReport ? Math.Min(start, snapshot) : snapshot, snapshot);
+        StageVisible(t, user, roots, fullReport ? Math.Min(start, snapshot) : snapshot, snapshot, token, scope);
         if (summaryOnly) t.Execute(SummaryScope, ("snapshot", snapshot));
         t.Execute(fullReport || summaryOnly ? Stage : CoverageScope, ("snapshot", snapshot));
         var genreRows = allProfileCoverage || coverageOnly || summaryOnly ? [] : Rows(t, Genres, ("snapshot", snapshot), ("from", start),
@@ -112,11 +149,11 @@ public sealed class LibraryAnalyticsController(PluginDatabase db, ViewerAccess a
         else if (allProfileCoverage)
         {
             reply = new { status = "available", capturedUtcMs = snapshot, capped, userDataAsOfUtcMs = now,
-                progressSource = "jellyfinEnabledProfiles", coverage = CoverageAcrossProfiles(t, capped) };
+                progressSource = "jellyfinEnabledProfiles", coverage = CoverageAcrossProfiles(t, capped, token) };
         }
         else if (!admin)
         {
-            StageProgress(t, user, roots);
+            StageProgress(t, user, roots, token);
             reply = new { status = "available", capturedUtcMs = snapshot, capped, userDataAsOfUtcMs = now,
                 progressSource = "jellyfinCurrentUserData", genres, moreGenres,
                 coverage = Rows(t, Coverage, ("capped", capped)),
@@ -125,7 +162,7 @@ public sealed class LibraryAnalyticsController(PluginDatabase db, ViewerAccess a
         else
         {
             var days = Rows(t, Trend, ("snapshot", snapshot), ("from", start));
-            if (!policy.EnableAllFolders)
+            if (!users.GetUserDto(user).Policy.EnableAllFolders)
                 foreach (var day in days) day["volume"] = day["capacityBytes"] = day["availableBytes"] = null;
             var forecast = StorageProjection.From(days);
             // Mount identities are opaque internal change detectors and have no place in the response.
@@ -166,16 +203,13 @@ public sealed class LibraryAnalyticsController(PluginDatabase db, ViewerAccess a
                 """, ("from", start), ("until", end));
             bool moreRecent = recent.Count > 50;
             if (moreRecent) recent.RemoveAt(50);
-            StageProgress(t, user, roots);
+            StageProgress(t, user, roots, token);
             reply = new { status = "available", capturedUtcMs = snapshot, capped, fromUtcMs = start, untilUtcMs = end,
                 totals, libraries, genres, moreGenres, quality, moreQuality, recent, moreRecent, duplicates, moreDuplicates, days, forecast,
                 scope = "currentlyVisibleItemsAndLibraries", coverageProfile = "requestingViewer", userDataAsOfUtcMs = now,
                 coverage = Rows(t, Coverage, ("capped", capped)), stale = Stale(t, snapshot, staleDays, capped) };
         }
-        var fresh = access.Current(User);
-        if (fresh == null || (admin && !ViewerAccess.IsAdmin(fresh))) return Forbid();
-        if (System.Text.Json.JsonSerializer.Serialize(users.GetUserDto(fresh).Policy) != expectedPolicy) return Conflict();
-        return Ok(reply);
+        return reply;
     }
 
     private static object Summary(SqliteTransaction t, long snapshot, bool capped)
@@ -201,7 +235,8 @@ public sealed class LibraryAnalyticsController(PluginDatabase db, ViewerAccess a
         return new { status = "available", capturedUtcMs = snapshot, capped, totals, libraries, genres, quality };
     }
 
-    private void StageVisible(SqliteTransaction t, User user, List<BaseItem> roots, long from, long snapshot)
+    private void StageVisible(SqliteTransaction t, User user, List<BaseItem> roots, long from, long snapshot,
+        CancellationToken token, Visibility? scope)
     {
         t.Execute("""
             DROP TABLE IF EXISTS temp.mf_cat_visible;
@@ -212,6 +247,18 @@ public sealed class LibraryAnalyticsController(PluginDatabase db, ViewerAccess a
         foreach (var root in roots) t.Execute("INSERT OR IGNORE INTO mf_cat_roots VALUES($r)", ("r", root.Id.ToString("N")));
         if (roots.Count == 0) return;
         using var insert = t.Command("INSERT OR IGNORE INTO mf_cat_visible VALUES($id)", ("id", ""));
+        void Add(Guid id)
+        {
+            insert.Parameters["$id"].Value = id.ToString("N");
+            insert.ExecuteNonQuery();
+        }
+        // The three current-snapshot reports share visibility, never user progress.
+        if (scope != null && scope.Snapshot == snapshot && _visible.TryGetValue(scope, out var saved) && saved is Guid[] ids)
+        {
+            foreach (var id in ids) Add(id);
+            return;
+        }
+        var visible = scope?.Snapshot == snapshot ? new List<Guid>() : null;
         using var select = t.Command("""
             SELECT DISTINCT m.item FROM mf_catalog_membership m JOIN mf_cat_roots r USING(library)
             JOIN mf_snapshots s ON s.id=m.snapshot WHERE s.finished IS NOT NULL AND s.id BETWEEN $from AND $until
@@ -222,16 +269,17 @@ public sealed class LibraryAnalyticsController(PluginDatabase db, ViewerAccess a
         {
             batch.Clear();
             while (batch.Count < 256 && reader.Read()) batch.Add(Guid.Parse(reader.GetString(0)));
-            HttpContext.RequestAborted.ThrowIfCancellationRequested();
+            token.ThrowIfCancellationRequested();
             foreach (var item in access.VisibleItems(user, batch, roots))
             {
-                insert.Parameters["$id"].Value = item.Id.ToString("N");
-                insert.ExecuteNonQuery();
+                Add(item.Id);
+                visible?.Add(item.Id);
             }
         } while (batch.Count == 256);
+        if (scope != null && visible != null) RememberVisible(scope, visible);
     }
 
-    private void StageProgress(SqliteTransaction t, User user, List<BaseItem> roots)
+    private void StageProgress(SqliteTransaction t, User user, List<BaseItem> roots, CancellationToken token)
     {
         t.Execute("""
             DROP TABLE IF EXISTS temp.mf_cat_progress;
@@ -248,7 +296,7 @@ public sealed class LibraryAnalyticsController(PluginDatabase db, ViewerAccess a
             int offset = 0;
             while (true)
             {
-                HttpContext.RequestAborted.ThrowIfCancellationRequested();
+                token.ThrowIfCancellationRequested();
                 var query = new InternalItemsQuery(user) { Recursive = true, GroupByPresentationUniqueKey = false,
                     IncludeItemTypes = [BaseItemKind.Movie, BaseItemKind.Episode],
                     EnableTotalRecordCount = false, IsVirtualItem = false, StartIndex = offset, Limit = 256,
@@ -266,7 +314,7 @@ public sealed class LibraryAnalyticsController(PluginDatabase db, ViewerAccess a
         }
     }
 
-    private List<Dictionary<string, object?>> CoverageAcrossProfiles(SqliteTransaction t, bool capped)
+    private List<Dictionary<string, object?>> CoverageAcrossProfiles(SqliteTransaction t, bool capped, CancellationToken token)
     {
         t.Execute("""
             DROP TABLE IF EXISTS temp.mf_cat_profile_status;
@@ -275,11 +323,11 @@ public sealed class LibraryAnalyticsController(PluginDatabase db, ViewerAccess a
             INSERT INTO mf_cat_profile_status SELECT DISTINCT 'Series',series_id,0 FROM mf_cat_current
               WHERE kind='Episode' AND series_id IS NOT NULL;
             """);
-        foreach (var profile in users.GetUsers().Where(u => !u.HasPermission(PermissionKind.IsDisabled)))
+        foreach (var profile in EnabledProfiles())
         {
-            HttpContext.RequestAborted.ThrowIfCancellationRequested();
+            token.ThrowIfCancellationRequested();
             var roots = access.AvailableRoots(profile);
-            StageProgress(t, profile, roots);
+            StageProgress(t, profile, roots, token);
             t.Execute("""
                 WITH individual(kind,id,state) AS (
                   SELECT 'Movie',i.item,CASE p.state WHEN 'played' THEN 2 WHEN 'started' THEN 1 ELSE 0 END

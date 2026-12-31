@@ -134,9 +134,8 @@ public sealed partial class StatisticsController
                 _ => DashboardTraffic(transaction, args, admin)
             };
             var covered = DashboardRows(transaction, PlaybackCollectionCoverage, args).Single()["covered"];
-            transaction.Execute("""
-                DROP TABLE IF EXISTS temp.mf_pa_active; DROP TABLE IF EXISTS temp.mf_pa_sessions;
-                DROP TABLE IF EXISTS temp.mf_pa_views; DROP TABLE IF EXISTS temp.mf_dashboard_sessions;
+            transaction.Execute(DropPlaybackStage + """
+                DROP TABLE IF EXISTS temp.mf_dashboard_sessions;
                 DROP TABLE IF EXISTS temp.mf_dashboard_traffic;
                 """);
             transaction.Commit();

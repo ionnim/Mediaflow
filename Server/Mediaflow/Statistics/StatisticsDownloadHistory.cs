@@ -2,7 +2,6 @@ using System.Text.Json.Serialization;
 using Jellyfin.Api.Extensions;
 using Jellyfin.Data;
 using Jellyfin.Database.Implementations.Enums;
-using MediaBrowser.Controller.Entities;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -22,7 +21,7 @@ public sealed partial class StatisticsController
         if (input.CopyId == Guid.Empty || input.ItemId == Guid.Empty || input.Bytes <= 0 ||
             input.CompletedUtcMs <= 0 || input.CompletedUtcMs > DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 300_000)
             return BadRequest();
-        if (!access.VisibleItems(viewer, [input.ItemId]).Any(item => item.Id == input.ItemId && item is Video))
+        if (!access.VisibleItems(viewer, [input.ItemId]).Any(item => item.Id == input.ItemId && PlaybackQueries.Allows(item)))
             return NotFound();
 
         // A retry after a lost response must neither create a second card nor change an existing copy.

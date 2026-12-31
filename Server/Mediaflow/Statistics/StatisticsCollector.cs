@@ -23,6 +23,8 @@ public static class StatisticsServices
     {
         services.AddSingleton<StatisticsStore>();
         services.AddSingleton<YearRecapCache>();
+        services.AddSingleton<LibraryAnalyticsWorker>();
+        services.AddHostedService(sp => sp.GetRequiredService<LibraryAnalyticsWorker>());
         services.AddSingleton<PlaybackLocations>();
         services.AddSingleton<StatisticsCollector>();
         services.AddSingleton<LiveStreamProbe>();
@@ -66,6 +68,7 @@ public sealed class StatisticsCollector(StatisticsStore store, ISessionManager s
         var session = e.Session;
         var item = e.Item?.Id ?? e.MediaInfo?.Id ?? Guid.Empty;
         if (session == null || item == Guid.Empty || session.UserId == Guid.Empty) return Task.CompletedTask;
+        if (e.Item is { } reported && !PlaybackQueries.Allows(reported)) return Task.CompletedTask;
         // The endpoint in SessionInfo can change on the next request, even during a pause.
         // Capture the coarse result before queuing anything. Never persist an IP or a location.
         locations.Report(session, item, kind, e.PlaySessionId);
@@ -240,6 +243,7 @@ public sealed class StatisticsCollector(StatisticsStore store, ISessionManager s
                         continue;
                     }
                     if (!session.IsActive) continue;
+                    if (session.FullNowPlayingItem is { } current && current.Id == item.Id && !PlaybackQueries.Allows(current)) continue;
                     present.Add(new(session.Id, session.UserId.ToString("N"), item.Id.ToString("N")));
                     var last = new DateTimeOffset(session.LastPlaybackCheckIn.ToUniversalTime()).ToUnixTimeMilliseconds();
                     if (last < now - 30_000 || last > now) continue;

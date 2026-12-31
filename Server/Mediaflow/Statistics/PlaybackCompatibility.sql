@@ -1,7 +1,7 @@
 WITH reports AS (
-  SELECT DISTINCT s.id,s.client,s.device_type,d.client_version,e.video,e.audio,e.audio_index,d.source_height,d.source_channels,e.method
+  SELECT DISTINCT s.root id,s.client,s.device_type,d.client_version,e.video,e.audio,e.audio_index,d.source_height,d.source_channels,e.method
   FROM mf_pa_sessions s JOIN mf_events e ON e.session=s.id LEFT JOIN mf_playback_details d ON d.event=e.id
-  WHERE e.kind IN ('start','progress') AND ((e.stamp >= $from AND e.stamp < $until)
+  WHERE e.id NOT IN mf_history_conflicts AND e.kind IN ('start','progress') AND ((e.stamp >= $from AND e.stamp < $until)
        OR EXISTS(SELECT 1 FROM mf_pa_active a WHERE a.event=e.id))
 ), classified AS (
   SELECT id,client,device_type,client_version,video,audio,audio_index,source_height,source_channels,
