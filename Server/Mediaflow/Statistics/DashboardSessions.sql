@@ -20,7 +20,7 @@ FROM mf_pa_sessions s JOIN modes m ON m.id=s.id
 UNION ALL
 SELECT h.viewer,h.item,h.client,1,h.started_utc_ms,h.last_seen_utc_ms,
        h.method,CASE WHEN h.source='tracearr' THEN nullif(trim(h.video_decision),'') END,
-       CASE WHEN h.duration_ms >= 0 THEN h.duration_ms END,h.quality
+       CASE WHEN h.duration_ms >= 0 THEN h.duration_ms END,CAST(h.quality AS TEXT)
 FROM mf_import_playback h JOIN mf_visible v ON h.item=v.item
 WHERE h.origin_server=$origin AND ($personal IS NULL OR h.viewer=$personal)
   AND ((h.started_utc_ms >= $from AND h.started_utc_ms < $until)

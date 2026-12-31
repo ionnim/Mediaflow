@@ -183,7 +183,12 @@ WITH cards AS (
   FROM observations o LEFT JOIN estimates ON estimates.root=o.id
   UNION ALL
   SELECT -h.archive_id,h.viewer,u.name,h.item,items.title,items.item_type,mf_stats_fold(items.title),
-         h.client,h.device,h.method,h.started_utc_ms,h.ended_utc_ms,h.position_ms,h.runtime_ms,
+         h.client,h.device,h.method,h.started_utc_ms,
+         -- A clock correction in an old import can put the stop before the start.
+         -- Keep the card and its independent duration. ImportedStop validates the raw fallback.
+         CASE WHEN typeof(h.ended_utc_ms)='integer' AND
+              (h.started_utc_ms IS NULL OR h.ended_utc_ms>=h.started_utc_ms) THEN h.ended_utc_ms END,
+         h.position_ms,h.runtime_ms,
          h.source='tracearr' AND (h.stopped_raw IS NULL OR coalesce(h.force_stopped,0)=1),
          h.started_raw,h.stopped_raw,h.duration_ms,h.bitrate_kbps*1000,h.paused_ms,h.platform,h.watched,
          h.quality,h.video,h.audio,NULL,NULL,NULL,NULL

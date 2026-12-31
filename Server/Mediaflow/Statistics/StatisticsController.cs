@@ -21,6 +21,7 @@ public sealed partial class StatisticsController(PluginDatabase db, ViewerAccess
 {
     private static readonly string Board = StatsSql.Read("Leaderboard");
     private static readonly string CombinedBoard = StatsSql.Read("CombinedLeaderboard");
+    private static readonly string BoardCandidates = StatsSql.Read("LeaderboardCandidates");
     private static readonly object LeaderboardBudgetLock = new();
     private const string HistoryCandidates = "SELECT DISTINCT item FROM mf_sessions WHERE last_seen >= $from AND started < $until AND ($personal IS NULL OR viewer=$personal)";
 
@@ -108,16 +109,17 @@ public sealed partial class StatisticsController(PluginDatabase db, ViewerAccess
     }
 
     [HttpGet("self/leaderboard")]
-    public IActionResult Leaderboard(string period = "7d", bool combined = false)
+    public IActionResult Leaderboard(string period = "7d", bool combined = false, [FromQuery] string? timeZone = null)
     {
         var user = access.Current(User);
         if (user == null) return Forbid();
         // Only predefined windows are public. Custom cutoffs allow individual viewing events
         // to be inferred by differencing adjacent anonymous rankings.
         if (Request.Query.Keys.Any(key => !key.Equals("period", StringComparison.OrdinalIgnoreCase) &&
-                !key.Equals("combined", StringComparison.OrdinalIgnoreCase))
+                !key.Equals("combined", StringComparison.OrdinalIgnoreCase) && !key.Equals("timeZone", StringComparison.OrdinalIgnoreCase))
             || Request.Query["period"].Count > 1 || Request.Query["combined"].Count > 1 || period is not ("7d" or "30d" or "365d" or "all"))
             return BadRequest();
+        if (DashboardZone(timeZone) is not { } zone) return BadRequest();
         lock (LeaderboardBudgetLock)
         {
             var budget = cache.GetOrCreate(("stats-rate", user.Id), entry =>
@@ -127,19 +129,14 @@ public sealed partial class StatisticsController(PluginDatabase db, ViewerAccess
             })!;
             if (++budget[0] > 12) return StatusCode(429);
         }
-        var tomorrow = new DateTimeOffset(DateTime.UtcNow.Date.AddDays(1), TimeSpan.Zero);
-        var until = tomorrow.ToUnixTimeMilliseconds();
-        var from = period switch
+        // The server chooses today. Resolve each midnight independently across DST changes.
+        var tomorrow = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, zone).Date.AddDays(1);
+        var until = YearRecapCalendar.Boundary(tomorrow, zone);
+        var days = period switch { "7d" => 7, "30d" => 30, "365d" => 365, _ => 0 };
+        var from = days == 0 ? 0 : YearRecapCalendar.Boundary(tomorrow.AddDays(-days), zone);
+        return Scoped(false, from, until, BoardCandidates, (c, viewer, start, end, visibility) =>
         {
-            "7d" => tomorrow.AddDays(-7).ToUnixTimeMilliseconds(),
-            "30d" => tomorrow.AddDays(-30).ToUnixTimeMilliseconds(),
-            "365d" => tomorrow.AddDays(-365).ToUnixTimeMilliseconds(),
-            _ => 0
-        };
-        var candidates = combined ? HistoryCandidates + " UNION " + ImportedCandidates : HistoryCandidates;
-        return Scoped(false, from, until, candidates, (c, viewer, start, end, visibility) =>
-        {
-            var key = ("stats-board", viewer.Id, start, end, visibility, combined);
+            var key = ("stats-board", viewer.Id, start, end, visibility, combined, timeZone);
             var result = cache.GetOrCreate(key, e =>
             {
                 e.AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(15);
@@ -161,11 +158,11 @@ public sealed partial class StatisticsController(PluginDatabase db, ViewerAccess
                         (SELECT deleted_before FROM mf_retention WHERE id=1) deletedBeforeUtcMs
                     FROM mf_collection_windows
                     """).Single();
-                return new { period, fromUtcMs = start, untilUtcMs = end,
+                return new { period, timeZone = timeZone ?? "UTC", fromUtcMs = start, untilUtcMs = end,
                     coverage = combined ? "recordedViewingTime" : "observedActiveIntervals", collection, rows };
             });
             return Ok(result);
-        }, allParticipants: true);
+        }, allParticipants: true, includeImported: combined);
     }
 
     [HttpGet("admin/summary"), Authorize(Policy = "RequiresElevation")]
@@ -319,7 +316,8 @@ public sealed partial class StatisticsController(PluginDatabase db, ViewerAccess
 
     private IActionResult Scoped(bool admin, long? from, long? until, string candidates,
         Func<SqliteConnection, JUser, long, long, string, IActionResult> action, bool allParticipants = false,
-        Action<BaseItem>? onVisible = null, long minimumStart = 0) => WithViewer(admin, from, until, (c, viewer, start, end) =>
+        Action<BaseItem>? onVisible = null, long minimumStart = 0, bool includeImported = false)
+        => WithViewer(admin, from, until, (c, viewer, start, end) =>
     {
         // A temporary table is connection-local. Pooled connections must discard their previous viewer.
         c.Execute("DROP TABLE IF EXISTS temp.mf_visible; CREATE TEMP TABLE mf_visible(item TEXT PRIMARY KEY)");
@@ -327,14 +325,17 @@ public sealed partial class StatisticsController(PluginDatabase db, ViewerAccess
         using var insert = c.Command("INSERT OR IGNORE INTO mf_visible VALUES($item)", ("item", ""));
         var roots = access.AvailableRoots(viewer);
         using var query = c.Command(candidates + " ORDER BY item", ("from", start), ("until", end),
-            ("personal", admin || allParticipants ? null : viewer.Id.ToString("N")), ("origin", Path.GetFileName(db.DirectoryPath)));
+            ("personal", admin || allParticipants ? null : viewer.Id.ToString("N")), ("origin", Path.GetFileName(db.DirectoryPath)),
+            ("includeImported", includeImported));
         using (var items = query.ExecuteReader())
         {
-            var batch = new List<Guid>(128);
+            // Match ViewerAccess.VisibleItems' query size, including for large dashboard windows.
+            const int batchSize = 256;
+            var batch = new List<Guid>(batchSize);
             do
             {
                 batch.Clear();
-                while (batch.Count < 128 && items.Read()) batch.Add(Guid.Parse(items.GetString(0)));
+                while (batch.Count < batchSize && items.Read()) batch.Add(Guid.Parse(items.GetString(0)));
                 HttpContext.RequestAborted.ThrowIfCancellationRequested();
                 foreach (var item in access.VisibleItems(viewer, batch, roots).DistinctBy(x => x.Id).OrderBy(x => x.Id))
                 {
@@ -343,7 +344,7 @@ public sealed partial class StatisticsController(PluginDatabase db, ViewerAccess
                     hash.AppendData(item.Id.ToByteArray());
                     onVisible?.Invoke(item);
                 }
-            } while (batch.Count == 128);
+            } while (batch.Count == batchSize);
         }
         return action(c, viewer, start, end, Convert.ToHexString(hash.GetHashAndReset()));
     }, minimumStart);

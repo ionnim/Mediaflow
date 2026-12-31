@@ -36,7 +36,7 @@ public sealed class StatisticsHistoryController(
         var policy = JsonSerializer.Serialize(users.GetUserDto(viewer).Policy);
         List<string> features = ["history", "summary", "leaderboard", "activity", "patterns", "outcomes", "compatibility", "quality",
             "titles", "marathons", "libraryCoverage", "delivery", "dashboardTraffic", "yearRecap", "yearRecapHighlights",
-            "yearRecapSpotlight", "combinedHistory", "completedDownloads"];
+            "yearRecapSpotlight", "combinedHistory", "completedDownloads", "statisticsTimeZone"];
         if (admin) features.AddRange(["live", "liveMap", "liveMapTargets", "libraryAnalytics", "serverLibraryCoverage", "users", "downloadRequests", "dashboardHistory",
             "downloadHistory", "libraryHistory", "librarySummary"]);
         // Navigation only needs a server clock and feature flags. Full coverage stays

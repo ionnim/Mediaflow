@@ -11,7 +11,7 @@ internal sealed class YearRecapCalendar(int year, TimeZoneInfo zone, DateTimeOff
     internal readonly long From = Boundary(new DateTime(year, 1, 1), zone);
     internal readonly long Until = Math.Min(now.ToUnixTimeMilliseconds() + 1, Boundary(new DateTime(year + 1, 1, 1), zone));
 
-    internal static YearRecapCalendar? Resolve(int? requested, string? timeZone)
+    internal static TimeZoneInfo? ResolveZone(string? timeZone)
     {
         var zone = TimeZoneInfo.Utc;
         if (timeZone != null && timeZone != "UTC")
@@ -20,13 +20,20 @@ internal sealed class YearRecapCalendar(int year, TimeZoneInfo zone, DateTimeOff
                 timeZone.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('+' or '-' or '_' or '/')) ||
                 !TimeZoneInfo.TryFindSystemTimeZoneById(timeZone, out zone) || !zone.HasIanaId) return null;
         }
+        return zone;
+    }
+
+    internal static YearRecapCalendar? Resolve(int? requested, string? timeZone)
+    {
+        var zone = ResolveZone(timeZone);
+        if (zone == null) return null;
         var now = DateTimeOffset.UtcNow;
         var current = TimeZoneInfo.ConvertTime(now, zone).Year;
         var year = requested ?? current;
         return year < 1970 || year > current ? null : new YearRecapCalendar(year, zone, now);
     }
 
-    private static long Boundary(DateTime wallTime, TimeZoneInfo zone)
+    internal static long Boundary(DateTime wallTime, TimeZoneInfo zone)
     {
         // Some historical transitions occurred at midnight. Pick the first valid instant.
         while (zone.IsInvalidTime(wallTime)) wallTime = wallTime.AddMinutes(1);

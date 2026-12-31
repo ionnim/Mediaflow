@@ -415,6 +415,8 @@ def exercise(root, args, port):
             statistics_delivery_live.run_map(client, admin, viewer, movies[0])
             if "completedDownloads" in caps["features"]:
                 statistics_features_live.verify_saved_copies(client, admin, viewer, movies[0], hidden, password, wait)
+                import statistics_calendar_live
+                statistics_calendar_live.run(call, admin, viewer, uid, movies[0], data, server["Id"])
             return
         if verify_history:
             try:

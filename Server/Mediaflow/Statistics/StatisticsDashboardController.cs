@@ -59,16 +59,49 @@ public sealed partial class StatisticsController
 
     [HttpGet("admin/dashboard/{report}"), Authorize(Policy = "RequiresElevation")]
     public IActionResult AdminDashboard(string report, long? from = null, long? until = null,
-        bool includeUndated = false, Guid? afterUser = null)
-        => Dashboard(true, report, from, until, includeUndated, afterUser);
+        bool includeUndated = false, Guid? afterUser = null, [FromQuery] string? timeZone = null)
+        => Dashboard(true, report, from, until, includeUndated, afterUser, timeZone);
 
     [HttpGet("self/dashboard/traffic")]
-    public IActionResult PersonalTrafficDashboard(long? from = null, long? until = null)
-        => Dashboard(false, "traffic", from, until, false, null);
+    public IActionResult PersonalTrafficDashboard(long? from = null, long? until = null, [FromQuery] string? timeZone = null)
+        => Dashboard(false, "traffic", from, until, false, null, timeZone);
 
-    private IActionResult Dashboard(bool admin, string report, long? from, long? until, bool includeUndated, Guid? afterUser)
+    private TimeZoneInfo? DashboardZone(string? timeZone)
+    {
+        var count = Request.Query["timeZone"].Count;
+        if (count > 1 || (count == 1 && string.IsNullOrWhiteSpace(timeZone))) return null;
+        return YearRecapCalendar.ResolveZone(timeZone);
+    }
+
+    // SQLite's localtime modifier reflects the Jellyfin host, not the requesting device.
+    // Only calendar grouping uses wall time. Every filter and duration uses absolute UTC.
+    private static long WallMilliseconds(TimeZoneInfo zone, long stamp) =>
+        stamp + zone.GetUtcOffset(DateTimeOffset.FromUnixTimeMilliseconds(stamp)).Ticks / TimeSpan.TicksPerMillisecond;
+
+    private static long TrafficDayCut(TimeZoneInfo zone, long start, long stop)
+    {
+        if (zone == TimeZoneInfo.Utc) return Math.Min(stop, (start / 86_400_000 + 1) * 86_400_000);
+        // A transition can skip midnight or move the clock backwards. Locate the first
+        // changed local date in the short observed interval without assuming its UTC offset.
+        DateTime DateAt(long stamp) => TimeZoneInfo.ConvertTime(DateTimeOffset.FromUnixTimeMilliseconds(stamp), zone).Date;
+        var first = DateAt(start);
+        if (DateAt(stop - 1) == first) return stop;
+        var left = start;
+        var right = stop - 1;
+        while (right - left > 1)
+        {
+            long mid = left + (right - left) / 2;
+            if (DateAt(mid) == first) left = mid;
+            else right = mid;
+        }
+        return right;
+    }
+
+    private IActionResult Dashboard(bool admin, string report, long? from, long? until, bool includeUndated, Guid? afterUser,
+        string? timeZone)
     {
         if (report is not ("activity" or "users" or "traffic")) return NotFound();
+        if (DashboardZone(timeZone) is not { } zone) return BadRequest();
         if ((includeUndated && (report == "traffic" || from != 0)) ||
             (afterUser != null && report == "activity")) return BadRequest();
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -81,8 +114,12 @@ public sealed partial class StatisticsController
         };
         return Scoped(admin, from, end, candidates, (c, viewer, start, stop, _) =>
         {
+            c.CreateFunction<long, long>("mf_dashboard_wall",
+                stamp => WallMilliseconds(zone, stamp) / 1000, isDeterministic: true);
+            c.CreateFunction<long, long, long>("mf_dashboard_cut",
+                (a, b) => TrafficDayCut(zone, a, b), isDeterministic: true);
             using var transaction = c.BeginTransaction(deferred: true);
-            var monthly = stop - start > 366L * 86_400_000;
+            var monthly = WallMilliseconds(zone, stop) - WallMilliseconds(zone, start) > 366L * 86_400_000;
             (string, object?)[] args = [("from", start), ("until", stop), ("undated", includeUndated),
                 ("personal", admin ? null : viewer.Id.ToString("N")), ("origin", Path.GetFileName(db.DirectoryPath)),
                 ("afterUser", afterUser?.ToString("N") ?? ""), ("pageLimit", DashboardPageSize + 1),
@@ -104,7 +141,7 @@ public sealed partial class StatisticsController
                 """);
             transaction.Commit();
             return Ok(new { fromUtcMs = start, untilUtcMs = stop, collectionCoveredMs = covered,
-                timeZone = "UTC", bucket = monthly ? "month" : "day", data });
+                timeZone = timeZone ?? "UTC", bucket = monthly ? "month" : "day", data });
         });
     }
 
@@ -113,13 +150,13 @@ public sealed partial class StatisticsController
         t.Execute(PlaybackViews, args);
         var sessionTotals = DashboardRows(t, DashboardTotals, args).Single();
         var starts = DashboardRows(t, """
-            SELECT strftime($datePattern,started/1000,'unixepoch') key,
+            SELECT strftime($datePattern,mf_dashboard_wall(started),'unixepoch') key,
                 count(*) FILTER(WHERE imported=0) observed, count(*) FILTER(WHERE imported=1) imported
             FROM mf_dashboard_sessions WHERE started IS NOT NULL GROUP BY key ORDER BY key
             """, args);
         var patterns = DashboardRows(t, """
-            SELECT cast(strftime('%w',started/1000,'unixepoch') AS INTEGER) weekday,
-                cast(strftime('%H',started/1000,'unixepoch') AS INTEGER) hour,
+            SELECT cast(strftime('%w',mf_dashboard_wall(started),'unixepoch') AS INTEGER) weekday,
+                cast(strftime('%H',mf_dashboard_wall(started),'unixepoch') AS INTEGER) hour,
                 count(*) FILTER(WHERE imported=0) observed, count(*) FILTER(WHERE imported=1) imported
             FROM mf_dashboard_sessions WHERE started IS NOT NULL GROUP BY weekday,hour ORDER BY weekday,hour
             """, args);
@@ -210,7 +247,7 @@ public sealed partial class StatisticsController
     private object DashboardTraffic(SqliteTransaction t, (string, object?)[] args, bool admin)
     {
         var totals = DashboardRows(t, "SELECT " + DashboardTrafficMeasures + " FROM mf_dashboard_traffic", args).Single();
-        var days = DashboardRows(t, "SELECT strftime($datePattern,stamp/1000,'unixepoch') key, " + DashboardTrafficMeasures +
+        var days = DashboardRows(t, "SELECT strftime($datePattern,mf_dashboard_wall(stamp),'unixepoch') key, " + DashboardTrafficMeasures +
             " FROM mf_dashboard_traffic WHERE stamp IS NOT NULL GROUP BY key ORDER BY key", args);
         var users = admin ? DashboardRows(t, "SELECT viewer userId, " + DashboardTrafficMeasures +
             " FROM mf_dashboard_traffic WHERE viewer>$afterUser GROUP BY viewer ORDER BY viewer LIMIT $pageLimit", args) : null;
