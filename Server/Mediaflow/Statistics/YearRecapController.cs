@@ -3,7 +3,6 @@ using System.Text.Json;
 using Jellyfin.Api.Extensions;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Drawing;
-using MediaBrowser.Controller.Dto;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Entities.TV;
@@ -45,7 +44,7 @@ public sealed partial class StatisticsController
 
     [HttpGet("self/analytics/year")]
     public IActionResult PersonalYearRecap([FromServices] IServerApplicationHost host,
-        [FromServices] YearRecapCache results, [FromServices] IDtoService dtos,
+        [FromServices] YearRecapCache results,
         [FromQuery] int? year = null, [FromQuery] bool includeHighlights = false, [FromQuery] string? timeZone = null)
     {
         var calendar = YearRecapCalendar.Resolve(year, timeZone);
@@ -119,7 +118,7 @@ public sealed partial class StatisticsController
                 result["highlights"] = YearHighlights(transaction, media, parents, period, facts,
                     (long?)tracearr?["sessions"] ?? 0, calendar.Year, details);
                 if (details != null)
-                    result["spotlight"] = SpotlightResult(transaction, viewer, dtos, details, start, end);
+                    result["spotlight"] = SpotlightResult(transaction, viewer, details, start, end);
             }
             transaction.Execute(DropPlaybackStage + DropYearStage);
             transaction.Commit();

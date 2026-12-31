@@ -37,8 +37,13 @@ def probe_cache(client, admin, viewer, kind):
 def add_credits(root):
     for i in [0, 1]:
         nfo, = (root / "movies").glob(f"Fixture {i:02}*/*.nfo")
-        nfo.write_text(nfo.read_text().replace("</movie>",
-            "<director>Recap Director</director><actor><name>Recap Actor</name><role>Test</role></actor></movie>"))
+        # A second role in one title must not beat a recurring lead. A performer
+        # can also direct. Resolve the tie per role using the published name order.
+        credits = ("<director>Recap Director</director><actor><name>Recap Actor</name><role>Lead</role></actor>"
+                   "<director>Second Artist</director><actor><name>Second Artist</name><role>Guest</role></actor>"
+                   f"<actor><name>Extra {i}</name><role>One</role></actor>"
+                   f"<actor><name>Extra {i}</name><role>Two</role></actor>")
+        nfo.write_text(nfo.read_text().replace("</movie>", credits + "</movie>"))
 
 
 def create_poster(root, ffmpeg):
@@ -209,6 +214,8 @@ def check_large_year(client, admin, viewer, db_path, origin, viewer_id, movies, 
     repeat_ms = (perf_counter() - started) * 1000
     assert full["highlights"] == extra
     spot = full["spotlight"]
+    assert spot["actor"] == dict(name="Recap Actor", titles=2)
+    assert spot["director"] == dict(name="Recap Director", titles=2)
     assert spot["days"] == [-1] * days and spot["streak"] == 0
     assert spot["nightStarts"] == spot["totalStarts"] == count and spot["firstMovieUtcMs"] == start
     size_with_calendar = len(json.dumps(full, separators=(",", ":"), ensure_ascii=False).encode())
@@ -428,7 +435,15 @@ def run(client, admin, viewer, admin_id, viewer_id, movies, hidden, data, server
     partial = call("GET", route, viewer)
     assert partial["facts"]["sessions"] == 0 and partial["rewatch"] is None
     assert partial["tracearr"] == expected_import
-    assert highlights(client, route, viewer, partial) == extra
+    # Native starts follow the same retention cutoff as the active intervals.
+    # All four distinct archive starts are still in the year, including January.
+    remaining_weekdays = weekdays.copy()
+    remaining_weekdays[datetime(year, 1, 2).weekday()] -= 3
+    retained = {**extra, "nativeStarts": 0, "movie": {**extra["movie"], "count": 4},
+                "months": [3] + [0] * 10 + [1], "weekdays": remaining_weekdays}
+    assert highlights(client, route, viewer, partial) == retained
+    current = call("GET", route + "&includeHighlights=true&timeZone=UTC", viewer)
+    assert current["highlights"] == retained and current["spotlight"]["totalStarts"] == 4
     assert partial["coverage"] == dict(coveredFromUtcMs=start + 90 * DAY, coveredUntilUtcMs=until - 10 * DAY)
     assert call("GET", f"{ROUTE}?year={now.year}", viewer)["untilUtcMs"] <= int(
         (datetime.now(timezone.utc) + timedelta(seconds=1)).timestamp() * 1000)
