@@ -141,6 +141,7 @@ internal sealed class MediaflowResults : IResultFilter
     {
         if (ctx.ActionDescriptor is not ControllerActionDescriptor action ||
             action.ControllerTypeInfo.Assembly != typeof(MediaflowPlugin).Assembly) return;
+        if (ctx.HttpContext.Response.HasStarted) return;
         ctx.HttpContext.Response.Headers.CacheControl = "private, no-store";
         if (ctx.Result is ObjectResult { Value: not null } result)
             ctx.Result = new JsonResult(result.Value, Json) { StatusCode = result.StatusCode };
@@ -157,8 +158,10 @@ public sealed class CapabilitiesController(ViewerAccess access, IServerApplicati
     {
         var user = access.Current(User);
         if (user is null) return Forbid();
-        List<string> features = ["statistics", "reviews", "reviewSpoilers", "index", "moods", "spotlight", "spotlightPeopleV2", "kinopoiskImport", "kinopoiskPreview", "kinopoiskCatalogMatch"];
+        List<string> features = ["statistics", "reviews", "reviewSpoilers", "reviewReactions", "reviewFeed", "reviewSummary",
+            "reviewFinale", "reviewUpdates", "index", "moods", "spotlight", "spotlightPeopleV2", "kinopoiskImport", "kinopoiskPreview", "kinopoiskCatalogMatch"];
         features.Add("etv");
+        features.Add("completedDownloads");
         if (Seerr.SeerrQueueService.Configured) features.Add("seerrRequestQueueV1");
         if (ViewerAccess.IsAdmin(user)) features.Add("invitations");
         if (harrier.State is "ready" or "encoding") features.Add("indexQuery");

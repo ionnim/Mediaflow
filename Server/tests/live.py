@@ -177,6 +177,10 @@ def exercise(root, args, port):
         import spotlight_benchmark
         extra_movies = spotlight_benchmark.TITLES - 17
     fixtures(root, args.ffmpeg, extra_movies, etv=args.area in ("etv", "catalog"))
+    if args.area == "reviews" and previous_path is None:
+        season = root / "shows" / "Fixture Series (2020)" / "Season 02"
+        season.mkdir()
+        os.link(root / "pattern.mp4", season / "Fixture Series S02E01.mp4")
     if args.area == "spotlight-benchmark":
         statistics_year_live.create_poster(root, args.ffmpeg)
         spotlight_benchmark.seed(root)
@@ -426,6 +430,10 @@ def exercise(root, args, port):
             if previous_path is not None:
                 reviews_live.verify_upgrade(call, admin, viewer, movies, data, restart)
             else:
+                def two_episodes():
+                    episodes = titles("Episode", viewer)
+                    return {row["ParentIndexNumber"]: row["Id"] for row in episodes} if len(episodes) == 2 else None
+                reviews_live.verify_social(call, admin, viewer, other_viewer, movies[0], series[0], wait(two_episodes), allow)
                 reviews_live.run(call, admin, viewer, movies, series, enhanced=bool(args.enhanced), other_viewer=other_viewer)
             return
         if args.area == "index":

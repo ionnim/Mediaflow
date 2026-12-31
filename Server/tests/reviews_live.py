@@ -76,12 +76,12 @@ def verify_upgrade(call, admin, viewer, movies, data, restart):
     benchmark(call, admin, movies, False, [1, len(batch)], "before spoiler upgrade")
 
     restart()
-    assert set(call("GET", capabilities, viewer)["features"]) == features | {"reviewSpoilers"}
+    assert set(call("GET", capabilities, viewer)["features"]) >= features | {"reviewSpoilers", "reviewReactions", "reviewFeed"}
     assert tasks() == before_tasks
     migrated_schema = schema()
     assert migrated_schema[:-1] == before_schema
     assert migrated_schema[-1][1:] == ("is_spoiler", "INTEGER", 1, "0", 0)
-    assert review() == {**old_review, "isSpoiler": False}
+    assert review() == {**old_review, "isSpoiler": False, "reactions": {"likes": 0, "dislikes": 0, "mine": 0}}
     assert call("GET", batch_path, viewer) == old_ratings
     benchmark(call, admin, movies, False, [1, len(batch)], "after spoiler upgrade")
 
@@ -95,6 +95,95 @@ def verify_upgrade(call, admin, viewer, movies, data, restart):
     assert review()["isSpoiler"] is False
     assert call("GET", batch_path, viewer) == old_ratings
     print("Spoiler upgrade: existing reviews, rating batches, scheduled tasks, migration and restart verified.", flush=True)
+
+
+def verify_social(call, admin, viewer, author, movie, series, episodes, allow):
+    features = set(call("GET", "/Mediaflow/v1/capabilities", viewer)["features"])
+    assert features >= {"reviewReactions", "reviewSummary", "reviewFeed", "reviewFinale"}
+    who = call("GET", "/Users/Me", author)
+    author_id = uuid.UUID(who["Id"]).hex
+    title = f"{BASE}/items/{series}"
+    film = f"{BASE}/items/{movie}"
+    reaction = f"{title}/authors/{author_id}/reaction"
+    finale = title + "/last-available?episodeId="
+    assert call("GET", finale + episodes[1], viewer) == {"isLastAvailable": False}
+    assert call("GET", finale + episodes[2], viewer) == {"isLastAvailable": True}
+    call("GET", finale + movie, viewer, expected=404)
+
+    def own(path, token):
+        page = call("GET", path + "?includeOwn=true&limit=0", token)
+        assert page["reviews"] == [] and page["nextCursor"] is None
+        return page["ownReview"]
+
+    def feed(**params):
+        return call("GET", BASE + "/activity?" + urlencode(params), viewer)
+
+    def vote(token, revision, value, status=200):
+        # A supplied userId must never choose the reacting profile.
+        return call("PUT", reaction, token, {"value": value, "userId": author_id, "expectedRevision": revision}, status)
+
+    assert own(title, viewer) is None
+    call("PUT", title, author, {"content": "Text only"})
+    first = own(title, author)["revision"]
+    call("PUT", film, viewer, {"rating": 5})
+    call("PUT", title, viewer, {"rating": 0.5, "content": "Another review"})
+    preview = call("GET", title + "?includeOwn=true&limit=1", author)
+    assert preview["ownReview"]["revision"] == first and len(preview["reviews"]) == 1
+    assert preview["reviews"][0]["userId"] != author_id and preview["nextCursor"]
+    assert len(feed(mine="true")["items"]) == 2
+    assert len(feed(type="movie")["items"]) == 1
+    assert not feed(type="movie", withText="true")["items"]
+    assert len(feed(type="tv", withText="true", mine="true")["items"]) == 1
+    assert len(feed(q=who["Name"].upper())["items"]) == 1
+    assert len(feed(q="fixture series")["items"]) == 2
+    for query in ("order=bad", "type=episode", "cursor=bad", "delta=true&known=bad", "limit=201"):
+        call("GET", f"{BASE}/activity?{query}", viewer, expected=400)
+    for order, ratings in [("high", [5, 0.5, None]), ("low", [0.5, 5, None]), ("recent", [0.5, 5, None])]:
+        page = feed(order=order, limit=1)
+        for rating in ratings:
+            row, = page["items"]
+            assert row["rating"] == rating
+            page = feed(order=order, limit=1, cursor=page["nextCursor"])
+        assert not page["items"] and page["nextCursor"] is None
+
+    snapshot = feed(delta="true")
+    assert [r["stamp"] for r in snapshot["items"]] == snapshot["order"]
+    known = ",".join(snapshot["order"])
+    assert feed(delta="true", known=known) == {**snapshot, "items": []}
+    vote(author, first, 1, 403)
+    vote(viewer, first, 2, 400)
+    vote(viewer, first, None, 400)
+    for _ in range(2):
+        assert vote(viewer, first, 1) == {"likes": 1, "dislikes": 0, "mine": 1}
+    assert vote(admin, first, -1) == {"likes": 1, "dislikes": 1, "mine": -1}
+    assert own(title, author)["reactions"] == {"likes": 1, "dislikes": 1, "mine": 0}
+    changed = feed(delta="true", known=known)
+    update, = changed["items"]
+    assert update["revision"] == first and update["reactions"] == {"likes": 1, "dislikes": 1, "mine": 1}
+    assert len(changed["order"]) == 3 and update["stamp"] not in snapshot["order"]
+    assert vote(viewer, first, -1) == {"likes": 0, "dislikes": 2, "mine": -1}
+    assert vote(viewer, first, 0) == {"likes": 0, "dislikes": 1, "mine": 0}
+    call("PUT", title, author, {"content": "Revised", "expectedRevision": first})
+    vote(viewer, first, 1, 409)
+    revised = own(title, author)
+    assert revised["reactions"]["dislikes"] == 1
+    current = feed(delta="true")
+    try:
+        allow(["movies"])
+        vote(viewer, revised["revision"], 1, 404)
+        call("GET", finale + episodes[2], viewer, expected=404)
+        restricted = feed(delta="true", known=",".join(current["order"]))
+        assert not restricted["items"] and len(restricted["order"]) == 1
+    finally:
+        allow(["movies", "shows"])
+    call("DELETE", title + "?expectedRevision=" + revised["revision"], author)
+    vote(viewer, revised["revision"], 1, 404)
+    call("PUT", title, author, {"content": "New review"})
+    assert own(title, author)["reactions"] == {"likes": 0, "dislikes": 0, "mine": 0}
+    for path, token in [(title, author), (title, viewer), (film, viewer)]:
+        call("DELETE", path + "?expectedRevision=" + own(path, token)["revision"], token)
+    assert not feed(delta="true", known=known)["order"]
+    print("Reviews: profile isolation, reactions, keyset filters, delta refresh and episode boundaries passed.", flush=True)
 
 
 def run(call, admin, viewer, movies, series, enhanced=True, other_viewer=None):

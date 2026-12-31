@@ -53,6 +53,8 @@ for target in 10.11.11 12.4; do
         --ffmpeg "$(command -v ffmpeg)" --plugin "$plugin/Mediaflow.Plugin.dll"
     python3 -B Server/tests/live.py --area seerr-config --jellyfin "${servers[$target]}" \
         --ffmpeg "$(command -v ffmpeg)" --plugin "$plugin/Mediaflow.Plugin.dll"
+    python3 -B Server/tests/live.py --area reviews --jellyfin "${servers[$target]}" \
+        --ffmpeg "$(command -v ffmpeg)" --plugin "$plugin/Mediaflow.Plugin.dll"
     python3 -B Server/tests/live.py --area statistics-map --jellyfin "${servers[$target]}" \
         --ffmpeg "$(command -v ffmpeg)" --plugin "$plugin/Mediaflow.Plugin.dll"
 done

@@ -12,6 +12,19 @@ CREATE INDEX IF NOT EXISTS mf_reviews_title ON mf_reviews(item_id,updated_ms DES
 CREATE INDEX IF NOT EXISTS mf_reviews_recent ON mf_reviews(updated_ms DESC, ordinal DESC);
 CREATE INDEX IF NOT EXISTS mf_reviews_personal ON mf_reviews(author_id, updated_ms DESC, ordinal DESC);
 CREATE INDEX IF NOT EXISTS mf_reviews_ratings ON mf_reviews(item_id,author_id,shared,rating) WHERE rating IS NOT NULL;
+CREATE INDEX IF NOT EXISTS mf_reviews_high ON mf_reviews(coalesce(2*rating,0) DESC,updated_ms DESC,ordinal DESC) WHERE in_feed=1;
+CREATE INDEX IF NOT EXISTS mf_reviews_low ON mf_reviews(coalesce(-2*rating,-11) DESC,updated_ms DESC,ordinal DESC) WHERE in_feed=1;
+CREATE TABLE IF NOT EXISTS mf_review_reactions (
+    review_ordinal INTEGER NOT NULL REFERENCES mf_reviews(ordinal) ON DELETE CASCADE,
+    viewer_id TEXT NOT NULL, value INTEGER NOT NULL CHECK (value IN (-1,1)),
+    PRIMARY KEY(review_ordinal,viewer_id)
+) WITHOUT ROWID;
+-- Offline import tools can open SQLite without enabling foreign keys. A reused
+-- rowid must never inherit reactions after moderation, sync or user deletion.
+CREATE TRIGGER IF NOT EXISTS mf_reviews_delete_reactions AFTER DELETE ON mf_reviews
+BEGIN
+    DELETE FROM mf_review_reactions WHERE review_ordinal=old.ordinal;
+END;
 CREATE TABLE IF NOT EXISTS mf_review_imports (
     server_id TEXT NOT NULL, source_key TEXT NOT NULL, digest TEXT NOT NULL,
     PRIMARY KEY(server_id, source_key)

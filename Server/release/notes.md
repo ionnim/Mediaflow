@@ -1,5 +1,5 @@
-# 0.6.37.0
+# 0.6.38.0
 
-Spotlight can now sync Jellyfin collections and directors with compatible Mediaflow clients. A person’s name or photo is sent once, even when they appear in many titles. The server persists a catalog per viewer in SQLite, rechecks library access after a restart and verifies a visible credit when opening a person. Older clients keep the original catalog format.
+Mediaflow clients can now browse older reviews, search by title or author, filter and sort the feed, and react to another viewer’s review. A viewer can change or remove their vote. Clients can request only changed cards, get their own review with the first page and check for the last available episode without downloading a series listing. Older clients keep their existing API.
 
-Новая версия Mediaflow сможет искать коллекции Jellyfin и режиссёров в Spotlight. Обновлённое имя или фото человека передаётся один раз для всех его фильмов и сериалов. Плагин сохраняет индекс каждого профиля в SQLite, после перезапуска сверяет доступ к медиатеке и проверяет роль при открытии карточки человека. Для прежних клиентов сохраняется старый формат.
+В новых клиентах Mediaflow можно будет листать ленту до самых ранних отзывов, искать по названию и автору, фильтровать и сортировать записи. Чужому отзыву можно поставить лайк или дизлайк, изменить или снять реакцию. Клиент может получать только изменившиеся карточки, загружать свой отзыв вместе с первой страницей и проверять последнюю доступную серию без скачивания списка эпизодов. Сохранена совместимость с прежними клиентами.
