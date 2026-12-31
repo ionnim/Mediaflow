@@ -57,7 +57,7 @@ for target in 10.11.11 12.4; do
         --ffmpeg "$(command -v ffmpeg)" --plugin "$plugin/Mediaflow.Plugin.dll"
     python3 -B Server/tests/live.py --area statistics-map --jellyfin "${servers[$target]}" \
         --ffmpeg "$(command -v ffmpeg)" --plugin "$plugin/Mediaflow.Plugin.dll"
-    for area in statistics-v1 kinopoisk; do
+    for area in statistics-v1 statistics-kinopoisk; do
         python3 -B Server/tests/live.py --area "$area" --jellyfin "${servers[$target]}" \
             --ffmpeg "$(command -v ffmpeg)" --plugin "$plugin/Mediaflow.Plugin.dll"
     done

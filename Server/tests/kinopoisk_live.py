@@ -19,7 +19,7 @@ def identity(i):
     return str(900000000000000 + i)
 
 
-def seed(root, ffmpeg):
+def seed(root, ffmpeg, *, statistics_only=False):
     # 5/6 are two accessible copies. The private movie shares an ID with 7.
     for i, path in enumerate(sorted(root.glob('movies/*/*.nfo')) + list(root.glob('private/*/*.nfo'))):
         if i == 8:  # no Kinopoisk provider ID
@@ -28,6 +28,8 @@ def seed(root, ffmpeg):
         index = 5 if i == 6 else 7 if i == 16 else i
         entry = f'<uniqueid type="kinopoisk">{identity(index)}</uniqueid>'
         path.write_text(path.read_text().replace('</movie>', entry + '</movie>'))
+    if statistics_only:
+        return
     path, = root.glob('shows/*/tvshow.nfo')
     path.write_text(path.read_text().replace('</tvshow>', f'<uniqueid type="kinopoisk">{identity(20)}</uniqueid></tvshow>'))
     unlinked = root / 'shows' / 'Fixture Unlinked Series (2021)'
@@ -53,10 +55,8 @@ def encoded(rows):
     return base64.b64encode(output.getvalue().encode()).decode()
 
 
-def run(client, admin, viewer, uid, movies, series, hidden, allow, data):
+def run(client, admin, viewer, uid, movies, series, hidden, allow, data, *, statistics_only=False):
     call = client.call
-    primary_series, = (item for item in series if call('GET', f'/Items/{item}?Fields=ProviderIds', viewer)['ProviderIds'].get('Tmdb') == '2000')
-    catalog_series, = (item for item in series if call('GET', f'/Items/{item}?Fields=ProviderIds', viewer)['ProviderIds'].get('Tvdb') == '790021')
 
     def user_data(item, token=viewer):
         return call('GET', f'/UserItems/{item}/UserData', token)
@@ -77,7 +77,8 @@ def run(client, admin, viewer, uid, movies, series, hidden, allow, data):
         return {UUID(value).hex for value in report['appliedItemIds']}
 
     assert 'kinopoiskImport' in call('GET', '/Mediaflow/v1/capabilities', viewer)['features']
-    assert call('GET', f'/Items/{movies[0]}?Fields=ProviderIds', viewer)['ProviderIds']['kinopoisk'] == identity(0)
+    ids = call('GET', f'/Items/{movies[0]}?Fields=ProviderIds', viewer)['ProviderIds']
+    assert {k.casefold(): v for k, v in ids.items()}['kinopoisk'] == identity(0)
     request = dict(mode='watched', csv=encoded(films(1)))
     call('POST', ROUTE, body=request, expected=401)
     call('POST', '/Auth/Keys?app=import-fixture', admin, expected=204)
@@ -97,23 +98,36 @@ def run(client, admin, viewer, uid, movies, series, hidden, allow, data):
     empty = send([])
     assert empty['rows'] == 0 and not applied(empty)
     before_other = user_data(movies[1], admin)
-    episodes = call('GET', f'/Items?ParentId={primary_series}&Recursive=true&IncludeItemTypes=Episode', viewer)['Items']
-    episode = episodes[0]['Id']
-    episode_before = user_data(episode)
     statistics = '/Mediaflow/v1/statistics'
     def playback():
         page = call('GET', statistics + '/self/history/page?combined=true', viewer)
         board = call('GET', statistics + '/self/leaderboard?period=all&combined=true', viewer)
         return page['totalSessions'], page['activeSeconds'], page.get('historicalSeconds'), page['rewatches'], board['rows']
     original_playback = playback()
-    only = send(films(1) + [(20, 9, 'series')], 'watched')
-    assert (only['marked'], only['ratingsAdded'], only['seriesSkipped'], only['errors']) == (1, 0, 1, 0), only
+    # The release check needs one actual CSV import and its access checks.
+    # TV provider matching belongs to the full provider-specific suite.
+    if statistics_only:
+        only = send(films(1), 'watched')
+        assert (only['marked'], only['ratingsAdded'], only['seriesSkipped'], only['errors']) == (1, 0, 0, 0), only
+    else:
+        primary_series, = (item for item in series if call('GET', f'/Items/{item}?Fields=ProviderIds', viewer)['ProviderIds'].get('Tmdb') == '2000')
+        catalog_series, = (item for item in series if call('GET', f'/Items/{item}?Fields=ProviderIds', viewer)['ProviderIds'].get('Tvdb') == '790021')
+
+        episodes = call('GET', f'/Items?ParentId={primary_series}&Recursive=true&IncludeItemTypes=Episode', viewer)['Items']
+        episode = episodes[0]['Id']
+        episode_before = user_data(episode)
+        only = send(films(1) + [(20, 9, 'series')], 'watched')
+        assert (only['marked'], only['ratingsAdded'], only['seriesSkipped'], only['errors']) == (1, 0, 1, 0), only
     assert applied(only) == {movies[1]}
     first = user_data(movies[1])
     assert first['Played'] and first.get('Rating') is None, {k: first.get(k) for k in ('Played', 'Rating', 'PlayCount', 'LastPlayedDate')}
     assert first['PlayCount'] == 0 and not first.get('LastPlayedDate')
     assert playback() == original_playback
     print("Kinopoisk import changed catalog flags only. History, time, repeats and leaderboard unchanged.", flush=True)
+    if statistics_only:
+        assert user_data(movies[1], admin) == before_other
+        assert not call('GET', statistics + '/admin/history/page', admin)['rows']
+        return
     write(movies[2], Rating=8.5, IsFavorite=True)
     write(movies[3], PlaybackPositionTicks=12345678, IsFavorite=True)
     call('PUT', f'{REVIEWS}/items/{movies[4]}', viewer, dict(content='Synthetic review', rating=4.5))

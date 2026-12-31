@@ -191,8 +191,8 @@ def exercise(root, args, port):
     if args.area == "spotlight-benchmark":
         statistics_year_live.create_poster(root, args.ffmpeg)
         spotlight_benchmark.seed(root)
-    if args.area == "kinopoisk":
-        kinopoisk_live.seed(root, args.ffmpeg)
+    if args.area in ("kinopoisk", "statistics-kinopoisk"):
+        kinopoisk_live.seed(root, args.ffmpeg, statistics_only=args.area == "statistics-kinopoisk")
     if args.area == "spotlight":
         statistics_year_live.create_poster(root, args.ffmpeg)
         spotlight_live.seed(root)
@@ -307,7 +307,13 @@ def exercise(root, args, port):
             return call("GET", f"/Items?Recursive=true&IncludeItemTypes={kind}&Fields=ProviderIds&SortBy=SortName", token)["Items"]
         def indexed_movies():
             rows = titles("Movie", admin)
-            return rows if len(rows) == 17 + extra_movies and all("Tmdb" in r.get("ProviderIds", {}) for r in rows) else None
+            if len(rows) != 17 + extra_movies or any("Tmdb" not in r.get("ProviderIds", {}) for r in rows):
+                return None
+            if args.area == "statistics-kinopoisk":
+                identifiers = {v for r in rows for k, v in r["ProviderIds"].items() if k.casefold() == "kinopoisk"}
+                if not {kinopoisk_live.identity(0), kinopoisk_live.identity(1)} <= identifiers:
+                    return None
+            return rows
         all_movies = wait(indexed_movies, timeout=360 if args.area == "spotlight-benchmark" else 100)
         all_movies.sort(key=lambda i: int(i["ProviderIds"]["Tmdb"]))
         movies = [i["Id"].replace("-", "") for i in all_movies[:16]]
@@ -359,14 +365,15 @@ def exercise(root, args, port):
                 restart()
             spotlight_live.run(client, admin, viewer, uid, movies, series, hidden, allow, root, plugin_info["version"])
             return
-        if args.area == "kinopoisk":
+        if args.area in ("kinopoisk", "statistics-kinopoisk"):
             if previous_path is not None:
                 previous_caps = call("GET", "/Mediaflow/v1/capabilities", viewer)["features"]
                 assert ("kinopoiskImport" in previous_caps) == (previous["version"] in (
                     "0.6.1.0", "0.6.2.0", "0.6.3.0", "0.6.4.0"))
                 call("POST", f"{kinopoisk_live.ROUTE}/items", viewer, {"itemIds": [movies[1]]}, expected=404)
                 restart()
-            kinopoisk_live.run(client, admin, viewer, uid, movies, series, hidden, allow, data)
+            kinopoisk_live.run(client, admin, viewer, uid, movies, series, hidden, allow, data,
+                               statistics_only=args.area == "statistics-kinopoisk")
             return
         if args.area == "statistics-session":
             if previous_path is not None:
@@ -526,7 +533,7 @@ def main():
     parser.add_argument("--repository", help="Local manifest file or public Mediaflow repository URL for the catalog test")
     parser.add_argument("--locked-upgrade", action="store_true", help="Keep old plugin DLLs locked through repeated catalog restarts")
     parser.add_argument("--area", choices=["all", "models", "reviews", "index", "spotlight", "spotlight-benchmark", "catalog", "statistics", "statistics-v1",
-                                         "statistics-v3", "statistics-map", "statistics-dashboard", "statistics-year", "statistics-session", "reviews-sync",
+                                         "statistics-v3", "statistics-map", "statistics-kinopoisk", "statistics-dashboard", "statistics-year", "statistics-session", "reviews-sync",
                                          "invitations", "stability", "kinopoisk", "seerr-config", "popular", "etv"], default="all")
     args = parser.parse_args()
     if args.area == "catalog" and not args.repository:
