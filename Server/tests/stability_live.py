@@ -16,11 +16,11 @@ from statistics_v1_live import FixturePlayback, poll
 
 
 @contextlib.contextmanager
-def websocket(client, token, path="/socket"):
+def websocket(client, token):
     key = base64.b64encode(secrets.token_bytes(16)).decode()
     device = client.devices[token]
     with socket.create_connection(("127.0.0.1", client.port), timeout=5) as sock, sock.makefile("rb") as frames:
-        sock.sendall((f'GET {path} HTTP/1.1\r\nHost: localhost:{client.port}\r\n'
+        sock.sendall((f'GET /socket HTTP/1.1\r\nHost: localhost:{client.port}\r\n'
                       f'Authorization: MediaBrowser Client="Fixture", Device="Fixture", DeviceId="{device}", Version="1", Token="{token}"\r\n'
                       f'Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {key}\r\n\r\n').encode())
         assert frames.readline().split()[1] == b"101", "Authenticated fixture WebSocket upgrade failed"
@@ -43,12 +43,7 @@ def websocket(client, token, path="/socket"):
                 if opcode == 10 and body == payload:
                     return
 
-        def message():
-            header = frames.read(2)
-            assert len(header) == 2 and header[0] == 0x81 and header[1] < 126, "Expected short text frame"
-            return frames.read(header[1]).decode()
-
-        yield ping if path == "/socket" else message
+        yield ping
 
 
 def elapsed(operation):

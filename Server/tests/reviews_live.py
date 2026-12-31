@@ -98,10 +98,9 @@ def verify_upgrade(call, admin, viewer, movies, data, restart):
 
 
 def verify_social(client, admin, viewer, author, movie, series, episodes, allow):
-    from stability_live import websocket
     call = client.call
     features = set(call("GET", "/Mediaflow/v1/capabilities", viewer)["features"])
-    assert features >= {"reviewReactions", "reviewSummary", "reviewFeed", "reviewFinale"}
+    assert features >= {"reviewReactions", "reviewSummary", "reviewFeed", "reviewFinale", "reviewUpdates"}
     who = call("GET", "/Users/Me", author)
     author_id = uuid.UUID(who["Id"]).hex
     title = f"{BASE}/items/{series}"
@@ -125,11 +124,17 @@ def verify_social(client, admin, viewer, author, movie, series, episodes, allow)
         return call("PUT", reaction, token, {"value": value, "userId": author_id, "expectedRevision": revision}, status)
 
     assert own(title, viewer) is None
-    with websocket(client, viewer, BASE + "/updates?itemId=" + series) as message:
-        assert message() == "ready"
+    connection, response = client.request("GET", BASE + "/updates?itemId=" + series, viewer,
+                                          headers={"Accept": "text/event-stream"})
+    try:
+        assert response.status == 200 and response.getheader("Content-Type").startswith("text/event-stream")
+        assert response.readline() == b"data: ready\n" and response.readline() == b"\n"
         call("PUT", title, author, {"content": "Text only"})
-        assert message() == "refresh"
-    print("Review WebSocket received the scoped update.", flush=True)
+        assert response.readline() == b"data: refresh\n" and response.readline() == b"\n"
+    finally:
+        response.close()
+        connection.close()
+    print("Review event stream received the scoped update.", flush=True)
     first = own(title, author)["revision"]
     call("PUT", film, viewer, {"rating": 5})
     call("PUT", title, viewer, {"rating": 0.5, "content": "Another review"})
