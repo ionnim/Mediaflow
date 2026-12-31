@@ -46,14 +46,14 @@ for target in 10.11.11 12.4; do
     fi
     plugin="$scratch/plugin-$target"
     unzip -q "build/jellyfin-release/Mediaflow-$version-jellyfin-$target.zip" -d "$plugin"
+    python3 -B Server/tests/live.py --area reviews --jellyfin "${servers[$target]}" \
+        --ffmpeg "$(command -v ffmpeg)" --plugin "$plugin/Mediaflow.Plugin.dll"
     python3 -B Server/tests/live.py --area catalog --jellyfin "${servers[$target]}" \
         --ffmpeg "$(command -v ffmpeg)" --plugin "$plugin/Mediaflow.Plugin.dll" \
         --repository "build/jellyfin-release/$manifest"
     python3 -B Server/tests/live.py --area spotlight --jellyfin "${servers[$target]}" \
         --ffmpeg "$(command -v ffmpeg)" --plugin "$plugin/Mediaflow.Plugin.dll"
     python3 -B Server/tests/live.py --area seerr-config --jellyfin "${servers[$target]}" \
-        --ffmpeg "$(command -v ffmpeg)" --plugin "$plugin/Mediaflow.Plugin.dll"
-    python3 -B Server/tests/live.py --area reviews --jellyfin "${servers[$target]}" \
         --ffmpeg "$(command -v ffmpeg)" --plugin "$plugin/Mediaflow.Plugin.dll"
     python3 -B Server/tests/live.py --area statistics-map --jellyfin "${servers[$target]}" \
         --ffmpeg "$(command -v ffmpeg)" --plugin "$plugin/Mediaflow.Plugin.dll"

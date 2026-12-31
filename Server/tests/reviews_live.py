@@ -97,7 +97,9 @@ def verify_upgrade(call, admin, viewer, movies, data, restart):
     print("Spoiler upgrade: existing reviews, rating batches, scheduled tasks, migration and restart verified.", flush=True)
 
 
-def verify_social(call, admin, viewer, author, movie, series, episodes, allow):
+def verify_social(client, admin, viewer, author, movie, series, episodes, allow):
+    from stability_live import websocket
+    call = client.call
     features = set(call("GET", "/Mediaflow/v1/capabilities", viewer)["features"])
     assert features >= {"reviewReactions", "reviewSummary", "reviewFeed", "reviewFinale"}
     who = call("GET", "/Users/Me", author)
@@ -123,7 +125,11 @@ def verify_social(call, admin, viewer, author, movie, series, episodes, allow):
         return call("PUT", reaction, token, {"value": value, "userId": author_id, "expectedRevision": revision}, status)
 
     assert own(title, viewer) is None
-    call("PUT", title, author, {"content": "Text only"})
+    with websocket(client, viewer, BASE + "/updates?itemId=" + series) as message:
+        assert message() == "ready"
+        call("PUT", title, author, {"content": "Text only"})
+        assert message() == "refresh"
+    print("Review WebSocket received the scoped update.", flush=True)
     first = own(title, author)["revision"]
     call("PUT", film, viewer, {"rating": 5})
     call("PUT", title, viewer, {"rating": 0.5, "content": "Another review"})

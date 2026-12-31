@@ -181,6 +181,11 @@ def exercise(root, args, port):
         season = root / "shows" / "Fixture Series (2020)" / "Season 02"
         season.mkdir()
         os.link(root / "pattern.mp4", season / "Fixture Series S02E01.mp4")
+        for number in (1, 2):
+            stem = f"Fixture Series S0{number}E01"
+            nfo = season.parent / f"Season 0{number}" / f"{stem}.nfo"
+            nfo.write_text(f"<episodedetails><title>{stem}</title><season>{number}</season>"
+                           "<episode>1</episode></episodedetails>")
     if args.area == "spotlight-benchmark":
         statistics_year_live.create_poster(root, args.ffmpeg)
         spotlight_benchmark.seed(root)
@@ -431,9 +436,12 @@ def exercise(root, args, port):
                 reviews_live.verify_upgrade(call, admin, viewer, movies, data, restart)
             else:
                 def two_episodes():
-                    episodes = titles("Episode", viewer)
-                    return {row["ParentIndexNumber"]: row["Id"] for row in episodes} if len(episodes) == 2 else None
-                reviews_live.verify_social(call, admin, viewer, other_viewer, movies[0], series[0], wait(two_episodes), allow)
+                    # The 12.4 slim DTO can omit ParentIndexNumber during indexing.
+                    episodes = call("GET", "/Items?Recursive=true&IncludeItemTypes=Episode&Fields=Path", admin)["Items"]
+                    result = {n: row["Id"] for n in (1, 2) for row in episodes
+                              if f"S0{n}E01" in (row.get("Path", "") + row.get("Name", ""))}
+                    return result if len(result) == 2 else None
+                reviews_live.verify_social(client, admin, viewer, other_viewer, movies[0], series[0], wait(two_episodes), allow)
                 reviews_live.run(call, admin, viewer, movies, series, enhanced=bool(args.enhanced), other_viewer=other_viewer)
             return
         if args.area == "index":
